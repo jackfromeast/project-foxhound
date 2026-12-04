@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tainted strings through structured clone</title>
+<script>
+window.reports = [];
+window.addEventListener('__taintreport', (e) => {
+  const sources = (e.detail.str.taint || []).map(
+      (r) => r.flow.filter((op) => op.source).map((op) => op.operation).join('+'));
+  window.reports.push(`${e.detail.sink} <- ${[...new Set(sources)].join(',')}`);
+});
+window.cases = [];
+window.executed = [];
+
+function host(name) {
+  const div = document.createElement('div');
+  div.dataset.case = name;
+  document.body.append(div);
+  return div;
+}
+
+async function check(name, expected, value) {
+  const before = window.reports.length;
+  host(name).innerHTML = await value;
+  window.cases.push({name, expected, reports: window.reports.slice(before)});
+}
+
+function request(r) {
+  return new Promise((resolve, reject) => {
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+async function indexedDBRoundTrip(value) {
+  const open = indexedDB.open('structured-clone-' + Date.now(), 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('store');
+  const db = await request(open);
+  const write = db.transaction('store', 'readwrite');
+  write.objectStore('store').put(value, 'key');
+  await new Promise((resolve) => { write.oncomplete = resolve; });
+  return request(db.transaction('store').objectStore('store').get('key'));
+}
+</script>
+<body>
+<script>
+(async () => {
+  const payload = new URLSearchParams(location.search).get('q');
+  const direct = 'innerHTML <- location.search';
+
+  history.pushState({payload}, '', location.href);
+  await check('history.pushState, history.state', direct, history.state.payload);
+  history.replaceState({payload}, '', location.href);
+  await check('history.replaceState, history.state', direct, history.state.payload);
+  await check('structuredClone(object)', direct, structuredClone({payload}).payload);
+  await check('structuredClone(string)', direct, structuredClone(payload));
+  await check('postMessage to self', 'innerHTML <- MessageEvent+location.search',
+      new Promise((resolve) => {
+        window.addEventListener('message', (e) => resolve(e.data.payload), {once: true});
+        window.postMessage({payload}, '*');
+      }));
+  await check('IndexedDB put(string), get', direct, indexedDBRoundTrip(payload));
+  await check('IndexedDB put(object), get', direct, indexedDBRoundTrip({payload}).then((v) => v.payload));
+
+  setTimeout(() => {
+    for (const c of window.cases) {
+      c.executed = window.executed.includes(c.name);
+    }
+    window.done = true;
+  }, 1000);
+})();
+</script>

@@ -1,0 +1,126 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that structured clone keeps the taint of strings</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SOURCE = "manual taint source";
+
+      // Passing a tainted string to a function adds an operation to its flow,
+      // so the helpers take the strings inside objects and never pass them on.
+      function checkSameTaint({copy, original}, what) {
+        ok(copy === original, `${what}: string`);
+        is(JSON.stringify(copy.taint), JSON.stringify(original.taint), `${what}: taint`);
+      }
+
+      function newValue() {
+        let s = String.tainted("<b>payload</b>");
+        return {s, list: [s, "untainted"], map: new Map([["key", s]]), object: new String(s)};
+      }
+
+      function checkValue(copy, original, what) {
+        checkSameTaint({copy: copy.s, original: original.s}, `${what} property`);
+        checkSameTaint({copy: copy.list[0], original: original.s}, `${what} array element`);
+        check_untainted(copy.list[1]);
+        checkSameTaint({copy: copy.map.get("key"), original: original.s}, `${what} Map value`);
+        checkSameTaint({copy: copy.object.valueOf(), original: original.s}, `${what} String object`);
+      }
+
+      add_task(async function test_structuredClone() {
+        let value = newValue();
+        checkSameTaint({copy: structuredClone(value.s), original: value.s}, "structuredClone(string)");
+        checkValue(structuredClone(value), value, "structuredClone(object)");
+        check_untainted(structuredClone("untainted"));
+      });
+
+      add_task(async function test_history_state() {
+        let value = newValue();
+        history.pushState(value, "", location.href);
+        checkValue(history.state, value, "pushState");
+        history.replaceState({s: value.s}, "", location.href);
+        checkSameTaint({copy: history.state.s, original: value.s}, "replaceState");
+      });
+
+      add_task(async function test_postMessage() {
+        let value = newValue();
+        let data = await new Promise(resolve => {
+          addEventListener("message", e => resolve(e.data), {once: true});
+          postMessage(value, "*");
+        });
+        // Every read of MessageEvent.data, SimpleTest's own listener included,
+        // adds a MessageEvent source on top of the original flow.
+        let flow = data.s.taint[0].flow;
+        let original = flow.findIndex(op => op.operation !== "MessageEvent");
+        ok(original > 0, "postMessage: MessageEvent is the newest operation");
+        is(JSON.stringify(flow.slice(original)), JSON.stringify(value.s.taint[0].flow),
+           "postMessage: the original flow follows MessageEvent");
+        checkSameTaint({copy: data.list[0], original: value.s}, "postMessage nested string");
+      });
+
+      add_task(async function test_MessageChannel() {
+        let value = newValue();
+        let channel = new MessageChannel();
+        let data = await new Promise(resolve => {
+          channel.port2.onmessage = e => resolve(e.data);
+          channel.port1.postMessage(value);
+        });
+        check_taint_source(data.s, SOURCE);
+        checkSameTaint({copy: data.list[0], original: value.s}, "MessageChannel nested string");
+      });
+
+      add_task(async function test_worker() {
+        let value = newValue();
+        let url = URL.createObjectURL(new Blob(["onmessage = e => postMessage(e.data);"]));
+        let worker = new Worker(url);
+        let data = await new Promise(resolve => {
+          worker.onmessage = e => resolve(e.data);
+          worker.postMessage(value);
+        });
+        worker.terminate();
+        URL.revokeObjectURL(url);
+        check_taint_source(data.s, SOURCE);
+        checkSameTaint({copy: data.list[0], original: value.s}, "worker round trip, nested string");
+      });
+
+      function request(r) {
+        return new Promise((resolve, reject) => {
+          r.onsuccess = () => resolve(r.result);
+          r.onerror = () => reject(r.error);
+        });
+      }
+
+      add_task(async function test_IndexedDB() {
+        let value = newValue();
+        let open = indexedDB.open("test_structured_clone", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("store");
+        let db = await request(open);
+        let write = db.transaction("store", "readwrite");
+        write.objectStore("store").put(value.s, "string");
+        write.objectStore("store").put(value, "object");
+        await new Promise(resolve => { write.oncomplete = resolve; });
+
+        let read = db.transaction("store").objectStore("store");
+        checkSameTaint({copy: await request(read.get("string")), original: value.s}, "IndexedDB string");
+        checkValue(await request(read.get("object")), value, "IndexedDB object");
+        db.close();
+        await request(indexedDB.deleteDatabase("test_structured_clone"));
+      });
+
+      add_task(async function test_sink_after_clone() {
+        let value = newValue();
+        let reports = [];
+        let listener = report => reports.push(report.detail);
+        addEventListener("__taintreport", listener);
+        document.createElement("div").innerHTML = structuredClone({s: value.s}).s;
+        removeEventListener("__taintreport", listener);
+        is(reports.length, 1, "innerHTML of a cloned string: one report");
+        is(reports[0]?.sink, "innerHTML", "innerHTML of a cloned string: sink name");
+        check_taint_source(reports[0].str, SOURCE);
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

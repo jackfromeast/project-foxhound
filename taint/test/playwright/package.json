@@ -1,0 +1,9 @@
+{
+  "name": "foxhound-playwright-taint-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "lit-html": "3.3.3",
+    "playwright-core": "1.62.0"
+  }
+}

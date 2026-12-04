@@ -6,7 +6,15 @@
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      const MARKUP = '<b title="tainted">hello</b>';
+      const SVG = "http://www.w3.org/2000/svg";
+      const MARKUP = '<a href="#tainted">hello</a>';
+      const SINKS = [
+        "element.appendChild",
+        "element.insertBefore",
+        "element.replaceChild",
+        "element.replaceChildren",
+        "element.replaceWith",
+      ];
 
       // Taint reports are dispatched synchronously from the sink, so the
       // reports of `action` are the ones that arrive while it runs.
@@ -24,20 +32,33 @@
 
       // Template content is inert, so template.innerHTML is not a sink. The
       // markup becomes live when script inserts the content.
-      function taintedTemplate() {
+      function taintedTemplate(markup = MARKUP) {
         let template = document.createElement("template");
-        template.innerHTML = String.tainted(MARKUP);
+        template.innerHTML = String.tainted(markup);
         return template;
       }
 
-      function taintedFragment() {
-        return taintedTemplate().content.cloneNode(true);
+      function taintedFragment(markup = MARKUP) {
+        return taintedTemplate(markup).content.cloneNode(true);
       }
 
       function newParent() {
         let parent = document.createElement("div");
         document.body.append(parent);
         return parent;
+      }
+
+      // Inserts `node` into a connected parent with the API that reports `sink`.
+      function insertWith(sink, node) {
+        let parent = newParent();
+        let old = parent.appendChild(document.createElement("span"));
+        switch (sink) {
+          case "element.appendChild": parent.appendChild(node); break;
+          case "element.insertBefore": parent.insertBefore(node, old); break;
+          case "element.replaceChild": parent.replaceChild(node, old); break;
+          case "element.replaceChildren": parent.replaceChildren(node); break;
+          case "element.replaceWith": old.replaceWith(node); break;
+        }
       }
 
       function checkOneReport(reports, sink, markup = MARKUP) {
@@ -52,92 +73,202 @@
       }
 
       add_task(async function test_template_innerHTML_is_not_a_sink() {
-        is(reportsOf(taintedTemplate).length, 0, "template.innerHTML reports nothing");
+        is(reportsOf(() => taintedTemplate()).length, 0, "template.innerHTML reports nothing");
       });
 
-      add_task(async function test_appendChild() {
-        let parent = newParent();
-        let fragment = taintedFragment();
-        checkOneReport(reportsOf(() => parent.appendChild(fragment)), "element.appendChild");
-        is(parent.innerHTML, MARKUP, "the fragment was inserted");
+      add_task(async function test_each_sink() {
+        for (let sink of SINKS) {
+          let fragment = taintedFragment();
+          checkOneReport(reportsOf(() => insertWith(sink, fragment)), sink);
+        }
       });
 
-      add_task(async function test_insertBefore() {
-        // The path of lit-html's unsafeHTML: importNode, then insertBefore.
-        let parent = newParent();
-        let fragment = document.importNode(taintedTemplate().content, true);
-        checkOneReport(reportsOf(() => parent.insertBefore(fragment, null)), "element.insertBefore");
+      add_task(async function test_lit_html_path() {
+        // lit-html's unsafeHTML: importNode, insertBefore into the not yet
+        // connected template instance, then insertBefore into the page.
+        let instance = document.importNode(taintedTemplate().content, true);
+        let outer = document.createDocumentFragment();
+        outer.appendChild(document.createComment("lit"));
+        is(reportsOf(() => outer.insertBefore(instance, null)).length, 0,
+           "inserting into a fragment that is not connected reports nothing");
+        checkOneReport(reportsOf(() => newParent().insertBefore(outer, null)),
+                       "element.insertBefore", "<!--lit-->" + MARKUP);
       });
 
-      add_task(async function test_replaceChild() {
-        let parent = newParent();
-        let old = parent.appendChild(document.createElement("span"));
-        let fragment = taintedFragment();
-        checkOneReport(reportsOf(() => parent.replaceChild(fragment, old)), "element.replaceChild");
+      add_task(async function test_run_or_load_attributes() {
+        // Each markup puts the tainted string into one attribute that runs
+        // code, loads something or names the element.
+        let reported = [
+          '<b onclick="x"></b>',
+          '<a href="x"></a>',
+          '<img src="x">',
+          '<img srcset="x">',
+          '<form action="x"></form>',
+          '<button formaction="x"></button>',
+          '<object data="x"></object>',
+          '<object codebase="x"></object>',
+          '<video poster="x"></video>',
+          '<a ping="x"></a>',
+          '<table background="x"></table>',
+          '<blockquote cite="x"></blockquote>',
+          '<b manifest="x"></b>',
+          '<iframe srcdoc="x"></iframe>',
+          '<b style="x"></b>',
+          '<b id="x"></b>',
+          '<b name="x"></b>',
+          '<meta content="x">',
+          '<meta http-equiv="x">',
+          '<svg><a xlink:href="x"></a></svg>',
+          '<svg><animate attributeName="x"></animate></svg>',
+          '<svg><animate values="x"></animate></svg>',
+          '<svg><animate from="x"></animate></svg>',
+          '<svg><animate to="x"></animate></svg>',
+          '<svg><animate by="x"></animate></svg>',
+          '<svg><animate begin="x"></animate></svg>',
+        ];
+        // Parsed attribute values of up to 12 characters are atomized and lose
+        // their taint, so the values are longer.
+        const VALUE = "x".repeat(20);
+        for (let markup of reported) {
+          markup = markup.replaceAll('"x"', `"${VALUE}"`);
+          let reports = reportsOf(() => newParent().appendChild(taintedFragment(markup)));
+          is(reports.length, 1, `${markup}: one report`);
+        }
+
+        let notReported = [
+          '<b title="x" class="x" data-x="x" aria-label="x" alt="x"></b>',
+          '<input value="x" placeholder="x">',
+          '<b content="x" to="x" values="x"></b>',
+          '<meta name-x="x" title="x">',
+        ];
+        for (let markup of notReported) {
+          markup = markup.replaceAll('"x"', `"${VALUE}"`);
+          let reports = reportsOf(() => newParent().appendChild(taintedFragment(markup)));
+          is(reports.length, 0, `${markup}: no report`);
+        }
       });
 
-      add_task(async function test_replaceChildren() {
-        let parent = newParent();
-        let fragment = taintedFragment();
-        checkOneReport(reportsOf(() => parent.replaceChildren(fragment)), "element.replaceChildren");
-      });
-
-      add_task(async function test_replaceWith() {
-        let parent = newParent();
-        let old = parent.appendChild(document.createElement("span"));
-        let fragment = taintedFragment();
-        checkOneReport(reportsOf(() => old.replaceWith(fragment)), "element.replaceWith");
-      });
-
-      add_task(async function test_tainted_attribute() {
+      add_task(async function test_atom_attribute() {
+        // id is stored as an atom, whose taint lives in the nsAttrValue.
         let element = document.createElement("b");
-        element.setAttribute("title", String.tainted("tainted"));
+        element.setAttribute("id", String.tainted("tainted"));
         checkOneReport(reportsOf(() => newParent().appendChild(element)),
-                       "element.appendChild", '<b title="tainted"></b>');
+                       "element.appendChild", '<b id="tainted"></b>');
       });
 
-      add_task(async function test_tainted_script_and_style_text() {
+      add_task(async function test_script_and_style_text() {
         let script = document.createElement("script");
         script.type = "text/plain";
-        let text = document.createTextNode(String.tainted("void 0;"));
-        checkOneReport(reportsOf(() => script.appendChild(text)), "element.appendChild", "void 0;");
+        newParent().appendChild(script);
+        checkOneReport(reportsOf(() => script.appendChild(document.createTextNode(String.tainted("void 0;")))),
+                       "element.appendChild", "void 0;");
+
+        // The direct text child of a fragment moves into the script.
+        let fragment = document.createDocumentFragment();
+        fragment.appendChild(document.createTextNode(String.tainted("void 1;")));
+        checkOneReport(reportsOf(() => script.appendChild(fragment)), "element.appendChild", "void 1;");
 
         let style = document.createElement("style");
         style.appendChild(document.createTextNode(String.tainted("b { color: red }")));
         checkOneReport(reportsOf(() => newParent().appendChild(style)), "element.appendChild",
                        "<style>b { color: red }</style>");
+
+        let svg = newParent().appendChild(document.createElementNS(SVG, "svg"));
+        let svgScript = document.createElementNS(SVG, "script");
+        svgScript.setAttribute("type", "text/plain");
+        svgScript.appendChild(document.createTextNode(String.tainted("void 2;")));
+        let reports = reportsOf(() => svg.appendChild(svgScript));
+        is(reports.length, 1, "SVG script: one report");
+        is(reports[0]?.sink, "element.appendChild", "SVG script: sink name");
+
+        let svgStyle = document.createElementNS(SVG, "style");
+        svgStyle.appendChild(document.createTextNode(String.tainted("b { color: red }")));
+        reports = reportsOf(() => svg.appendChild(svgStyle));
+        is(reports.length, 1, "SVG style: one report");
+        is(reports[0]?.sink, "element.appendChild", "SVG style: sink name");
       });
 
       add_task(async function test_tainted_text_elsewhere() {
         // Inserted text stays text, wherever its data comes from.
         let item = document.createElement("li");
         item.textContent = String.tainted("hello");
-        let template = document.createElement("template");
-        template.innerHTML = String.tainted("<b>hello</b>");
         let reports = reportsOf(() => {
           newParent().appendChild(item);
           newParent().insertBefore(document.createTextNode(String.tainted("hello")), null);
-          newParent().appendChild(template.content.cloneNode(true));
+          newParent().appendChild(taintedFragment("<b>hello</b>"));
+          newParent().appendChild(taintedFragment('<b title="x">hello</b>'));
         });
-        is(reports.length, 0, "tainted text outside script and style reports nothing");
+        is(reports.length, 0, "tainted text and other attributes report nothing");
       });
 
-      add_task(async function test_append_reports_once() {
-        let parent = newParent();
-        let fragment = taintedFragment();
-        checkOneReport(reportsOf(() => parent.append(fragment)), "element.append");
+      add_task(async function test_only_newly_connected_nodes() {
+        let detached = document.createElement("div");
+        is(reportsOf(() => detached.appendChild(taintedFragment())).length, 0,
+           "inserting into a parent that is not connected reports nothing");
+        checkOneReport(reportsOf(() => newParent().appendChild(detached)),
+                       "element.appendChild", "<div>" + MARKUP + "</div>");
+
+        is(reportsOf(() => newParent().appendChild(detached)).length, 0,
+           "moving a connected node reports nothing");
+        is(reportsOf(() => newParent().insertBefore(detached.firstChild, null)).length, 0,
+           "moving a connected child reports nothing");
+
+        detached.remove();
+        is(reportsOf(() => newParent().appendChild(detached)).length, 0,
+           "inserting a node again after it was reported reports nothing");
       });
 
-      add_task(async function test_markup_sinks_report_once() {
-        // Gecko inserts parsed markup with AppendChild internally, which must
-        // not add a report of its own.
-        let reports = reportsOf(() => { newParent().innerHTML = String.tainted(MARKUP); });
-        is(reports.length, 1, "innerHTML: one report");
-        is(reports[0]?.sink, "innerHTML", "innerHTML: sink name");
+      add_task(async function test_node_from_another_document() {
+        // DOMParser's document is not a sink, the node becomes live when it
+        // moves into this one.
+        let doc = new DOMParser().parseFromString(String.tainted(MARKUP), "text/html");
+        checkOneReport(reportsOf(() => newParent().appendChild(doc.body.firstChild)),
+                       "element.appendChild");
+      });
 
-        reports = reportsOf(() => newParent().insertAdjacentHTML("beforeend", String.tainted(MARKUP)));
-        is(reports.length, 1, "insertAdjacentHTML: one report");
-        is(reports[0]?.sink, "insertAdjacentHTML", "insertAdjacentHTML: sink name");
+      add_task(async function test_setter_sink_reports_once() {
+        let anchor = document.createElement("a");
+        let reports = reportsOf(() => {
+          anchor.href = String.tainted("#tainted");
+          newParent().appendChild(anchor);
+        });
+        is(reports.map(r => r.sink).join(), "a.href", "a.href then appendChild: one report");
+
+        let div = document.createElement("div");
+        reports = reportsOf(() => {
+          div.innerHTML = String.tainted(MARKUP);
+          newParent().appendChild(div);
+        });
+        is(reports.map(r => r.sink).join(), "innerHTML", "innerHTML then appendChild: one report");
+
+        // setAttribute does not report event handlers, so the insertion does.
+        let button = newParent().appendChild(document.createElement("button"));
+        is(reportsOf(() => button.setAttribute("onclick", String.tainted("void 0"))).length, 0,
+           "setAttribute(onclick) reports nothing");
+        button.remove();
+        reports = reportsOf(() => newParent().appendChild(button));
+        is(reports.map(r => r.sink).join(), "element.appendChild",
+           "onclick set while connected, then removed and inserted again: one report");
+      });
+
+      add_task(async function test_other_sinks_report_once() {
+        // Gecko inserts with InsertBefore and AppendChild internally, which
+        // must not add a report of its own.
+        let checks = [
+          ["element.append", p => p.append(taintedFragment())],
+          ["element.prepend", p => p.prepend(taintedFragment())],
+          ["element.before", p => p.firstChild.before(taintedFragment())],
+          ["element.after", p => p.firstChild.after(taintedFragment())],
+          ["innerHTML", p => { p.innerHTML = String.tainted(MARKUP); }],
+          ["insertAdjacentHTML", p => p.insertAdjacentHTML("beforeend", String.tainted(MARKUP))],
+          ["insertAdjacentHTML", p => p.insertAdjacentHTML("afterbegin", String.tainted(MARKUP))],
+        ];
+        for (let [sink, action] of checks) {
+          let parent = newParent();
+          parent.appendChild(document.createElement("span"));
+          let reports = reportsOf(() => action(parent));
+          is(reports.map(r => r.sink).join(), sink, `${sink}: one report of its own`);
+        }
       });
 
       add_task(async function test_untainted_nodes() {
@@ -156,25 +287,32 @@
 
       add_task(async function test_failed_insertion() {
         let parent = newParent();
-        let fragment = taintedFragment();
         let reports = reportsOf(() => {
           try {
-            parent.insertBefore(fragment, document.createElement("span"));
+            parent.insertBefore(taintedFragment(), document.createElement("span"));
             ok(false, "insertBefore with a reference node that is not a child must throw");
           } catch (e) {
             is(e.name, "NotFoundError", "insertBefore throws NotFoundError");
+          }
+          try {
+            parent.appendChild(document.createTextNode("text")).appendChild(taintedFragment());
+            ok(false, "appendChild to a text node must throw");
+          } catch (e) {
+            is(e.name, "HierarchyRequestError", "appendChild throws HierarchyRequestError");
           }
         });
         is(reports.length, 0, "a failed insertion reports nothing");
       });
 
-      add_task(async function test_sink_pref() {
-        await SpecialPowers.pushPrefEnv({ set: [["tainting.sink.element.appendChild", false]] });
-        is(reportsOf(() => newParent().appendChild(taintedFragment())).length, 0,
-           "element.appendChild reports nothing when its pref is off");
-        await SpecialPowers.popPrefEnv();
-        is(reportsOf(() => newParent().appendChild(taintedFragment())).length, 1,
-           "element.appendChild reports again when its pref is on");
+      add_task(async function test_sink_prefs() {
+        for (let sink of SINKS) {
+          await SpecialPowers.pushPrefEnv({ set: [[`tainting.sink.${sink}`, false]] });
+          is(reportsOf(() => insertWith(sink, taintedFragment())).length, 0,
+             `${sink} reports nothing when its pref is off`);
+          await SpecialPowers.popPrefEnv();
+          is(reportsOf(() => insertWith(sink, taintedFragment())).length, 1,
+             `${sink} reports again when its pref is on`);
+        }
       });
     </script>
   </head>

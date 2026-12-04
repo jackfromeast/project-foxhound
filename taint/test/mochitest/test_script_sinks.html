@@ -32,10 +32,7 @@
         document.body.removeChild(script);
       }
 
-      // The scripts are inserted with appendChild, which is a sink of its own
-      // and is checked in test_node_insertion_sinks.html.
-      async function startTest() {
-          await SpecialPowers.pushPrefEnv({ set: [["tainting.sink.element.appendChild", false]] });
+      function startTest() {
           let tainted = String.tainted("console.log();");
           setScriptProperty(String.tainted("url"), (s,t) => s.src = t);
           setScriptProperty(tainted, (s,t) => s.text = t);

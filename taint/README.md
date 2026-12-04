@@ -101,13 +101,27 @@ In dom/base/nsINode.cpp, for inserted nodes holding tainted data
 * element.before
 * element.after
 
-In dom/base/nsINode.cpp, for inserted nodes with a tainted attribute value, or
-tainted text in a script or style element
+In dom/base/nsINode.cpp, when script inserts a node that is not connected yet
+into a connected parent, or moves it in from another document, and the node
+or its subtree carries taint where it can run code or load something
 * element.appendChild
 * element.insertBefore
 * element.replaceChild
 * element.replaceChildren
 * element.replaceWith
+
+The tainted data counts if it is the value of one of these attributes, or the
+text of an HTML or SVG script or style element (`IsInsertionTainted` in
+dom/tainting/nsTaintingUtils.cpp):
+* event handlers (any attribute starting with on)
+* action, background, cite, codebase, data, formaction, href (also
+  xlink:href), manifest, ping, poster, src, srcdoc, srcset and style
+* id and name, which can clobber DOM properties
+* content and http-equiv of meta elements
+* attributeName, begin, by, from, to and values of SVG elements
+
+Nodes whose taint a sink has already reported, such as an anchor after
+a.href or an element after innerHTML, are skipped together with their subtree.
 
 In dom/base/Location.cpp
 * location.hash

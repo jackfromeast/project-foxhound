@@ -6338,7 +6338,9 @@ already_AddRefed<DocumentFragment> nsContentUtils::CreateContextualFragment(
     aRv.Throw(NS_ERROR_INVALID_ARG);
     return nullptr;
   }
-  ReportTaintSink(aFragment, "Range.createContextualFragment(fragment)");
+  const char* sink = "Range.createContextualFragment(fragment)";
+  const bool reported = aFragment.isTainted() && IsTaintSinkActive(sink) &&
+                        NS_SUCCEEDED(ReportTaintSink(aFragment, sink));
 
   // If we don't have a document here, we can't get the right security context
   // for compiling event handlers... so just bail out.
@@ -6363,6 +6365,9 @@ already_AddRefed<DocumentFragment> nsContentUtils::CreateContextualFragment(
           aPreventScriptExecution);
     }
 
+    if (reported) {
+      MarkParsedTaintReported(*frag);
+    }
     return frag.forget();
   }
 

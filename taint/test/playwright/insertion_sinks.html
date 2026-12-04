@@ -39,27 +39,27 @@ function templateWith(markup) {
   return template;
 }
 
-check('div.innerHTML', 'innerHTML', () => {
+check('div.innerHTML', ['innerHTML'], () => {
   host('div.innerHTML').innerHTML = payload;
 });
-check('append(content)', 'element.append', () => {
+check('append(content)', ['element.append'], () => {
   host('append(content)').append(templateWith(payload).content.cloneNode(true));
 });
-check('importNode, insertBefore', 'element.insertBefore', () => {
+check('importNode, insertBefore', ['element.insertBefore'], () => {
   const fragment = document.importNode(templateWith(payload).content, true);
   host('importNode, insertBefore').insertBefore(fragment, null);
 });
-check('appendChild(content)', 'element.appendChild', () => {
+check('appendChild(content)', ['element.appendChild'], () => {
   host('appendChild(content)').appendChild(templateWith(payload).content.cloneNode(true));
 });
-check('replaceChildren(content)', 'element.replaceChildren', () => {
+check('replaceChildren(content)', ['element.replaceChildren'], () => {
   host('replaceChildren(content)').replaceChildren(templateWith(payload).content.cloneNode(true));
 });
-check('replaceChild(content)', 'element.replaceChild', () => {
+check('replaceChild(content)', ['element.replaceChild'], () => {
   const parent = host('replaceChild(content)');
   parent.replaceChild(templateWith(payload).content.cloneNode(true), parent.appendChild(document.createElement('i')));
 });
-check('replaceWith(content)', 'element.replaceWith', () => {
+check('replaceWith(content)', ['element.replaceWith'], () => {
   const parent = host('replaceWith(content)');
   parent.appendChild(document.createElement('i')).replaceWith(templateWith(payload).content.cloneNode(true));
 });

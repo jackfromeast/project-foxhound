@@ -60,10 +60,11 @@ let failures = 0;
 for (let run = 1; run <= runs; run++) {
   for (const page of PAGES) {
     for (const c of await casesOf(`${base}${page}?q=${encodeURIComponent(PAYLOAD)}`)) {
-      const expected = `${c.expected} <- ${SOURCE}`;
-      // Exactly one report, also for lit-html: its first insertBefore goes
-      // into a template instance fragment that is not connected yet.
-      const ok = c.reports.length === 1 && c.reports[0] === expected;
+      // Exactly the expected reports, each from location.search. lit-html's
+      // first insertBefore goes into a template instance that is not
+      // connected yet, so it does not report.
+      const expected = c.expected.map((sink) => `${sink} <- ${SOURCE}`);
+      const ok = JSON.stringify(c.reports) === JSON.stringify(expected);
       failures += ok ? 0 : 1;
       console.log(`run ${run} ${ok ? 'PASS' : 'FAIL'} | ${c.name} | expected ${JSON.stringify(expected)}, ` +
           `got ${JSON.stringify(c.reports)} | payload ran: ${c.executed}`);

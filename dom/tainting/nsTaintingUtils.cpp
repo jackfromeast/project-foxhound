@@ -25,6 +25,8 @@
 #include "nsGkAtoms.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/StaticPtr.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/dom/ShadowRoot.h"
 
 #if !defined(DEBUG) && !defined(MOZ_ENABLE_JS_DUMP)
 #  include "mozilla/StaticPrefs_browser.h"
@@ -731,10 +733,14 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
   return ReportTaintSink(nsContentUtils::GetCurrentJSContext(), str, name, arg);
 }
 
-static bool SinkWritesIntoNode(std::string_view aName) {
-  return aName != "outerHTML" && aName != "insertAdjacentHTML" &&
-         aName != "insertAdjacentText";
-}
+// Sinks that report an attribute value of the node while it is set.
+constexpr std::string_view kAttributeSinks[] = {
+    "a.href",      "area.href",     "element.style", "embed.src",
+    "form.action", "iframe.src",    "iframe.srcdoc", "img.src",
+    "img.srcset",  "media.src",     "object.data",   "script.src",
+    "source.src",  "source.srcset", "track.src"};
+
+static bool HasRunOrLoadAttributeTaint(const Element& aElement);
 
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
 {
@@ -748,11 +754,21 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
   }
 
   nsresult rv = ReportTaintSink(str, name, elementDesc);
-  if (NS_SUCCEEDED(rv) && node && isSinkActive(name) &&
-      SinkWritesIntoNode(name)) {
+  // The element's other attributes were not reported, so it is only marked
+  // when none of them carries run-or-load taint.
+  const Element* element = Element::FromNodeOrNull(node);
+  if (NS_SUCCEEDED(rv) && element && isSinkActive(name) &&
+      std::find(std::begin(kAttributeSinks), std::end(kAttributeSinks),
+                std::string_view(name)) != std::end(kAttributeSinks) &&
+      !HasRunOrLoadAttributeTaint(*element)) {
     MarkTaintReported(*node);
   }
   return rv;
+}
+
+bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node) {
+  return str.isTainted() && isSinkActive(name) &&
+         NS_SUCCEEDED(ReportTaintSink(str, name, node));
 }
 
 nsresult ReportTaintSink(const nsAString &str, const char* name)
@@ -800,6 +816,8 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
   return NS_OK;
 }
 
+bool IsTaintSinkActive(const char* aName) { return isSinkActive(aName); }
+
 static nsAtom* TaintReportedProperty() {
   static StaticRefPtr<nsAtom> sProperty;
   if (!sProperty) {
@@ -811,8 +829,17 @@ static nsAtom* TaintReportedProperty() {
 
 void MarkTaintReported(nsINode& aNode) {
   MOZ_ASSERT(NS_IsMainThread());
+  if (aNode.OwnerDoc()->IsLoadedAsData()) {
+    return;
+  }
   aNode.SetProperty(TaintReportedProperty(), reinterpret_cast<void*>(true),
                     nullptr, true);
+}
+
+void ClearTaintReported(nsINode& aNode) {
+  if (aNode.HasProperties()) {
+    aNode.RemoveProperty(TaintReportedProperty());
+  }
 }
 
 static bool IsTaintReported(const nsINode& aNode) {
@@ -825,10 +852,10 @@ static bool IsTaintReported(const nsINode& aNode) {
 static constexpr nsStaticAtom* kRunOrLoadAttributes[] = {
     nsGkAtoms::action,   nsGkAtoms::background, nsGkAtoms::cite,
     nsGkAtoms::codebase, nsGkAtoms::data,       nsGkAtoms::formaction,
-    nsGkAtoms::href,     nsGkAtoms::id,         nsGkAtoms::manifest,
-    nsGkAtoms::name,     nsGkAtoms::ping,       nsGkAtoms::poster,
-    nsGkAtoms::src,      nsGkAtoms::srcdoc,     nsGkAtoms::srcset,
-    nsGkAtoms::style};
+    nsGkAtoms::href,     nsGkAtoms::id,         nsGkAtoms::imagesrcset,
+    nsGkAtoms::manifest, nsGkAtoms::name,       nsGkAtoms::ping,
+    nsGkAtoms::poster,   nsGkAtoms::src,        nsGkAtoms::srcdoc,
+    nsGkAtoms::srcset,   nsGkAtoms::style};
 static constexpr nsStaticAtom* kMetaAttributes[] = {nsGkAtoms::content,
                                                     nsGkAtoms::httpEquiv};
 static constexpr nsStaticAtom* kSVGAnimationAttributes[] = {
@@ -849,18 +876,32 @@ static bool IsRunOrLoadAttribute(const Element& aElement, const nsAtom* aName) {
          (aElement.IsSVGElement() && IsOneOf(aName, kSVGAnimationAttributes));
 }
 
+// Atoms keep their taint in the nsAttrValue. Strings, and parsed values that
+// kept the string they were parsed from, keep it in their StringBuffer. A
+// style set through CSSOM has neither and is not serialized.
 static bool IsAttrValueTainted(const nsAttrValue& aValue) {
-  // Atoms keep their taint in the nsAttrValue, strings and the string form
-  // of parsed values in their StringBuffer, which ToString hands over.
   if (aValue.GetAtomTaint().hasTaint()) {
     return true;
   }
-  if (aValue.Type() == nsAttrValue::eAtom) {
-    return false;
+  mozilla::StringBuffer* buffer = aValue.GetStoredStringBuffer();
+  return buffer && buffer->isTainted();
+}
+
+void ClearTaintReportedForAttribute(Element& aElement, const nsAtom* aName) {
+  if (aElement.HasProperties() && IsRunOrLoadAttribute(aElement, aName)) {
+    ClearTaintReported(aElement);
   }
-  nsAutoString value;
-  aValue.ToString(value);
-  return value.isTainted();
+}
+
+static bool HasRunOrLoadAttributeTaint(const Element& aElement) {
+  for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
+    BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
+    if (IsAttrValueTainted(*attr.mValue) &&
+        IsRunOrLoadAttribute(aElement, attr.mName->LocalName())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static bool IsScriptOrStyle(const nsINode* aNode) {
@@ -869,33 +910,62 @@ static bool IsScriptOrStyle(const nsINode* aNode) {
           aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
 }
 
-bool IsInsertionTainted(const nsINode& aNode, const nsINode& aParent) {
-  const nsINode* node = &aNode;
-  while (node) {
-    if (IsTaintReported(*node)) {
-      node = node->GetNextNonChildNode(&aNode);
-      continue;
+// Whether aNode itself holds tainted data where it can run code or load
+// something: a run-or-load attribute, or its text inside a script or style.
+static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
+  if (const Element* element = Element::FromNode(aNode)) {
+    return HasRunOrLoadAttributeTaint(*element);
+  }
+  return aNode.IsText() &&
+         aNode.AsContent()->GetCharacterDataBuffer()->isTainted() &&
+         IsScriptOrStyle(aNode.GetParentNode());
+}
+
+// Visits aRoot and its descendants, including the content of shadow roots,
+// until aVisit returns true.
+template <typename Visitor>
+static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit) {
+  for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
+    if (aVisit(*node)) {
+      return true;
     }
-    if (const Element* element = Element::FromNode(node)) {
-      for (uint32_t i = 0, count = element->GetAttrCount(); i < count; ++i) {
-        BorrowedAttrInfo attr = element->GetAttrInfoAt(i);
-        if (IsRunOrLoadAttribute(*element, attr.mName->LocalName()) &&
-            IsAttrValueTainted(*attr.mValue)) {
-          return true;
-        }
-      }
-    } else if (node->IsText()) {
-      // The children of an inserted DocumentFragment move to aParent.
-      const bool movesToParent =
-          node == &aNode ||
-          (aNode.IsDocumentFragment() && node->GetParentNode() == &aNode);
-      const nsINode* parent = movesToParent ? &aParent : node->GetParentNode();
-      if (IsScriptOrStyle(parent) &&
-          node->AsContent()->GetCharacterDataBuffer()->isTainted()) {
+    Element* element = Element::FromNode(node);
+    if (ShadowRoot* shadow = element ? element->GetShadowRoot() : nullptr) {
+      if (VisitShadowIncludingTree(*shadow, aVisit)) {
         return true;
       }
     }
-    node = node->GetNextNode(&aNode);
   }
   return false;
+}
+
+nsINode* FindUnreportedRunOrLoadTaint(nsINode& aRoot) {
+  nsINode* found = nullptr;
+  VisitShadowIncludingTree(aRoot, [&found](nsINode& aNode) {
+    if (!IsTaintReported(aNode) && HoldsRunOrLoadTaint(aNode)) {
+      found = &aNode;
+      return true;
+    }
+    return false;
+  });
+  return found;
+}
+
+void MarkRunOrLoadTaintReported(nsINode& aRoot) {
+  if (aRoot.OwnerDoc()->IsLoadedAsData()) {
+    return;
+  }
+  VisitShadowIncludingTree(aRoot, [](nsINode& aNode) {
+    if (HoldsRunOrLoadTaint(aNode)) {
+      MarkTaintReported(aNode);
+    }
+    return false;
+  });
+}
+
+void MarkParsedTaintReported(nsINode& aParent) {
+  for (nsIContent* child = aParent.GetFirstChild(); child;
+       child = child->GetNextSibling()) {
+    MarkRunOrLoadTaintReported(*child);
+  }
 }

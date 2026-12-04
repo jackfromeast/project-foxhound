@@ -77,10 +77,13 @@ nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name);
 // Foxhound: Report taint flows into DOM related sinks.
 nsresult ReportTaintSink(const nsAString &str, const char* name);
 
-// Foxhound: Also marks the node as reported (see MarkTaintReported) when a
-// report went out and the sink writes into the node, that is for every sink
-// but outerHTML, insertAdjacentHTML and insertAdjacentText.
+// Foxhound: For the sinks that report an attribute value while it is set,
+// such as a.href, also marks the element as reported (see MarkTaintReported)
+// if no other attribute of it carries run-or-load taint.
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node);
+
+// Foxhound: ReportTaintSink, returning whether a report went out.
+bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node);
 
 nsresult ReportTaintSink(const nsACString &str, const char* name);
 
@@ -96,15 +99,32 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name, const nsAString &arg);
 
-// Foxhound: Records that a sink reported the tainted data of aNode, so that
-// IsInsertionTainted skips aNode and its subtree when it is inserted later.
-void MarkTaintReported(nsINode& aNode);
+// Foxhound: Whether tainting and the sink called aName are enabled.
+bool IsTaintSinkActive(const char* aName);
 
-// Foxhound: Whether inserting aNode into aParent puts tainted data where it
-// can run code or load something: into an attribute that runs code, loads a
-// resource or names the element (see kRunOrLoadAttributes), or into the text
-// of a script or style element. Skips subtrees whose taint a sink already
-// reported (see MarkTaintReported).
-bool IsInsertionTainted(const nsINode& aNode, const nsINode& aParent);
+// Foxhound: Run-or-load taint is tainted data in an attribute that runs code,
+// loads a resource or names an element (see kRunOrLoadAttributes), or in the
+// text of a script or style element. The insertion sinks report it once per
+// node: a reported node is marked, and changing its attributes or its text
+// clears the mark. Nodes in documents loaded as data are never marked.
+void MarkTaintReported(nsINode& aNode);
+void ClearTaintReported(nsINode& aNode);
+
+// Foxhound: ClearTaintReported, for an element whose attribute aName is about
+// to change. Attributes outside the run-or-load list keep the mark.
+void ClearTaintReportedForAttribute(mozilla::dom::Element& aElement,
+                                    const nsAtom* aName);
+
+// Foxhound: The first node in aRoot's tree, shadow trees included, that holds
+// run-or-load taint and is not marked as reported, or null.
+nsINode* FindUnreportedRunOrLoadTaint(nsINode& aRoot);
+
+// Foxhound: Marks every node in aRoot's tree, shadow trees included, that
+// holds run-or-load taint.
+void MarkRunOrLoadTaintReported(nsINode& aRoot);
+
+// Foxhound: MarkRunOrLoadTaintReported for each child of aParent, for the
+// nodes a markup sink such as innerHTML just parsed.
+void MarkParsedTaintReported(nsINode& aParent);
 
 #endif /* nsTaintingUtils_h__ */

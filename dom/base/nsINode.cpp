@@ -2441,37 +2441,29 @@ static nsINode* FindViableNextSibling(
 namespace {
 
 // Foxhound: the sink of a script call that inserts aNode into aParent. It
-// reports only when the insertion newly connects aNode to a document, or
-// moves it into another document, and puts tainted data where it can run code
-// or load something (see IsInsertionTainted). Call Scan() before the
-// insertion, because inserting a DocumentFragment empties it, and only after
-// the insertion's validity checks passed, so that a throwing insertion never
-// walks or serializes aNode.
+// applies when the insertion makes aNode live: when it connects aNode to a
+// document, adopts aNode from another document, or puts it into a connected
+// script or style element. Documents loaded as data, such as those of
+// DOMParser, never run anything, so insertions into them do not apply. After
+// a successful insertion, Report() reports the inserted nodes if they hold
+// run-or-load taint that no sink reported yet (see
+// FindUnreportedRunOrLoadTaint), and marks that taint as reported. Nothing is
+// scanned before the insertion, so a throwing insertion costs nothing.
 class MOZ_STACK_CLASS InsertionSink final {
  public:
+  // Construct it before the insertion, which empties an inserted
+  // DocumentFragment.
   InsertionSink(const char* aName, bool (*aIsSinkEnabled)(), nsINode& aNode,
                 const nsINode& aParent)
-      : mName(aName),
-        mIsSinkEnabled(aIsSinkEnabled),
-        mNode(aNode),
-        mParent(aParent) {}
-
-  bool Applies() const {
-    return mParent.IsInComposedDoc() &&
-           mNode.GetComposedDoc() != mParent.GetComposedDoc() &&
-           StaticPrefs::tainting_active() && mIsSinkEnabled();
-  }
-
-  void Scan() {
-    if (!mNode.IsContent() || !IsInsertionTainted(mNode, mParent)) {
+      : mName(aName) {
+    if (!Applies(aIsSinkEnabled, aNode, aParent)) {
       return;
     }
-    mNode.AsContent()->GetTextForTaintCheck(mMarkup);
-    if (!mNode.IsDocumentFragment()) {
-      mInserted.AppendElement(&mNode);
+    if (!aNode.IsDocumentFragment()) {
+      mInserted.AppendElement(&aNode);
       return;
     }
-    for (nsIContent* child = mNode.GetFirstChild(); child;
+    for (nsIContent* child = aNode.GetFirstChild(); child;
          child = child->GetNextSibling()) {
       mInserted.AppendElement(child);
     }
@@ -2481,20 +2473,58 @@ class MOZ_STACK_CLASS InsertionSink final {
     if (aRv.Failed() || mInserted.IsEmpty()) {
       return;
     }
-    if (NS_FAILED(ReportTaintSink(mMarkup, mName, mInserted[0]))) {
+    nsINode* tainted = nullptr;
+    for (nsINode* node : mInserted) {
+      if ((tainted = FindUnreportedRunOrLoadTaint(*node))) {
+        break;
+      }
+    }
+    if (!tainted) {
+      return;
+    }
+
+    nsAutoString markup;
+    for (nsINode* node : mInserted) {
+      AppendMarkup(*node, markup);
+    }
+    // Taint inside a shadow root is not part of the inserted markup.
+    if (!markup.isTainted()) {
+      markup.Truncate();
+      AppendMarkup(*tainted, markup);
+    }
+    if (NS_FAILED(ReportTaintSink(markup, mName, mInserted[0]))) {
       return;
     }
     for (nsINode* node : mInserted) {
-      MarkTaintReported(*node);
+      MarkRunOrLoadTaintReported(*node);
     }
   }
 
  private:
+  static bool Applies(bool (*aIsSinkEnabled)(), const nsINode& aNode,
+                      const nsINode& aParent) {
+    if (aNode.OwnerDoc() == aParent.OwnerDoc() &&
+        (!aParent.IsInComposedDoc() ||
+         (aNode.GetComposedDoc() == aParent.GetComposedDoc() &&
+          !aParent.IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style) &&
+          !aParent.IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style)))) {
+      return false;
+    }
+    return !aParent.OwnerDoc()->IsLoadedAsData() &&
+           StaticPrefs::tainting_active() && aIsSinkEnabled();
+  }
+
+  static void AppendMarkup(nsINode& aNode, nsAString& aMarkup) {
+    nsAutoString markup;
+    if (aNode.OwnerDoc()->IsHTMLDocument()) {
+      nsContentUtils::SerializeNodeToMarkup(&aNode, false, markup, false, {});
+    } else if (aNode.IsContent()) {
+      aNode.AsContent()->GetTextForTaintCheck(markup);
+    }
+    aMarkup.Append(markup);
+  }
+
   const char* mName;
-  bool (*mIsSinkEnabled)();
-  nsINode& mNode;
-  const nsINode& mParent;
-  nsAutoString mMarkup;
   AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
 };
 
@@ -2505,14 +2535,6 @@ nsINode* nsINode::InsertBeforeFromJS(nsINode& aNode, nsINode* aChild,
   InsertionSink sink("element.insertBefore",
                      StaticPrefs::tainting_sink_element_insertBefore, aNode,
                      *this);
-  if (sink.Applies()) {
-    EnsurePreInsertionValidity(aNode, aChild, aError);
-    if (aError.Failed()) {
-      return nullptr;
-    }
-    sink.Scan();
-  }
-
   nsINode* result = InsertBefore(aNode, aChild, aError);
   sink.Report(aError);
   return result;
@@ -2522,14 +2544,6 @@ nsINode* nsINode::AppendChildFromJS(nsINode& aNode, ErrorResult& aError) {
   InsertionSink sink("element.appendChild",
                      StaticPrefs::tainting_sink_element_appendChild, aNode,
                      *this);
-  if (sink.Applies()) {
-    EnsurePreInsertionValidity(aNode, nullptr, aError);
-    if (aError.Failed()) {
-      return nullptr;
-    }
-    sink.Scan();
-  }
-
   nsINode* result = AppendChild(aNode, aError);
   sink.Report(aError);
   return result;
@@ -2540,18 +2554,6 @@ nsINode* nsINode::ReplaceChildFromJS(nsINode& aNode, nsINode& aChild,
   InsertionSink sink("element.replaceChild",
                      StaticPrefs::tainting_sink_element_replaceChild, aNode,
                      *this);
-  if (sink.Applies()) {
-    EnsurePreInsertionValidity1(aError);
-    if (aError.Failed()) {
-      return nullptr;
-    }
-    EnsurePreInsertionValidity2(true, aNode, &aChild, aError);
-    if (aError.Failed()) {
-      return nullptr;
-    }
-    sink.Scan();
-  }
-
   nsINode* result = ReplaceChild(aNode, aChild, aError);
   sink.Report(aError);
   return result;
@@ -2632,27 +2634,11 @@ void nsINode::ReplaceWith(const Sequence<OwningNodeOrString>& aNodes,
   }
 
   // Foxhound: check whether we are adding a tainted element to the DOM tree
-  const bool replace = parent == GetParentNode();
   InsertionSink sink("element.replaceWith",
                      StaticPrefs::tainting_sink_element_replaceWith, *node,
                      *parent);
-  if (sink.Applies()) {
-    if (replace) {
-      parent->EnsurePreInsertionValidity1(aRv);
-      if (aRv.Failed()) {
-        return;
-      }
-      parent->EnsurePreInsertionValidity2(true, *node, this, aRv);
-    } else {
-      parent->EnsurePreInsertionValidity(*node, viableNextSibling, aRv);
-    }
-    if (aRv.Failed()) {
-      return;
-    }
-    sink.Scan();
-  }
 
-  if (replace) {
+  if (parent == GetParentNode()) {
     parent->ReplaceChild(*node, *this, aRv);
   } else {
     parent->InsertBefore(*node, viableNextSibling, aRv);
@@ -2813,14 +2799,6 @@ void nsINode::ReplaceChildren(const Sequence<OwningNodeOrString>& aNodes,
   InsertionSink sink("element.replaceChildren",
                      StaticPrefs::tainting_sink_element_replaceChildren, *node,
                      *this);
-  if (sink.Applies()) {
-    EnsurePreInsertionValidity(*node, nullptr, aRv);
-    if (aRv.Failed()) {
-      return;
-    }
-    sink.Scan();
-  }
-
   ReplaceChildren(node, aRv);
   sink.Report(aRv);
 }

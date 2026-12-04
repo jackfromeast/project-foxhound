@@ -129,11 +129,13 @@ nsresult HTMLScriptElement::Clone(dom::NodeInfo* aNodeInfo,
 void HTMLScriptElement::SetTextContentInternal(
     const nsAString& aTextContent, nsIPrincipal* aSubjectPrincipal,
     ErrorResult& aError, MutationEffectOnScript aMutationEffectOnScript) {
-  if (aTextContent.isTainted()) {
-    ReportTaintSink(aTextContent, "script.textContent", this);
-  }
+  const bool reported =
+      ReportedTaintSink(aTextContent, "script.textContent", this);
   FragmentOrElement::SetTextContentInternal(aTextContent, aSubjectPrincipal,
                                             aError, aMutationEffectOnScript);
+  if (reported) {
+    MarkParsedTaintReported(*this);
+  }
 }
 
 nsresult HTMLScriptElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
@@ -178,7 +180,9 @@ void HTMLScriptElement::SetInnerHTMLTrusted(const nsAString& aInnerHTML,
   // trustworthiness.
   aError = nsContentUtils::SetNodeTextContent(this, aInnerHTML, true);
   // Foxhound: script.innerHTML sink
-  ReportTaintSink(aInnerHTML, "script.innerHTML", this); 
+  if (ReportedTaintSink(aInnerHTML, "script.innerHTML", this)) {
+    MarkParsedTaintReported(*this);
+  }
 }
 
 void HTMLScriptElement::GetText(nsAString& aValue, ErrorResult& aRv) const {
@@ -208,11 +212,15 @@ void HTMLScriptElement::SetText(const TrustedScriptOrString& aValue,
   }
 
   // Foxhound: script.text sink
-  ReportTaintSink(*compliantString, "script.text", this);
+  const bool reported =
+      ReportedTaintSink(*compliantString, "script.text", this);
 
   aRv = nsContentUtils::SetNodeTextContent(
       this, *compliantString, true,
       MutationEffectOnScript::KeepTrustWorthiness);
+  if (reported) {
+    MarkParsedTaintReported(*this);
+  }
 }
 
 void HTMLScriptElement::GetInnerText(

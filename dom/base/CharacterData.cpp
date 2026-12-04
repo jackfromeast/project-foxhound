@@ -27,6 +27,7 @@
 #include "nsReadableUtils.h"
 #include "nsTextNode.h"
 #include "nsWindowSizes.h"
+#include "nsTaintingUtils.h"
 
 #if defined(ACCESSIBILITY) && defined(DEBUG)
 #  include "nsAccessibilityService.h"
@@ -229,6 +230,9 @@ nsresult CharacterData::SetTextInternal(
     MutationEffectOnScript aMutationEffectOnScript,
     CharacterDataChangeInfo::Details* aDetails) {
   MOZ_ASSERT(aBuffer || !aLength, "Null buffer passed to SetTextInternal!");
+
+  // Foxhound: the text an insertion sink reported is gone.
+  ClearTaintReported(*this);
 
   // sanitize arguments
   uint32_t textLength = mBuffer.GetLength();

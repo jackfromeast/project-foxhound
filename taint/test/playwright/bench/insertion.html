@@ -23,17 +23,24 @@ function template(markup) {
 }
 
 // 10000 nodes: a <div> holding 4999 <p> elements with one text node each,
-// and an <a> whose href carries `href`.
-function bigSubtree(href) {
+// and an <a> whose href carries `href`. The href is set with setAttribute,
+// which reports a tainted value through the a.href sink, or parsed from
+// template markup, which reports nothing.
+function bigSubtree(href, parsed = false) {
   const root = document.createElement('div');
   for (let i = 0; i < 4999; i++) {
     const p = document.createElement('p');
     p.textContent = 'item';
     root.appendChild(p);
   }
-  const a = document.createElement('a');
-  a.setAttribute('href', href);
-  root.appendChild(a);
+  if (parsed) {
+    const t = template('<a href="' + href + '"></a>');
+    root.appendChild(document.importNode(t.content, true));
+  } else {
+    const a = document.createElement('a');
+    a.setAttribute('href', href);
+    root.appendChild(a);
+  }
   return root;
 }
 
@@ -99,7 +106,7 @@ const cases = {
       }
     });
   },
-  'remove and re-insert a 10k-node subtree with a tainted href, 1000 times': () => {
+  'remove and re-insert a 10k-node subtree with a tainted href set by a.href, 1000 times': () => {
     const subtree = bigSubtree(String.tainted('#t'));
     const parent = connectedParent();
     return time(() => {
@@ -108,6 +115,25 @@ const cases = {
         subtree.remove();
       }
     });
+  },
+  'remove and re-insert a 10k-node subtree with a parsed tainted href, 1000 times': () => {
+    const subtree = bigSubtree(String.tainted('#t'), true);
+    const parent = connectedParent();
+    return time(() => {
+      for (let i = 0; i < N_MOVES; i++) {
+        parent.appendChild(subtree);
+        subtree.remove();
+      }
+    });
+  },
+  'appendChild, 10k elements with a CSSOM style, connected parent': () => {
+    const nodes = Array.from({length: N_FRAGMENTS}, (_, i) => {
+      const div = document.createElement('div');
+      div.style.color = i % 2 ? 'red' : 'blue';
+      div.style.marginLeft = `${i % 50}px`;
+      return div;
+    });
+    return insertAll('appendChild', nodes, connectedParent());
   },
   'append, 100k untainted elements, parent not connected (existing sink)': () =>
     insertAll('append', Array.from({length: N}, smallElement), document.createElement('div')),

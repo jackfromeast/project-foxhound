@@ -93,4 +93,9 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name, const nsAString &arg);
 
+// Foxhound: Whether inserting aNode into aParent puts tainted data where it
+// can run or load: into an attribute value, or into the text of a script or
+// style element. Tainted text anywhere else stays text once inserted.
+bool IsInsertionTainted(const nsINode& aNode, const nsINode& aParent);
+
 #endif /* nsTaintingUtils_h__ */

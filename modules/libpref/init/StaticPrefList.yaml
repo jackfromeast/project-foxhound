@@ -19602,6 +19602,31 @@
   value: true
   mirror: always
 
+- name: tainting.sink.element.appendChild
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.element.insertBefore
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.element.replaceChild
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.element.replaceChildren
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.element.replaceWith
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.fetch.header.key
   type: RelaxedAtomicBool
   value: true

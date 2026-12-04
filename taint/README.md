@@ -95,6 +95,20 @@ In dom/base/Element.cpp
 In dom/base/FragmentOrElement.cpp
 * innerHTML
 
+In dom/base/nsINode.cpp, for inserted nodes holding tainted data
+* element.append
+* element.prepend
+* element.before
+* element.after
+
+In dom/base/nsINode.cpp, for inserted nodes with a tainted attribute value, or
+tainted text in a script or style element
+* element.appendChild
+* element.insertBefore
+* element.replaceChild
+* element.replaceChildren
+* element.replaceWith
+
 In dom/base/Location.cpp
 * location.hash
 * location.host

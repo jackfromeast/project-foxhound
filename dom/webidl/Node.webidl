@@ -65,11 +65,12 @@ interface Node : EventTarget {
   // These DOM methods cannot be accessed by UA Widget scripts
   // because the DOM element reflectors will be in the content scope,
   // instead of the desired UA Widget scope.
-  [CEReactions, Throws, Func="IsNotUAWidget"]
+  // Foxhound: the FromJS variants report tainted nodes inserted by script.
+  [CEReactions, Throws, Func="IsNotUAWidget", BinaryName="insertBeforeFromJS"]
   Node insertBefore(Node node, Node? child);
-  [CEReactions, Throws, Func="IsNotUAWidget"]
+  [CEReactions, Throws, Func="IsNotUAWidget", BinaryName="appendChildFromJS"]
   Node appendChild(Node node);
-  [CEReactions, Throws, Func="IsNotUAWidget"]
+  [CEReactions, Throws, Func="IsNotUAWidget", BinaryName="replaceChildFromJS"]
   Node replaceChild(Node node, Node child);
   [CEReactions, Throws]
   Node removeChild(Node child);

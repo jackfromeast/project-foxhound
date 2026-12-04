@@ -3708,6 +3708,11 @@ nsresult Element::SetAttrInternal(int32_t aNamespaceID, nsAtom* aName,
 
   nsAttrValue attrValue;
   aParseFn(attrValue);
+  // Foxhound: a value parsed into a number, an enum or an atom has no string
+  // that could carry the taint of the one it was parsed from.
+  if (aValue.String().isTainted()) {
+    attrValue.SetAtomTaint(aValue.String().Taint());
+  }
 
   BeforeSetAttr(aNamespaceID, aName, &attrValue, aNotify);
 
@@ -3907,7 +3912,13 @@ nsresult Element::SetNoNameSpaceAttrOnNewlyCreatedElement(
     }
     nsString str;          // Deliberately not Auto
     aValue.ToString(str);  // Deliberately not move
-    if (!ParseAttribute(kNameSpaceID_None, namePtr, str, nullptr, value)) {
+    bool parsed =
+        ParseAttribute(kNameSpaceID_None, namePtr, str, nullptr, value);
+    // Foxhound: see SetAttrInternal.
+    if (parsed && str.isTainted()) {
+      value.SetAtomTaint(str.Taint());
+    }
+    if (!parsed) {
       if (aValue.IsStringBuffer()) {
         MOZ_ASSERT(!(NS_IS_ATOM_ARRAY_ATTRIBUTE(namePtr) ||
                      NS_IS_ATOM_ARRAY_ATTRIBUTE_HTML(namePtr) ||

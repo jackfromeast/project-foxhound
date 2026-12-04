@@ -1,0 +1,105 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that attribute values keep their own taint</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SOURCE = "manual taint source";
+
+      // Values that are stored as numbers, enums, atoms, atom arrays or style
+      // declarations, and a plain string for comparison.
+      const CASES = [
+        ["div", "title", "a title"],
+        ["div", "tabindex", "1"],
+        ["div", "tabindex", "01"],
+        ["img", "width", "10"],
+        ["td", "colspan", "2"],
+        ["input", "type", "text"],
+        ["input", "type", "TeXt"],
+        ["div", "dir", "rtl"],
+        ["img", "align", "left"],
+        ["div", "class", "a b"],
+        ["div", "class", "a list of classes longer than twelve characters"],
+        ["div", "part", "a b"],
+        ["div", "style", "color:red"],
+        ["div", "style", "color: red; margin-top: 1px"],
+      ];
+
+      function sourceOf(str) {
+        return str.taint.length ? str.taint.map(range => range.flow[range.flow.length - 1].operation).join()
+                                : "untainted";
+      }
+
+      // getAttribute is a taint source of its own by default.
+      add_setup(async function() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.element.attribute", false]]});
+      });
+
+      add_task(async function test_setAttribute() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, String.tainted(value));
+          let read = element.getAttribute(name);
+          ok(read === value, `setAttribute ${tag} ${name}="${value}": value`);
+          is(sourceOf(read), SOURCE, `setAttribute ${tag} ${name}="${value}": taint`);
+        }
+      });
+
+      // Parsed into this document: template content is parsed into an inert
+      // document, which keeps a style attribute as a plain string.
+      add_task(async function test_parser() {
+        for (let [tag, name, value] of CASES) {
+          let holder = document.createElement(tag == "td" ? "tr" : "div");
+          holder.innerHTML = String.tainted(`<${tag} ${name}="${value}"></${tag}>`);
+          let read = holder.firstChild.getAttribute(name);
+          ok(read === value, `parsed ${tag} ${name}="${value}": value`);
+          is(sourceOf(read), SOURCE, `parsed ${tag} ${name}="${value}": taint`);
+        }
+      });
+
+      add_task(async function test_untainted() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, value);
+          is(sourceOf(element.getAttribute(name)), "untainted", `untainted ${tag} ${name}="${value}"`);
+        }
+      });
+
+      // Elements with the same style text share one parsed style through a
+      // cache, which must not share the taint of the text.
+      add_task(async function test_style_attribute_cache() {
+        let text = "color: blue; margin-left: 2px";
+        let tainted = document.createElement("div");
+        let untainted = document.createElement("div");
+        tainted.setAttribute("style", String.tainted(text));
+        untainted.setAttribute("style", text);
+        is(sourceOf(tainted.getAttribute("style")), SOURCE, "tainted text first: the tainted element");
+        is(sourceOf(untainted.getAttribute("style")), "untainted", "tainted text first: the untainted element");
+
+        text = "color: green; margin-left: 3px";
+        untainted = document.createElement("div");
+        tainted = document.createElement("div");
+        untainted.setAttribute("style", text);
+        tainted.setAttribute("style", String.tainted(text));
+        is(sourceOf(untainted.getAttribute("style")), "untainted", "untainted text first: the untainted element");
+        is(sourceOf(tainted.getAttribute("style")), SOURCE, "untainted text first: the tainted element");
+      });
+
+      add_task(async function test_sink_after_a_round_trip() {
+        let element = document.createElement("div");
+        element.setAttribute("class", String.tainted("<b>bold</b>"));
+        let reports = [];
+        let listener = report => reports.push(report.detail);
+        addEventListener("__taintreport", listener);
+        document.createElement("div").innerHTML = element.getAttribute("class");
+        removeEventListener("__taintreport", listener);
+        is(reports.length, 1, "innerHTML of a class read back: one report");
+        is(reports[0]?.sink, "innerHTML", "innerHTML of a class read back: sink name");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

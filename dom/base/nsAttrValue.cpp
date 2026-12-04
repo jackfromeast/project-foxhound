@@ -626,6 +626,21 @@ void nsAttrValue::RemoveDuplicatesFromAtomArray() {
   // atom arrays, if repeated deduplication shows up in profiles.
 }
 
+// Foxhound: a value serialized again from its parsed form can be shorter than
+// the string its taint came from, so the taint is only kept if it fits.
+static void AssignTaintIfItFits(const StringTaint& aTaint, nsAString& aResult) {
+  if (!aTaint.hasTaint()) {
+    return;
+  }
+  uint32_t end = 0;
+  for (const TaintRange& range : aTaint) {
+    end = range.end();
+  }
+  if (end <= aResult.Length()) {
+    aResult.AssignTaint(aTaint);
+  }
+}
+
 void nsAttrValue::ToString(nsAString& aResult) const {
   MiscContainer* cont = nullptr;
   if (BaseType() == eOtherBase) {
@@ -771,6 +786,12 @@ void nsAttrValue::ToString(nsAString& aResult) const {
       aResult.Truncate();
       break;
     }
+  }
+
+  // Foxhound: a value parsed into a number, an enum or another type without
+  // its string keeps the taint of that string in mTaint.
+  if (Type() != eString) {
+    AssignTaintIfItFits(mTaint, aResult);
   }
 }
 
@@ -1968,7 +1989,10 @@ bool nsAttrValue::ParseStyleAttribute(const nsAString& aString,
   // Similarly, if the triggering principal does not match the node principal,
   // do not cache the rule, since the principal will be encoded in any parsed
   // URLs in the rule.
-  const bool cachingAllowed = attrStyles &&
+  // Foxhound: the cache shares one container, with its string, between the
+  // elements that have the same style text, so tainted text neither uses nor
+  // fills it.
+  const bool cachingAllowed = attrStyles && !aString.isTainted() &&
                               doc->GetDocumentURI() == data->BaseURI() &&
                               principal == aElement->NodePrincipal();
   if (cachingAllowed) {

@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tainted markup rendered by lit-html unsafeHTML</title>
+<script>
+window.reports = [];
+window.addEventListener('__taintreport', (e) => {
+  const sources = (e.detail.str.taint || []).map(
+      (r) => r.flow.filter((op) => op.source).map((op) => op.operation).join('+'));
+  window.reports.push(`${e.detail.sink} <- ${[...new Set(sources)].join(',')}`);
+});
+window.cases = [];
+window.executed = [];
+</script>
+<body>
+<div data-case="lit-html unsafeHTML" id="lit"></div>
+<script type="module">
+import {html, render} from '/lit-html/lit-html.js';
+import {unsafeHTML} from '/lit-html/directives/unsafe-html.js';
+
+const payload = new URLSearchParams(location.search).get('q');
+const before = window.reports.length;
+render(html`${unsafeHTML(payload)}`, document.getElementById('lit'));
+const reports = window.reports.slice(before);
+setTimeout(() => {
+  window.cases.push({name: 'lit-html unsafeHTML', expected: 'element.insertBefore', reports,
+                     executed: window.executed.includes('lit-html unsafeHTML')});
+  window.done = true;
+}, 1000);
+</script>

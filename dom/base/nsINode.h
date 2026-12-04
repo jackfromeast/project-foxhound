@@ -2480,6 +2480,18 @@ class nsINode : public mozilla::dom::EventTarget {
                                  aError);
   }
 
+  // Foxhound: Node.insertBefore, appendChild and replaceChild as called by
+  // script. Unlike the methods above, which Gecko also calls internally, they
+  // report a tainted inserted node as a sink.
+  MOZ_CAN_RUN_SCRIPT nsINode* InsertBeforeFromJS(nsINode& aNode,
+                                                 nsINode* aChild,
+                                                 mozilla::ErrorResult& aError);
+  MOZ_CAN_RUN_SCRIPT nsINode* AppendChildFromJS(nsINode& aNode,
+                                                mozilla::ErrorResult& aError);
+  MOZ_CAN_RUN_SCRIPT nsINode* ReplaceChildFromJS(nsINode& aNode,
+                                                 nsINode& aChild,
+                                                 mozilla::ErrorResult& aError);
+
   nsINode* RemoveChild(nsINode& aChild, mozilla::ErrorResult& aError) {
     return RemoveChildInternal(
         aChild, MutationEffectOnScript::DropTrustWorthiness, aError);

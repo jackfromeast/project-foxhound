@@ -20,6 +20,8 @@
 #include "nsString.h"
 #include "mozilla/Logging.h"
 #include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/dom/CharacterDataBuffer.h"
+#include "nsGkAtoms.h"
 
 #if !defined(DEBUG) && !defined(MOZ_ENABLE_JS_DUMP)
 #  include "mozilla/StaticPrefs_browser.h"
@@ -98,8 +100,13 @@ constexpr TaintPref kSinkPrefs[] = {
     {"document.writeln", StaticPrefs::tainting_sink_document_writeln},
     {"element.after", StaticPrefs::tainting_sink_element_after},
     {"element.append", StaticPrefs::tainting_sink_element_append},
+    {"element.appendChild", StaticPrefs::tainting_sink_element_appendChild},
     {"element.before", StaticPrefs::tainting_sink_element_before},
+    {"element.insertBefore", StaticPrefs::tainting_sink_element_insertBefore},
     {"element.prepend", StaticPrefs::tainting_sink_element_prepend},
+    {"element.replaceChild", StaticPrefs::tainting_sink_element_replaceChild},
+    {"element.replaceChildren", StaticPrefs::tainting_sink_element_replaceChildren},
+    {"element.replaceWith", StaticPrefs::tainting_sink_element_replaceWith},
     {"element.style", StaticPrefs::tainting_sink_element_style},
     {"embed.src", StaticPrefs::tainting_sink_embed_src},
     {"eval", StaticPrefs::tainting_sink_eval},
@@ -778,4 +785,50 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
   JS_ReportTaintSink(cx, aValue, name, argval);
 
   return NS_OK;
+}
+
+static bool IsAttrValueTainted(const nsAttrValue& aValue) {
+  // Atoms and parsed values keep their taint in the nsAttrValue, strings in
+  // their StringBuffer.
+  if (aValue.GetAtomTaint().hasTaint()) {
+    return true;
+  }
+  if (aValue.Type() != nsAttrValue::eString) {
+    return false;
+  }
+  nsAutoString value;
+  aValue.ToString(value);
+  return value.isTainted();
+}
+
+static bool IsScriptOrStyle(const nsINode* aNode) {
+  return aNode &&
+         (aNode->IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style) ||
+          aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
+}
+
+bool IsInsertionTainted(const nsINode& aNode, const nsINode& aParent) {
+  for (const nsINode* node = &aNode; node; node = node->GetNextNode(&aNode)) {
+    if (const Element* element = Element::FromNode(node)) {
+      for (uint32_t i = 0, count = element->GetAttrCount(); i < count; ++i) {
+        if (IsAttrValueTainted(*element->GetAttrInfoAt(i).mValue)) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (!node->IsCharacterData()) {
+      continue;
+    }
+    // The children of an inserted DocumentFragment move to aParent.
+    const bool movesToParent =
+        node == &aNode ||
+        (aNode.IsDocumentFragment() && node->GetParentNode() == &aNode);
+    const nsINode* parent = movesToParent ? &aParent : node->GetParentNode();
+    if (IsScriptOrStyle(parent) &&
+        node->AsContent()->GetCharacterDataBuffer()->isTainted()) {
+      return true;
+    }
+  }
+  return false;
 }

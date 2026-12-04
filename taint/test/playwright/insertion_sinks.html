@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tainted markup inserted from template content</title>
+<script>
+window.reports = [];
+window.addEventListener('__taintreport', (e) => {
+  const sources = (e.detail.str.taint || []).map(
+      (r) => r.flow.filter((op) => op.source).map((op) => op.operation).join('+'));
+  window.reports.push(`${e.detail.sink} <- ${[...new Set(sources)].join(',')}`);
+});
+window.cases = [];
+window.executed = [];
+window.check = (name, expected, fn) => {
+  const before = window.reports.length;
+  fn();
+  window.cases.push({name, expected, reports: window.reports.slice(before)});
+};
+window.finish = () => setTimeout(() => {
+  for (const c of window.cases) {
+    c.executed = window.executed.includes(c.name);
+  }
+  window.done = true;
+}, 1000);
+</script>
+<body>
+<script>
+const payload = new URLSearchParams(location.search).get('q');
+
+function host(name) {
+  const div = document.createElement('div');
+  div.dataset.case = name;
+  document.body.append(div);
+  return div;
+}
+
+function templateWith(markup) {
+  const template = document.createElement('template');
+  template.innerHTML = markup;
+  return template;
+}
+
+check('div.innerHTML', 'innerHTML', () => {
+  host('div.innerHTML').innerHTML = payload;
+});
+check('append(content)', 'element.append', () => {
+  host('append(content)').append(templateWith(payload).content.cloneNode(true));
+});
+check('importNode, insertBefore', 'element.insertBefore', () => {
+  const fragment = document.importNode(templateWith(payload).content, true);
+  host('importNode, insertBefore').insertBefore(fragment, null);
+});
+check('appendChild(content)', 'element.appendChild', () => {
+  host('appendChild(content)').appendChild(templateWith(payload).content.cloneNode(true));
+});
+check('replaceChildren(content)', 'element.replaceChildren', () => {
+  host('replaceChildren(content)').replaceChildren(templateWith(payload).content.cloneNode(true));
+});
+check('replaceChild(content)', 'element.replaceChild', () => {
+  const parent = host('replaceChild(content)');
+  parent.replaceChild(templateWith(payload).content.cloneNode(true), parent.appendChild(document.createElement('i')));
+});
+check('replaceWith(content)', 'element.replaceWith', () => {
+  const parent = host('replaceWith(content)');
+  parent.appendChild(document.createElement('i')).replaceWith(templateWith(payload).content.cloneNode(true));
+});
+finish();
+</script>

@@ -890,8 +890,8 @@ static bool IsAttrValueTainted(const nsAttrValue& aValue) {
 static bool HasRunOrLoadAttributeTaint(const Element& aElement) {
   for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
     BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
-    if (IsRunOrLoadAttribute(aElement, attr.mName->LocalName()) &&
-        IsAttrValueTainted(*attr.mValue)) {
+    if (IsAttrValueTainted(*attr.mValue) &&
+        IsRunOrLoadAttribute(aElement, attr.mName->LocalName())) {
       return true;
     }
   }
@@ -910,8 +910,9 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
   if (const Element* element = Element::FromNode(aNode)) {
     return HasRunOrLoadAttributeTaint(*element);
   }
-  return aNode.IsText() && IsScriptOrStyle(aNode.GetParentNode()) &&
-         aNode.AsContent()->GetCharacterDataBuffer()->isTainted();
+  return aNode.IsText() &&
+         aNode.AsContent()->GetCharacterDataBuffer()->isTainted() &&
+         IsScriptOrStyle(aNode.GetParentNode());
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,

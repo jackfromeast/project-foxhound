@@ -101,27 +101,35 @@ In dom/base/nsINode.cpp, for inserted nodes holding tainted data
 * element.before
 * element.after
 
-In dom/base/nsINode.cpp, when script inserts a node that is not connected yet
-into a connected parent, or moves it in from another document, and the node
-or its subtree carries taint where it can run code or load something
+In dom/base/nsINode.cpp, when script inserts nodes that become live, that is
+nodes that get connected to a document, nodes adopted from another document,
+or nodes moved into a connected script or style element, and the inserted
+nodes, including the content of their shadow roots, carry run-or-load taint
+that no sink reported yet. Insertions into documents loaded as data, such as
+those of DOMParser, never report.
 * element.appendChild
 * element.insertBefore
 * element.replaceChild
 * element.replaceChildren
 * element.replaceWith
 
-The tainted data counts if it is the value of one of these attributes, or the
-text of an HTML or SVG script or style element (`IsInsertionTainted` in
-dom/tainting/nsTaintingUtils.cpp):
+Run-or-load taint is tainted data in one of these attributes, or in the text of
+an HTML or SVG script or style element (`kRunOrLoadAttributes` and
+`FindUnreportedRunOrLoadTaint` in dom/tainting/nsTaintingUtils.cpp):
 * event handlers (any attribute starting with on)
 * action, background, cite, codebase, data, formaction, href (also
-  xlink:href), manifest, ping, poster, src, srcdoc, srcset and style
+  xlink:href), imagesrcset, manifest, ping, poster, src, srcdoc, srcset and
+  style
 * id and name, which can clobber DOM properties
 * content and http-equiv of meta elements
 * attributeName, begin, by, from, to and values of SVG elements
 
-Nodes whose taint a sink has already reported, such as an anchor after
-a.href or an element after innerHTML, are skipped together with their subtree.
+Each node is reported once: the insertion sinks mark the nodes they report,
+innerHTML, outerHTML, insertAdjacentHTML, createContextualFragment and the
+script text sinks mark the nodes they parse or create, and the attribute sinks
+such as a.href mark their element if none of its other attributes carries
+run-or-load taint. A mark covers the node's own attributes and text, not its
+descendants, and changing the node's attributes or text removes it.
 
 In dom/base/Location.cpp
 * location.hash

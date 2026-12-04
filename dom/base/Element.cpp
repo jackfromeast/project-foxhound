@@ -3689,6 +3689,7 @@ nsresult Element::SetAttrInternal(int32_t aNamespaceID, nsAtom* aName,
 
   // Foxhound: the script blocker below will prevent us from executing taint notifications!
   // So add our own callback to check the taint, even if value is not changing
+  ClearTaintReported(*this);
   CheckTaintSinkSetAttr(aNamespaceID, aName, aValue.String());
 
   if (OnlyNotifySameValueSet(aNamespaceID, aName, aPrefix, aValue, aNotify,
@@ -5487,11 +5488,14 @@ void Element::SetInnerHTML(const TrustedHTMLOrNullIsEmptyString& aInnerHTML,
   // - template elements
   // - script elements (a specific report is done in HTMLScriptElement.cpp)
   // We want to do the check even if the trusted type check fails
-  if (!IsTemplateElement() && !IsHTMLElement(nsGkAtoms::script)) {
-    ReportTaintSink(*compliantString, "innerHTML", this);
-  }
+  const bool reported = !IsTemplateElement() &&
+                        !IsHTMLElement(nsGkAtoms::script) &&
+                        ReportedTaintSink(*compliantString, "innerHTML", this);
 
   SetInnerHTMLTrusted(*compliantString, aSubjectPrincipal, aError);
+  if (reported) {
+    MarkParsedTaintReported(*this);
+  }
 }
 
 void Element::SetInnerHTMLTrusted(const nsAString& aInnerHTML,
@@ -5531,7 +5535,7 @@ void Element::SetOuterHTML(const TrustedHTMLOrNullIsEmptyString& aOuterHTML,
   }
 
   // Foxhound: outerHTML sink.
-  ReportTaintSink(*compliantString, "outerHTML", this);
+  const bool reported = ReportedTaintSink(*compliantString, "outerHTML", this);
 
   if (OwnerDoc()->IsHTMLDocument()) {
     nsAtom* localName;
@@ -5551,6 +5555,9 @@ void Element::SetOuterHTML(const TrustedHTMLOrNullIsEmptyString& aOuterHTML,
     nsContentUtils::ParseFragmentHTML(
         *compliantString, fragment, localName, namespaceID,
         OwnerDoc()->GetCompatibilityMode() == eCompatibility_NavQuirks, true);
+    if (reported) {
+      MarkParsedTaintReported(*fragment);
+    }
     parent->ReplaceChild(*fragment, *this, aError);
     return;
   }
@@ -5571,6 +5578,9 @@ void Element::SetOuterHTML(const TrustedHTMLOrNullIsEmptyString& aOuterHTML,
       context, *compliantString, true, aError);
   if (aError.Failed()) {
     return;
+  }
+  if (reported) {
+    MarkParsedTaintReported(*fragment);
   }
   parent->ReplaceChild(*fragment, *this, aError);
 }
@@ -5596,7 +5606,8 @@ void Element::InsertAdjacentHTML(
   }
 
   // Foxhound: insertAdjacentHTML sink
-  ReportTaintSink(*compliantString, "insertAdjacentHTML", this);
+  const bool reported =
+      ReportedTaintSink(*compliantString, "insertAdjacentHTML", this);
 
   // 2. "Let context be null."
   // 3. "Use the first matching item from this list:"
@@ -5663,6 +5674,10 @@ void Element::InsertAdjacentHTML(
     if (firstNewChild) {
       MutationObservers::NotifyContentAppended(destination, firstNewChild, {});
     }
+    for (nsIContent* child = firstNewChild; reported && child;
+         child = child->GetNextSibling()) {
+      MarkRunOrLoadTaintReported(*child);
+    }
     return;
   }
 
@@ -5675,6 +5690,9 @@ void Element::InsertAdjacentHTML(
       destination, *compliantString, true, aError);
   if (aError.Failed()) {
     return;
+  }
+  if (reported) {
+    MarkParsedTaintReported(*fragment);
   }
 
   // Suppress assertion about node removal mutation events that can't have

@@ -13,17 +13,27 @@ window.executed = [];
 </script>
 <body>
 <div data-case="lit-html unsafeHTML" id="lit"></div>
+<div data-case="lit-html unsafeHTML inside a bound href" id="lit-href"></div>
 <script type="module">
 import {html, render} from '/lit-html/lit-html.js';
 import {unsafeHTML} from '/lit-html/directives/unsafe-html.js';
 
 const payload = new URLSearchParams(location.search).get('q');
-const before = window.reports.length;
-render(html`${unsafeHTML(payload)}`, document.getElementById('lit'));
-const reports = window.reports.slice(before);
+function check(name, expected, template, container) {
+  const before = window.reports.length;
+  render(template, container);
+  window.cases.push({name, expected, reports: window.reports.slice(before)});
+}
+check('lit-html unsafeHTML', ['element.insertBefore'], html`${unsafeHTML(payload)}`,
+      document.getElementById('lit'));
+// The href is reported when lit-html sets it, the unsafeHTML content when the
+// template instance is connected.
+check('lit-html unsafeHTML inside a bound href', ['a.href', 'element.insertBefore'],
+      html`<a href=${'#' + payload}>${unsafeHTML(payload)}</a>`, document.getElementById('lit-href'));
 setTimeout(() => {
-  window.cases.push({name: 'lit-html unsafeHTML', expected: 'element.insertBefore', reports,
-                     executed: window.executed.includes('lit-html unsafeHTML')});
+  for (const c of window.cases) {
+    c.executed = window.executed.includes(c.name);
+  }
   window.done = true;
 }, 1000);
 </script>

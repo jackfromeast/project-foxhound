@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <title>Check that script inserting tainted nodes into the DOM tree reports a sink</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="purify.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
       const SVG = "http://www.w3.org/2000/svg";
@@ -38,8 +39,20 @@
         return template;
       }
 
+      // A copy of the template content that stays in the template's document,
+      // so inserting it into this document adopts it.
       function taintedFragment(markup = MARKUP) {
         return taintedTemplate(markup).content.cloneNode(true);
+      }
+
+      // A copy of the template content in this document, as lit-html makes
+      // with importNode.
+      function liveFragment(markup = MARKUP) {
+        return document.importNode(taintedTemplate(markup).content, true);
+      }
+
+      function sinksOf(reports) {
+        return reports.map(r => r.sink).join();
       }
 
       function newParent() {
@@ -113,6 +126,7 @@
           '<blockquote cite="x"></blockquote>',
           '<b manifest="x"></b>',
           '<iframe srcdoc="x"></iframe>',
+          '<link rel="preload" as="image" imagesrcset="x">',
           '<b style="x"></b>',
           '<b id="x"></b>',
           '<b name="x"></b>',
@@ -203,8 +217,8 @@
 
       add_task(async function test_only_newly_connected_nodes() {
         let detached = document.createElement("div");
-        is(reportsOf(() => detached.appendChild(taintedFragment())).length, 0,
-           "inserting into a parent that is not connected reports nothing");
+        is(reportsOf(() => detached.appendChild(liveFragment())).length, 0,
+           "inserting a node of this document into a parent that is not connected reports nothing");
         checkOneReport(reportsOf(() => newParent().appendChild(detached)),
                        "element.appendChild", "<div>" + MARKUP + "</div>");
 
@@ -218,6 +232,15 @@
            "inserting a node again after it was reported reports nothing");
       });
 
+      add_task(async function test_adoption_into_a_detached_parent() {
+        // Adopting nodes into this document already loads their images.
+        let detached = document.createElement("div");
+        checkOneReport(reportsOf(() => detached.appendChild(taintedFragment())),
+                       "element.appendChild");
+        is(reportsOf(() => newParent().appendChild(detached)).length, 0,
+           "connecting the adopted nodes later reports nothing more");
+      });
+
       add_task(async function test_node_from_another_document() {
         // DOMParser's document is not a sink, the node becomes live when it
         // moves into this one.
@@ -226,29 +249,159 @@
                        "element.appendChild");
       });
 
+      add_task(async function test_documents_loaded_as_data() {
+        // Nothing runs in DOMParser's document, so inserting there reports
+        // nothing and marks nothing.
+        let doc = new DOMParser().parseFromString("<body></body>", "text/html");
+        let reports = reportsOf(() => {
+          doc.body.appendChild(doc.importNode(taintedTemplate().content, true));
+        });
+        is(reports.length, 0, "inserting into a DOMParser document reports nothing");
+        checkOneReport(reportsOf(() => newParent().appendChild(doc.body.firstChild)),
+                       "element.appendChild");
+      });
+
+      add_task(async function test_DOMPurify() {
+        // DOMPurify moves the content of the elements it removes inside its
+        // DOMParser document, which must not report the unsanitized markup.
+        let fragment;
+        let reports = reportsOf(() => {
+          fragment = DOMPurify.sanitize(
+            String.tainted('<foo><b id="kept-identifier">kept</b></foo><script>void 0<\/script>'),
+            {RETURN_DOM_FRAGMENT: true});
+        });
+        is(reports.length, 0, "DOMPurify reports nothing");
+        checkOneReport(reportsOf(() => newParent().appendChild(fragment)),
+                       "element.appendChild", '<b id="kept-identifier">kept</b>');
+
+        reports = reportsOf(() => {
+          fragment = DOMPurify.sanitize(String.tainted("<foo><b>kept</b></foo><script>void 0<\/script>"),
+                                        {RETURN_DOM_FRAGMENT: true});
+          newParent().appendChild(fragment);
+        });
+        is(reports.length, 0, "markup that DOMPurify cleaned reports nothing");
+      });
+
       add_task(async function test_setter_sink_reports_once() {
         let anchor = document.createElement("a");
         let reports = reportsOf(() => {
           anchor.href = String.tainted("#tainted");
           newParent().appendChild(anchor);
         });
-        is(reports.map(r => r.sink).join(), "a.href", "a.href then appendChild: one report");
+        is(sinksOf(reports), "a.href", "a.href then appendChild: one report");
 
         let div = document.createElement("div");
         reports = reportsOf(() => {
           div.innerHTML = String.tainted(MARKUP);
           newParent().appendChild(div);
         });
-        is(reports.map(r => r.sink).join(), "innerHTML", "innerHTML then appendChild: one report");
+        is(sinksOf(reports), "innerHTML", "innerHTML then appendChild: one report");
 
-        // setAttribute does not report event handlers, so the insertion does.
+        // jQuery's domManip parses into a container, moves the nodes into a
+        // fragment and inserts the fragment.
+        reports = reportsOf(() => {
+          let tmp = document.createElement("div");
+          tmp.innerHTML = String.tainted(MARKUP);
+          let fragment = document.createDocumentFragment();
+          while (tmp.firstChild) {
+            fragment.appendChild(tmp.firstChild);
+          }
+          newParent().appendChild(fragment);
+        });
+        is(sinksOf(reports), "innerHTML", "innerHTML, moved into a fragment, then appendChild: one report");
+
+        // Known bug: setAttribute never reports an event handler, so the
+        // insertion does.
         let button = newParent().appendChild(document.createElement("button"));
         is(reportsOf(() => button.setAttribute("onclick", String.tainted("void 0"))).length, 0,
            "setAttribute(onclick) reports nothing");
         button.remove();
         reports = reportsOf(() => newParent().appendChild(button));
-        is(reports.map(r => r.sink).join(), "element.appendChild",
+        is(sinksOf(reports), "element.appendChild",
            "onclick set while connected, then removed and inserted again: one report");
+      });
+
+      add_task(async function test_marked_node_keeps_its_children_checked() {
+        // lit-html's html`<a href=${url}>${unsafeHTML(bio)}</a>`: the href is
+        // reported when it is set, the unsafeHTML content when the template
+        // instance is connected.
+        let anchor = document.createElement("a");
+        let instance = document.createDocumentFragment();
+        instance.appendChild(anchor);
+        let reports = reportsOf(() => {
+          anchor.href = String.tainted("#tainted");
+          anchor.appendChild(liveFragment('<img src="x" onerror="void 0">'));
+          newParent().appendChild(instance);
+        });
+        is(sinksOf(reports), "a.href,element.appendChild", "a.href, then the unsafeHTML content");
+
+        // A wrapper whose style a sink reported, filled with template content.
+        let card = document.createElement("div");
+        reports = reportsOf(() => {
+          card.setAttribute("style", String.tainted("color: red; background: blue"));
+          card.appendChild(liveFragment('<img src="x" onerror="void 0">'));
+          newParent().appendChild(card);
+        });
+        is(sinksOf(reports), "element.style,element.appendChild", "element.style, then the content");
+
+        // Sanitized markup that is processed again before it is connected.
+        let box = document.createElement("div");
+        reports = reportsOf(() => {
+          box.innerHTML = String.tainted("<code>safe</code>");
+          box.firstChild.replaceWith(liveFragment('<img src="x" onerror="void 0">'));
+          newParent().appendChild(box);
+        });
+        is(sinksOf(reports), "innerHTML,element.appendChild", "innerHTML, then the new content");
+
+        // A container reused with new data.
+        let view = newParent();
+        reports = reportsOf(() => view.appendChild(liveFragment()));
+        is(sinksOf(reports), "element.appendChild", "first render");
+        view.remove();
+        reports = reportsOf(() => {
+          view.replaceChildren(liveFragment('<a href="#other-tainted-value">x</a>'));
+          newParent().appendChild(view);
+        });
+        is(sinksOf(reports), "element.appendChild", "second render");
+      });
+
+      add_task(async function test_changed_data_reports_again() {
+        let anchor = document.createElement("a");
+        let reports = reportsOf(() => {
+          anchor.href = String.tainted("#tainted");
+          anchor.setAttribute("onmouseover", String.tainted("void 0"));
+          newParent().appendChild(anchor);
+        });
+        is(sinksOf(reports), "a.href,element.appendChild", "an attribute added after a.href");
+
+        let style = document.createElement("style");
+        style.appendChild(document.createTextNode(String.tainted("b { color: red }")));
+        is(reportsOf(() => newParent().appendChild(style)).length, 1, "style text");
+        style.firstChild.data = String.tainted("b { color: blue }");
+        style.remove();
+        is(reportsOf(() => newParent().appendChild(style)).length, 1, "changed style text");
+      });
+
+      add_task(async function test_shadow_roots() {
+        // A custom element that fills its shadow root while it is not
+        // connected reports once, when it is connected.
+        class TaintedCard extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({mode: "open"}).appendChild(liveFragment());
+          }
+        }
+        customElements.define("tainted-card", TaintedCard);
+        let card = document.createElement("tainted-card");
+        checkOneReport(reportsOf(() => newParent().appendChild(card)), "element.appendChild");
+        card.remove();
+        is(reportsOf(() => newParent().appendChild(card)).length, 0, "connected again");
+
+        // Content adopted into a shadow root reports when it is adopted.
+        let host = document.createElement("div");
+        let shadow = host.attachShadow({mode: "open"});
+        checkOneReport(reportsOf(() => shadow.appendChild(taintedFragment())), "element.appendChild");
+        is(reportsOf(() => newParent().appendChild(host)).length, 0, "host connected later");
       });
 
       add_task(async function test_other_sinks_report_once() {

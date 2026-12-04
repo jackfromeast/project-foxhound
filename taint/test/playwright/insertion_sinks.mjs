@@ -61,9 +61,9 @@ for (let run = 1; run <= runs; run++) {
   for (const page of PAGES) {
     for (const c of await casesOf(`${base}${page}?q=${encodeURIComponent(PAYLOAD)}`)) {
       const expected = `${c.expected} <- ${SOURCE}`;
-      // lit-html reports twice: once when the directive's content enters its
-      // template instance fragment, once when that fragment enters the page.
-      const ok = c.reports.length > 0 && c.reports.every((r) => r === expected);
+      // Exactly one report, also for lit-html: its first insertBefore goes
+      // into a template instance fragment that is not connected yet.
+      const ok = c.reports.length === 1 && c.reports[0] === expected;
       failures += ok ? 0 : 1;
       console.log(`run ${run} ${ok ? 'PASS' : 'FAIL'} | ${c.name} | expected ${JSON.stringify(expected)}, ` +
           `got ${JSON.stringify(c.reports)} | payload ran: ${c.executed}`);

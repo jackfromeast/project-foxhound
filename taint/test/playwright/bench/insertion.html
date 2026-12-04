@@ -1,0 +1,125 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Node insertion micro-benchmark</title>
+<body>
+<script>
+const N = 100000;
+const N_FRAGMENTS = 10000;
+const N_MOVES = 1000;
+
+function smallElement() {
+  const div = document.createElement('div');
+  div.className = 'row';
+  const span = document.createElement('span');
+  span.textContent = 'cell';
+  div.appendChild(span);
+  return div;
+}
+
+function template(markup) {
+  const t = document.createElement('template');
+  t.innerHTML = markup;
+  return t;
+}
+
+// 10000 nodes: a <div> holding 4999 <p> elements with one text node each,
+// and an <a> whose href carries `href`.
+function bigSubtree(href) {
+  const root = document.createElement('div');
+  for (let i = 0; i < 4999; i++) {
+    const p = document.createElement('p');
+    p.textContent = 'item';
+    root.appendChild(p);
+  }
+  const a = document.createElement('a');
+  a.setAttribute('href', href);
+  root.appendChild(a);
+  return root;
+}
+
+function connectedParent() {
+  const div = document.createElement('div');
+  document.body.appendChild(div);
+  return div;
+}
+
+function time(fn) {
+  const t0 = performance.now();
+  fn();
+  return performance.now() - t0;
+}
+
+function insertAll(method, nodes, parent) {
+  if (method === 'insertBefore') {
+    parent.appendChild(document.createElement('i'));
+    return time(() => { for (const n of nodes) parent.insertBefore(n, parent.firstChild); });
+  }
+  return time(() => { for (const n of nodes) parent[method](n); });
+}
+
+const cases = {
+  'appendChild, 100k untainted elements, parent not connected': () =>
+    insertAll('appendChild', Array.from({length: N}, smallElement), document.createElement('div')),
+  'appendChild, 100k untainted elements, connected parent': () =>
+    insertAll('appendChild', Array.from({length: N}, smallElement), connectedParent()),
+  'insertBefore, 100k untainted elements, connected parent': () =>
+    insertAll('insertBefore', Array.from({length: N}, smallElement), connectedParent()),
+  'appendChild, 10k untainted 25-node fragments, connected parent': () => {
+    const t = template('<ul>' + '<li class="a" title="t">item <b>x</b></li>'.repeat(6) + '</ul>');
+    return insertAll('appendChild', Array.from({length: N_FRAGMENTS}, () => t.content.cloneNode(true)),
+                     connectedParent());
+  },
+  'appendChild, 10k <li> with tainted textContent, connected parent': () => {
+    const text = String.tainted('typed by the user');
+    const nodes = Array.from({length: N_FRAGMENTS}, () => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      return li;
+    });
+    return insertAll('appendChild', nodes, connectedParent());
+  },
+  'appendChild, 10k fragments with a tainted href, connected parent (reports)': () => {
+    const t = template(String.tainted('<a href="#t">hello</a>'));
+    return insertAll('appendChild', Array.from({length: N_FRAGMENTS}, () => t.content.cloneNode(true)),
+                     connectedParent());
+  },
+  'move a 10k-node subtree with a tainted href between connected parents, 1000 times': () => {
+    const subtree = bigSubtree(String.tainted('#t'));
+    const parents = [connectedParent(), connectedParent()];
+    parents[0].appendChild(subtree);
+    return time(() => { for (let i = 0; i < N_MOVES; i++) parents[i % 2].appendChild(subtree); });
+  },
+  'remove and re-insert a 10k-node untainted subtree, 1000 times': () => {
+    const subtree = bigSubtree('#u');
+    const parent = connectedParent();
+    return time(() => {
+      for (let i = 0; i < N_MOVES; i++) {
+        parent.appendChild(subtree);
+        subtree.remove();
+      }
+    });
+  },
+  'remove and re-insert a 10k-node subtree with a tainted href, 1000 times': () => {
+    const subtree = bigSubtree(String.tainted('#t'));
+    const parent = connectedParent();
+    return time(() => {
+      for (let i = 0; i < N_MOVES; i++) {
+        parent.appendChild(subtree);
+        subtree.remove();
+      }
+    });
+  },
+  'append, 100k untainted elements, parent not connected (existing sink)': () =>
+    insertAll('append', Array.from({length: N}, smallElement), document.createElement('div')),
+  'append, 10k fragments with a tainted href, connected parent (existing sink, reports)': () => {
+    const t = template(String.tainted('<a href="#t">hello</a>'));
+    return insertAll('append', Array.from({length: N_FRAGMENTS}, () => t.content.cloneNode(true)),
+                     connectedParent());
+  },
+};
+
+window.caseNames = Object.keys(cases);
+window.runCase = (name) => cases[name]();
+window.reportCount = 0;
+window.addEventListener('__taintreport', () => { window.reportCount++; });
+</script>

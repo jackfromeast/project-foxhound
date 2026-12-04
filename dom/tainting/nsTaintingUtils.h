@@ -77,7 +77,10 @@ nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name);
 // Foxhound: Report taint flows into DOM related sinks.
 nsresult ReportTaintSink(const nsAString &str, const char* name);
 
-nsresult ReportTaintSink(const nsAString &str, const char* name, const nsINode* node);
+// Foxhound: Also marks the node as reported (see MarkTaintReported) when a
+// report went out and the sink writes into the node, that is for every sink
+// but outerHTML, insertAdjacentHTML and insertAdjacentText.
+nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node);
 
 nsresult ReportTaintSink(const nsACString &str, const char* name);
 
@@ -93,9 +96,15 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name, const nsAString &arg);
 
+// Foxhound: Records that a sink reported the tainted data of aNode, so that
+// IsInsertionTainted skips aNode and its subtree when it is inserted later.
+void MarkTaintReported(nsINode& aNode);
+
 // Foxhound: Whether inserting aNode into aParent puts tainted data where it
-// can run or load: into an attribute value, or into the text of a script or
-// style element. Tainted text anywhere else stays text once inserted.
+// can run code or load something: into an attribute that runs code, loads a
+// resource or names the element (see kRunOrLoadAttributes), or into the text
+// of a script or style element. Skips subtrees whose taint a sink already
+// reported (see MarkTaintReported).
 bool IsInsertionTainted(const nsINode& aNode, const nsINode& aParent);
 
 #endif /* nsTaintingUtils_h__ */

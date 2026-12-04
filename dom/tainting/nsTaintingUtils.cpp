@@ -18,10 +18,13 @@
 #include "XPathGenerator.h"
 #include "nsContentUtils.h"
 #include "nsString.h"
+#include "nsReadableUtils.h"
 #include "mozilla/Logging.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CharacterDataBuffer.h"
 #include "nsGkAtoms.h"
+#include "mozilla/ClearOnShutdown.h"
+#include "mozilla/StaticPtr.h"
 
 #if !defined(DEBUG) && !defined(MOZ_ENABLE_JS_DUMP)
 #  include "mozilla/StaticPrefs_browser.h"
@@ -728,7 +731,12 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
   return ReportTaintSink(nsContentUtils::GetCurrentJSContext(), str, name, arg);
 }
 
-nsresult ReportTaintSink(const nsAString &str, const char* name, const nsINode* node)
+static bool SinkWritesIntoNode(std::string_view aName) {
+  return aName != "outerHTML" && aName != "insertAdjacentHTML" &&
+         aName != "insertAdjacentText";
+}
+
+nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
 {
   if (!str.isTainted()) {
     return NS_OK;
@@ -739,7 +747,12 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, const nsINode* 
     DescribeElement(node, elementDesc);
   }
 
-  return ReportTaintSink(str, name, elementDesc);
+  nsresult rv = ReportTaintSink(str, name, elementDesc);
+  if (NS_SUCCEEDED(rv) && node && isSinkActive(name) &&
+      SinkWritesIntoNode(name)) {
+    MarkTaintReported(*node);
+  }
+  return rv;
 }
 
 nsresult ReportTaintSink(const nsAString &str, const char* name)
@@ -787,13 +800,62 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
   return NS_OK;
 }
 
+static nsAtom* TaintReportedProperty() {
+  static StaticRefPtr<nsAtom> sProperty;
+  if (!sProperty) {
+    sProperty = NS_Atomize(u"foxhoundTaintReported"_ns);
+    ClearOnShutdown(&sProperty);
+  }
+  return sProperty;
+}
+
+void MarkTaintReported(nsINode& aNode) {
+  MOZ_ASSERT(NS_IsMainThread());
+  aNode.SetProperty(TaintReportedProperty(), reinterpret_cast<void*>(true),
+                    nullptr, true);
+}
+
+static bool IsTaintReported(const nsINode& aNode) {
+  return aNode.HasProperties() && aNode.GetProperty(TaintReportedProperty());
+}
+
+// Attributes through which an inserted element can run code or load a
+// resource, plus id and name, which can clobber DOM properties. Event handler
+// attributes are matched by their "on" prefix. taint/README.md lists the same.
+static constexpr nsStaticAtom* kRunOrLoadAttributes[] = {
+    nsGkAtoms::action,   nsGkAtoms::background, nsGkAtoms::cite,
+    nsGkAtoms::codebase, nsGkAtoms::data,       nsGkAtoms::formaction,
+    nsGkAtoms::href,     nsGkAtoms::id,         nsGkAtoms::manifest,
+    nsGkAtoms::name,     nsGkAtoms::ping,       nsGkAtoms::poster,
+    nsGkAtoms::src,      nsGkAtoms::srcdoc,     nsGkAtoms::srcset,
+    nsGkAtoms::style};
+static constexpr nsStaticAtom* kMetaAttributes[] = {nsGkAtoms::content,
+                                                    nsGkAtoms::httpEquiv};
+static constexpr nsStaticAtom* kSVGAnimationAttributes[] = {
+    nsGkAtoms::attributeName, nsGkAtoms::begin, nsGkAtoms::by,
+    nsGkAtoms::from,          nsGkAtoms::to,    nsGkAtoms::values};
+
+template <size_t N>
+static bool IsOneOf(const nsAtom* aAtom, nsStaticAtom* const (&aAtoms)[N]) {
+  return std::find(std::begin(aAtoms), std::end(aAtoms), aAtom) !=
+         std::end(aAtoms);
+}
+
+static bool IsRunOrLoadAttribute(const Element& aElement, const nsAtom* aName) {
+  return StringBeginsWith(nsDependentAtomString(aName), u"on"_ns) ||
+         IsOneOf(aName, kRunOrLoadAttributes) ||
+         (aElement.IsHTMLElement(nsGkAtoms::meta) &&
+          IsOneOf(aName, kMetaAttributes)) ||
+         (aElement.IsSVGElement() && IsOneOf(aName, kSVGAnimationAttributes));
+}
+
 static bool IsAttrValueTainted(const nsAttrValue& aValue) {
-  // Atoms and parsed values keep their taint in the nsAttrValue, strings in
-  // their StringBuffer.
+  // Atoms keep their taint in the nsAttrValue, strings and the string form
+  // of parsed values in their StringBuffer, which ToString hands over.
   if (aValue.GetAtomTaint().hasTaint()) {
     return true;
   }
-  if (aValue.Type() != nsAttrValue::eString) {
+  if (aValue.Type() == nsAttrValue::eAtom) {
     return false;
   }
   nsAutoString value;
@@ -808,27 +870,32 @@ static bool IsScriptOrStyle(const nsINode* aNode) {
 }
 
 bool IsInsertionTainted(const nsINode& aNode, const nsINode& aParent) {
-  for (const nsINode* node = &aNode; node; node = node->GetNextNode(&aNode)) {
+  const nsINode* node = &aNode;
+  while (node) {
+    if (IsTaintReported(*node)) {
+      node = node->GetNextNonChildNode(&aNode);
+      continue;
+    }
     if (const Element* element = Element::FromNode(node)) {
       for (uint32_t i = 0, count = element->GetAttrCount(); i < count; ++i) {
-        if (IsAttrValueTainted(*element->GetAttrInfoAt(i).mValue)) {
+        BorrowedAttrInfo attr = element->GetAttrInfoAt(i);
+        if (IsRunOrLoadAttribute(*element, attr.mName->LocalName()) &&
+            IsAttrValueTainted(*attr.mValue)) {
           return true;
         }
       }
-      continue;
+    } else if (node->IsText()) {
+      // The children of an inserted DocumentFragment move to aParent.
+      const bool movesToParent =
+          node == &aNode ||
+          (aNode.IsDocumentFragment() && node->GetParentNode() == &aNode);
+      const nsINode* parent = movesToParent ? &aParent : node->GetParentNode();
+      if (IsScriptOrStyle(parent) &&
+          node->AsContent()->GetCharacterDataBuffer()->isTainted()) {
+        return true;
+      }
     }
-    if (!node->IsCharacterData()) {
-      continue;
-    }
-    // The children of an inserted DocumentFragment move to aParent.
-    const bool movesToParent =
-        node == &aNode ||
-        (aNode.IsDocumentFragment() && node->GetParentNode() == &aNode);
-    const nsINode* parent = movesToParent ? &aParent : node->GetParentNode();
-    if (IsScriptOrStyle(parent) &&
-        node->AsContent()->GetCharacterDataBuffer()->isTainted()) {
-      return true;
-    }
+    node = node->GetNextNode(&aNode);
   }
   return false;
 }

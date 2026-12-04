@@ -4150,6 +4150,14 @@ void Element::SetTaintSourceGetAttr(int32_t aNameSpaceID, const nsAtom* aName,
 
 nsresult Element::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
                                         const nsAString& aValue) {
+  // Foxhound: SetEventHandler runs under the script blocker of the attribute
+  // change, which drops its report, so event handler attributes report here.
+  // Like SetEventHandler, documents loaded as data are skipped: no handler
+  // compiles there, and adopting the element into a document reports it.
+  if (aNamespaceID == kNameSpaceID_None && aValue.isTainted() &&
+      IsEventAttributeName(aName) && !OwnerDoc()->IsLoadedAsData()) {
+    ReportTaintSink(aValue, "eventHandler", this);
+  }
   return NS_OK;
 }
 

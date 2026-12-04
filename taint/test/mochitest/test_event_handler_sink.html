@@ -1,0 +1,90 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that setting a tainted event handler attribute reports the eventHandler sink</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SVG = "http://www.w3.org/2000/svg";
+      const CODE = "void 0";
+
+      // Taint reports are dispatched synchronously from the sink.
+      function reportsOf(action) {
+        let reports = [];
+        let listener = report => reports.push(report.detail);
+        addEventListener("__taintreport", listener);
+        try {
+          action();
+        } finally {
+          removeEventListener("__taintreport", listener);
+        }
+        return reports;
+      }
+
+      function checkOneReport(reports, what) {
+        is(reports.map(r => r.sink).join(), "eventHandler", `${what}: one eventHandler report`);
+        if (reports.length != 1) {
+          return;
+        }
+        is(reports[0].str, CODE, `${what}: reported code`);
+        check_taint_source(reports[0].str, "manual taint source");
+      }
+
+      add_task(async function test_ways_to_set_a_handler() {
+        let detached = document.createElement("button");
+        checkOneReport(reportsOf(() => detached.setAttribute("onclick", String.tainted(CODE))),
+                       "setAttribute, element not connected");
+
+        let connected = document.body.appendChild(document.createElement("button"));
+        checkOneReport(reportsOf(() => connected.setAttribute("onmouseover", String.tainted(CODE))),
+                       "setAttribute, connected element");
+
+        checkOneReport(reportsOf(() => document.createElement("div").setAttributeNS(null, "onclick", String.tainted(CODE))),
+                       "setAttributeNS");
+
+        let attr = document.createAttribute("onclick");
+        let span = document.createElement("span");
+        span.setAttributeNode(attr);
+        checkOneReport(reportsOf(() => { attr.value = String.tainted(CODE); }), "Attr.value");
+
+        checkOneReport(reportsOf(() => document.createElementNS(SVG, "rect").setAttribute("onclick", String.tainted(CODE))),
+                       "SVG element");
+
+        checkOneReport(reportsOf(() => document.createElement("body").setAttribute("onload", String.tainted(CODE))),
+                       "a window event handler on body");
+      });
+
+      add_task(async function test_what_does_not_report() {
+        is(reportsOf(() => document.createElement("button").setAttribute("onclick", CODE)).length, 0,
+           "untainted code reports nothing");
+        is(reportsOf(() => document.createElement("button").setAttribute("onnotanevent", String.tainted(CODE))).length, 0,
+           "an attribute that is no event handler reports nothing");
+        is(reportsOf(() => document.createElement("button").setAttribute("title", String.tainted(CODE))).length, 0,
+           "another attribute reports nothing");
+
+        // No handler compiles in a document loaded as data. Adopting the
+        // element into this document reports it through the insertion sink.
+        let inert = new DOMParser().parseFromString("<b></b>", "text/html").body.firstChild;
+        is(reportsOf(() => inert.setAttribute("onclick", String.tainted(CODE))).length, 0,
+           "an element of a DOMParser document reports nothing");
+        let parent = document.body.appendChild(document.createElement("div"));
+        is(reportsOf(() => parent.appendChild(inert)).map(r => r.sink).join(), "element.appendChild",
+           "the element adopted into this document: the insertion report");
+
+        // Handlers that the parser creates are reported by the markup sink.
+        let reports = reportsOf(() => {
+          document.createElement("div").innerHTML = String.tainted(`<b onclick="${CODE}"></b>`);
+        });
+        is(reports.map(r => r.sink).join(), "innerHTML", "parsed markup: the innerHTML report only");
+
+        await SpecialPowers.pushPrefEnv({set: [["tainting.sink.eventHandler", false]]});
+        is(reportsOf(() => document.createElement("button").setAttribute("onclick", String.tainted(CODE))).length, 0,
+           "the sink pref turns the report off");
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

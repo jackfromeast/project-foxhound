@@ -735,10 +735,10 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
 
 // Sinks that report an attribute value of the node while it is set.
 constexpr std::string_view kAttributeSinks[] = {
-    "a.href",      "area.href",     "element.style", "embed.src",
-    "form.action", "iframe.src",    "iframe.srcdoc", "img.src",
-    "img.srcset",  "media.src",     "object.data",   "script.src",
-    "source.src",  "source.srcset", "track.src"};
+    "a.href",       "area.href",   "element.style", "embed.src",
+    "eventHandler", "form.action", "iframe.src",    "iframe.srcdoc",
+    "img.src",      "img.srcset",  "media.src",     "object.data",
+    "script.src",   "source.src",  "source.srcset", "track.src"};
 
 static bool HasRunOrLoadAttributeTaint(const Element& aElement);
 

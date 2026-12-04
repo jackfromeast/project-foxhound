@@ -330,15 +330,14 @@
         });
         is(sinksOf(reports), "innerHTML", "innerHTML, moved into a fragment, then appendChild: one report");
 
-        // Known bug: setAttribute never reports an event handler, so the
-        // insertion does.
+        // An event handler attribute reports when it is set, and marks its
+        // element.
         let button = newParent().appendChild(document.createElement("button"));
-        is(reportsOf(() => button.setAttribute("onclick", String.tainted("void 0"))).length, 0,
-           "setAttribute(onclick) reports nothing");
+        is(sinksOf(reportsOf(() => button.setAttribute("onclick", String.tainted("void 0")))),
+           "eventHandler", "setAttribute(onclick): one report");
         button.remove();
-        reports = reportsOf(() => newParent().appendChild(button));
-        is(sinksOf(reports), "element.appendChild",
-           "onclick set while connected, then removed and inserted again: one report");
+        is(reportsOf(() => newParent().appendChild(button)).length, 0,
+           "onclick set while connected, then removed and inserted again: no second report");
       });
 
       add_task(async function test_marked_node_keeps_its_children_checked() {
@@ -392,7 +391,9 @@
           anchor.setAttribute("onmouseover", String.tainted("void 0"));
           newParent().appendChild(anchor);
         });
-        is(sinksOf(reports), "a.href,element.appendChild", "an attribute added after a.href");
+        // The element keeps the href taint, so eventHandler does not mark it,
+        // and the insertion reports both attributes again.
+        is(sinksOf(reports), "a.href,eventHandler,element.appendChild", "an attribute added after a.href");
 
         let style = document.createElement("style");
         style.appendChild(document.createTextNode(String.tainted("b { color: red }")));

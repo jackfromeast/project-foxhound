@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tainted event handler attributes</title>
+<script>
+window.reports = [];
+window.addEventListener('__taintreport', (e) => {
+  const sources = (e.detail.str.taint || []).map(
+      (r) => r.flow.filter((op) => op.source).map((op) => op.operation).join('+'));
+  window.reports.push(`${e.detail.sink} <- ${[...new Set(sources)].join(',')}`);
+});
+window.cases = [];
+window.executed = [];
+
+// Runs the action, keeps its reports, then fires the event of the handler.
+function check(name, expected, action, eventName = 'click') {
+  const before = window.reports.length;
+  const element = action();
+  window.cases.push({name, expected, reports: window.reports.slice(before)});
+  element.dataset.case = name;
+  element.dispatchEvent(new Event(eventName));
+}
+</script>
+<body>
+<script>
+(() => {
+  const code = new URLSearchParams(location.search).get('q');
+  const direct = ['eventHandler <- location.search'];
+
+  check('setAttribute(onclick) on a connected button', direct, () => {
+    const button = document.body.appendChild(document.createElement('button'));
+    button.setAttribute('onclick', code);
+    return button;
+  });
+  check('setAttribute(onclick), then the button is connected', direct, () => {
+    const button = document.createElement('button');
+    button.setAttribute('onclick', code);
+    return document.body.appendChild(button);
+  });
+  check('setAttribute(onmouseover) on a div', direct, () => {
+    const div = document.body.appendChild(document.createElement('div'));
+    div.setAttribute('onmouseover', code);
+    return div;
+  }, 'mouseover');
+  check('an untainted handler', [], () => {
+    const button = document.body.appendChild(document.createElement('button'));
+    button.setAttribute('onclick', 'executed.push(this.dataset.case)');
+    return button;
+  });
+  check('a DOMParser element, then adopted into the page', ['element.appendChild <- location.search'], () => {
+    const inert = new DOMParser().parseFromString('<button></button>', 'text/html').body.firstChild;
+    inert.setAttribute('onclick', code);
+    return document.body.appendChild(inert);
+  });
+
+  for (const c of window.cases) {
+    c.executed = window.executed.includes(c.name);
+  }
+  window.done = true;
+})();
+</script>

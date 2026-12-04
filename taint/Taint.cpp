@@ -15,6 +15,7 @@
 #include <string>    // stoi and u32string
 #include <algorithm>
 #include <sstream>  // stringstream
+#include <utility>  // exchange
 
 #include "mozilla/Assertions.h"
 
@@ -192,25 +193,28 @@ void TaintNode::addref() {
   }
 }
 
+// Releases the parent of a freed node in the loop rather than in the
+// destructor, so that freeing a long flow cannot overflow the stack.
 void TaintNode::release() {
-  MOZ_ASSERT(refcount_ > 0);
+  TaintNode* node = this;
+  while (node) {
+    MOZ_ASSERT(node->refcount_ > 0);
 
-  // The decrement and the zero test must be a single atomic operation,
-  // otherwise two threads dropping the last two references can both observe
-  // zero and double free. Release/acquire pairing ensures all prior writes
-  // are visible to the thread that runs the destructor.
-  if (refcount_.fetch_sub(1, std::memory_order_release) == 1) {
+    // The decrement and the zero test must be a single atomic operation,
+    // otherwise two threads dropping the last two references can both observe
+    // zero and double free. Release/acquire pairing ensures all prior writes
+    // are visible to the thread that runs the destructor.
+    if (node->refcount_.fetch_sub(1, std::memory_order_release) != 1) {
+      return;
+    }
     std::atomic_thread_fence(std::memory_order_acquire);
-    delete this;
+    TaintNode* parent = std::exchange(node->parent_, nullptr);
+    delete node;
+    node = parent;
   }
 }
 
-TaintNode::~TaintNode() {
-  MOZ_COUNT_DTOR(TaintNode);
-  if (parent_) {
-    parent_->release();
-  }
-}
+TaintNode::~TaintNode() { MOZ_COUNT_DTOR(TaintNode); }
 
 TaintFlow::Iterator::Iterator(TaintNode* head) : current_(head) {}
 

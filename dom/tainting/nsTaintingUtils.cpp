@@ -916,22 +916,23 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
   if (const Element* element = Element::FromNode(aNode)) {
     return HasRunOrLoadAttributeTaint(*element);
   }
-  return aNode.IsText() &&
-         aNode.AsContent()->GetCharacterDataBuffer()->isTainted() &&
-         IsScriptOrStyle(aNode.GetParentNode());
+  return aNode.IsText() && IsScriptOrStyle(aNode.GetParentNode()) &&
+         aNode.AsContent()->GetCharacterDataBuffer()->isTainted();
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,
-// until aVisit returns true.
+// until aVisit returns true. aVisit also gets whether the node lies in a
+// shadow root below aRoot.
 template <typename Visitor>
-static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit) {
+static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit,
+                                     bool aInShadowRoot = false) {
   for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
-    if (aVisit(*node)) {
+    if (aVisit(*node, aInShadowRoot)) {
       return true;
     }
     Element* element = Element::FromNode(node);
     if (ShadowRoot* shadow = element ? element->GetShadowRoot() : nullptr) {
-      if (VisitShadowIncludingTree(*shadow, aVisit)) {
+      if (VisitShadowIncludingTree(*shadow, aVisit, true)) {
         return true;
       }
     }
@@ -939,12 +940,20 @@ static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit) {
   return false;
 }
 
-nsINode* FindUnreportedRunOrLoadTaint(nsINode& aRoot) {
-  nsINode* found = nullptr;
-  VisitShadowIncludingTree(aRoot, [&found](nsINode& aNode) {
-    if (!IsTaintReported(aNode) && HoldsRunOrLoadTaint(aNode)) {
-      found = &aNode;
-      return true;
+bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
+                                  nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots) {
+  bool found = false;
+  VisitShadowIncludingTree(aRoot, [&](nsINode& aNode, bool aInShadowRoot) {
+    if (IsTaintReported(aNode) || !HoldsRunOrLoadTaint(aNode)) {
+      return false;
+    }
+    found = true;
+    if (aInShadowRoot &&
+        std::none_of(aInShadowRoots.begin(), aInShadowRoots.end(),
+                     [&aNode](const nsCOMPtr<nsINode>& aListed) {
+                       return aNode.IsInclusiveDescendantOf(aListed);
+                     })) {
+      aInShadowRoots.AppendElement(&aNode);
     }
     return false;
   });
@@ -955,7 +964,7 @@ void MarkRunOrLoadTaintReported(nsINode& aRoot) {
   if (aRoot.OwnerDoc()->IsLoadedAsData()) {
     return;
   }
-  VisitShadowIncludingTree(aRoot, [](nsINode& aNode) {
+  VisitShadowIncludingTree(aRoot, [](nsINode& aNode, bool) {
     if (HoldsRunOrLoadTaint(aNode)) {
       MarkTaintReported(aNode);
     }

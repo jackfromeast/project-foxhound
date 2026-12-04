@@ -2447,8 +2447,10 @@ namespace {
 // DOMParser, never run anything, so insertions into them do not apply. After
 // a successful insertion, Report() reports the inserted nodes if they hold
 // run-or-load taint that no sink reported yet (see
-// FindUnreportedRunOrLoadTaint), and marks that taint as reported. Nothing is
-// scanned before the insertion, so a throwing insertion costs nothing.
+// FindUnreportedRunOrLoadTaint), and marks that taint as reported once the
+// report went out. The report holds the markup of the inserted nodes and of
+// each tainted node in their shadow roots. Nothing is scanned before the
+// insertion, so a throwing insertion costs nothing.
 class MOZ_STACK_CLASS InsertionSink final {
  public:
   // Construct it before the insertion, which empties an inserted
@@ -2473,13 +2475,12 @@ class MOZ_STACK_CLASS InsertionSink final {
     if (aRv.Failed() || mInserted.IsEmpty()) {
       return;
     }
-    nsINode* tainted = nullptr;
+    bool found = false;
+    nsTArray<nsCOMPtr<nsINode>> inShadowRoots;
     for (nsINode* node : mInserted) {
-      if ((tainted = FindUnreportedRunOrLoadTaint(*node))) {
-        break;
-      }
+      found |= FindUnreportedRunOrLoadTaint(*node, inShadowRoots);
     }
-    if (!tainted) {
+    if (!found) {
       return;
     }
 
@@ -2488,11 +2489,10 @@ class MOZ_STACK_CLASS InsertionSink final {
       AppendMarkup(*node, markup);
     }
     // Taint inside a shadow root is not part of the inserted markup.
-    if (!markup.isTainted()) {
-      markup.Truncate();
-      AppendMarkup(*tainted, markup);
+    for (nsINode* node : inShadowRoots) {
+      AppendMarkup(*node, markup);
     }
-    if (NS_FAILED(ReportTaintSink(markup, mName, mInserted[0]))) {
+    if (!ReportedTaintSink(markup, mName, mInserted[0])) {
       return;
     }
     for (nsINode* node : mInserted) {

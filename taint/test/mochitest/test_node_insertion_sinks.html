@@ -290,6 +290,16 @@
         });
         is(sinksOf(reports), "a.href", "a.href then appendChild: one report");
 
+        // Attributes that cannot run code or load anything keep the mark.
+        anchor = document.createElement("a");
+        reports = reportsOf(() => {
+          anchor.href = String.tainted("#tainted");
+          anchor.setAttribute("title", String.tainted("title"));
+          anchor.className = "link";
+          newParent().appendChild(anchor);
+        });
+        is(sinksOf(reports), "a.href", "a.href, title and class, then appendChild: one report");
+
         let div = document.createElement("div");
         reports = reportsOf(() => {
           div.innerHTML = String.tainted(MARKUP);

@@ -110,6 +110,11 @@ bool IsTaintSinkActive(const char* aName);
 void MarkTaintReported(nsINode& aNode);
 void ClearTaintReported(nsINode& aNode);
 
+// Foxhound: ClearTaintReported, for an element whose attribute aName is about
+// to change. Attributes outside the run-or-load list keep the mark.
+void ClearTaintReportedForAttribute(mozilla::dom::Element& aElement,
+                                    const nsAtom* aName);
+
 // Foxhound: The first node in aRoot's tree, shadow trees included, that holds
 // run-or-load taint and is not marked as reported, or null.
 nsINode* FindUnreportedRunOrLoadTaint(nsINode& aRoot);

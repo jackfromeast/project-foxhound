@@ -887,6 +887,12 @@ static bool IsAttrValueTainted(const nsAttrValue& aValue) {
   return buffer && buffer->isTainted();
 }
 
+void ClearTaintReportedForAttribute(Element& aElement, const nsAtom* aName) {
+  if (aElement.HasProperties() && IsRunOrLoadAttribute(aElement, aName)) {
+    ClearTaintReported(aElement);
+  }
+}
+
 static bool HasRunOrLoadAttributeTaint(const Element& aElement) {
   for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
     BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);

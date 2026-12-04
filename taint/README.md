@@ -129,7 +129,8 @@ innerHTML, outerHTML, insertAdjacentHTML, createContextualFragment and the
 script text sinks mark the nodes they parse or create, and the attribute sinks
 such as a.href mark their element if none of its other attributes carries
 run-or-load taint. A mark covers the node's own attributes and text, not its
-descendants, and changing the node's attributes or text removes it.
+descendants. Setting one of the attributes above, or changing the node's text,
+removes it.
 
 In dom/base/Location.cpp
 * location.hash

@@ -4,7 +4,9 @@
 
 #include "mozilla/dom/NavigationHistoryEntry.h"
 
+#include "mozilla/ScopeExit.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/NavigationHistoryEntryBinding.h"
 #include "mozilla/dom/NavigationUtils.h"
 #include "mozilla/dom/SessionHistoryEntry.h"
@@ -111,6 +113,15 @@ bool NavigationHistoryEntry::SameDocument() const {
 void NavigationHistoryEntry::GetState(JSContext* aCx,
                                       JS::MutableHandle<JS::Value> aResult,
                                       ErrorResult& aRv) const {
+  // Foxhound: the state is an input. The read is reported on every return
+  // that does not throw, also when there is no state.
+  auto report = MakeScopeExit([&] {
+    if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+      ReportJSValueRead(aCx, "NavigationHistoryEntry", "getState", aResult,
+                        !aResult.isUndefined());
+    }
+  });
+
   // Step 1
   aResult.setUndefined();
   if (!HasActiveDocument()) {

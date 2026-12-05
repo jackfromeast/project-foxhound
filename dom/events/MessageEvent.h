@@ -85,6 +85,8 @@ class MessageEvent final : public Event {
 
  private:
   JS::Heap<JS::Value> mData;
+  // Foxhound: whether GetData has marked mData as a MessageEvent source.
+  bool mDataTaintMarked = false;
   nsString mOrigin;
   nsString mLastEventId;
   RefPtr<BrowsingContext> mWindowSource;

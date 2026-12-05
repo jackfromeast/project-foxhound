@@ -53,11 +53,15 @@ async function indexedDBRoundTrip(value) {
   await check('history.replaceState, history.state', direct, history.state.payload);
   await check('structuredClone(object)', direct, structuredClone({payload}).payload);
   await check('structuredClone(string)', direct, structuredClone(payload));
-  await check('postMessage to self', 'innerHTML <- MessageEvent+location.search',
-      new Promise((resolve) => {
-        window.addEventListener('message', (e) => resolve(e.data.payload), {once: true});
-        window.postMessage({payload}, '*');
-      }));
+  const viaMessage = 'innerHTML <- MessageEvent+location.search';
+  const postToSelf = (data, pick) => new Promise((resolve) => {
+    window.addEventListener('message', (e) => resolve(pick(e.data)), {once: true});
+    window.postMessage(data, '*');
+  });
+  await check('postMessage to self', viaMessage, postToSelf({payload}, (d) => d.payload));
+  await check('postMessage of nested data to self', viaMessage,
+      postToSelf({type: 'render', data: {html: payload}}, (d) => d.data.html));
+  await check('postMessage of an array to self', viaMessage, postToSelf([payload], (d) => d[0]));
   await check('IndexedDB put(string), get', direct, indexedDBRoundTrip(payload));
   await check('IndexedDB put(object), get', direct, indexedDBRoundTrip({payload}).then((v) => v.payload));
 

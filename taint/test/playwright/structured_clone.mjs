@@ -1,7 +1,8 @@
 // Checks through Playwright that strings keep their taint through structured
 // clone: history.state, structuredClone, postMessage and IndexedDB. Each case
 // writes the cloned string to innerHTML and must report exactly that sink with
-// the location.search source.
+// the location.search source, after a postMessage with the MessageEvent
+// source as well, however deep the string sits in the message.
 //
 // Usage:
 //   npm install

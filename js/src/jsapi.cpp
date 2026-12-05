@@ -31,6 +31,7 @@
 #include "builtin/AtomicsObject.h"
 #include "builtin/Eval.h"
 #include "builtin/JSON.h"
+#include "builtin/MapObject.h"
 #include "builtin/Math.h"
 #include "builtin/Promise.h"
 #include "builtin/Symbol.h"
@@ -82,6 +83,7 @@
 #include "util/Identifier.h"  // IsIdentifier
 #include "util/StringBuilder.h"
 #include "util/Text.h"
+#include "vm/ArrayObject.h"
 #include "vm/BoundFunctionObject.h"
 #include "vm/EnvironmentObject.h"
 #include "vm/ErrorObject.h"
@@ -99,6 +101,7 @@
 #include "vm/PromiseObject.h"  // js::PromiseObject
 #include "vm/Runtime.h"
 #include "vm/SavedStacks.h"
+#include "vm/StringObject.h"
 #include "vm/StringType.h"
 #include "vm/Time.h"
 #include "vm/ToSource.h"
@@ -5107,24 +5110,77 @@ JS_MarkTaintSource(JSContext* cx, JSString* str, const TaintOperation& op)
   }
 }
 
+// Foxhound: the most values that JS_MarkTaintSource visits in one value.
+static constexpr size_t kMaxTaintSourceValues = size_t(1) << 22;
+
+// Foxhound: the objects that JS_MarkTaintSource looks into, the ones that
+// structured clone creates with strings inside.
+static bool IsTaintSourceContainer(JSObject* obj) {
+  return obj->is<PlainObject>() || obj->is<ArrayObject>() ||
+         obj->is<MapObject>() || obj->is<SetObject>() ||
+         obj->is<StringObject>() || obj->is<ErrorObject>();
+}
+
+// Marks every string in |value|, also the strings nested in the objects above,
+// so that a flow keeps a hop such as a message however deep its string sits.
+// The strings share one source node. Each object is visited once, at most
+// kMaxTaintSourceValues values are visited, and nothing in the walk can GC.
 JS_PUBLIC_API void
 JS_MarkTaintSource(JSContext* cx, JS::MutableHandleValue value, const TaintOperation& op)
 {
-  if (value.isString()) {
-    // If we have a string, set taint directly
-    JS_MarkTaintSource(cx, value.toString(), op);
-  } else if (value.isObject()) {
-    // If it is an object, loop over contents
-    // This function is used for convenience to taint all
-    // strings in an object like '{ payload : "hello!" }'
-    NativeObject *obj = MaybeNativeObject(value.toObjectOrNull());
-    if (obj) {
-      for (size_t i = 0; i < obj->slotSpan(); i++) {
-        JS::Value slot = obj->getSlot(i);
-        if (slot.isString()) {
-          JS_MarkTaintSource(cx, slot.toString(), op);
-        }
+  JS::AutoAssertNoGC nogc(cx);
+  TaintFlow source(op);
+  Vector<NativeObject*, 8, SystemAllocPolicy> pending;
+  HashSet<JSObject*, PointerHasher<JSObject*>, SystemAllocPolicy> seen;
+  size_t budget = kMaxTaintSourceValues;
+  auto visit = [&](const Value& v) {
+    if (budget == 0) {
+      return false;
+    }
+    budget--;
+    if (v.isString()) {
+      JSString* str = v.toString();
+      if (!str->isAtom() && str->length() > 0) {
+        str->taint().overlay(0, str->length(), source);
       }
+    } else if (v.isObject() && IsTaintSourceContainer(&v.toObject())) {
+      JSObject* obj = &v.toObject();
+      auto p = seen.lookupForAdd(obj);
+      if (!p &&
+          (!seen.add(p, obj) || !pending.append(&obj->as<NativeObject>()))) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (!visit(value)) {
+    return;
+  }
+  while (!pending.empty()) {
+    NativeObject* obj = pending.popCopy();
+    for (uint32_t i = 0; i < obj->slotSpan(); i++) {
+      if (!visit(obj->getSlot(i))) {
+        return;
+      }
+    }
+    for (uint32_t i = 0; i < obj->getDenseInitializedLength(); i++) {
+      if (!visit(obj->getDenseElement(i))) {
+        return;
+      }
+    }
+    bool more = true;
+    if (obj->is<MapObject>()) {
+      more = MapObject::Table(&obj->as<MapObject>())
+                 .forEachEntry([&](auto& entry) {
+                   return visit(entry.key.get()) && visit(entry.value.get());
+                 });
+    } else if (obj->is<SetObject>()) {
+      more = SetObject::Table(&obj->as<SetObject>())
+                 .forEachEntry([&](auto& entry) { return visit(entry.get()); });
+    }
+    if (!more) {
+      return;
     }
   }
 }

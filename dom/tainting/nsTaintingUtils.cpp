@@ -852,6 +852,8 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
   return NS_OK;
 }
 
+bool IsTaintSourceActive(const char* aName) { return isSourceActive(aName); }
+
 bool IsTaintSinkActive(const char* aName) { return isSinkActive(aName); }
 
 static nsAtom* TaintReportedProperty() {

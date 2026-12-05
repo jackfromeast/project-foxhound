@@ -62,8 +62,9 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
   // Foxhound: MessageEvent source on every string of the data, nested ones
   // included. It is marked once, on the event's own data, so that every reader
   // sees the same flows and a page reading event.data in a loop does not walk
-  // the data each time.
-  if (!mDataTaintMarked) {
+  // the data each time. A read that is no source, by privileged script or
+  // while the source is off, leaves the marking to the next read.
+  if (!mDataTaintMarked && IsTaintSourceActive("MessageEvent")) {
     mDataTaintMarked = true;
     JS::Rooted<JS::Value> data(aCx, mData);
     MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);

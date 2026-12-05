@@ -105,6 +105,11 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name, const nsAString &arg);
 
+// Foxhound: Whether tainting and the source called aName are enabled for the
+// calling script. Privileged script is no source while
+// tainting.skipChromeSources is set.
+bool IsTaintSourceActive(const char* aName);
+
 // Foxhound: Whether tainting and the sink called aName are enabled.
 bool IsTaintSinkActive(const char* aName);
 

@@ -243,10 +243,14 @@ allows 2^20 nodes. The writer stays within these limits. It cuts longer
 strings, drops the extra arguments, and leaves out the newest nodes of a flow
 that does not fit, so that the flow keeps its source.
 
-The first read of MessageEvent.data (dom/events/MessageEvent.cpp) marks every
-string in the data with a MessageEvent source, on top of the cloned flow. That
-includes the strings nested in objects, arrays, Map and Set entries, String
-objects and errors. The walk visits each object once and at most 2^22 values.
+MessageEvent.data (dom/events/MessageEvent.cpp) marks every string in the data
+with a MessageEvent source, on top of the cloned flow, on the first read for
+which the source is on. That includes the strings nested in objects, arrays,
+Map and Set entries, String objects and errors. The walk visits each object
+once and at most 2^22 values. Privileged script is no source while
+tainting.skipChromeSources is set, so a read by it, or one while
+tainting.source.MessageEvent is off, marks nothing and leaves the marking to
+the next read.
 
 ## Modified string classes
 

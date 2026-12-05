@@ -145,6 +145,32 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // Each event lists only the workers of its own batch, indexed per batch.
+      add_task(async function test_workers_per_batch() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wk7=1&wk8=1&fxdecoy=1");
+        runInFrame(state, `
+          const source = key => "onmessage = e => { new URLSearchParams(e.data).get('" + key + "'); };";
+          window.firstWorker = new Worker(URL.createObjectURL(new Blob([source("wk7")])));
+          firstWorker.postMessage(location.search);
+        `);
+        await settle(500);
+        runInFrame(state, `
+          window.secondWorker = new Worker(URL.createObjectURL(new Blob([
+            "onmessage = e => { new URLSearchParams(e.data).get('wk8'); };"])));
+          secondWorker.postMessage(location.search);
+        `);
+        await settle(500);
+        let second = state.events.find(d => d.records.some(r => r.key === "wk8"));
+        is(second?.workers.length, 1, "the second batch lists one worker");
+        is(second?.records.find(r => r.key === "wk8")?.worker, 0, "its record indexes the batch's list");
+        let first = state.events.find(d => d.records.some(r => r.key === "wk7"));
+        isnot(first?.workers[0]?.worker_url, second?.workers[0]?.worker_url, "each batch names its own worker");
+        runInFrame(state, `firstWorker.terminate(); secondWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_present_and_absent() {
         await setInputPrefs();
         let state = await openInputFrame("?wk5=1&fxdecoy=1");

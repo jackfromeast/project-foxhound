@@ -12,7 +12,9 @@
           (event) => {
             if(event.data === "tainted") {
                 check_tainted(event.data);
-                is(event.data.taint[0].flow[0].operation, "MessageEvent");
+                // The data is marked once, so the function operation that
+                // check_tainted added sits on top of the MessageEvent source.
+                check_taint_source(event.data, "MessageEvent");
                 SimpleTest.finish();
             }
           },

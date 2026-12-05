@@ -28,6 +28,52 @@
         checkSameTaint({copy: copy.object.valueOf(), original: original.s}, `${what} String object`);
       }
 
+      // A string received in a message carries |hops| MessageEvent sources on
+      // top of its original flow, one for each message it went through.
+      function checkMessageTaint({copy, original}, hops, what) {
+        ok(copy === original, `${what}: string`);
+        let flow = copy.taint[0]?.flow ?? [];
+        let added = flow.slice(0, hops);
+        ok(added.length === hops && added.every(op => op.operation === "MessageEvent" && op.source),
+           `${what}: ${hops} MessageEvent source on top, got ${JSON.stringify(flow.map(op => op.operation))}`);
+        is(JSON.stringify(flow.slice(hops)), JSON.stringify(original.taint[0].flow),
+           `${what}: the original flow follows`);
+      }
+
+      // Strings at every depth of the data of a message: in objects, arrays,
+      // Map and Set entries, String objects and errors, next to a cycle.
+      function newMessageValue() {
+        let s = String.tainted("<b>payload</b>");
+        let value = {
+          s,
+          list: [s, "untainted"],
+          deep: {a: {b: [{c: s}]}},
+          map: new Map([["key", s], ["object", {inMap: s}]]),
+          set: new Set([{inSet: s}]),
+          object: new String(s),
+          error: new Error(s),
+        };
+        value.self = value;
+        return value;
+      }
+
+      function checkMessageValue(copy, original, hops, what) {
+        let s = original.s;
+        checkMessageTaint({copy: copy.s, original: s}, hops, `${what} property`);
+        checkMessageTaint({copy: copy.list[0], original: s}, hops, `${what} array element`);
+        checkMessageTaint({copy: copy.deep.a.b[0].c, original: s}, hops, `${what} nested property`);
+        checkMessageTaint({copy: copy.map.get("key"), original: s}, hops, `${what} Map value`);
+        checkMessageTaint({copy: copy.map.get("object").inMap, original: s}, hops, `${what} object in a Map`);
+        checkMessageTaint({copy: [...copy.set][0].inSet, original: s}, hops, `${what} object in a Set`);
+        checkMessageTaint({copy: copy.object.valueOf(), original: s}, hops, `${what} String object`);
+        checkMessageTaint({copy: copy.error.message, original: s}, hops, `${what} Error message`);
+        ok(copy.self === copy, `${what}: cycle`);
+        let untainted = copy.list[1].taint;
+        ok(untainted.length === 1 && untainted[0].flow.length === hops &&
+           untainted[0].flow.every(op => op.operation === "MessageEvent"),
+           `${what}: an untainted string gets ${hops} MessageEvent source`);
+      }
+
       add_task(async function test_structuredClone() {
         let value = newValue();
         checkSameTaint({copy: structuredClone(value.s), original: value.s}, "structuredClone(string)");
@@ -44,34 +90,31 @@
       });
 
       add_task(async function test_postMessage() {
-        let value = newValue();
+        let value = newMessageValue();
         let data = await new Promise(resolve => {
-          addEventListener("message", e => resolve(e.data), {once: true});
+          addEventListener("message", e => {
+            // The data is marked once, however often it is read.
+            e.data;
+            e.data;
+            resolve(e.data);
+          }, {once: true});
           postMessage(value, "*");
         });
-        // Every read of MessageEvent.data, SimpleTest's own listener included,
-        // adds a MessageEvent source on top of the original flow.
-        let flow = data.s.taint[0].flow;
-        let original = flow.findIndex(op => op.operation !== "MessageEvent");
-        ok(original > 0, "postMessage: MessageEvent is the newest operation");
-        is(JSON.stringify(flow.slice(original)), JSON.stringify(value.s.taint[0].flow),
-           "postMessage: the original flow follows MessageEvent");
-        checkSameTaint({copy: data.list[0], original: value.s}, "postMessage nested string");
+        checkMessageValue(data, value, 1, "postMessage");
       });
 
       add_task(async function test_MessageChannel() {
-        let value = newValue();
+        let value = newMessageValue();
         let channel = new MessageChannel();
         let data = await new Promise(resolve => {
           channel.port2.onmessage = e => resolve(e.data);
           channel.port1.postMessage(value);
         });
-        check_taint_source(data.s, SOURCE);
-        checkSameTaint({copy: data.list[0], original: value.s}, "MessageChannel nested string");
+        checkMessageValue(data, value, 1, "MessageChannel");
       });
 
       add_task(async function test_worker() {
-        let value = newValue();
+        let value = newMessageValue();
         let url = URL.createObjectURL(new Blob(["onmessage = e => postMessage(e.data);"]));
         let worker = new Worker(url);
         let data = await new Promise(resolve => {
@@ -80,8 +123,8 @@
         });
         worker.terminate();
         URL.revokeObjectURL(url);
-        check_taint_source(data.s, SOURCE);
-        checkSameTaint({copy: data.list[0], original: value.s}, "worker round trip, nested string");
+        // One MessageEvent source from the worker, one from the page.
+        checkMessageValue(data, value, 2, "worker round trip");
       });
 
       function request(r) {

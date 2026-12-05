@@ -59,15 +59,22 @@ JSObject* MessageEvent::WrapObjectInternal(JSContext* aCx,
 
 void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
                            ErrorResult& aRv) {
+  // Foxhound: MessageEvent source on every string of the data, nested ones
+  // included. It is marked once, on the event's own data, so that every reader
+  // sees the same flows and a page reading event.data in a loop does not walk
+  // the data each time.
+  if (!mDataTaintMarked) {
+    mDataTaintMarked = true;
+    JS::Rooted<JS::Value> data(aCx, mData);
+    MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+  }
+
   aData.set(mData);
 
   if (!JS_WrapValue(aCx, aData)) {
     aRv.Throw(NS_ERROR_FAILURE);
     return;
   }
-
-  // Foxhound: MessageEvent source
-  MarkTaintSource(aCx, aData, "MessageEvent", mOrigin);
 }
 
 void MessageEvent::GetOrigin(nsAString& aOrigin) const { aOrigin = mOrigin; }
@@ -140,6 +147,7 @@ void MessageEvent::InitMessageEvent(
 
   Event::InitEvent(aType, aCanBubble, aCancelable);
   mData = aData;
+  mDataTaintMarked = false;
   mozilla::HoldJSObjects(this);
   mOrigin = aOrigin;
   mLastEventId = aLastEventId;

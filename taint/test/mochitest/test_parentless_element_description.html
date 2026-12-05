@@ -1,0 +1,74 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that taint reports name an element without a parent by a number, not by its address</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // An element without a parent has no XPath, so a report describes it by
+      // its name, a number and its attributes, for example `span@3 id="x"`.
+      // The number stands in for the element's address, which page script
+      // could read from the report. Each document numbers these elements from
+      // 1, in the order it first describes them.
+
+      // The description of |element| in the report of a tainted innerHTML.
+      // Reports are dispatched synchronously from the sink.
+      function describe(element) {
+        let reports = [];
+        let listener = report => reports.push(report.detail);
+        addEventListener("__taintreport", listener);
+        try {
+          element.innerHTML = String.tainted("<b>payload</b>");
+        } finally {
+          removeEventListener("__taintreport", listener);
+        }
+        is(reports.length, 1, "one innerHTML report");
+        let report = reports[0];
+        let sink = report?.str.taint[0].flow.find(op => op.operation == report.sink);
+        return sink?.arguments[0];
+      }
+
+      // The number in the description of an element without attributes.
+      function numberOf(element, what) {
+        let description = describe(element);
+        let match = /^([a-z]+)@(\d+)$/.exec(description);
+        ok(match && match[1] == element.localName,
+           `${what}: described by its name and a number, got ${description}`);
+        return match ? Number(match[2]) : NaN;
+      }
+
+      add_task(async function test_numbers_within_a_document() {
+        let first = document.createElement("div");
+        let second = document.createElement("div");
+        let n = numberOf(first, "first element");
+        is(numberOf(second, "second element"), n + 1, "the next element gets the next number");
+        is(numberOf(first, "first element again"), n, "an element keeps its number");
+        document.body.append(first);
+        first.remove();
+        is(numberOf(first, "first element after it had a parent"), n, "the number survives a parent");
+
+        let span = document.createElement("span");
+        span.id = "x";
+        span.setAttribute("title", 'say "hi"');
+        is(describe(span), `span@${n + 2} id="x" title="say \\"hi\\""`,
+           "an element with attributes: its name, its number and its attributes");
+      });
+
+      add_task(async function test_numbers_per_document() {
+        let ours = numberOf(document.createElement("div"), "element of this document");
+        let other = document.implementation.createHTMLDocument("");
+        let foreign = other.createElement("div");
+        is(numberOf(foreign, "element of another document"), 1, "another document numbers from 1");
+        is(numberOf(other.createElement("p"), "second element of another document"), 2,
+           "another document numbers on");
+        is(numberOf(document.createElement("div"), "element of this document after the other"), ours + 1,
+           "the other document's numbers do not count here");
+        document.adoptNode(foreign);
+        is(numberOf(foreign, "adopted element"), ours + 2, "an adopted element gets a number of its new document");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

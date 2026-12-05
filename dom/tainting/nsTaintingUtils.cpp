@@ -269,6 +269,47 @@ static TaintOperation GetTaintOperation(JSContext *cx, const char* name, const n
   return TaintOperation(name);
 }
 
+// Foxhound: stands in for the address of an element without a parent in taint
+// reports, which page script can read. Each document numbers these elements
+// from 1 and keeps the last number under the same property. The property does
+// not move with an adopted element, so its new document numbers it again.
+static uint64_t TaintElementNumber(const mozilla::dom::Element* aElement) {
+  RefPtr<nsAtom> property = NS_AtomizeMainThread(u"foxhoundTaintNumber"_ns);
+  uintptr_t number =
+      reinterpret_cast<uintptr_t>(aElement->GetProperty(property));
+  if (!number) {
+    mozilla::dom::Document* document = aElement->OwnerDoc();
+    number = reinterpret_cast<uintptr_t>(document->GetProperty(property)) + 1;
+    document->SetProperty(property, reinterpret_cast<void*>(number));
+    const_cast<mozilla::dom::Element*>(aElement)->SetProperty(
+        property, reinterpret_cast<void*>(number));
+  }
+  return number;
+}
+
+// Foxhound: Element::Describe with TaintElementNumber in place of the address.
+static void DescribeElementWithoutParent(const mozilla::dom::Element* aElement,
+                                         nsAString& aOut) {
+  aOut.Append(aElement->NodeInfo()->QualifiedName());
+  aOut.Append(u'@');
+  aOut.AppendInt(TaintElementNumber(aElement));
+  for (uint32_t i = 0; i < aElement->GetAttrCount(); i++) {
+    mozilla::dom::BorrowedAttrInfo attr = aElement->GetAttrInfoAt(i);
+    nsAutoString name;
+    attr.mName->GetQualifiedName(name);
+    nsAutoString value;
+    attr.mValue->ToString(value);
+    for (uint32_t j = value.Length(); j > 0; --j) {
+      if (value[j - 1] == char16_t('"')) value.Insert(char16_t('\\'), j - 1);
+    }
+    aOut.Append(u' ');
+    aOut.Append(name);
+    aOut.AppendLiteral("=\"");
+    aOut.Append(value);
+    aOut.Append(u'"');
+  }
+}
+
 static void DescribeElement(const nsINode* node, nsAString& aInput)
 {
   aInput.Truncate();
@@ -277,8 +318,7 @@ static void DescribeElement(const nsINode* node, nsAString& aInput)
     XPathGenerator::Generate(node, aInput, false);
     if (aInput.IsEmpty()) {
       if (node->IsElement()) {
-        const mozilla::dom::Element* element = node->AsElement();
-        element->Describe(aInput);
+        DescribeElementWithoutParent(node->AsElement(), aInput);
       }
     }
   }

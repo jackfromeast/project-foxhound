@@ -39,6 +39,7 @@
 #include "mozilla/dom/FileList.h"
 #include "mozilla/dom/FileListBinding.h"
 #include "mozilla/dom/IDBObjectStoreBinding.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/MemoryBlobImpl.h"
 #include "mozilla/dom/StreamBlobImpl.h"
 #include "mozilla/dom/StructuredCloneHolder.h"
@@ -1136,6 +1137,12 @@ RefPtr<IDBRequest> IDBObjectStore::GetAllInternal(
   const RequestParams params = CreateRequestParams(aType, parsedOptions);
 
   auto request = GenerateRequest(aCx, this).unwrap();
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    request->SetInputRead(aType == GetRequestType::Key      ? "getAllKeys"
+                          : aType == GetRequestType::Record ? "getAllRecords"
+                                                            : "getAll",
+                          parsedOptions.optionalKeyRange().ptrOr(nullptr));
+  }
 
   switch (aType) {
     case GetRequestType::Key:
@@ -1489,6 +1496,9 @@ RefPtr<IDBRequest> IDBObjectStore::GetInternal(bool aKeyOnly, JSContext* aCx,
                : RequestParams{ObjectStoreGetParams(id, serializedKeyRange)};
 
   auto request = GenerateRequest(aCx, this).unwrap();
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    request->SetInputRead(aKeyOnly ? "getKey" : "get", &serializedKeyRange);
+  }
 
   IDB_LOG_MARK_CHILD_TRANSACTION_REQUEST(
       "database(%s).transaction(%s).objectStore(%s).get(%s)",
@@ -1795,6 +1805,9 @@ RefPtr<IDBRequest> IDBObjectStore::Count(JSContext* aCx,
   }
 
   auto request = GenerateRequest(aCx, this).unwrap();
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    request->SetInputRead("count", params.optionalKeyRange().ptrOr(nullptr));
+  }
 
   IDB_LOG_MARK_CHILD_TRANSACTION_REQUEST(
       "database(%s).transaction(%s).objectStore(%s).count(%s)",

@@ -17,6 +17,7 @@
 #include "ProfilerHelpers.h"
 #include "ReportInternalError.h"
 #include "mozilla/ErrorResult.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/indexedDB/PBackgroundIDBSharedTypes.h"
 
 // Include this last to avoid path problems on Windows.
@@ -369,6 +370,9 @@ RefPtr<IDBRequest> IDBIndex::GetInternal(bool aKeyOnly, JSContext* aCx,
   }
 
   auto request = GenerateRequest(aCx, this).unwrap();
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    request->SetInputRead(aKeyOnly ? "getKey" : "get", &serializedKeyRange);
+  }
 
   if (aKeyOnly) {
     IDB_LOG_MARK_CHILD_TRANSACTION_REQUEST(
@@ -445,6 +449,12 @@ RefPtr<IDBRequest> IDBIndex::GetAllInternal(GetRequestType aType,
   const RequestParams params = CreateRequestParams(aType, options);
 
   auto request = GenerateRequest(aCx, this).unwrap();
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    request->SetInputRead(aType == GetRequestType::Key      ? "getAllKeys"
+                          : aType == GetRequestType::Record ? "getAllRecords"
+                                                            : "getAll",
+                          options.optionalKeyRange().ptrOr(nullptr));
+  }
 
   switch (aType) {
     case GetRequestType::Value:
@@ -620,6 +630,9 @@ RefPtr<IDBRequest> IDBIndex::Count(JSContext* aCx, JS::Handle<JS::Value> aKey,
   }
 
   auto request = GenerateRequest(aCx, this).unwrap();
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    request->SetInputRead("count", params.optionalKeyRange().ptrOr(nullptr));
+  }
 
   IDB_LOG_MARK_CHILD_TRANSACTION_REQUEST(
       "database(%s).transaction(%s).objectStore(%s).index(%s)."

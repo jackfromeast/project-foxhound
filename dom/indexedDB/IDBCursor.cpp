@@ -14,9 +14,12 @@
 #include "ReportInternalError.h"
 #include "mozilla/ErrorResult.h"
 #include "mozilla/HoldDropJSObjects.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/UnionTypes.h"
 #include "mozilla/dom/indexedDB/PBackgroundIDBSharedTypes.h"
+#include "nsJSUtils.h"
 #include "nsString.h"
+#include "nsTaintingUtils.h"
 
 // Include this last to avoid path problems on Windows.
 #include "ActorsChild.h"
@@ -236,6 +239,40 @@ void IDBTypedCursor<CursorType>::GetSource(
   }
 }
 
+namespace {
+
+// Foxhound: a cursor's key and value reads are reported with the cursor's key
+// as the record's key.
+void ReportCursorRead(JSContext* aCx, const char* aOperation,
+                      const indexedDB::Key& aKey,
+                      JS::Handle<JS::Value> aValue) {
+  nsAutoString key;
+  bool hasKey = IDBRequest::KeyToInputKey(aKey, key);
+  nsTArray<nsCString> sources;
+  nsAutoJSString string;
+  bool isString = aValue.isString();
+  if (isString) {
+    if (!string.init(aCx, aValue)) {
+      JS_ClearPendingException(aCx);
+      return;
+    }
+    CollectAttackerSources(string.Taint(), sources);
+  }
+  InputRead read;
+  read.mSource = "IndexedDB";
+  read.mOperation = aOperation;
+  read.mKey = hasKey ? &key : nullptr;
+  read.mPresent = !aValue.isUndefined();
+  read.mValue = isString ? &string : nullptr;
+  read.mValueTag = isString || aValue.isUndefined() ? nullptr
+                   : aValue.isObject()               ? "[object]"
+                                                     : "[number]";
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
+}
+
+}  // namespace
+
 template <IDBCursor::Type CursorType>
 void IDBTypedCursor<CursorType>::GetKey(JSContext* const aCx,
                                         JS::MutableHandle<JS::Value> aResult,
@@ -263,6 +300,9 @@ void IDBTypedCursor<CursorType>::GetKey(JSContext* const aCx,
   }
 
   aResult.set(mCachedKey);
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportCursorRead(aCx, "cursor.key", mData.mKey, aResult);
+  }
 }
 
 template <IDBCursor::Type CursorType>
@@ -327,6 +367,9 @@ void IDBTypedCursor<CursorType>::GetValue(JSContext* const aCx,
     }
 
     aResult.set(mCachedValue);
+    if (MOZ_UNLIKELY(InputReportsEnabled())) {
+      ReportCursorRead(aCx, "cursor.value", mData.mKey, aResult);
+    }
   } else {
     MOZ_CRASH("This shouldn't be callable on a key-only cursor.");
   }

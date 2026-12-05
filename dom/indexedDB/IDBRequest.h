@@ -39,6 +39,11 @@ struct Nullable;
 class OwningIDBObjectStoreOrIDBIndexOrIDBCursor;
 class StrongWorkerRef;
 
+namespace indexedDB {
+class Key;
+class SerializedKeyRange;
+}  // namespace indexedDB
+
 namespace detail {
 // This class holds the IID for use with NS_GET_IID.
 class PrivateIDBRequest {
@@ -65,6 +70,11 @@ class IDBRequest : public DOMEventTargetHelper {
   uint64_t mLoggingSerialNumber;
   nsresult mErrorCode;
   bool mHaveResultOrErrorCode;
+
+  // Foxhound: see SetInputRead.
+  const char* mInputOperation = nullptr;
+  nsString mInputKey;
+  bool mHasInputKey = false;
 
  public:
   [[nodiscard]] static MovingNotNull<RefPtr<IDBRequest>> Create(
@@ -177,10 +187,24 @@ class IDBRequest : public DOMEventTargetHelper {
 
   void GetResult(JS::MutableHandle<JS::Value> aResult, ErrorResult& aRv) const;
 
+  // Foxhound: the script entry, which reports the input read of a get,
+  // getKey, getAll, getAllKeys, getAllRecords or count request.
   void GetResult(JSContext* aCx, JS::MutableHandle<JS::Value> aResult,
-                 ErrorResult& aRv) const {
-    GetResult(aResult, aRv);
-  }
+                 ErrorResult& aRv) const;
+
+  // Foxhound: what this request reads, for its input report. Only a key
+  // range of one key gives the record a key.
+  void SetInputRead(const char* aOperation,
+                    const indexedDB::SerializedKeyRange* aRange);
+
+  // Foxhound: an IndexedDB key as a record key: strings as they are, numbers
+  // and dates in decimal. Arrays and binary keys have none.
+  static bool KeyToInputKey(const indexedDB::Key& aKey, nsAString& aOut);
+
+ private:
+  void ReportResultRead(JSContext* aCx, JS::Handle<JS::Value> aResult) const;
+
+ public:
 
   Maybe<IDBTransaction&> MaybeTransactionRef() const {
     AssertIsOnOwningThread();

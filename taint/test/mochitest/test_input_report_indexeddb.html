@@ -1,0 +1,156 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of IndexedDB reads</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A read of request.result reports the request's input read: source
+      // IndexedDB, the request method as the operation, and the key when the
+      // request asked for one key. get and getKey are present when the result
+      // is not undefined, getAll, getAllKeys and getAllRecords when they return
+      // at least one value, with count, and count when it is greater than 0. A
+      // cursor's key and value reads carry the cursor's key.
+
+      SimpleTest.requestFlakyTimeout("IndexedDB and workers are asynchronous");
+
+      const SETUP = `
+        function fxRequest(req) {
+          return new Promise((resolve, reject) => {
+            req.onsuccess = () => resolve(req);
+            req.onerror = () => reject(req.error);
+          });
+        }
+        async function fxOpenStore(name) {
+          const open = indexedDB.open(name, 1);
+          open.onupgradeneeded = () => {
+            const store = open.result.createObjectStore("items");
+            store.put("fxcanary1", "draft");
+            store.put({body: "x"}, "drafts");
+            store.put(1, "n");
+          };
+          const db = (await fxRequest(open)).result;
+          return db.transaction("items").objectStore("items");
+        }
+      `;
+
+      add_task(async function test_requests_and_cursors() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, SETUP + `
+          window.fxDone = (async () => {
+            const store = await fxOpenStore("fxinput-" + Math.random());
+            const reads = [
+              store.get("draft"), store.get("absentDraft"), store.getKey("draft"),
+              store.getAll("drafts"), store.getAll("noDrafts"), store.getAllKeys(),
+              store.count("n"), store.count("noN"),
+            ].map(fxRequest);
+            for (const req of await Promise.all(reads)) {
+              req.result;
+            }
+            const cursorReq = store.openCursor();
+            await new Promise(resolve => {
+              cursorReq.onsuccess = () => {
+                const cursor = cursorReq.result;
+                if (!cursor) {
+                  resolve();
+                  return;
+                }
+                cursor.key;
+                cursor.value;
+                cursor.continue();
+              };
+            });
+          })();
+        `);
+        await state.win.fxDone;
+        await settle();
+        let rec = (operation, key) => findRecords(state, {source: "IndexedDB", operation, key});
+        is(rec("get", "draft")[0]?.present, true, "get hit: present");
+        is(rec("get", "draft")[0]?.excerpt, "fxcanary1", "get hit: excerpt");
+        is(rec("get", "absentDraft")[0]?.present, false, "get miss: absent");
+        is(rec("getKey", "draft")[0]?.present, true, "getKey hit");
+        let getAll = rec("getAll", "drafts")[0];
+        is(getAll?.present, true, "getAll hit: present");
+        is(getAll?.count, 1, "getAll hit: count");
+        is(rec("getAll", "noDrafts")[0]?.count, 0, "getAll miss: count 0");
+        is(rec("getAll", "noDrafts")[0]?.present, false, "getAll miss: absent");
+        let allKeys = rec("getAllKeys", null)[0];
+        is(allKeys?.count, 3, "getAllKeys without a key: count");
+        is(rec("count", "n")[0]?.present, true, "count hit: present");
+        is(rec("count", "noN")[0]?.present, false, "count miss: absent");
+        let cursorKeys = findRecords(state, {source: "IndexedDB", operation: "cursor.key"});
+        is(JSON.stringify(cursorKeys.map(r => r.key)), JSON.stringify(["draft", "drafts", "n"]),
+           "cursor.key: one record per cursor key, at one site");
+        ok(cursorKeys.every(r => r.present), "cursor.key: present");
+        is(findRecords(state, {source: "IndexedDB", operation: "cursor.value"})[0]?.key, "draft",
+           "cursor.value: the cursor key");
+        is(findRecords(state, {source: "IndexedDB", operation: "put"}).length, 0, "writes are not reads");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_worker() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const source = ${JSON.stringify(SETUP)} + \`
+            onmessage = async () => {
+              const store = await fxOpenStore("fxworker-" + Math.random());
+              (await fxRequest(store.get("draft"))).result;
+              postMessage("done");
+            };
+          \`;
+          window.idbWorker = new Worker(URL.createObjectURL(new Blob([source])));
+          window.fxDone = new Promise(resolve => { idbWorker.onmessage = resolve; });
+          idbWorker.postMessage("go");
+        `);
+        await state.win.fxDone;
+        await settle(200);
+        let get = findRecords(state, {source: "IndexedDB", operation: "get", key: "draft"});
+        is(get.length, 1, "a worker's read reaches the owner window");
+        ok("worker" in get[0], "the record names its worker");
+        runInFrame(state, `idbWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, SETUP + `
+          window.fxDone = (async () => {
+            const store = await fxOpenStore("fxtier-" + Math.random());
+            const req = await fxRequest(store.get("draft"));
+            ${warmReads("function fxRead() { return req.result; }")}
+          })();
+        `);
+        await state.win.fxDone;
+        await settle();
+        checkEveryTier(findRecords(state, {source: "IndexedDB", operation: "get"}), "req.result");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, SETUP + `
+          window.fxDone = (async () => {
+            const store = await fxOpenStore("fxoff-" + Math.random());
+            (await fxRequest(store.get("draft"))).result;
+          })();
+        `);
+        await state.win.fxDone;
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

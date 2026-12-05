@@ -1,0 +1,196 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of document.URL, documentURI, baseURI, referrer and cookie</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Whole-value reads: key null, present when the value is not empty.
+      // document.URL has its own entry and source, though its taint source is
+      // document.documentURI. node.baseURI reports as document.baseURI. An
+      // empty document.cookie is reported, and a sandboxed document, whose
+      // getter throws, reports nothing.
+
+      SimpleTest.requestFlakyTimeout("frames post their own records back");
+
+      // Expires every cookie this directory's documents can see.
+      function clearCookies() {
+        let paths = ["/", "/tests", "/tests/taint", "/tests/taint/test",
+                     "/tests/taint/test/mochitest", "/tests/taint/test/mochitest/"];
+        for (let pair of document.cookie.split(";")) {
+          let name = pair.split("=")[0].trim();
+          for (let path of paths) {
+            document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=${path}`;
+          }
+        }
+        is(document.cookie, "", "no cookie left");
+      }
+
+      // Loads |src| as a frame that cannot be listened to from here. The frame
+      // collects its own records and posts their sources back.
+      async function ownRecordsOf(attributes, code) {
+        let frame = document.createElement("iframe");
+        for (let [k, v] of Object.entries(attributes)) {
+          frame.setAttribute(k, v);
+        }
+        let posted = new Promise(resolve => {
+          window.addEventListener("message", function onMessage(e) {
+            if (e.source === frame.contentWindow) {
+              window.removeEventListener("message", onMessage);
+              resolve(e.data);
+            }
+          });
+        });
+        let html = `<script>
+          const records = [];
+          addEventListener("__inputreport", e => {
+            if (e.isTrusted) records.push(...e.detail.records);
+          }, true);
+          let threw = false;
+          try { ${code} } catch (e) { threw = true; }
+          setTimeout(() => parent.postMessage({threw, records: records.map(r =>
+            ({source: r.source, present: r.present}))}, "*"), 100);
+        <\/script>`;
+        if ("src" in attributes) {
+          frame.src = attributes.src + encodeURIComponent(html);
+        } else {
+          frame.srcdoc = html;
+        }
+        document.body.appendChild(frame);
+        let result = await posted;
+        frame.remove();
+        return result;
+      }
+
+      add_task(async function test_present() {
+        await setInputPrefs();
+        clearCookies();
+        let state = await openInputFrame("?q=fxcanary1&fxdecoy=1");
+        runInFrame(state, `
+          document.cookie = "fxck=fxcanary3";
+          document.URL;
+          document.documentURI;
+          document.baseURI;
+          document.body.baseURI;
+          document.referrer;
+          document.cookie;
+        `);
+        await settle();
+        let url = findRecords(state, {source: "document.URL"});
+        is(url.length, 1, "document.URL: one record");
+        is(url[0]?.present, true, "document.URL: present");
+        is(url[0]?.key, null, "document.URL: no key");
+        is(url[0]?.excerpt, state.win.document.URL, "document.URL: excerpt");
+        ok(url[0]?.taint_sources.includes("document.documentURI"), "document.URL: its taint source");
+        let uri = findRecords(state, {source: "document.documentURI"});
+        is(uri.length, 1, "document.documentURI: one record, not shared with document.URL");
+        is(uri[0]?.present, true, "document.documentURI: present");
+        let base = findRecords(state, {source: "document.baseURI"});
+        is(base.length, 2, "document.baseURI and node.baseURI: one record per site");
+        ok(base.every(r => r.present), "baseURI: present");
+        ok(base[0]?.taint_sources.includes("document.baseURI"), "baseURI: taint source");
+        let referrer = findRecords(state, {source: "document.referrer"});
+        is(referrer.length, 1, "document.referrer: one record");
+        is(referrer[0]?.present, true, "document.referrer: present");
+        is(referrer[0]?.excerpt, location.href, "document.referrer: the parent's URL");
+        ok(referrer[0]?.taint_sources.includes("document.referrer"), "document.referrer: taint source");
+        let cookie = findRecords(state, {source: "document.cookie"});
+        is(cookie.length, 1, "document.cookie: one record");
+        is(cookie[0]?.present, true, "document.cookie: present");
+        ok(cookie[0]?.excerpt.includes("fxck=fxcanary3"), "document.cookie: excerpt");
+        ok(cookie[0]?.taint_sources.includes("document.cookie"), "document.cookie: taint source");
+        is(findRecords(state, {operation: "set"}).length, 0, "the cookie write is no read");
+        closeInputFrame(state);
+        clearCookies();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_absent() {
+        await setInputPrefs();
+        clearCookies();
+        let frame = document.createElement("iframe");
+        frame.referrerPolicy = "no-referrer";
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "frame.html?fxdecoy=1";
+        document.body.appendChild(frame);
+        await loaded;
+        let state = listenForInputReports(frame.contentWindow);
+        state.frame = frame;
+        runInFrame(state, `
+          document.referrer;
+          document.cookie;
+        `);
+        await settle();
+        let referrer = findRecords(state, {source: "document.referrer"});
+        is(referrer.length, 1, "empty document.referrer: reported");
+        is(referrer[0]?.present, false, "empty document.referrer: absent");
+        let cookie = findRecords(state, {source: "document.cookie"});
+        is(cookie.length, 1, "empty document.cookie: reported");
+        is(cookie[0]?.present, false, "empty document.cookie: absent");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_data_and_sandboxed_frames() {
+        await setInputPrefs();
+        let data = await ownRecordsOf({src: "data:text/html,"}, "document.cookie;");
+        is(data.threw, false, "data: frame: document.cookie does not throw");
+        let dataCookie = data.records.filter(r => r.source === "document.cookie");
+        is(dataCookie.length, 1, "data: frame: document.cookie is reported");
+        is(dataCookie[0]?.present, false, "data: frame: absent");
+
+        let sandboxed = await ownRecordsOf({sandbox: "allow-scripts"}, "document.cookie;");
+        is(sandboxed.threw, true, "sandboxed frame: document.cookie throws");
+        is(sandboxed.records.filter(r => r.source === "document.cookie").length, 0,
+           "sandboxed frame: nothing is reported");
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_own_document() {
+        await setInputPrefs();
+        let own = listenForInputReports(window);
+        let value = document.URL;
+        await settle();
+        own.stop();
+        let records = recordsOf(own).filter(r => r.source === "document.URL");
+        is(records.length, 1, "the test document's own read");
+        is(records[0]?.excerpt, value, "its excerpt");
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        clearCookies();
+        for (let [source, read] of [
+          ["document.URL", "document.URL"],
+          ["document.documentURI", "document.documentURI"],
+          ["document.baseURI", "document.body.baseURI"],
+          ["document.referrer", "document.referrer"],
+          ["document.cookie", "document.cookie"],
+        ]) {
+          let state = await openInputFrame("?a=1&fxdecoy=1");
+          runInFrame(state, `document.cookie = "fxck=1";` + warmReads(`function fxRead() { return ${read}; }`));
+          await settle();
+          checkEveryTier(findRecords(state, {source}), read);
+          closeInputFrame(state);
+        }
+        clearCookies();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?a=1");
+        runInFrame(state, `document.URL; document.referrer; document.cookie;`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

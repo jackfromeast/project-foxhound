@@ -46,7 +46,8 @@ interface Document : Node {
 
   [Throws]
   readonly attribute DOMImplementation implementation;
-  [Pure, Throws, BinaryName="documentURIFromJS", NeedsCallerType]
+  // Foxhound: its own entry, so that input reports tell it from documentURI.
+  [Pure, Throws, BinaryName="URLFromJS", NeedsCallerType]
   readonly attribute DOMString URL;
   [Pure, Throws, BinaryName="documentURIFromJS", NeedsCallerType]
   readonly attribute DOMString documentURI;
@@ -122,6 +123,9 @@ partial interface Document {
 
   [PutForwards=href, LegacyUnforgeable] readonly attribute Location? location;
   [SetterThrows]                           attribute DOMString domain;
+  // Foxhound: the entry for script, which reports the read. GetReferrer also
+  // serves C++ callers.
+  [BinaryName="referrerFromJS"]
   readonly attribute UTF8String referrer;
   [Throws] attribute DOMString cookie;
   readonly attribute DOMString lastModified;

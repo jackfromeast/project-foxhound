@@ -3485,8 +3485,15 @@ class Document : public nsINode,
   // The returned value may differ if the document is loaded via XHR, and
   // when accessed from chrome privileged script and
   // from content privileged script for compatibility.
+  // Foxhound: the script entries of document.URL and document.documentURI,
+  // which report the read.
+  void GetURLFromJS(nsString& aURL, CallerType aCallerType,
+                    ErrorResult& aRv) const;
   void GetDocumentURIFromJS(nsString& aDocumentURI, CallerType aCallerType,
                             ErrorResult& aRv) const;
+  // The value both entries return, without a report.
+  void GetDocumentURIForScript(nsString& aDocumentURI, CallerType aCallerType,
+                               ErrorResult& aRv) const;
   void GetCompatMode(nsString& retval) const;
   void GetCharacterSet(nsAString& retval) const;
   // Skip GetContentType, because our NS_IMETHOD version above works fine here.
@@ -3552,6 +3559,8 @@ class Document : public nsINode,
   void GetCookie(nsAString& aCookie, mozilla::ErrorResult& rv);
   void SetCookie(const nsAString& aCookie, mozilla::ErrorResult& rv);
   void GetReferrer(nsACString& aReferrer) const;
+  // Foxhound: the script entry of document.referrer, which reports the read.
+  void GetReferrerFromJS(nsACString& aReferrer) const;
   void GetLastModified(nsAString& aLastModified) const;
   void GetReadyState(nsAString& aReadyState) const;
 

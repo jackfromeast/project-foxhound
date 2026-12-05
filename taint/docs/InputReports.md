@@ -40,6 +40,7 @@ Each read is reported by the C++ method the WebIDL binding calls, so every JIT t
 |---|---|---|
 | `URLSearchParams` (also through `URL.searchParams`) | `get`, `getAll`, `has`, `delete`, `set` with the key, `size`, `toString`, and `iterate` (an enumeration of the keys, for every iteration and `forEach`) | the key exists. `getAll`: at least one value. `size`, `toString`, `iterate`: at least one entry |
 | `location.href`, `location.origin`, `location.protocol`, `location.host`, `location.hostname`, `location.port`, `location.pathname`, `location.search`, `location.hash` | `get` with no key. `toString()` and `String(location)` report as `location.href` | the value is not empty |
+| `document.URL`, `document.documentURI`, `document.baseURI` (also `node.baseURI`), `document.referrer`, `document.cookie` | `get` with no key. `document.URL` has its own entry, though its value's taint source is `document.documentURI`. A `data:` document's empty cookie string is reported, a sandboxed document's `document.cookie` throws and is not | the value is not empty |
 | `localStorage`, `sessionStorage` | `getItem`, `named` (a property get, `in`, a property descriptor, `Object.entries`, `Object.values`, spread and `JSON.stringify`) with the key, `key` (the returned name is the key), `length`, and `keys` (an enumeration of the names, for `Object.keys` and `for...in`) | the key exists. `key`: a name was returned. `length`, `keys`: at least one item |
 
 A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.

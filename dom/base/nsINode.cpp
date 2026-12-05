@@ -64,6 +64,7 @@
 #include "mozilla/dom/HTMLImageElement.h"
 #include "mozilla/dom/HTMLMediaElement.h"
 #include "mozilla/dom/HTMLTemplateElement.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/L10nOverlays.h"
 #include "mozilla/dom/LifecycleCallbackArgs.h"
 #include "mozilla/dom/Link.h"
@@ -1459,6 +1460,8 @@ nsresult nsINode::GetBaseURI(nsAString& aURI) const {
 
 void nsINode::GetBaseURIFromJS(nsAString& aURI, CallerType aCallerType,
                                ErrorResult& aRv) const {
+  // Foxhound: node.baseURI reads the document's base URI.
+  AutoReportValueRead<nsAString> report("document.baseURI", aURI, aRv);
   nsIURI* baseURI = GetBaseURI(aCallerType == CallerType::System);
   nsAutoCString spec;
   if (baseURI) {

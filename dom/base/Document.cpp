@@ -6786,9 +6786,19 @@ void Document::GetReferrer(nsACString& aReferrer) const {
   MarkTaintSource(aReferrer, "document.referrer");
 }
 
+void Document::GetReferrerFromJS(nsACString& aReferrer) const {
+  GetReferrer(aReferrer);
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportValueRead("document.referrer", aReferrer);
+  }
+}
+
 void Document::GetCookie(nsAString& aCookie, ErrorResult& aRv) {
   aCookie.Truncate();  // clear current cookie in case service fails;
                        // no cookie isn't an error condition.
+  // Foxhound: an empty cookie string is a read too. A sandboxed document
+  // throws and reports nothing.
+  AutoReportValueRead<nsAString> report("document.cookie", aCookie, aRv);
 
   nsCOMPtr<nsIPrincipal> cookiePrincipal;
   nsCOMPtr<nsIPrincipal> cookiePartitionedPrincipal;
@@ -10791,9 +10801,23 @@ nsresult Document::GetDocumentURI(nsString& aDocumentURI) const {
 // Alias of above
 nsresult Document::GetURL(nsString& aURL) const { return GetDocumentURI(aURL); }
 
+void Document::GetURLFromJS(nsString& aURL, CallerType aCallerType,
+                            ErrorResult& aRv) const {
+  AutoReportValueRead<nsAString> report("document.URL", aURL, aRv);
+  GetDocumentURIForScript(aURL, aCallerType, aRv);
+}
+
 void Document::GetDocumentURIFromJS(nsString& aDocumentURI,
                                     CallerType aCallerType,
                                     ErrorResult& aRv) const {
+  AutoReportValueRead<nsAString> report("document.documentURI", aDocumentURI,
+                                        aRv);
+  GetDocumentURIForScript(aDocumentURI, aCallerType, aRv);
+}
+
+void Document::GetDocumentURIForScript(nsString& aDocumentURI,
+                                       CallerType aCallerType,
+                                       ErrorResult& aRv) const {
   if (!mChromeXHRDocURI || aCallerType != CallerType::System) {
     aRv = GetDocumentURI(aDocumentURI);
     return;

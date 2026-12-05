@@ -79,7 +79,7 @@
       });
 
       // A parsed style, number, enum or SVG length keeps its text as an atom if
-      // it has 12 characters or fewer.
+      // it has 12 characters or fewer, and its taint in the attribute.
       add_task(async function test_parsed_values() {
         let n = 100000 + Math.floor(Math.random() * 900000);
         let cases = [
@@ -94,7 +94,9 @@
           if (svg) {
             markup = `<svg>${markup}</svg>`;
           }
-          parseTainted(markup);
+          let tainted = parseTainted(markup);
+          let taintedElement = svg ? tainted.firstChild.firstChild : tainted.firstChild;
+          is(taintOf({s: taintedElement.getAttribute(name)}), SOURCE, `${tag} ${name}="${text}": the tainted value`);
           let script = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
           script.setAttribute(name, text);
           let parsed = document.createElement("div");

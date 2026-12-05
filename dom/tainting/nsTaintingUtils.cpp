@@ -48,6 +48,8 @@ struct TaintPref {
 
 constexpr TaintPref kSourcePrefs[] = {
     {"MessageEvent", StaticPrefs::tainting_source_MessageEvent},
+    {"NavigationDestination.url", StaticPrefs::tainting_source_NavigationDestination_url},
+    {"NavigationHistoryEntry.url", StaticPrefs::tainting_source_NavigationHistoryEntry_url},
     {"PushMessageData", StaticPrefs::tainting_source_PushMessageData},
     {"PushSubscription.endpoint", StaticPrefs::tainting_source_PushSubscription_endpoint},
     {"WebSocket.MessageEvent.data", StaticPrefs::tainting_source_WebSocket_MessageEvent_data},
@@ -173,6 +175,8 @@ static_assert(std::is_sorted(std::begin(kSinkPrefs), std::end(kSinkPrefs),
 // only when it carries one of them. Must be sorted.
 constexpr std::string_view kAttackerSources[] = {
     "MessageEvent",
+    "NavigationDestination.url",
+    "NavigationHistoryEntry.url",
     "WebSocket.MessageEvent.data",
     "document.baseURI",
     "document.cookie",

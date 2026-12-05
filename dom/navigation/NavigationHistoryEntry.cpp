@@ -12,6 +12,7 @@
 #include "mozilla/dom/SessionHistoryEntry.h"
 #include "nsDocShell.h"
 #include "nsGlobalWindowInner.h"
+#include "nsTaintingUtils.h"
 
 #define LOG_FMTD(format, ...) \
   MOZ_LOG_FMT(gNavigationAPILog, LogLevel::Debug, format, ##__VA_ARGS__);
@@ -39,6 +40,15 @@ NavigationHistoryEntry::~NavigationHistoryEntry() = default;
 
 // https://html.spec.whatwg.org/#dom-navigationhistoryentry-url
 void NavigationHistoryEntry::GetUrl(nsAString& aResult) const {
+  // Foxhound: the URL is a source and an input, marked and reported on every
+  // return.
+  auto source = MakeScopeExit([&] {
+    MarkTaintSource(aResult, "NavigationHistoryEntry.url");
+    if (MOZ_UNLIKELY(InputReportsEnabled())) {
+      ReportValueRead("NavigationHistoryEntry.url", aResult);
+    }
+  });
+
   if (!HasActiveDocument()) {
     return;
   }

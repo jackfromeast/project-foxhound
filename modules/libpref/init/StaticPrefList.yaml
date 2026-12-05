@@ -19301,6 +19301,18 @@
   value: true
   mirror: always
 
+# Foxhound: the URL of a Navigation API history entry.
+- name: tainting.source.NavigationHistoryEntry.url
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+# Foxhound: the destination URL of a navigate event.
+- name: tainting.source.NavigationDestination.url
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: per-sink switches, looked up by sink name in
 # dom/tainting/nsTaintingUtils.cpp.
 - name: tainting.sink.element.after

@@ -133,3 +133,15 @@ async function ownRecordsOf(attributes, code) {
   frame.remove();
   return result;
 }
+
+// The names of the operations in the taint flows of a string, sources
+// included.
+function taintOperationsOf(str) {
+  let names = new Set();
+  for (let range of str?.taint || []) {
+    for (let op of range.flow) {
+      names.add(op.operation);
+    }
+  }
+  return names;
+}

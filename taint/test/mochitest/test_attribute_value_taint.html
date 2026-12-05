@@ -98,6 +98,58 @@
         is(reports.length, 1, "innerHTML of a class read back: one report");
         is(reports[0]?.sink, "innerHTML", "innerHTML of a class read back: sink name");
       });
+
+      // Passing a tainted string to a function adds an operation to its flow,
+      // so the strings come inside an object, and sourceOf runs last.
+      function checkCopy({copy, original}, what) {
+        ok(copy === original, `${what}: value`);
+        is(JSON.stringify(copy.taint), JSON.stringify(original.taint), `${what}: taint`);
+        is(sourceOf(copy), SOURCE, `${what}: source`);
+      }
+
+      // A new atom made from a short value of tainted markup takes over the
+      // parser's tainted string, and every element with that value then reads
+      // back its taint. Untainted atoms made first keep the tests independent.
+      const untaintedAtoms = [];
+      function makeUntaintedAtoms(cases) {
+        for (let [tag, name, value] of cases) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, value);
+          untaintedAtoms.push(element);
+        }
+      }
+
+      // A data document keeps a style as a string and parses it when the
+      // element is inserted into this document or its style is read.
+      add_task(async function test_style_from_data_document() {
+        let style = "top:5px";
+        makeUntaintedAtoms([["div", "style", style]]);
+        let markup = String.tainted(`<div style="${style}"></div>`);
+        let container = document.createElement("div");
+        document.body.append(container);
+
+        let template = document.createElement("template");
+        template.innerHTML = markup;
+        let original = template.content.firstChild.getAttribute("style");
+        let cloned = template.content.cloneNode(true).firstChild;
+        container.append(cloned);
+        checkCopy({copy: cloned.getAttribute("style"), original}, "template content cloned into the page");
+        let imported = document.importNode(template.content, true).firstChild;
+        container.append(imported);
+        checkCopy({copy: imported.getAttribute("style"), original}, "template content imported into the page");
+
+        let parsed = new DOMParser().parseFromString(markup, "text/html").body.firstChild;
+        original = parsed.getAttribute("style");
+        container.append(document.adoptNode(parsed));
+        checkCopy({copy: parsed.getAttribute("style"), original}, "DOMParser element adopted into the page");
+
+        parsed = new DOMParser().parseFromString(markup, "text/html").body.firstChild;
+        original = parsed.getAttribute("style");
+        is(parsed.style.top, "5px", "DOMParser element: style read");
+        checkCopy({copy: parsed.getAttribute("style"), original}, "DOMParser element after its style is read");
+
+        container.remove();
+      });
     </script>
   </head>
   <body>

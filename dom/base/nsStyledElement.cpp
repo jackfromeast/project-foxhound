@@ -162,6 +162,10 @@ nsresult nsStyledElement::ReparseStyleAttribute(bool aForceInDataDoc) {
     if (!stringValue.IsEmpty()) {
       // Prevent CSP errors from re-parsing a style that was already blocked.
       ParseStyleAttribute(stringValue, nullptr, attrValue, aForceInDataDoc);
+      // Foxhound: see Element::SetAttrInternal.
+      if (stringValue.isTainted()) {
+        attrValue.SetAtomTaint(stringValue.Taint());
+      }
     }
     // Don't bother going through SetInlineStyleDeclaration; we don't
     // want to fire off mutation events or document notifications anyway

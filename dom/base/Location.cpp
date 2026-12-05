@@ -337,8 +337,9 @@ void Location::SetHostname(const nsACString& aHostname,
   Navigate(uri, aSubjectPrincipal, aRv);
 }
 
-void Location::GetHref(nsACString& aHref, nsIPrincipal& aSubjectPrincipal,
-                       ErrorResult& aError) {
+void Location::ReportedGetHref(nsACString& aHref,
+                               nsIPrincipal& aSubjectPrincipal,
+                               ErrorResult& aError) {
   if (!CallerSubsumes(&aSubjectPrincipal)) {
     aError.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;

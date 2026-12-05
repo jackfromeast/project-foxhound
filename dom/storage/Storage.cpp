@@ -141,12 +141,13 @@ void ReportStorageRead(Storage* aStorage, InputReportKind aKind,
 
 }  // namespace
 
-void Storage::NamedGetter(const nsAString& aKey, bool& aFound,
-                          nsAString& aResult, nsIPrincipal& aSubjectPrincipal,
-                          ErrorResult& aRv) {
+void Storage::ReportedNamedGetter(const nsAString& aKey, bool& aFound,
+                                  nsAString& aResult,
+                                  nsIPrincipal& aSubjectPrincipal,
+                                  ErrorResult& aRv) {
   GetItem(aKey, aResult, aSubjectPrincipal, aRv);
   aFound = !aResult.IsVoid();
-  if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+  if (!aRv.Failed()) {
     ReportStorageRead(this, InputReportKind::Read, "named", &aKey, aFound,
                       &aResult);
   }
@@ -173,11 +174,11 @@ void Storage::KeyFromJS(uint32_t aIndex, nsAString& aResult,
   }
 }
 
-void Storage::GetItemFromJS(const nsAString& aKey, nsAString& aResult,
-                            nsIPrincipal& aSubjectPrincipal,
-                            ErrorResult& aRv) {
+void Storage::ReportedGetItem(const nsAString& aKey, nsAString& aResult,
+                              nsIPrincipal& aSubjectPrincipal,
+                              ErrorResult& aRv) {
   GetItem(aKey, aResult, aSubjectPrincipal, aRv);
-  if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+  if (!aRv.Failed()) {
     ReportStorageRead(this, InputReportKind::Read, "getItem", &aKey,
                       !aResult.IsVoid(), &aResult);
   }

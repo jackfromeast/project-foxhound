@@ -112,6 +112,7 @@ class URLSearchParams final : public nsISupports, public nsWrapperCache {
 
   // Foxhound: input reports of reads of this object.
   void CollectInputSources(nsTArray<nsCString>& aSources) const;
+  void ReportedGet(const nsACString& aName, nsACString& aRetval);
   void ReportRead(const char* aOperation, const nsACString* aKey,
                   bool aPresent, const nsACString* aValue = nullptr,
                   Maybe<bool> aValueMatch = Nothing(),

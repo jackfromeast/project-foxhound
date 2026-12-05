@@ -112,11 +112,20 @@ uint32_t URLSearchParams::Size() const {
 }
 
 void URLSearchParams::Get(const nsACString& aName, nsACString& aRetval) {
-  mParams->Get(aName, aRetval);
+  // Foxhound: the check first, so that the read stays a tail call with input
+  // reports off.
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
-    bool present = !aRetval.IsVoid();
-    ReportRead("get", &aName, present, present ? &aRetval : nullptr);
+    ReportedGet(aName, aRetval);
+    return;
   }
+  mParams->Get(aName, aRetval);
+}
+
+void URLSearchParams::ReportedGet(const nsACString& aName,
+                                  nsACString& aRetval) {
+  mParams->Get(aName, aRetval);
+  bool present = !aRetval.IsVoid();
+  ReportRead("get", &aName, present, present ? &aRetval : nullptr);
 }
 
 void URLSearchParams::GetAll(const nsACString& aName,

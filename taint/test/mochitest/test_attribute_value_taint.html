@@ -67,6 +67,15 @@
         }
       });
 
+      add_task(async function test_set_again_untainted() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, String.tainted(value));
+          element.setAttribute(name, value + "0");
+          is(sourceOf(element.getAttribute(name)), "untainted", `${tag} ${name}="${value}" set again to untainted text`);
+        }
+      });
+
       // Elements with the same style text share one parsed style through a
       // cache, which must not share the taint of the text.
       add_task(async function test_style_attribute_cache() {
@@ -144,6 +153,13 @@
                     `${what}, content.cloneNode`);
           checkCopy({copy: document.importNode(template.content, true).firstChild.getAttribute(name), original},
                     `${what}, importNode`);
+
+          let untainted = document.createElement("template");
+          untainted.innerHTML = `<${tag} ${name}="${value}"></${tag}>`;
+          is(sourceOf(untainted.content.cloneNode(true).firstChild.getAttribute(name)), "untainted",
+             `untainted ${what}, content.cloneNode`);
+          is(sourceOf(document.importNode(untainted.content, true).firstChild.getAttribute(name)), "untainted",
+             `untainted ${what}, importNode`);
         }
       });
 
@@ -164,6 +180,10 @@
           let {newValue} = changes.pop();
           ok(newValue === value, `${what}: value`);
           is(sourceOf(newValue), SOURCE, `${what}: taint`);
+
+          document.createElement("taint-observer").setAttribute(name, value);
+          is(changes.length, 1, `untainted ${what}: one call`);
+          is(sourceOf(changes.pop().newValue), "untainted", `untainted ${what}: taint`);
         }
       });
 
@@ -195,6 +215,16 @@
         original = parsed.getAttribute("style");
         is(parsed.style.top, "5px", "DOMParser element: style read");
         checkCopy({copy: parsed.getAttribute("style"), original}, "DOMParser element after its style is read");
+
+        let untainted = document.createElement("template");
+        untainted.innerHTML = `<div style="${style}"></div>`;
+        let untaintedCopy = document.importNode(untainted.content, true).firstChild;
+        container.append(untaintedCopy);
+        is(sourceOf(untaintedCopy.getAttribute("style")), "untainted",
+           "untainted template content imported into the page");
+        parsed = new DOMParser().parseFromString(`<div style="${style}"></div>`, "text/html").body.firstChild;
+        container.append(document.adoptNode(parsed));
+        is(sourceOf(parsed.getAttribute("style")), "untainted", "untainted DOMParser element adopted into the page");
 
         container.remove();
       });

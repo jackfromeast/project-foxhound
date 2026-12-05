@@ -163,7 +163,7 @@ nsresult nsStyledElement::ReparseStyleAttribute(bool aForceInDataDoc) {
       // Prevent CSP errors from re-parsing a style that was already blocked.
       ParseStyleAttribute(stringValue, nullptr, attrValue, aForceInDataDoc);
       // Foxhound: see Element::SetAttrInternal.
-      if (stringValue.isTainted()) {
+      if (stringValue.isTainted() && !attrValue.IsEmptyString()) {
         attrValue.SetAtomTaint(stringValue.Taint());
       }
     }

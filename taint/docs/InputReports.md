@@ -56,6 +56,8 @@ Each read is reported by the C++ method the WebIDL binding calls, so every JIT t
 
 A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.
 
+A hashchange event's `newURL` and `oldURL` are the taint source `HashChangeEvent`, marked when the event is created, but their reads are not reported, because the event's getters are generated.
+
 ## What is not recorded
 
 A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.

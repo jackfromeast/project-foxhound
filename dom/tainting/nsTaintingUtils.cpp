@@ -47,6 +47,7 @@ struct TaintPref {
 };
 
 constexpr TaintPref kSourcePrefs[] = {
+    {"HashChangeEvent", StaticPrefs::tainting_source_HashChangeEvent},
     {"MessageEvent", StaticPrefs::tainting_source_MessageEvent},
     {"NavigationDestination.url", StaticPrefs::tainting_source_NavigationDestination_url},
     {"NavigationHistoryEntry.url", StaticPrefs::tainting_source_NavigationHistoryEntry_url},
@@ -184,6 +185,7 @@ static_assert(std::is_sorted(std::begin(kSinkPrefs), std::end(kSinkPrefs),
 // in storage or cookies. A derived object such as URLSearchParams is an input
 // only when it carries one of them. Must be sorted.
 constexpr std::string_view kAttackerSources[] = {
+    "HashChangeEvent",
     "MessageEvent",
     "NavigationDestination.url",
     "NavigationHistoryEntry.url",

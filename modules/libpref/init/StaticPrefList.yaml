@@ -19325,6 +19325,12 @@
   value: true
   mirror: always
 
+# Foxhound: the newURL and oldURL of a hashchange event, marked at creation.
+- name: tainting.source.HashChangeEvent
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: per-sink switches, looked up by sink name in
 # dom/tainting/nsTaintingUtils.cpp.
 - name: tainting.sink.element.after

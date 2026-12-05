@@ -324,6 +324,7 @@ void nsAttrValue::SetTo(const nsAttrValue& aOther) {
         str->AddRef();
         SetPtrValueAndType(str, eStringBase);
       }
+      mTaint = aOther.mTaint;
       return;
     }
     case eOtherBase: {
@@ -340,6 +341,7 @@ void nsAttrValue::SetTo(const nsAttrValue& aOther) {
     case eIntegerBase: {
       ResetIfSet();
       mBits = aOther.mBits;
+      mTaint = aOther.mTaint;
       return;
     }
   }
@@ -349,6 +351,7 @@ void nsAttrValue::SetTo(const nsAttrValue& aOther) {
     DeallocMiscContainer(ClearMiscContainer());
     NS_ADDREF(otherCont);
     SetPtrValueAndType(otherCont, eOtherBase);
+    mTaint = aOther.mTaint;
     return;
   }
 
@@ -407,6 +410,7 @@ void nsAttrValue::SetTo(const nsAttrValue& aOther) {
   // Note, set mType after switch-case, otherwise EnsureEmptyAtomArray doesn't
   // work correctly.
   cont->mType = otherCont->mType;
+  mTaint = aOther.mTaint;
 }
 
 void nsAttrValue::SetTo(const nsAString& aValue) {

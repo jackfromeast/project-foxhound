@@ -119,6 +119,54 @@
         }
       }
 
+      add_task(async function test_cloneNode() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, String.tainted(value));
+          checkCopy({copy: element.cloneNode(true).getAttribute(name), original: element.getAttribute(name)},
+                    `cloneNode ${tag} ${name}="${value}"`);
+
+          let untainted = document.createElement(tag);
+          untainted.setAttribute(name, value);
+          is(sourceOf(untainted.cloneNode(true).getAttribute(name)), "untainted",
+             `cloneNode untainted ${tag} ${name}="${value}"`);
+        }
+      });
+
+      add_task(async function test_template_clone() {
+        makeUntaintedAtoms(CASES);
+        for (let [tag, name, value] of CASES) {
+          let template = document.createElement("template");
+          template.innerHTML = String.tainted(`<${tag} ${name}="${value}"></${tag}>`);
+          let original = template.content.firstChild.getAttribute(name);
+          let what = `template ${tag} ${name}="${value}"`;
+          checkCopy({copy: template.content.cloneNode(true).firstChild.getAttribute(name), original},
+                    `${what}, content.cloneNode`);
+          checkCopy({copy: document.importNode(template.content, true).firstChild.getAttribute(name), original},
+                    `${what}, importNode`);
+        }
+      });
+
+      add_task(async function test_attributeChangedCallback() {
+        let observed = ["title", "tabindex", "dir", "class", "part", "style"];
+        let changes = [];
+        customElements.define("taint-observer", class extends HTMLElement {
+          static observedAttributes = observed;
+          attributeChangedCallback(name, oldValue, newValue) {
+            changes.push({newValue});
+          }
+        });
+        for (let [, name, value] of CASES.filter(([, name]) => observed.includes(name))) {
+          let element = document.createElement("taint-observer");
+          element.setAttribute(name, String.tainted(value));
+          let what = `attributeChangedCallback ${name}="${value}"`;
+          is(changes.length, 1, `${what}: one call`);
+          let {newValue} = changes.pop();
+          ok(newValue === value, `${what}: value`);
+          is(sourceOf(newValue), SOURCE, `${what}: taint`);
+        }
+      });
+
       // A data document keeps a style as a string and parses it when the
       // element is inserted into this document or its style is read.
       add_task(async function test_style_from_data_document() {

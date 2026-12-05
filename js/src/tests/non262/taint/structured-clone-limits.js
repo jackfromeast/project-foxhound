@@ -1,0 +1,169 @@
+// The taint records of a clone buffer are limited, so that a hostile buffer
+// fails the read instead of making the reader allocate without bound: at most
+// 1024 arguments per operation, and at most 256 MiB that the reader charges for
+// the records of one buffer (256 bytes per node, 48 per range and per argument,
+// 2 per character). The writer stays within the same limits, so a clone of any
+// taint reads back.
+
+const SCTAG_HEADER = 0xFFF10000;
+const SCTAG_STRING = 0xFFFF0004;
+const SCTAG_STRING_TAINT = 0xFFFF7F00;
+const DIFFERENT_PROCESS = 2;
+
+const MAX_ARGUMENTS = 1024;
+const MAX_BYTES = 2 ** 28;
+const NODE_COST = 256;
+const RANGE_COST = 48;
+const ARGUMENT_COST = 48;
+
+// 32-bit words of a node whose operation has an empty name, no arguments and
+// an empty location: the index of its parent, the name length, the source
+// flag, the argument count, the file and function name lengths, two positions,
+// the start line, each as a 64-bit word, and the 16-byte script hash.
+const EMPTY_NODE_WORDS = 22;
+const ARGUMENT_COUNT_WORD = 6;
+
+// A buffer holding the Latin-1 string "a" behind a taint record with |nodes|
+// root nodes of |nodeWords| words each, filled in by |fillNode|, and one range
+// [0, 1) on the last node. Every word the record declares is in the buffer.
+function bufferWithNodes(nodes, nodeWords, fillNode) {
+    let w = new Uint32Array(6 + nodes * nodeWords + 8);
+    let i = 0;
+    w[i++] = DIFFERENT_PROCESS;
+    w[i++] = SCTAG_HEADER;
+    w[i++] = 1;
+    w[i++] = SCTAG_STRING_TAINT;
+    w[i++] = nodes;
+    w[i++] = 0;
+    for (let n = 0; n < nodes; n++) {
+        if (fillNode) {
+            fillNode(w, i);
+        }
+        i += nodeWords;
+    }
+    w[i++] = 0;
+    w[i++] = 1;
+    w[i++] = nodes - 1;
+    w[i++] = 0;
+    w[i++] = 0x80000001;
+    w[i++] = SCTAG_STRING;
+    w[i++] = "a".charCodeAt(0);
+    w[i++] = 0;
+    assertEq(i, w.length, "buffer layout");
+    return w;
+}
+
+function withArguments(count) {
+    return (w, i) => { w[i + ARGUMENT_COUNT_WORD] = count; };
+}
+
+function read(w) {
+    let buffer = serialize("", [], {scope: "DifferentProcess"});
+    buffer.arraybuffer = w.buffer;
+    return deserialize(buffer, {scope: "DifferentProcess"});
+}
+
+function readError(w) {
+    try {
+        read(w);
+    } catch (e) {
+        return String(e);
+    }
+    return "no error";
+}
+
+function assertReadFails(w, what) {
+    assertEq(readError(w), "InternalError: bad serialized structured data (taint)", what);
+}
+
+function roundTrip(value) {
+    return deserialize(serialize(value, [], {scope: "DifferentProcess"}), {scope: "DifferentProcess"});
+}
+
+function argumentLimitTest() {
+    let manyArguments = String.tainted("abc", "source", ...Array(1500).fill("argument"));
+    let original = manyArguments.taint[0].flow[0];
+    assertEq(original.arguments.length, 1501, "1501 arguments");
+    let copy = roundTrip({manyArguments}).manyArguments.taint[0].flow[0];
+    assertEq(copy.operation, "source", "many arguments: operation");
+    assertEq(JSON.stringify(copy.arguments), JSON.stringify(original.arguments.slice(0, MAX_ARGUMENTS)),
+             "the writer keeps the first 1024 arguments");
+
+    let copyOf = (count) => read(bufferWithNodes(1, EMPTY_NODE_WORDS + 2 * count, withArguments(count)));
+    assertEq(copyOf(MAX_ARGUMENTS).taint[0].flow[0].arguments.length, MAX_ARGUMENTS, "1024 arguments read");
+    assertReadFails(bufferWithNodes(1, EMPTY_NODE_WORDS + 2 * (MAX_ARGUMENTS + 1), withArguments(MAX_ARGUMENTS + 1)),
+                    "1025 arguments");
+}
+
+// Each node is charged 256 bytes, so with the charge of its range a buffer
+// holds at most 2^20 - 1 nodes.
+function nodeLimitTest() {
+    let most = MAX_BYTES / NODE_COST - 1;
+    let copy = read(bufferWithNodes(most, EMPTY_NODE_WORDS));
+    assertEq(copy, "a", "2^20 - 1 nodes: string");
+    assertEq(copy.taint.length, 1, "2^20 - 1 nodes: range");
+    assertEq(copy.taint[0].flow.length, 1, "2^20 - 1 nodes: flow");
+    assertReadFails(bufferWithNodes(most + 1, EMPTY_NODE_WORDS), "2^20 nodes");
+    assertReadFails(bufferWithNodes(most + 2, EMPTY_NODE_WORDS), "2^20 + 1 nodes");
+}
+
+// An empty argument takes 8 bytes of the buffer but a string object in the
+// reader, so a buffer of empty arguments would make the reader allocate four
+// times its size. The charges stop it at 256 MiB.
+function argumentChargeTest() {
+    let perNode = NODE_COST + MAX_ARGUMENTS * ARGUMENT_COST;
+    let most = Math.floor((MAX_BYTES - RANGE_COST) / perNode);
+    let words = EMPTY_NODE_WORDS + 2 * MAX_ARGUMENTS;
+    let copy = read(bufferWithNodes(most, words, withArguments(MAX_ARGUMENTS)));
+    assertEq(copy.taint[0].flow[0].arguments.length, MAX_ARGUMENTS, `${most} nodes of 1024 arguments read`);
+    copy = null;
+    assertReadFails(bufferWithNodes(most + 1, words, withArguments(MAX_ARGUMENTS)),
+                    `${most + 1} nodes of 1024 arguments`);
+}
+
+// A flow whose operations hold an argument of 2^20 characters each fills the
+// 256 MiB after about 127 of them. The writer keeps the oldest operations of
+// that flow, so the flow keeps its source, and leaves out the range of a
+// string after it whose flow has no node that fits.
+function writerLimitTest() {
+    const LIMIT = 1 << 20;
+    let big = "x".repeat(LIMIT);
+    let s = String.tainted("abc", "big source");
+    for (let i = 0; i < 130; i++) {
+        s = s.replace("z" + i, big);
+    }
+    let late = String.tainted("late", "late source", big);
+    let buffer = serialize({s, late}, [], {scope: "DifferentProcess"});
+    s = late = null;
+    gc();
+    let copy = deserialize(buffer, {scope: "DifferentProcess"});
+    buffer = null;
+    gc();
+
+    assertEq(copy.s, "abc", "long flow: string");
+    let flow = copy.s.taint[0].flow;
+    assertEq(flow.length > 100 && flow.length < 131, true, `long flow: ${flow.length} of 131 operations`);
+    let kept = flow.length - 1;
+    assertEq(flow[flow.length - 1].operation, "big source", "long flow: source");
+    assertEq(flow[flow.length - 1].source, true, "long flow: source flag");
+    for (let i = 0; i < kept; i++) {
+        let operation = flow[kept - 1 - i];
+        assertEq(operation.operation, "replace", `long flow: operation ${i}`);
+        assertEq(operation.arguments[0], "z" + i, `long flow: the oldest operations, ${i}`);
+        assertEq(operation.arguments[1].length, LIMIT, `long flow: argument ${i}`);
+    }
+    assertEq(copy.late, "late", "late string");
+    assertNotTainted(copy.late);
+}
+
+// Run once: the buffers are large, and the reader and writer are C++ in every
+// tier.
+argumentLimitTest();
+nodeLimitTest();
+gc();
+argumentChargeTest();
+gc();
+writerLimitTest();
+
+if (typeof reportCompare === 'function')
+  reportCompare(true, true);

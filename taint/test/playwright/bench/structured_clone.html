@@ -15,6 +15,11 @@ function objectOf(tainted) {
   return object;
 }
 
+// The same strings in an array inside an object, below the top level.
+function nestedOf(tainted) {
+  return {items: Object.values(objectOf(tainted))};
+}
+
 // A tainted string whose flow has 39 operations.
 function longFlow() {
   let s = String.tainted('a tainted string with a long history');
@@ -36,10 +41,15 @@ async function timeAsync(fn) {
   return performance.now() - t0;
 }
 
-function postMessageRoundTrips(value, count) {
+// With |read|, the listener reads event.data, which marks its strings as a
+// MessageEvent source.
+function postMessageRoundTrips(value, count, read = false) {
   return new Promise((resolve) => {
     let left = count;
-    const listener = () => {
+    const listener = (e) => {
+      if (read && !e.data) {
+        throw new Error('no data');
+      }
       if (--left === 0) {
         window.removeEventListener('message', listener);
         resolve();
@@ -90,6 +100,10 @@ const cases = {
     timeAsync(() => postMessageRoundTrips(objectOf(false), 100)),
   'postMessage to self, 1000 tainted strings, 100 times': () =>
     timeAsync(() => postMessageRoundTrips(objectOf(true), 100)),
+  'postMessage to self, 1000 untainted strings in an array, data read, 100 times': () =>
+    timeAsync(() => postMessageRoundTrips(nestedOf(false), 100, true)),
+  'postMessage to self, 1000 tainted strings in an array, data read, 100 times': () =>
+    timeAsync(() => postMessageRoundTrips(nestedOf(true), 100, true)),
   'IndexedDB put and get, 1000 untainted strings, 20 times': () =>
     indexedDBRoundTrips(objectOf(false), 20),
   'IndexedDB put and get, 1000 tainted strings, 20 times': () =>

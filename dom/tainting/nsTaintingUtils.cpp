@@ -605,7 +605,9 @@ nsresult MarkTaintSourceAttribute(mozilla::dom::DOMString &str, const char* name
   return NS_OK;
 }
 
-nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, const nsAString &arg)
+template <typename Arg>
+static nsresult ReportTaintSinkWithArg(JSContext* cx, const nsAString& str,
+                                       const char* name, const Arg& arg)
 {
   if (!str.isTainted()) {
     return NS_OK;
@@ -634,6 +636,11 @@ nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, 
   JS_ReportTaintSink(cx, strval, name, argval);
 
   return NS_OK;
+}
+
+nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, const nsAString &arg)
+{
+  return ReportTaintSinkWithArg(cx, str, name, arg);
 }
 
 nsresult ReportTaintSink(JSContext *cx, const nsACString &str, const char* name, const nsAString &arg)
@@ -742,6 +749,18 @@ constexpr std::string_view kAttributeSinks[] = {
 
 static bool HasRunOrLoadAttributeTaint(const Element& aElement);
 
+// The element's other attributes were not reported, so it is only marked
+// when none of them carries run-or-load taint.
+static void MarkAttributeSinkReported(const char* name, nsINode* node) {
+  const Element* element = Element::FromNodeOrNull(node);
+  if (element && isSinkActive(name) &&
+      std::find(std::begin(kAttributeSinks), std::end(kAttributeSinks),
+                std::string_view(name)) != std::end(kAttributeSinks) &&
+      !HasRunOrLoadAttributeTaint(*element)) {
+    MarkTaintReported(*node);
+  }
+}
+
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
 {
   if (!str.isTainted()) {
@@ -754,14 +773,31 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
   }
 
   nsresult rv = ReportTaintSink(str, name, elementDesc);
-  // The element's other attributes were not reported, so it is only marked
-  // when none of them carries run-or-load taint.
-  const Element* element = Element::FromNodeOrNull(node);
-  if (NS_SUCCEEDED(rv) && element && isSinkActive(name) &&
-      std::find(std::begin(kAttributeSinks), std::end(kAttributeSinks),
-                std::string_view(name)) != std::end(kAttributeSinks) &&
-      !HasRunOrLoadAttributeTaint(*element)) {
-    MarkTaintReported(*node);
+  if (NS_SUCCEEDED(rv)) {
+    MarkAttributeSinkReported(name, node);
+  }
+  return rv;
+}
+
+nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
+                                  Element* element, const nsAString& attr) {
+  if (!str.isTainted() || !isSinkActive(name)) {
+    return NS_OK;
+  }
+  // The parser and cloneNode set attributes while scripts are blocked, where
+  // no report can go out, so skip describing the element there.
+  if (!nsContentUtils::IsSafeToRunScript()) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsTArray<nsString> args;
+  DescribeElement(element, *args.AppendElement());
+  args.AppendElement(attr);
+
+  nsresult rv = ReportTaintSinkWithArg(nsContentUtils::GetCurrentJSContext(),
+                                       str, name, args);
+  if (NS_SUCCEEDED(rv)) {
+    MarkAttributeSinkReported(name, element);
   }
   return rv;
 }
@@ -921,18 +957,16 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,
-// until aVisit returns true. aVisit also gets whether the node lies in a
-// shadow root below aRoot.
+// until aVisit returns true.
 template <typename Visitor>
-static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit,
-                                     bool aInShadowRoot = false) {
+static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit) {
   for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
-    if (aVisit(*node, aInShadowRoot)) {
+    if (aVisit(*node)) {
       return true;
     }
     Element* element = Element::FromNode(node);
     if (ShadowRoot* shadow = element ? element->GetShadowRoot() : nullptr) {
-      if (VisitShadowIncludingTree(*shadow, aVisit, true)) {
+      if (VisitShadowIncludingTree(*shadow, aVisit)) {
         return true;
       }
     }
@@ -940,31 +974,42 @@ static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit,
   return false;
 }
 
+// FindUnreportedRunOrLoadTaint for the tree of aRoot and the shadow trees
+// below it, listing nodes of aRoot's tree only if it is a shadow root. The
+// tree is walked in tree order, so a node inside a node listed from the same
+// tree lies inside the last one listed from it.
+static bool FindUnreportedRunOrLoadTaintIn(
+    nsINode& aRoot, bool aIsShadowRoot,
+    nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots) {
+  bool found = false;
+  nsINode* lastListed = nullptr;
+  for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
+    if (!IsTaintReported(*node) && HoldsRunOrLoadTaint(*node)) {
+      found = true;
+      if (aIsShadowRoot &&
+          !(lastListed && node->IsInclusiveDescendantOf(lastListed))) {
+        aInShadowRoots.AppendElement(node);
+        lastListed = node;
+      }
+    }
+    Element* element = Element::FromNode(node);
+    if (ShadowRoot* shadow = element ? element->GetShadowRoot() : nullptr) {
+      found |= FindUnreportedRunOrLoadTaintIn(*shadow, true, aInShadowRoots);
+    }
+  }
+  return found;
+}
+
 bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
                                   nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots) {
-  bool found = false;
-  VisitShadowIncludingTree(aRoot, [&](nsINode& aNode, bool aInShadowRoot) {
-    if (IsTaintReported(aNode) || !HoldsRunOrLoadTaint(aNode)) {
-      return false;
-    }
-    found = true;
-    if (aInShadowRoot &&
-        std::none_of(aInShadowRoots.begin(), aInShadowRoots.end(),
-                     [&aNode](const nsCOMPtr<nsINode>& aListed) {
-                       return aNode.IsInclusiveDescendantOf(aListed);
-                     })) {
-      aInShadowRoots.AppendElement(&aNode);
-    }
-    return false;
-  });
-  return found;
+  return FindUnreportedRunOrLoadTaintIn(aRoot, false, aInShadowRoots);
 }
 
 void MarkRunOrLoadTaintReported(nsINode& aRoot) {
   if (aRoot.OwnerDoc()->IsLoadedAsData()) {
     return;
   }
-  VisitShadowIncludingTree(aRoot, [](nsINode& aNode, bool) {
+  VisitShadowIncludingTree(aRoot, [](nsINode& aNode) {
     if (HoldsRunOrLoadTaint(aNode)) {
       MarkTaintReported(aNode);
     }

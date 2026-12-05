@@ -4,43 +4,54 @@
 <script>
 window.reports = [];
 window.addEventListener('__taintreport', (e) => {
-  const sources = (e.detail.str.taint || []).map(
+  const ranges = e.detail.str.taint || [];
+  const sources = ranges.map(
       (r) => r.flow.filter((op) => op.source).map((op) => op.operation).join('+'));
-  window.reports.push(`${e.detail.sink} <- ${[...new Set(sources)].join(',')}`);
+  // An eventHandler report names the attribute in its sink operation.
+  const sinkOp = ranges[0]?.flow.find((op) => op.operation === e.detail.sink);
+  const sink = e.detail.sink === 'eventHandler' ?
+      `eventHandler ${sinkOp?.arguments[1]}` : e.detail.sink;
+  window.reports.push(`${sink} <- ${[...new Set(sources)].join(',')}`);
 });
 window.cases = [];
 window.executed = [];
 
-// Runs the action, keeps its reports, then fires the event of the handler.
-function check(name, expected, action, eventName = 'click') {
+// Runs the action and keeps its reports. Then it fires the event of the
+// handler on the element that the action returns, unless the browser fires it
+// itself (event null). `runs` says whether the handler must run.
+function check(name, expected, action, {event = 'click', runs = true} = {}) {
   const before = window.reports.length;
   const element = action();
-  window.cases.push({name, expected, reports: window.reports.slice(before)});
+  window.cases.push({name, expected, runs, reports: window.reports.slice(before)});
   element.dataset.case = name;
-  element.dispatchEvent(new Event(eventName));
+  if (event) {
+    element.dispatchEvent(new Event(event));
+  }
 }
 </script>
 <body>
 <script>
-(() => {
+(async () => {
+  const SVG = 'http://www.w3.org/2000/svg';
+  const MATHML = 'http://www.w3.org/1998/Math/MathML';
   const code = new URLSearchParams(location.search).get('q');
-  const direct = ['eventHandler <- location.search'];
+  const direct = (attribute) => [`eventHandler ${attribute} <- location.search`];
 
-  check('setAttribute(onclick) on a connected button', direct, () => {
+  check('setAttribute(onclick) on a connected button', direct('onclick'), () => {
     const button = document.body.appendChild(document.createElement('button'));
     button.setAttribute('onclick', code);
     return button;
   });
-  check('setAttribute(onclick), then the button is connected', direct, () => {
+  check('setAttribute(onclick), then the button is connected', direct('onclick'), () => {
     const button = document.createElement('button');
     button.setAttribute('onclick', code);
     return document.body.appendChild(button);
   });
-  check('setAttribute(onmouseover) on a div', direct, () => {
+  check('setAttribute(onmouseover) on a div', direct('onmouseover'), () => {
     const div = document.body.appendChild(document.createElement('div'));
     div.setAttribute('onmouseover', code);
     return div;
-  }, 'mouseover');
+  }, {event: 'mouseover'});
   check('an untainted handler', [], () => {
     const button = document.body.appendChild(document.createElement('button'));
     button.setAttribute('onclick', 'executed.push(this.dataset.case)');
@@ -51,7 +62,55 @@ function check(name, expected, action, eventName = 'click') {
     inert.setAttribute('onclick', code);
     return document.body.appendChild(inert);
   });
+  check('setAttributeNode with an Attr that holds the code', direct('onclick'), () => {
+    const attr = document.createAttribute('onclick');
+    attr.value = code;
+    const button = document.body.appendChild(document.createElement('button'));
+    button.setAttributeNode(attr);
+    return button;
+  });
+  check('setAttribute(onclick) on a MathML element', direct('onclick'), () => {
+    const math = document.body.appendChild(document.createElementNS(MATHML, 'math'));
+    math.setAttribute('onclick', code);
+    return math;
+  });
+  check('setAttributeNS(null, onClick) on a button', [], () => {
+    const button = document.body.appendChild(document.createElement('button'));
+    button.setAttributeNS(null, 'onClick', code);
+    return button;
+  }, {runs: false});
+  check('<math onclick> parsed by innerHTML', ['innerHTML <- location.search'], () => {
+    const div = document.body.appendChild(document.createElement('div'));
+    div.innerHTML = `<math onclick="${code}"></math>`;
+    return div.firstChild;
+  });
+  check('<svg onload> parsed by innerHTML', ['innerHTML <- location.search'], () => {
+    const div = document.body.appendChild(document.createElement('div'));
+    div.innerHTML = `<svg onload="${code}"></svg>`;
+    return div.firstChild;
+  }, {event: null, runs: false});
+  check('<svg onload> parsed by createContextualFragment, never inserted',
+      ['Range.createContextualFragment(fragment) <- location.search'], () => {
+        const fragment = document.createRange().createContextualFragment(`<svg onload="${code}"></svg>`);
+        return fragment.firstChild;
+      }, {event: null});
+  check('<math onclick> parsed by createContextualFragment, then inserted',
+      ['Range.createContextualFragment(fragment) <- location.search'], () => {
+        const fragment = document.createRange().createContextualFragment(`<math onclick="${code}"></math>`);
+        const math = fragment.firstChild;
+        document.body.appendChild(fragment);
+        return math;
+      });
+  check('cloneNode of an SVG element, then the clone is connected',
+      [...direct('onclick'), 'element.appendChild <- location.search'], () => {
+        const svg = document.body.appendChild(document.createElementNS(SVG, 'svg'));
+        const rect = document.createElementNS(SVG, 'rect');
+        rect.setAttribute('onclick', code);
+        return svg.appendChild(rect.cloneNode());
+      });
 
+  // Load events that the browser fires itself arrive later.
+  await new Promise((resolve) => setTimeout(resolve, 500));
   for (const c of window.cases) {
     c.executed = window.executed.includes(c.name);
   }

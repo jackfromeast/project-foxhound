@@ -50,6 +50,15 @@ function connectedParent() {
   return div;
 }
 
+// A host that is not connected, whose shadow root holds `count` links with a
+// tainted href, parsed from template markup, so no sink reported them yet.
+function shadowHostWithTaintedLinks(count) {
+  const host = document.createElement('div');
+  const t = template(String.tainted('<a href="#tainted-link-target"><b>x</b></a>'.repeat(count)));
+  host.attachShadow({mode: 'open'}).appendChild(document.importNode(t.content, true));
+  return host;
+}
+
 function time(fn) {
   const t0 = performance.now();
   fn();
@@ -125,6 +134,19 @@ const cases = {
         subtree.remove();
       }
     });
+  },
+  'appendChild, a host whose shadow root holds 10k tainted links, connected parent (reports)': () => {
+    const host = shadowHostWithTaintedLinks(10000);
+    const parent = connectedParent();
+    return time(() => parent.appendChild(host));
+  },
+  'appendChild, 1000 hosts whose shadow roots hold a tainted link each, connected parent (reports)': () => {
+    const feed = document.createElement('div');
+    for (let i = 0; i < 1000; i++) {
+      feed.appendChild(shadowHostWithTaintedLinks(1));
+    }
+    const parent = connectedParent();
+    return time(() => parent.appendChild(feed));
   },
   'appendChild, 10k elements with a CSSOM style, connected parent': () => {
     const nodes = Array.from({length: N_FRAGMENTS}, (_, i) => {

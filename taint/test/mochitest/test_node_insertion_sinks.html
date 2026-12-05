@@ -464,6 +464,22 @@
            `two shadow hosts: both flows are reported (${sources})`);
       });
 
+      add_task(async function test_report_lists_each_outermost_shadow_node_once() {
+        // The form in the outer shadow root holds a host whose shadow root
+        // holds two tainted links, and then a tainted link of its own. The
+        // form's markup contains that link, but not the inner shadow root.
+        const FORM = '<form action="#action-in-the-outer-root"><span></span>' +
+                     '<a href="#link-after-the-inner-host">after</a></form>';
+        const INNER = '<a href="#first-link-in-the-inner-root">first</a>' +
+                      '<a href="#second-link-in-the-inner-root">second</a>';
+        let host = shadowHost(FORM, "outer source");
+        host.shadowRoot.querySelector("span").replaceWith(shadowHost(INNER, "inner source"));
+        let reports = reportsOf(() => newParent().appendChild(host));
+        is(reports.length, 1, "nested shadow roots: one report");
+        is(reports[0]?.str, "<div></div>" + FORM.replace("<span></span>", "<div></div>") + INNER,
+           "nested shadow roots: the host, then each outermost tainted node once");
+      });
+
       add_task(async function test_other_sinks_report_once() {
         // Gecko inserts with InsertBefore and AppendChild internally, which
         // must not add a report of its own.

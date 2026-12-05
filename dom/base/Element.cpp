@@ -3494,13 +3494,6 @@ void Element::SetEventHandler(nsAtom* aEventName, const nsAString& aValue,
     return;
   }
 
-  // Foxhound: Event handler sink.
-  if (aValue.isTainted()) {
-    nsAutoString eventName;
-    aEventName->ToString(eventName);
-    ReportTaintSink(aValue, "eventHandler", eventName);
-  }
-
   defer = defer && aDefer;  // only defer if everyone agrees...
   manager->SetEventHandler(aEventName, aValue, defer,
                            !nsContentUtils::IsChromeDoc(ownerDoc), this);
@@ -4151,12 +4144,14 @@ void Element::SetTaintSourceGetAttr(int32_t aNameSpaceID, const nsAtom* aName,
 nsresult Element::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
                                         const nsAString& aValue) {
   // Foxhound: SetEventHandler runs under the script blocker of the attribute
-  // change, which drops its report, so event handler attributes report here.
-  // Like SetEventHandler, documents loaded as data are skipped: no handler
-  // compiles there, and adopting the element into a document reports it.
+  // change, where no report can go out, so event handler attributes report
+  // here. Like SetEventHandler, documents loaded as data are skipped: no
+  // handler compiles there, and adopting the element into a document reports
+  // it.
   if (aNamespaceID == kNameSpaceID_None && aValue.isTainted() &&
       IsEventAttributeName(aName) && !OwnerDoc()->IsLoadedAsData()) {
-    ReportTaintSink(aValue, "eventHandler", this);
+    ReportTaintSinkAttribute(aValue, "eventHandler", this,
+                             nsDependentAtomString(aName));
   }
   return NS_OK;
 }

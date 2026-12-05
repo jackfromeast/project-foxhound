@@ -19319,6 +19319,12 @@
   value: true
   mirror: always
 
+# Foxhound: the key, values and URL of a storage event.
+- name: tainting.source.StorageEvent
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: per-sink switches, looked up by sink name in
 # dom/tainting/nsTaintingUtils.cpp.
 - name: tainting.sink.element.after

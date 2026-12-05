@@ -1,0 +1,68 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the StorageEvent source and its input reports</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A storage event's key, newValue, oldValue and url are taint sources,
+      // StorageEvent, behind their own pref, and whole-value input reads with
+      // the field as the operation. A null field is absent.
+
+      SimpleTest.requestFlakyTimeout("storage events are asynchronous");
+
+      async function storageEventIn(listener, writer) {
+        runInFrame(listener, `
+          localStorage.removeItem("fxse");
+          window.fxStorage = new Promise(resolve => {
+            window.addEventListener("storage", e => {
+              resolve({key: e.key, newValue: e.newValue, oldValue: e.oldValue, url: e.url});
+            });
+          });
+        `);
+        runInFrame(writer, `localStorage.setItem("fxse", "fxcanary1");`);
+        return listener.win.fxStorage;
+      }
+
+      add_task(async function test_sources_and_reads() {
+        await setInputPrefs();
+        let listener = await openInputFrame("?fxdecoy=1");
+        let writer = await openInputFrame("?writer=1");
+        let values = await storageEventIn(listener, writer);
+        await settle();
+        is(values.key, "fxse", "the event's key");
+        for (let field of ["key", "newValue", "url"]) {
+          let records = findRecords(listener, {source: "StorageEvent", operation: field});
+          is(records.length, 1, `${field}: one record`);
+          is(records[0]?.present, true, `${field}: present`);
+          is(records[0]?.excerpt, values[field], `${field}: excerpt`);
+          ok(records[0]?.taint_sources.includes("StorageEvent"), `${field}: an attacker source`);
+          ok(taintOperationsOf(values[field]).has("StorageEvent"), `${field}: tainted`);
+        }
+        is(values.oldValue, null, "a new key's oldValue is null");
+        is(findRecords(listener, {source: "StorageEvent", operation: "oldValue"})[0]?.present, false,
+           "oldValue: absent");
+        runInFrame(writer, `localStorage.removeItem("fxse");`);
+        closeInputFrame(listener);
+        closeInputFrame(writer);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_source_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.StorageEvent", false]]});
+        let listener = await openInputFrame("?fxdecoy=1");
+        let writer = await openInputFrame("?writer=1");
+        let values = await storageEventIn(listener, writer);
+        is(values.newValue.taint.length, 0, "newValue is untainted with its pref off");
+        runInFrame(writer, `localStorage.removeItem("fxse");`);
+        closeInputFrame(listener);
+        closeInputFrame(writer);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

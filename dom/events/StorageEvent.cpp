@@ -5,7 +5,9 @@
 #include "mozilla/dom/StorageEvent.h"
 
 #include "mozilla/dom/Storage.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/StorageEventBinding.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -78,6 +80,37 @@ void StorageEvent::InitStorageEvent(const nsAString& aType, bool aCanBubble,
   mNewValue = aNewValue;
   mUrl = aURL;
   mStorageArea = aStorageArea;
+}
+
+/* static */
+void StorageEvent::Read(const nsString& aStored, nsString& aValue,
+                        const char* aOperation) {
+  aValue = aStored;
+  if (aValue.IsVoid()) {
+    // A key or value that is null, as for clear() or a new key's oldValue.
+    if (MOZ_UNLIKELY(InputReportsEnabled())) {
+      nsTArray<nsCString> sources;
+      InputRead read;
+      read.mSource = "StorageEvent";
+      read.mOperation = aOperation;
+      read.mPresent = false;
+      read.mTaintSources = &sources;
+      ReportInputRead(read);
+    }
+    return;
+  }
+  MarkTaintSource(aValue, "StorageEvent");
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    nsTArray<nsCString> sources;
+    CollectAttackerSources(aValue.Taint(), sources);
+    InputRead read;
+    read.mSource = "StorageEvent";
+    read.mOperation = aOperation;
+    read.mPresent = !aValue.IsEmpty();
+    read.mValue = &aValue;
+    read.mTaintSources = &sources;
+    ReportInputRead(read);
+  }
 }
 
 }  // namespace mozilla::dom

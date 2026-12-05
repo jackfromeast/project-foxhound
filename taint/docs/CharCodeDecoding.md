@@ -1,6 +1,6 @@
 # Character-code decoding
 
-Foxhound loses the taint of a string that a script decodes through character codes. `js/src/tests/non262/taint/charcode-decoding.js` describes the expected behaviour and is marked as a known failure until Foxhound can taint numbers.
+Foxhound loses the taint of a string that a script decodes through character codes. Two jstests in `js/src/tests/non262/taint/` describe the expected behaviour, one for each fix below, and are marked as known failures. `charcode-decoding-numbers.js` fails until Foxhound can taint numbers (Option 1). `charcode-decoding-replace.js` fails until Foxhound can taint numbers or has the replace heuristic (Option 2).
 
 ## Problem
 
@@ -30,7 +30,7 @@ Primitaint, the upstream work on tainted primitives, lets numbers carry taint, s
 
 ### Option 2. A heuristic for replace callbacks
 
-When `String.prototype.replace` or `replaceAll` calls a function, and the match is tainted but the returned replacement is not, the replacement could take the flow of the match plus a `replace callback` operation. That would cover jwt-decode and other per-character transforms that go through `replace`, without tainted numbers. It would not cover `fromCharCode` loops. It would also taint replacements that do not depend on the match, so it could add reports for constant output, and it would need a pref and a measurement of the reports it adds on real pages.
+When `String.prototype.replace` or `replaceAll` calls a function, and the match is tainted but the returned replacement is not, the replacement could take the flow of the match plus a `replace callback` operation. That would cover jwt-decode and other per-character transforms that go through `replace`, without tainted numbers. It would not cover `fromCharCode` loops, or percent escapes built with `map` and `join`. It would also taint replacements that do not depend on the match, so it could add reports for constant output, and it would need a pref and a measurement of the reports it adds on real pages.
 
 ### Option 3. Recognizing known decoders
 
@@ -38,4 +38,4 @@ Matching the source or the shape of known decoders is brittle and is not conside
 
 ## Status
 
-Foxhound implements none of these options. When tainted numbers or the heuristic land, the known failing test passes, `./mach jstests` prints `TEST-UNEXPECTED-PASS` for it, and its `fails` annotation has to go.
+Foxhound implements none of these options. Each test passes on its own once its fix lands. Tainted numbers make both tests pass. The replace heuristic alone makes only `charcode-decoding-replace.js` pass, because the cases of `charcode-decoding-numbers.js` do not go through `replace`. `./mach jstests` then reports the test that passes as fixed (`TEST-UNEXPECTED-PASS` with `--tinderbox`), and its `fails` annotation has to go.

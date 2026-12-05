@@ -1,0 +1,135 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that input reports of dedicated workers reach the owner window, also when the worker closes or is terminated</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A worker reads a URLSearchParams built from a message whose data is
+      // the frame's location.search, so the object carries MessageEvent and
+      // location.search. A worker flushes from its microtasks, and from its
+      // shutdown path when it is terminated in a long task.
+
+      SimpleTest.requestFlakyTimeout("workers need time to start, read and relay");
+
+      const WORKER_CASES = {
+        closeInTask: `onmessage = e => {
+          new URLSearchParams(e.data).get("wk1");
+          self.close();
+        };`,
+        closeInMicrotask: `onmessage = e => {
+          Promise.resolve().then(() => {
+            new URLSearchParams(e.data).get("wk2");
+            self.close();
+          });
+        };`,
+        terminatedInLongTask: `onmessage = e => {
+          new URLSearchParams(e.data).get("wk3");
+          postMessage("started");
+          const end = Date.now() + 3000;
+          while (Date.now() < end) {}
+        };`,
+        nested: `onmessage = e => {
+          // Kept on the global, or the inner Worker object can be collected
+          // and its worker closed before it reads.
+          self.inner = new Worker(e.data.url);
+          self.inner.postMessage(e.data.search);
+        };`,
+        nestedInner: `onmessage = e => {
+          new URLSearchParams(e.data).get("wk4");
+        };`,
+        presentAndAbsent: `onmessage = e => {
+          const p = new URLSearchParams(e.data);
+          p.get("wk5");
+          p.get("wkAbsent");
+        };`,
+      };
+
+      function startWorker(state, name, options = "") {
+        runInFrame(state, `
+          window.workerUrls = window.workerUrls || {};
+          const sources = ${JSON.stringify(WORKER_CASES)};
+          const url = URL.createObjectURL(new Blob([sources[${JSON.stringify(name)}]]));
+          window.workerUrls[${JSON.stringify(name)}] = url;
+          const w = new Worker(url);
+          window.lastWorker = w;
+          ${options}
+        `);
+      }
+
+      add_task(async function test_close_in_task() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wk1=1&fxdecoy=1");
+        startWorker(state, "closeInTask", `w.postMessage(location.search);`);
+        await settle(500);
+        let records = findRecords(state, {key: "wk1"});
+        is(records.length, 1, "read then close() in one task: the record arrives");
+        let detail = state.events.find(d => d.records.some(r => r.key === "wk1"));
+        is(detail?.workers[records[0]?.worker]?.worker_url, state.win.workerUrls.closeInTask,
+           "the record names its worker");
+        ok(records[0]?.taint_sources.includes("MessageEvent"), "the worker's object carries MessageEvent");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_close_in_microtask() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wk2=1&fxdecoy=1");
+        startWorker(state, "closeInMicrotask", `w.postMessage(location.search);`);
+        await settle(500);
+        is(findRecords(state, {key: "wk2"}).length, 1, "read in a microtask then close(): the record arrives");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_terminated_in_long_task() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wk3=1&fxdecoy=1");
+        startWorker(state, "terminatedInLongTask", `
+          w.onmessage = e => { if (e.data === "started") setTimeout(() => w.terminate(), 100); };
+          w.postMessage(location.search);
+        `);
+        await settle(1500);
+        is(findRecords(state, {key: "wk3"}).length, 1,
+           "read then terminated in the same task: the shutdown flush delivers the record");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_nested_worker() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wk4=1&fxdecoy=1");
+        runInFrame(state, `
+          const sources = ${JSON.stringify(WORKER_CASES)};
+          window.innerUrl = URL.createObjectURL(new Blob([sources.nestedInner]));
+          window.outerWorker = new Worker(URL.createObjectURL(new Blob([sources.nested])));
+          outerWorker.postMessage({url: innerUrl, search: location.search});
+        `);
+        await settle(1000);
+        let records = findRecords(state, {key: "wk4"});
+        is(records.length, 1, "a nested worker's record reaches the top window");
+        let detail = state.events.find(d => d.records.some(r => r.key === "wk4"));
+        is(detail?.workers[records[0]?.worker]?.worker_url, state.win.innerUrl,
+           "the record names the nested worker");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_present_and_absent() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wk5=1&fxdecoy=1");
+        startWorker(state, "presentAndAbsent", `w.postMessage(location.search);`);
+        await settle(500);
+        is(findRecords(state, {key: "wk5"})[0]?.present, true, "worker: present");
+        is(findRecords(state, {key: "wkAbsent"})[0]?.present, false, "worker: absent");
+        runInFrame(state, `lastWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

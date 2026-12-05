@@ -112,6 +112,8 @@ class URL final : public URLSearchParamsObserver, public nsWrapperCache {
   // URLSearchParamsObserver
   void URLSearchParamsUpdated(URLSearchParams* aSearchParams) override;
 
+  void CollectInputSources(nsTArray<nsCString>& aSources) override;
+
   nsIURI* URI() const;
   static already_AddRefed<URL> FromURI(GlobalObject&, nsIURI*);
 

@@ -176,6 +176,13 @@ void URL::SetSearch(const nsACString& aSearch) {
   UpdateURLSearchParams();
 }
 
+void URL::CollectInputSources(nsTArray<nsCString>& aSources) {
+  nsAutoCString spec;
+  if (mURI && NS_SUCCEEDED(mURI->GetSpec(spec))) {
+    CollectAttackerSources(spec.Taint(), aSources);
+  }
+}
+
 void URL::URLSearchParamsUpdated(URLSearchParams* aSearchParams) {
   MOZ_ASSERT(mSearchParams);
   MOZ_ASSERT(mSearchParams == aSearchParams);

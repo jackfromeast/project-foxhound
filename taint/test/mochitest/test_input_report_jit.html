@@ -1,0 +1,114 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that every JIT tier reports an input read, at the same site</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // With tainting.input_report.tier_in_key, every tier that runs a read
+      // makes its own record. A read called through a one-caller wrapper is
+      // warmed until Ion runs it. Every tier must report the same key,
+      // presence and site. A getter's column comes from the line table: the
+      // start of its member expression after a call or an operator or as an
+      // argument, but on the right of an assignment the last column entry
+      // before it, the call in the target or else the start of the
+      // statement. Each is the same in every tier.
+
+      const CODE = `
+        const p = new URLSearchParams(location.search);
+        function readHit() { return p.get("a"); }
+        function readMiss() { return p.get("missing"); }
+        function readAfterCall() { return String(1) + p.size; }
+        function readInAssignment() { document.querySelector("body").dataset.fx = p.size; }
+        function readPlainAssignment() { const o = {}; o.fx = p.size; }
+        function readAsArgument() { return String(p.size); }
+        function readAfterOperator() { return 1 + p.size; }
+        function wrapHit() { return readHit(); }
+        function wrapMiss() { return readMiss(); }
+        function wrapAfterCall() { return readAfterCall(); }
+        function wrapInAssignment() { return readInAssignment(); }
+        function wrapPlainAssignment() { return readPlainAssignment(); }
+        function wrapAsArgument() { return readAsArgument(); }
+        function wrapAfterOperator() { return readAfterOperator(); }
+        for (let i = 0; i < 20000; i++) {
+          wrapHit();
+          wrapMiss();
+          wrapAfterCall();
+          wrapInAssignment();
+          wrapPlainAssignment();
+          wrapAsArgument();
+          wrapAfterOperator();
+        }
+      `;
+
+      function sitesByTier(records) {
+        let byTier = new Map();
+        for (let r of records) {
+          byTier.set(r.tier, `${r.site.line}:${r.site.pos}:${r.present}`);
+        }
+        return byTier;
+      }
+
+      add_task(async function test_site_in_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, CODE);
+        await settle();
+        let lines = CODE.split("\n");
+        let lineOf = name => lines.findIndex(l => l.includes(`function ${name}`)) + 1;
+        let sizesAt = name => findRecords(state, {operation: "size"})
+            .filter(r => r.site.line === lineOf(name));
+        for (let [what, records] of [
+          ["hit", findRecords(state, {operation: "get", key: "a"})],
+          ["miss", findRecords(state, {operation: "get", key: "missing"})],
+          ["getter after a call", sizesAt("readAfterCall")],
+          ["getter in an assignment", sizesAt("readInAssignment")],
+          ["getter in a plain assignment", sizesAt("readPlainAssignment")],
+          ["getter as an argument", sizesAt("readAsArgument")],
+          ["getter after an operator", sizesAt("readAfterOperator")],
+        ]) {
+          let byTier = sitesByTier(records);
+          info(`${what}: ${JSON.stringify([...byTier])}`);
+          ok(byTier.has("ion"), `${what}: Ion reported`);
+          ok(byTier.has("interp") || byTier.has("blinterp"), `${what}: an interpreter reported`);
+          is(new Set(byTier.values()).size, 1, `${what}: one site and presence in every tier`);
+          is(records.length, byTier.size, `${what}: one record per tier`);
+        }
+
+        let afterCall = sizesAt("readAfterCall");
+        let inAssignment = sizesAt("readInAssignment");
+        is(afterCall[0]?.site.pos, lines[lineOf("readAfterCall") - 1].indexOf("p.size") + 1,
+           "getter after a call in a binary expression: the column of its member expression");
+        is(inAssignment[0]?.site.pos, lines[lineOf("readInAssignment") - 1].indexOf("querySelector") + 1,
+           "getter on the right of a property assignment: the column of the call in the target");
+        is(sizesAt("readPlainAssignment")[0]?.site.pos, lines[lineOf("readPlainAssignment") - 1].indexOf("o.fx") + 1,
+           "getter on the right of a property assignment without a call: the start of the statement");
+        is(sizesAt("readAsArgument")[0]?.site.pos, lines[lineOf("readAsArgument") - 1].indexOf("p.size") + 1,
+           "getter as an argument: the column of its member expression");
+        is(sizesAt("readAfterOperator")[0]?.site.pos, lines[lineOf("readAfterOperator") - 1].indexOf("p.size") + 1,
+           "getter after an operator: the column of its member expression");
+        let hit = findRecords(state, {operation: "get", key: "a"})[0];
+        is(hit.site.pos, lines[lineOf("readHit") - 1].indexOf("get(") + 1,
+           "a method call: the column of the method's name");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_production_key_has_no_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", false]]);
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, CODE);
+        await settle();
+        is(findRecords(state, {operation: "get", key: "a"}).length, 1, "one record without the tier key");
+        let tier = findRecords(state, {operation: "get", key: "a"})[0].tier;
+        ok(tier === "interp" || tier === "blinterp", `the first record's tier: ${tier}`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

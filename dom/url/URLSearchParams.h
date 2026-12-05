@@ -10,6 +10,7 @@
 #include "ErrorList.h"
 #include "js/RootingAPI.h"
 #include "mozilla/AlreadyAddRefed.h"
+#include "mozilla/Maybe.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/UniquePtr.h"
 #include "nsCOMPtr.h"
@@ -44,6 +45,10 @@ class URLSearchParamsObserver : public nsISupports {
   virtual ~URLSearchParamsObserver() = default;
 
   virtual void URLSearchParamsUpdated(URLSearchParams* aFromThis) = 0;
+
+  // Foxhound: appends the attacker sources of the owner, such as a URL's
+  // spec, see dom/tainting/InputReport.h.
+  virtual void CollectInputSources(nsTArray<nsCString>& aSources) {}
 };
 
 class URLSearchParams final : public nsISupports, public nsWrapperCache {
@@ -104,6 +109,13 @@ class URLSearchParams final : public nsISupports, public nsWrapperCache {
   void DeleteAll();
 
   void NotifyObserver();
+
+  // Foxhound: input reports of reads of this object.
+  void CollectInputSources(nsTArray<nsCString>& aSources) const;
+  void ReportRead(const char* aOperation, const nsACString* aKey,
+                  bool aPresent, const nsACString* aValue = nullptr,
+                  Maybe<bool> aValueMatch = Nothing(),
+                  Maybe<uint32_t> aCount = Nothing()) const;
 
   UniquePtr<URLParams> mParams;
   nsCOMPtr<nsISupports> mParent;

@@ -1,0 +1,215 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the __inputreport channel: dedup, budgets, exclusions, delivery and flushes</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      add_task(async function test_dedup_and_counts() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `
+          window.p = new URLSearchParams(location.search);
+          function read() { return p.get("a"); }
+          for (let i = 0; i < 10; i++) read();
+        `);
+        await settle();
+        let records = findRecords(state, {key: "a"});
+        is(records.length, 1, "one record for one site");
+        runInFrame(state, `for (let i = 0; i < 5; i++) read();`);
+        await settle();
+        is(findRecords(state, {key: "a"}).length, 1, "still one record");
+        let counts = state.events.flatMap(d => d.counts);
+        let last = counts.filter(([seq]) => seq === records[0].seq).pop();
+        is(last?.[1], 15, "the repeat count reaches 15");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Each budget in its own frame, and each loop in its own task, so that
+      // the flushes in between free the pending records and only the budget
+      // under test applies.
+      add_task(async function test_distinct_key_budget() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `window.p = new URLSearchParams(location.search);`);
+        for (let chunk = 0; chunk < 4; chunk++) {
+          runInFrame(state, `for (let i = ${chunk * 1025}; i < ${(chunk + 1) * 1025}; i++) p.get("k" + i);`);
+          await settle();
+        }
+        let dropped = state.events[state.events.length - 1].dropped;
+        let kept = new Set(findRecords(state, {operation: "get"}).map(r => r.key));
+        is(kept.size, 4096, "4096 distinct keys are kept");
+        ok(kept.has("k0") && kept.has("k4095"), "the first distinct keys are the ones kept");
+        is(dropped.distinct_key, 4, "the distinct keys over the budget are counted");
+        is(dropped.bytes, 0, "no byte pressure");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_keyless_site_budget() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `
+          window.p = new URLSearchParams(location.search);
+          for (let i = 0; i < 300; i++) eval("p.size");
+        `);
+        await settle();
+        let dropped = state.events[state.events.length - 1].dropped;
+        is(findRecords(state, {operation: "size"}).length, 256, "256 sites of a keyless source");
+        is(dropped.keyless_site, 44, "the other keyless sites are counted");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_repeat_budget() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `window.p = new URLSearchParams(location.search);`);
+        for (let chunk = 0; chunk < 4; chunk++) {
+          runInFrame(state, `for (let i = 0; i < 1050; i++) eval("p.get('a')");`);
+          await settle();
+        }
+        let dropped = state.events[state.events.length - 1].dropped;
+        is(findRecords(state, {key: "a"}).length, 1 + 4096, "the first record and 4096 repeats at other sites");
+        is(dropped.repeat, 4200 - 1 - 4096, "the repeats over their budget are counted");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_exclusions() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `window.p = new URLSearchParams(location.search);`);
+
+        // Chrome reading through a waived Xray: the getter runs in the content
+        // realm, the reader is chrome.
+        let waived = SpecialPowers.Cu.waiveXrays(SpecialPowers.wrap(state.win));
+        waived.p.get("chromeWaived");
+        SpecialPowers.wrap(state.win).wrappedJSObject.p.get("chromeWrapped");
+
+        // A sandbox with the page's principal.
+        let sandbox = SpecialPowers.Cu.Sandbox(state.win, {sandboxPrototype: state.win, wantXrays: false});
+        SpecialPowers.Cu.evalInSandbox(`p.get("sandboxRead")`, sandbox);
+
+        // A listener that reads during the dispatch must not feed itself.
+        runInFrame(state, `
+          window.addEventListener("__inputreport", () => { p.get("inListener"); });
+          p.get("beforeListener");
+        `);
+        await settle();
+        is(findRecords(state, {key: "chromeWaived"}).length, 0, "no record of a waived Xray read by chrome");
+        is(findRecords(state, {key: "chromeWrapped"}).length, 0, "no record of a wrappedJSObject read by chrome");
+        is(findRecords(state, {key: "sandboxRead"}).length, 0, "no record of a sandbox read");
+        is(findRecords(state, {key: "beforeListener"}).length, 1, "the page's own read is recorded");
+        is(findRecords(state, {key: "inListener"}).length, 0, "a read inside a dispatch is not recorded");
+
+        // The test's own reads come from this page's script, not the frame's.
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_delivery() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `
+          window.order = [];
+          window.addEventListener("__inputreport", () => order.push("listener"));
+          new URLSearchParams(location.search).get("a");
+          order.push("after the read");
+          window.dispatchEvent(new CustomEvent("__inputreport", {detail: {records: []}}));
+        `);
+        await settle();
+        is(JSON.stringify(state.win.order.slice(0, 2)), JSON.stringify(["after the read", "listener"]),
+           "the getter returns before any listener runs");
+        is(state.untrusted, 1, "a forged event is untrusted");
+        ok(state.events.every(d => Array.isArray(d.records)), "trusted events carry records");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A read and a later sink in one document take seq from one counter and
+      // carry the same doc, so a consumer can order reads before sinks.
+      add_task(async function test_seq_shared_with_taint_reports() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        let sinks = [];
+        state.win.addEventListener("__taintreport", e => sinks.push(e.detail), true);
+        runInFrame(state, `
+          new URLSearchParams(location.search).get("a");
+          document.body.innerHTML = String.tainted("<b>sink</b>");
+          new URLSearchParams(location.search).get("b");
+        `);
+        await settle();
+        let a = findRecords(state, {key: "a"})[0];
+        let b = findRecords(state, {key: "b"})[0];
+        is(sinks.length, 1, "one taint report");
+        is(typeof sinks[0]?.doc, "string", "the taint report's doc is a string");
+        is(sinks[0]?.doc, state.events[0]?.doc, "both events carry the document's doc");
+        ok(a.seq < sinks[0]?.seq && sinks[0]?.seq < b.seq,
+           `reads and the sink share one seq counter: ${a.seq}, ${sinks[0]?.seq}, ${b.seq}`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_no_error_from_a_report() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `
+          window.errors = [];
+          window.onerror = m => { errors.push(String(m)); };
+          EventTarget.prototype.dispatchEvent = function () { throw new Error("patched dispatchEvent"); };
+          window.CustomEvent = function () { throw new Error("patched CustomEvent"); };
+          window.addEventListener("__inputreport", () => { throw new Error("listener error"); });
+          new URLSearchParams(location.search).get("a");
+        `);
+        await settle();
+        is(findRecords(state, {key: "a"}).length, 1, "delivery is unchanged by page overrides");
+        is(JSON.stringify(state.win.errors.filter(m => !m.includes("listener error"))), "[]",
+           "no error beyond the throwing listener's own");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_document_open() {
+        await setInputPrefs();
+        let state = await openInputFrame("?dw=1&fxdecoy=1");
+        // The frame opens itself, so that its URL and query stay its own.
+        runInFrame(state, `
+          document.open();
+          document.write("<body><script>new URLSearchParams(location.search).get('dw');<\\/script></body>");
+          document.close();
+        `);
+        await settle();
+        is(findRecords(state, {key: "dw"}).length, 1, "a read after document.open() reaches the kept listener");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_navigation_flushes() {
+        await setInputPrefs();
+        for (let [name, code] of [
+          ["replace", `new URLSearchParams(location.search).get("nav1"); location.replace("frame.html?next");`],
+          ["form", `new URLSearchParams(location.search).get("nav2");
+                    const f = document.createElement("form"); f.action = "frame.html"; document.body.appendChild(f); f.submit();`],
+          ["pagehide", `window.addEventListener("pagehide", () => new URLSearchParams(location.search).get("nav3"));
+                        location.href = "frame.html?after";`],
+        ]) {
+          let state = await openInputFrame("?nav1=1&nav2=1&nav3=1&fxdecoy=1");
+          let navigated = new Promise(resolve => { state.frame.onload = resolve; });
+          runInFrame(state, code);
+          await navigated;
+          await settle();
+          let key = {replace: "nav1", form: "nav2", pagehide: "nav3"}[name];
+          is(findRecords(state, {key}).length, 1, `${name}: the record of the old document was delivered`);
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

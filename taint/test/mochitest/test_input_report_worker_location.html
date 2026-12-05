@@ -1,0 +1,59 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the WorkerLocation sources and their input reports</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // self.location in a dedicated worker: every getter is a taint source,
+      // WorkerLocation.<getter>, behind the pref tainting.source.WorkerLocation,
+      // and a whole-value input read that reaches the owner window.
+
+      SimpleTest.requestFlakyTimeout("workers need time to start, read and relay");
+
+      async function runWorker(state) {
+        runInFrame(state, `
+          window.fxWorkerDone = new Promise(resolve => {
+            window.locationWorker = new Worker("input_report_worker_location.js?wq=fxcanary1");
+            locationWorker.onmessage = e => resolve(e.data);
+          });
+        `);
+        return state.win.fxWorkerDone;
+      }
+
+      add_task(async function test_sources_and_reads() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        let values = await runWorker(state);
+        await settle(300);
+        is(values.search, "?wq=fxcanary1", "the worker's search");
+        ok(values.searchTaint > 0, "WorkerLocation.search is tainted");
+        let search = findRecords(state, {source: "WorkerLocation.search"});
+        is(search.length, 1, "search: one record");
+        is(search[0]?.present, true, "search: present");
+        is(search[0]?.excerpt, "?wq=fxcanary1", "search: excerpt");
+        ok(search[0]?.taint_sources.includes("WorkerLocation.search"), "search: an attacker source");
+        ok("worker" in search[0], "search: the record names its worker");
+        is(findRecords(state, {source: "WorkerLocation.href"}).length, 1, "String(self.location) reports as href");
+        is(findRecords(state, {source: "WorkerLocation.hash"})[0]?.present, false, "an empty hash: absent");
+        runInFrame(state, `locationWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_source_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.WorkerLocation", false]]});
+        let state = await openInputFrame("?fxdecoy=1");
+        let values = await runWorker(state);
+        is(values.searchTaint, 0, "WorkerLocation.search is untainted with its pref off");
+        runInFrame(state, `locationWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

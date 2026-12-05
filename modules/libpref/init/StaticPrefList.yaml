@@ -19313,6 +19313,12 @@
   value: true
   mirror: always
 
+# Foxhound: the getters of self.location in a worker.
+- name: tainting.source.WorkerLocation
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: per-sink switches, looked up by sink name in
 # dom/tainting/nsTaintingUtils.cpp.
 - name: tainting.sink.element.after

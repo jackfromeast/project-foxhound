@@ -177,7 +177,7 @@ enum StructuredDataType : uint32_t {
   SCTAG_END_OF_BUILTIN_TYPES
 };
 
-// Foxhound: precedes a tainted string or String object, see writeStringTaint.
+// Foxhound: precedes a tainted string or String object, see writeTaintRecord.
 // The value lies outside the ranges of the engine's tags, so that tags added
 // to the engine later never move it, because IndexedDB keeps clone buffers on
 // disk.
@@ -669,8 +669,12 @@ struct JSStructuredCloneWriter {
 
   bool writeString(uint32_t tag, JSString* str);
 
-  // Foxhound: writes the taint of a tainted string ahead of the string.
-  bool writeStringTaint(JSString* str);
+  // Foxhound: writes the taint of a tainted string ahead of the string. The
+  // test stays inline, so that an untainted string costs no call.
+  bool writeStringTaint(JSString* str) {
+    return !str->isTainted() || writeTaintRecord(str);
+  }
+  bool writeTaintRecord(JSString* str);
   bool writeTaintOperation(const TaintOperation& operation);
   bool writeTaintString(const std::u16string& string);
 
@@ -1467,11 +1471,7 @@ static uint64_t TaintNodeCost(const TaintOperation& operation) {
 // A node is written once per clone buffer, parents first, and takes the next
 // index. Later records refer to it, so the clone shares the nodes that the
 // original flows share.
-bool JSStructuredCloneWriter::writeStringTaint(JSString* str) {
-  if (!str->isTainted()) {
-    return true;
-  }
-
+bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
   Vector<TaintNode*, 8, SystemAllocPolicy> newNodes;
   Vector<uint64_t, 8, SystemAllocPolicy> ranges;
   uint32_t lastEnd = 0;
@@ -2992,7 +2992,7 @@ bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
   return true;
 }
 
-// Reads a record written by JSStructuredCloneWriter::writeStringTaint. Every
+// Reads a record written by JSStructuredCloneWriter::writeTaintRecord. Every
 // count is followed by that many reads, each of which fails at the end of the
 // buffer, and is charged before anything is allocated for it, see
 // kMaxTaintBytes. A node refers to an earlier node only, and the ranges must

@@ -957,18 +957,16 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,
-// until aVisit returns true. aVisit also gets whether the node lies in a
-// shadow root below aRoot.
+// until aVisit returns true.
 template <typename Visitor>
-static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit,
-                                     bool aInShadowRoot = false) {
+static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit) {
   for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
-    if (aVisit(*node, aInShadowRoot)) {
+    if (aVisit(*node)) {
       return true;
     }
     Element* element = Element::FromNode(node);
     if (ShadowRoot* shadow = element ? element->GetShadowRoot() : nullptr) {
-      if (VisitShadowIncludingTree(*shadow, aVisit, true)) {
+      if (VisitShadowIncludingTree(*shadow, aVisit)) {
         return true;
       }
     }
@@ -976,31 +974,42 @@ static bool VisitShadowIncludingTree(nsINode& aRoot, Visitor aVisit,
   return false;
 }
 
+// FindUnreportedRunOrLoadTaint for the tree of aRoot and the shadow trees
+// below it, listing nodes of aRoot's tree only if it is a shadow root. The
+// tree is walked in tree order, so a node inside a node listed from the same
+// tree lies inside the last one listed from it.
+static bool FindUnreportedRunOrLoadTaintIn(
+    nsINode& aRoot, bool aIsShadowRoot,
+    nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots) {
+  bool found = false;
+  nsINode* lastListed = nullptr;
+  for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
+    if (!IsTaintReported(*node) && HoldsRunOrLoadTaint(*node)) {
+      found = true;
+      if (aIsShadowRoot &&
+          !(lastListed && node->IsInclusiveDescendantOf(lastListed))) {
+        aInShadowRoots.AppendElement(node);
+        lastListed = node;
+      }
+    }
+    Element* element = Element::FromNode(node);
+    if (ShadowRoot* shadow = element ? element->GetShadowRoot() : nullptr) {
+      found |= FindUnreportedRunOrLoadTaintIn(*shadow, true, aInShadowRoots);
+    }
+  }
+  return found;
+}
+
 bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
                                   nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots) {
-  bool found = false;
-  VisitShadowIncludingTree(aRoot, [&](nsINode& aNode, bool aInShadowRoot) {
-    if (IsTaintReported(aNode) || !HoldsRunOrLoadTaint(aNode)) {
-      return false;
-    }
-    found = true;
-    if (aInShadowRoot &&
-        std::none_of(aInShadowRoots.begin(), aInShadowRoots.end(),
-                     [&aNode](const nsCOMPtr<nsINode>& aListed) {
-                       return aNode.IsInclusiveDescendantOf(aListed);
-                     })) {
-      aInShadowRoots.AppendElement(&aNode);
-    }
-    return false;
-  });
-  return found;
+  return FindUnreportedRunOrLoadTaintIn(aRoot, false, aInShadowRoots);
 }
 
 void MarkRunOrLoadTaintReported(nsINode& aRoot) {
   if (aRoot.OwnerDoc()->IsLoadedAsData()) {
     return;
   }
-  VisitShadowIncludingTree(aRoot, [](nsINode& aNode, bool) {
+  VisitShadowIncludingTree(aRoot, [](nsINode& aNode) {
     if (HoldsRunOrLoadTaint(aNode)) {
       MarkTaintReported(aNode);
     }

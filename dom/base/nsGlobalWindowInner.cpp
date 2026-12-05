@@ -134,6 +134,7 @@
 #include "mozilla/dom/IdleRequest.h"
 #include "mozilla/dom/ImageBitmap.h"
 #include "mozilla/dom/ImageBitmapSource.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/IntlUtils.h"
 #include "mozilla/dom/JSExecutionUtils.h"  // mozilla::dom::Compile, mozilla::dom::EvaluationExceptionToNSResult
 #include "mozilla/dom/LSObject.h"
@@ -3709,6 +3710,7 @@ void nsGlobalWindowInner::SetStatus(const nsAString& aStatus,
 }
 
 void nsGlobalWindowInner::GetName(nsAString& aName, ErrorResult& aError) {
+  AutoReportValueRead<nsAString> report("window.name", aName, aError);
   FORWARD_TO_OUTER_OR_THROW(GetNameOuter, (aName), aError, );
 }
 

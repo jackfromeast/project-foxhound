@@ -92,6 +92,12 @@ In dom/base/Element.cpp
 * Event handler
 * outerHTML
 
+The event handler sink (eventHandler) reports a tainted value of an event
+handler attribute, such as onclick, when script sets the attribute. The
+arguments of its sink operation are the element and the attribute name.
+Handlers that the parser creates from tainted markup are reported by the
+markup sink that parsed it, such as innerHTML.
+
 In dom/base/FragmentOrElement.cpp
 * innerHTML
 

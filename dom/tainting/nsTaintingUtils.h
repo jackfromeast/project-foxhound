@@ -82,6 +82,12 @@ nsresult ReportTaintSink(const nsAString &str, const char* name);
 // if no other attribute of it carries run-or-load taint.
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node);
 
+// Foxhound: ReportTaintSink for the value of the attribute attr of element.
+// The sink operation's arguments are the element's description and attr.
+nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
+                                  mozilla::dom::Element* element,
+                                  const nsAString& attr);
+
 // Foxhound: ReportTaintSink, returning whether a report went out.
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node);
 

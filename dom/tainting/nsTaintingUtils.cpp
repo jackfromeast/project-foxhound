@@ -605,7 +605,9 @@ nsresult MarkTaintSourceAttribute(mozilla::dom::DOMString &str, const char* name
   return NS_OK;
 }
 
-nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, const nsAString &arg)
+template <typename Arg>
+static nsresult ReportTaintSinkWithArg(JSContext* cx, const nsAString& str,
+                                       const char* name, const Arg& arg)
 {
   if (!str.isTainted()) {
     return NS_OK;
@@ -634,6 +636,11 @@ nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, 
   JS_ReportTaintSink(cx, strval, name, argval);
 
   return NS_OK;
+}
+
+nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, const nsAString &arg)
+{
+  return ReportTaintSinkWithArg(cx, str, name, arg);
 }
 
 nsresult ReportTaintSink(JSContext *cx, const nsACString &str, const char* name, const nsAString &arg)
@@ -742,6 +749,18 @@ constexpr std::string_view kAttributeSinks[] = {
 
 static bool HasRunOrLoadAttributeTaint(const Element& aElement);
 
+// The element's other attributes were not reported, so it is only marked
+// when none of them carries run-or-load taint.
+static void MarkAttributeSinkReported(const char* name, nsINode* node) {
+  const Element* element = Element::FromNodeOrNull(node);
+  if (element && isSinkActive(name) &&
+      std::find(std::begin(kAttributeSinks), std::end(kAttributeSinks),
+                std::string_view(name)) != std::end(kAttributeSinks) &&
+      !HasRunOrLoadAttributeTaint(*element)) {
+    MarkTaintReported(*node);
+  }
+}
+
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
 {
   if (!str.isTainted()) {
@@ -754,14 +773,31 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
   }
 
   nsresult rv = ReportTaintSink(str, name, elementDesc);
-  // The element's other attributes were not reported, so it is only marked
-  // when none of them carries run-or-load taint.
-  const Element* element = Element::FromNodeOrNull(node);
-  if (NS_SUCCEEDED(rv) && element && isSinkActive(name) &&
-      std::find(std::begin(kAttributeSinks), std::end(kAttributeSinks),
-                std::string_view(name)) != std::end(kAttributeSinks) &&
-      !HasRunOrLoadAttributeTaint(*element)) {
-    MarkTaintReported(*node);
+  if (NS_SUCCEEDED(rv)) {
+    MarkAttributeSinkReported(name, node);
+  }
+  return rv;
+}
+
+nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
+                                  Element* element, const nsAString& attr) {
+  if (!str.isTainted() || !isSinkActive(name)) {
+    return NS_OK;
+  }
+  // The parser and cloneNode set attributes while scripts are blocked, where
+  // no report can go out, so skip describing the element there.
+  if (!nsContentUtils::IsSafeToRunScript()) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsTArray<nsString> args;
+  DescribeElement(element, *args.AppendElement());
+  args.AppendElement(attr);
+
+  nsresult rv = ReportTaintSinkWithArg(nsContentUtils::GetCurrentJSContext(),
+                                       str, name, args);
+  if (NS_SUCCEEDED(rv)) {
+    MarkAttributeSinkReported(name, element);
   }
   return rv;
 }

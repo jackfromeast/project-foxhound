@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
       const SVG = "http://www.w3.org/2000/svg";
+      const MATHML = "http://www.w3.org/1998/Math/MathML";
       const CODE = "void 0";
 
       // Taint reports are dispatched synchronously from the sink.
@@ -22,11 +23,31 @@
         return reports;
       }
 
-      function checkOneReport(reports, what) {
-        is(reports.map(r => r.sink).join(), "eventHandler", `${what}: one eventHandler report`);
+      function sinksOf(reports) {
+        return reports.map(r => r.sink).join();
+      }
+
+      // Handing the reported string to a function adds operations in front of
+      // the sink operation, so it is looked up by name.
+      function sinkOperation(report) {
+        return report.str.taint[0].flow.find(op => op.operation == report.sink);
+      }
+
+      // `element` is the expected description of the element: its XPath, or
+      // a pattern for an element that is not connected.
+      function checkOneReport(reports, what, attribute, element = /\S/) {
+        is(sinksOf(reports), "eventHandler", `${what}: one eventHandler report`);
         if (reports.length != 1) {
           return;
         }
+        let args = sinkOperation(reports[0])?.arguments ?? [];
+        is(args.length, 2, `${what}: the sink operation has two arguments (${JSON.stringify(args)})`);
+        if (element instanceof RegExp) {
+          ok(element.test(args[0]), `${what}: the first argument describes the element (${args[0]})`);
+        } else {
+          is(args[0], element, `${what}: the first argument is the element's XPath`);
+        }
+        is(args[1], attribute, `${what}: the second argument is the attribute name`);
         is(reports[0].str, CODE, `${what}: reported code`);
         check_taint_source(reports[0].str, "manual taint source");
       }
@@ -34,25 +55,68 @@
       add_task(async function test_ways_to_set_a_handler() {
         let detached = document.createElement("button");
         checkOneReport(reportsOf(() => detached.setAttribute("onclick", String.tainted(CODE))),
-                       "setAttribute, element not connected");
+                       "setAttribute, element not connected", "onclick", /^button@/);
 
         let connected = document.body.appendChild(document.createElement("button"));
+        connected.id = "connected-button";
         checkOneReport(reportsOf(() => connected.setAttribute("onmouseover", String.tainted(CODE))),
-                       "setAttribute, connected element");
+                       "setAttribute, connected element", "onmouseover",
+                       "//xhtml:button[@id='connected-button']");
 
         checkOneReport(reportsOf(() => document.createElement("div").setAttributeNS(null, "onclick", String.tainted(CODE))),
-                       "setAttributeNS");
+                       "setAttributeNS", "onclick");
 
         let attr = document.createAttribute("onclick");
         let span = document.createElement("span");
         span.setAttributeNode(attr);
-        checkOneReport(reportsOf(() => { attr.value = String.tainted(CODE); }), "Attr.value");
+        checkOneReport(reportsOf(() => { attr.value = String.tainted(CODE); }), "Attr.value", "onclick");
 
         checkOneReport(reportsOf(() => document.createElementNS(SVG, "rect").setAttribute("onclick", String.tainted(CODE))),
-                       "SVG element");
+                       "SVG element", "onclick", /^rect@/);
 
         checkOneReport(reportsOf(() => document.createElement("body").setAttribute("onload", String.tainted(CODE))),
-                       "a window event handler on body");
+                       "a window event handler on body", "onload");
+      });
+
+      add_task(async function test_attr_that_already_holds_tainted_code() {
+        let attr = document.createAttribute("onclick");
+        is(reportsOf(() => { attr.value = String.tainted(CODE); }).length, 0,
+           "an Attr of no element: setting its value reports nothing");
+        let span = document.createElement("span");
+        checkOneReport(reportsOf(() => span.setAttributeNode(attr)), "setAttributeNode", "onclick");
+        is(typeof span.onclick, "function", "setAttributeNode: the handler compiles");
+
+        let focus = document.createAttribute("onfocus");
+        focus.value = String.tainted(CODE);
+        checkOneReport(reportsOf(() => document.createElement("input").attributes.setNamedItem(focus)),
+                       "attributes.setNamedItem", "onfocus");
+      });
+
+      add_task(async function test_mathml() {
+        let mi = document.createElementNS(MATHML, "mi");
+        checkOneReport(reportsOf(() => mi.setAttribute("onclick", String.tainted(CODE))),
+                       "MathML element", "onclick", /^mi@/);
+        is(typeof mi.onclick, "function", "MathML element: the handler compiles");
+      });
+
+      add_task(async function test_attribute_name_case() {
+        // setAttribute lowercases the name on an HTML element in an HTML
+        // document, so the handler compiles and the report names onclick.
+        let button = document.createElement("button");
+        checkOneReport(reportsOf(() => button.setAttribute("onClick", String.tainted(CODE))),
+                       "setAttribute(onClick) on an HTML element", "onclick");
+        is(typeof button.onclick, "function", "setAttribute(onClick) on an HTML element: the handler compiles");
+
+        // Elsewhere the name keeps its case, which is no event handler.
+        let div = document.createElement("div");
+        is(reportsOf(() => div.setAttributeNS(null, "onClick", String.tainted(CODE))).length, 0,
+           "setAttributeNS(null, onClick) on an HTML element reports nothing");
+        is(div.onclick, null, "setAttributeNS(null, onClick) on an HTML element: no handler compiles");
+
+        let rect = document.createElementNS(SVG, "rect");
+        is(reportsOf(() => rect.setAttribute("onClick", String.tainted(CODE))).length, 0,
+           "setAttribute(onClick) on an SVG element reports nothing");
+        is(rect.onclick, null, "setAttribute(onClick) on an SVG element: no handler compiles");
       });
 
       add_task(async function test_what_does_not_report() {
@@ -82,6 +146,70 @@
         is(reportsOf(() => document.createElement("button").setAttribute("onclick", String.tainted(CODE))).length, 0,
            "the sink pref turns the report off");
         await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_parsed_svg_and_mathml_handlers() {
+        // The parser sets the attributes of SVG and MathML elements through
+        // SetAttr, unlike those of HTML elements, while it blocks scripts. The
+        // markup sink reports the markup, and eventHandler reports nothing.
+        let ran = [];
+        window.parsedHandlerRan = element => ran.push(element);
+        const PARSED_CODE = "parsedHandlerRan(this)";
+        let parsers = [
+          ["innerHTML", markup => {
+            let div = document.body.appendChild(document.createElement("div"));
+            div.innerHTML = markup;
+            return div;
+          }],
+          ["Range.createContextualFragment(fragment)", markup => {
+            let range = document.createRange();
+            range.selectNodeContents(document.body);
+            return range.createContextualFragment(markup);
+          }],
+        ];
+        // The onload attribute of <svg> listens to SVGLoad.
+        let elements = [
+          ["svg", "onload", "SVGLoad"],
+          ["math", "onclick", "click"],
+        ];
+        // The stored attribute value must keep the taint of the markup, or a
+        // missing eventHandler report would prove nothing. getAttribute
+        // replaces that taint with its own source unless that source is off.
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.element.attribute", false]]});
+        for (let [sink, parse] of parsers) {
+          for (let [name, attribute, event] of elements) {
+            let what = `<${name} ${attribute}> parsed by ${sink}`;
+            let container;
+            let reports = reportsOf(() => {
+              container = parse(String.tainted(`<${name} ${attribute}="${PARSED_CODE}"></${name}>`));
+            });
+            is(sinksOf(reports), sink, `${what}: the markup sink's report only`);
+            let element = container.querySelector(name);
+            let value = element.getAttribute(attribute);
+            is(value, PARSED_CODE, `${what}: the attribute value`);
+            check_taint_source(value, "manual taint source");
+            element.dispatchEvent(new Event(event));
+            ok(ran.includes(element), `${what}: the handler runs on ${event}`);
+          }
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_clone_of_an_svg_element() {
+        // SVG clones copy their attributes through SetAttr while cloneNode
+        // blocks scripts, so the clone reports nothing and is not marked.
+        // Connecting it reports the insertion.
+        let rect = document.createElementNS(SVG, "rect");
+        checkOneReport(reportsOf(() => rect.setAttribute("onclick", String.tainted(CODE))),
+                       "the SVG element to clone", "onclick");
+        let clone;
+        is(reportsOf(() => { clone = rect.cloneNode(); }).length, 0, "cloneNode of an SVG element reports nothing");
+        is(typeof clone.onclick, "function", "the clone's handler compiles");
+        let svg = document.body.appendChild(document.createElementNS(SVG, "svg"));
+        is(sinksOf(reportsOf(() => svg.appendChild(clone))), "element.appendChild",
+           "connecting the clone: the insertion report");
+        is(reportsOf(() => svg.appendChild(rect)).length, 0,
+           "connecting the original, which the eventHandler report marked: no report");
       });
     </script>
   </head>

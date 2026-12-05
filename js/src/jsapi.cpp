@@ -5267,6 +5267,9 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   str->taint().extend(TaintOperationFromContext(cx, sink, arg, true));
 
   // Trigger a custom event that can be caught by an extension.
+  // Foxhound: the report and its parent copy are object literals with a null
+  // prototype, which define their fields, so a page's setters or values on
+  // Object.prototype can neither change nor drop a field.
   // To simplify things, this part is implemented in JavaScript. Since we don't want to recompile
   // this code everytime we detect a tainted flow, we store the compiled function into a reserved
   // slot of the current global object.
@@ -5310,6 +5313,7 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
       "    }\n"  
       "    var e = document.createEvent('CustomEvent');\n"
       "    var info = {\n"
+      "        __proto__: null,\n"
       "        subframe: t !== window,\n"
       "        loc: location.href,\n"
       "        parentloc: pl,\n"
@@ -5320,13 +5324,25 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
       "        timestamp: timestamp\n"
       "    }\n"
       "    if (mode !== 0) {\n"
-      "        info.doc = doc;\n"
-      "        info.seq = seq;\n"
+      "        info = {\n"
+      "            __proto__: null,\n"
+      "            subframe: info.subframe,\n"
+      "            loc: info.loc,\n"
+      "            parentloc: pl,\n"
+      "            referrer: info.referrer,\n"
+      "            str: str,\n"
+      "            sink: sink,\n"
+      "            stack: stack,\n"
+      "            timestamp: timestamp,\n"
+      "            doc: doc,\n"
+      "            seq: seq\n"
+      "        }\n"
       "    }\n"
       "    e.initCustomEvent('__taintreport', true, false, info);\n"
       "    t.dispatchEvent(e);\n"
       "    if (mode === 2) {\n"
       "        var copy = {\n"
+      "            __proto__: null,\n"
       "            subframe: true,\n"
       "            loc: info.loc,\n"
       "            parentloc: pl,\n"

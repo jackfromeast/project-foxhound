@@ -69,7 +69,7 @@ Records are deduplicated on kind, source, operation, key and call site, with a r
 
 ## Taint reports while input reports are on
 
-`__taintreport` then carries `doc` and `seq` from the same counter, and goes to the own window and the parent by the rule above. With input reports off it keeps its old targets. In either case a report that cannot be delivered never throws into the page. While `tainting.active` is set, `document.open()` keeps the window's listeners of `__taintreport` and `__inputreport`.
+`__taintreport` then carries `doc` and `seq` from the same counter, and goes to the own window and the parent by the rule above. With input reports off it keeps its old targets. In either case a report that cannot be delivered never throws into the page. In either case the report and its parent copy are objects with a null prototype whose fields are defined, not assigned, so setters or values a page puts on `Object.prototype` can neither change nor drop a field. While `tainting.active` is set, `document.open()` keeps the window's listeners of `__taintreport` and `__inputreport`.
 
 ## Workers
 

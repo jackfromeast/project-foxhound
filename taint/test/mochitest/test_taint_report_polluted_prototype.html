@@ -1,0 +1,80 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a polluted Object.prototype cannot change or drop the fields of a taint report</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // taint_reporting.js builds each report from object literals with a
+      // null prototype. A page, or an agent testing prototype pollution, that
+      // puts setters or plain values on Object.prototype under the names of
+      // report fields changes nothing in the report, with input reports on and
+      // off.
+
+      const POLLUTE = `
+        for (const name of ["doc", "seq", "loc", "sink", "subframe"]) {
+          Object.defineProperty(Object.prototype, name, {
+            set(v) { window.fxSetterCalls = (window.fxSetterCalls || 0) + 1; },
+            get() { return "polluted"; },
+            configurable: true,
+          });
+        }
+        Object.prototype.str = "polluted";
+        Object.prototype.taint = "polluted";
+        Object.prototype.parentloc = "polluted";
+        Object.prototype.timestamp = "polluted";
+      `;
+
+      async function reportOnPollutedPage(enabled) {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", enabled]]});
+        let state = await openInputFrame("?fxpolluted=1");
+        let reports = [];
+        state.win.addEventListener("__taintreport", e => reports.push(e.detail), true);
+        runInFrame(state, POLLUTE + `document.body.innerHTML = String.tainted("<b>fxsink</b>");`);
+        await settle();
+        let href = state.win.location.href;
+        let setterCalls = state.win.fxSetterCalls ?? 0;
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+        return {reports, href, setterCalls};
+      }
+
+      function own(detail, name) {
+        return Object.getOwnPropertyDescriptor(detail, name)?.value;
+      }
+
+      function checkFields(detail, href, what) {
+        is(own(detail, "loc"), href, `${what}: loc`);
+        is(detail.loc, href, `${what}: loc as read`);
+        is(own(detail, "parentloc"), location.href, `${what}: parentloc`);
+        is(own(detail, "sink"), "innerHTML", `${what}: sink`);
+        is(own(detail, "subframe"), false, `${what}: subframe`);
+        is(typeof own(detail, "timestamp"), "number", `${what}: timestamp`);
+        is(String(own(detail, "str")), "<b>fxsink</b>", `${what}: str`);
+        ok(own(detail, "str")?.taint.length > 0, `${what}: str keeps its taint`);
+      }
+
+      add_task(async function test_pref_off() {
+        let {reports, href, setterCalls} = await reportOnPollutedPage(false);
+        is(reports.length, 1, "pref off: one report");
+        checkFields(reports[0], href, "pref off");
+        is(reports[0].doc, undefined, "pref off: no doc, not even an inherited one");
+        is(reports[0].seq, undefined, "pref off: no seq, not even an inherited one");
+        is(setterCalls, 0, "pref off: no page setter ran");
+      });
+
+      add_task(async function test_pref_on() {
+        let {reports, href, setterCalls} = await reportOnPollutedPage(true);
+        is(reports.length, 1, "pref on: one report");
+        checkFields(reports[0], href, "pref on");
+        is(typeof own(reports[0], "doc"), "string", "pref on: doc is an own field");
+        is(typeof own(reports[0], "seq"), "number", "pref on: seq is an own field");
+        is(setterCalls, 0, "pref on: no page setter ran");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -116,9 +116,10 @@
         is(sourceOf(copy), SOURCE, `${what}: source`);
       }
 
-      // A new atom made from a short value of tainted markup takes over the
-      // parser's tainted string, and every element with that value then reads
-      // back its taint. Untainted atoms made first keep the tests independent.
+      // A new atom made from a short value of tainted markup copies the
+      // parser's tainted buffer instead of taking it over, so it carries no
+      // taint (test_atom_taint_isolation.html). Untainted atoms made first only
+      // guard these tests against a regression of that.
       const untaintedAtoms = [];
       function makeUntaintedAtoms(cases) {
         for (let [tag, name, value] of cases) {

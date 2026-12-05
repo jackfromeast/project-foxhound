@@ -61,7 +61,7 @@ A hashchange event's `newURL` and `oldURL` are the taint source `HashChangeEvent
 
 ## What is not recorded
 
-A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.
+A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, when it runs in a worker debugger's global (Playwright's worker code), while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.
 
 ## Budgets
 

@@ -990,6 +990,11 @@ Maybe<Reader> FindReader(JSContext* aCx) {
   if (!readerGlobalObject) {
     return Nothing();
   }
+  // In a worker only the worker's own global reads as a page, never a worker
+  // debugger's global or sandbox, where Playwright's worker code runs.
+  if (!NS_IsMainThread() && !IsWorkerGlobal(readerGlobalObject)) {
+    return Nothing();
+  }
   if (NS_IsMainThread()) {
     // The reader's realm, not the realm the getter runs in: chrome code that
     // reads through a waived Xray runs the getter in the content realm. On

@@ -56,3 +56,28 @@ shape SpiderMonkey's hot paths use most.
 So: use this to check that a change does what you think it does to the data
 structures, then confirm the effect in a browser benchmark before believing it.
 Correctness is covered separately by the gtest suite in `taint/test/gtest`.
+
+## Structured clone in the JS shell
+
+`structured_clone.js` times `serialize` and `deserialize` of objects with
+untainted and tainted strings in the JS shell, which the release mozconfig
+builds next to the browser. It prints the median, minimum and maximum time of
+each case over 15 rounds, or the number of rounds given as its argument.
+
+```sh
+obj-tf-release/dist/bin/js taint/test/bench/structured_clone.js
+```
+
+For an A/B run, copy the shell of the other revision out of its objdir before
+rebuilding, and alternate the two shells over a few runs, because a single run
+moves by a few percent on a busy machine:
+
+```sh
+for run in 1 2 3; do
+  /tmp/js-base taint/test/bench/structured_clone.js
+  obj-tf-release/dist/bin/js taint/test/bench/structured_clone.js
+done
+```
+
+The browser counterpart, with `postMessage` and IndexedDB, is
+`taint/test/playwright/bench/structured_clone.mjs`.

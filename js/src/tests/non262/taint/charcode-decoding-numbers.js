@@ -7,7 +7,7 @@ function fromCharCodeTest() {
     let s = taint("<img src=x onerror=alert(1)>");
     let decoded = String.fromCharCode(...[...s].map(c => c.charCodeAt(0)));
     assertEq(decoded, "<img src=x onerror=alert(1)>");
-    assertTainted(decoded);
+    assertFullTainted(decoded);
 }
 
 function percentEscapesTest() {
@@ -15,7 +15,7 @@ function percentEscapesTest() {
     let escaped = [...s].map(c => "%" + c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
     let decoded = decodeURIComponent(escaped);
     assertEq(decoded, "<img src=x onerror=alert(1)>");
-    assertTainted(decoded);
+    assertFullTainted(decoded);
 }
 
 runTaintTest(fromCharCodeTest);

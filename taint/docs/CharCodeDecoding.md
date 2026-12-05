@@ -10,14 +10,18 @@ Taint lives on strings only: a `JSString` holds a `StringTaint`, and a number ho
 2. `code.toString(16)`, `"%" + code` and template literals over a code.
 3. Percent escapes built from codes and decoded with `decodeURIComponent`.
 
-Libraries decode this way. jwt-decode 4.0.0 decodes the payload of a token with `atob`, which keeps the taint, and then percent-escapes each character in `b64DecodeUnicode`:
+Libraries decode this way. jwt-decode 4.0.0 decodes the payload of a token with `atob`, which keeps the taint, and then percent-escapes each character in `b64DecodeUnicode`. From its `build/esm/index.js`, Copyright (c) 2015 Auth0, Inc., MIT License (the full notice is in `charcode-decoding-replace.js`):
 
 ```js
-decodeURIComponent(atob(str).replace(/(.)/g, (m, p) => {
-  let code = p.charCodeAt(0).toString(16).toUpperCase();
-  if (code.length < 2) code = "0" + code;
-  return "%" + code;
-}));
+function b64DecodeUnicode(str) {
+    return decodeURIComponent(atob(str).replace(/(.)/g, (m, p) => {
+        let code = p.charCodeAt(0).toString(16).toUpperCase();
+        if (code.length < 2) {
+            code = "0" + code;
+        }
+        return "%" + code;
+    }));
+}
 ```
 
 The callback returns an untainted escape for every character, so the decoded payload is untainted. A token taken from `location.search` and decoded this way reaches `innerHTML` without a report. On `main` at b6e597d (Firefox 153.0), none of 10 runs reported while the payload ran in all of them, with playwright-core 1.58.2, 1.61.0 and 1.62.0. `atob`, `decodeURIComponent` and `JSON.parse` alone keep the taint.

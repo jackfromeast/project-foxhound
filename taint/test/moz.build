@@ -17,9 +17,9 @@ if not CONFIG["JS_STANDALONE"]:
         "mochitest/mochitest.ini",
     ]
 
-# MOCHITEST_CHROME_MANIFESTS += [
-#    "chrome/chrome.ini",
-# ]
+    MOCHITEST_CHROME_MANIFESTS += [
+        "chrome/chrome.ini",
+    ]
 
 # BROWSER_CHROME_MANIFESTS += [
 #    "browser/browser.ini",

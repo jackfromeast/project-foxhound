@@ -93,3 +93,43 @@ function checkEveryTier(records, what) {
   is(new Set(byTier.values()).size, 1, `${what}: one site and presence in every tier`);
   is(records.length, byTier.size, `${what}: one record per tier`);
 }
+
+// Loads a frame that cannot be listened to from here, a data: frame or a
+// sandboxed one. The frame runs |code|, collects its own trusted records and
+// posts them back.
+async function ownRecordsOf(attributes, code) {
+  let frame = document.createElement("iframe");
+  for (let [k, v] of Object.entries(attributes)) {
+    frame.setAttribute(k, v);
+  }
+  let posted = new Promise(resolve => {
+    window.addEventListener("message", function onMessage(e) {
+      if (e.source === frame.contentWindow) {
+        window.removeEventListener("message", onMessage);
+        resolve(e.data);
+      }
+    });
+  });
+  let html = `<script>
+    const records = [];
+    addEventListener("__inputreport", e => {
+      if (e.isTrusted) {
+        records.push(...e.detail.records.map(r =>
+          ({source: r.source, present: r.present, seq: r.seq,
+            doc: e.detail.doc, subframe: e.detail.subframe})));
+      }
+    }, true);
+    let threw = false;
+    try { ${code} } catch (e) { threw = true; }
+    setTimeout(() => parent.postMessage({threw, records}, "*"), 100);
+  <\/script>`;
+  if ("src" in attributes) {
+    frame.src = attributes.src + encodeURIComponent(html);
+  } else {
+    frame.srcdoc = html;
+  }
+  document.body.appendChild(frame);
+  let result = await posted;
+  frame.remove();
+  return result;
+}

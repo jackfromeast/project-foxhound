@@ -1,0 +1,88 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check where __inputreport events go: the own window, and the parent for documents it covers</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Every batch goes to the reading document's own window. An about:,
+      // data:, javascript: or srcdoc document whose principal the parent
+      // covers also sends a copy to the parent, with subframe true and the
+      // same doc and seq. A consumer listening in both windows gets each record
+      // exactly once after dedup on (doc, seq). data: and sandboxed frames are
+      // opaque, and a same-origin http frame is no such document: they get
+      // only their own copy.
+
+      SimpleTest.requestFlakyTimeout("opaque frames post their records back");
+
+      async function sameOriginFrame(kind) {
+        let frame = document.createElement("iframe");
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        if (kind === "srcdoc") {
+          frame.srcdoc = "<body>srcdoc</body>";
+        } else if (kind === "javascript") {
+          frame.src = "javascript:'<body>javascript</body>'";
+        } else if (kind === "http") {
+          frame.src = "frame.html?fxdecoy=1";
+        }
+        document.body.appendChild(frame);
+        if (kind !== "about:blank") {
+          await loaded;
+        }
+        let state = listenForInputReports(frame.contentWindow);
+        state.frame = frame;
+        return state;
+      }
+
+      add_task(async function test_same_origin_frames() {
+        await setInputPrefs();
+        for (let [kind, parentCopy] of [["srcdoc", true], ["about:blank", true],
+                                        ["javascript", true], ["http", false]]) {
+          let parent = listenForInputReports(window);
+          let state = await sameOriginFrame(kind);
+          runInFrame(state, `location.href;`);
+          await settle();
+          parent.stop();
+          let own = recordsOf(state).filter(r => r.source === "location.href");
+          let ownEvents = state.events.filter(d => d.records.some(r => r.source === "location.href"));
+          is(own.length, 1, `${kind}: one record on the own window`);
+          is(ownEvents.length, 1, `${kind}: one own event`);
+          is(ownEvents[0]?.subframe, false, `${kind}: the own copy has subframe false`);
+          let doc = ownEvents[0]?.doc;
+          let copies = parent.events.filter(d => d.subframe && d.doc === doc);
+          is(copies.length, parentCopy ? 1 : 0, `${kind}: ${parentCopy ? "one" : "no"} copy on the parent`);
+          if (parentCopy) {
+            let copy = copies[0].records.filter(r => r.source === "location.href");
+            is(copy.length, 1, `${kind}: the copy holds the record once`);
+            is(copy[0]?.seq, own[0]?.seq, `${kind}: same seq on both copies`);
+          }
+          let deduped = new Set([...state.events, ...parent.events.filter(d => d.subframe)]
+            .flatMap(d => d.records.filter(r => r.source === "location.href").map(r => `${d.doc}:${r.seq}`)));
+          is(deduped.size, 1, `${kind}: exactly one record after dedup on (doc, seq)`);
+          state.frame.remove();
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_opaque_frames() {
+        await setInputPrefs();
+        for (let [kind, attributes] of [["data:", {src: "data:text/html,"}],
+                                        ["sandboxed srcdoc", {sandbox: "allow-scripts"}]]) {
+          let parent = listenForInputReports(window);
+          let result = await ownRecordsOf(attributes, "location.href;");
+          await settle();
+          parent.stop();
+          let own = result.records.filter(r => r.source === "location.href");
+          is(own.length, 1, `${kind}: one record on the own window`);
+          is(own[0]?.subframe, false, `${kind}: own copy`);
+          is(parent.events.filter(d => d.subframe).length, 0, `${kind}: nothing reaches the parent`);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

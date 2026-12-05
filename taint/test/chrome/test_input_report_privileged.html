@@ -1,0 +1,48 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a read by privileged script makes no input report</title>
+    <script src="chrome://mochikit/content/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="chrome://mochikit/content/tests/SimpleTest/test.css"/>
+    <script>
+      // This document is chrome, and so a window that could receive records.
+      // When it reads a content frame's inputs through a waived Xray, the
+      // getter runs in the content realm, but the reading frame is chrome. The
+      // exclusion tests the realm of the reading frame, so no record is made,
+      // neither here nor in the frame.
+
+      add_task(async function test_waived_xray_read() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        let own = [];
+        let ownListener = e => own.push(...e.detail.records);
+        window.addEventListener("__inputreport", ownListener, true);
+
+        let frame = document.createElement("iframe");
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "data:text/html,<body>content</body>";
+        document.body.appendChild(frame);
+        await loaded;
+        let framed = [];
+        frame.contentWindow.addEventListener("__inputreport", e => framed.push(...e.detail.records), true);
+
+        let waived = frame.contentWindow.wrappedJSObject;
+        let href = waived.location.href;
+        let name = waived.name;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        is(href, "data:text/html,<body>content</body>", "the read worked");
+        is(name, "", "the name read worked");
+        is(own.length, 0, `no record reaches the privileged reader: ${JSON.stringify(own.map(r => r.source))}`);
+        is(framed.length, 0, "and none reaches the frame");
+
+        window.removeEventListener("__inputreport", ownListener, true);
+        frame.remove();
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

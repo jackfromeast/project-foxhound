@@ -183,9 +183,24 @@ enum StructuredDataType : uint32_t {
 // disk.
 static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
 
-// Foxhound: the longest string inside a taint record. The writer cuts longer
-// ones, and the reader rejects them before it allocates.
+// Foxhound: limits on the taint records of one clone buffer, so that a hostile
+// buffer fails the read rather than making the reader allocate without bound.
+// The writer stays within them, so it never writes what the reader rejects:
+// it cuts longer strings, drops the extra arguments of an operation, and
+// leaves out the newest nodes of a flow that does not fit.
+//
+// The longest string inside a record, and the most arguments of an operation.
 static constexpr size_t kMaxTaintStringLength = 1 << 20;
+static constexpr size_t kMaxTaintArguments = 1 << 10;
+// The reader charges the records of a buffer about what it allocates for
+// them: per node, per range and per argument, plus two bytes per character
+// (one per byte of a name). It rejects a record before it allocates for it if
+// the charges of the buffer would exceed kMaxTaintBytes, so a buffer holds at
+// most kMaxTaintBytes / kTaintNodeCost = 2^20 nodes.
+static constexpr uint64_t kTaintNodeCost = 256;
+static constexpr uint64_t kTaintRangeCost = 48;
+static constexpr uint64_t kTaintArgumentCost = 48;
+static constexpr uint64_t kMaxTaintBytes = uint64_t(1) << 28;
 
 /*
  * Format of transfer map:
@@ -474,12 +489,21 @@ struct JSStructuredCloneReader {
   bool readStringTaint(uint32_t nranges, StringTaint& taint, uint32_t* end);
   bool readTaintOperation(TaintFlow& flow);
   bool readTaintString(std::u16string& string);
-  bool readTaintName(std::string& name);
+  bool readTaintName();
+  bool chargeTaint(uint64_t cost);
   bool reportBadTaint();
 
   // Foxhound: the flow that ends at each taint node read so far, by the index
   // of the node.
-  std::vector<TaintFlow> taintFlows;
+  Vector<TaintFlow, 0, SystemAllocPolicy> taintFlows;
+  // Foxhound: what the taint records read so far were charged, see
+  // kMaxTaintBytes.
+  uint64_t taintCost = 0;
+  // Foxhound: the characters of the last string and the bytes of the last
+  // operation name read from a record, followed by a NUL. Every count is read
+  // into these fallible buffers before anything else is allocated for it.
+  Vector<char16_t, 0, SystemAllocPolicy> taintChars;
+  Vector<char, 0, SystemAllocPolicy> taintName;
 
   BigInt* readBigInt(uint32_t data);
 
@@ -656,7 +680,9 @@ struct JSStructuredCloneWriter {
       HashMap<TaintNode*, uint64_t, PointerHasher<TaintNode*>,
               SystemAllocPolicy>;
   TaintNodeIndexes taintNodeIndexes;
-  std::vector<TaintFlow> taintFlows;
+  Vector<TaintFlow, 0, SystemAllocPolicy> taintFlows;
+  // Foxhound: what the reader will charge for the records written so far.
+  uint64_t taintCost = 0;
   bool writeBigInt(uint32_t tag, BigInt* bi);
   bool writeArrayBuffer(HandleObject obj);
   bool writeTypedArray(HandleObject obj);
@@ -1403,6 +1429,33 @@ bool JSStructuredCloneWriter::writeString(uint32_t tag, JSString* str) {
              : out.writeChars(linear->twoByteChars(nogc), length);
 }
 
+// Foxhound: the name, arguments and strings of an operation as a taint record
+// holds them.
+static std::string_view TaintRecordName(const TaintOperation& operation) {
+  return std::string_view(operation.name()).substr(0, kMaxTaintStringLength);
+}
+
+static size_t TaintRecordArgumentCount(const TaintOperation& operation) {
+  return std::min(operation.arguments().size(), kMaxTaintArguments);
+}
+
+static size_t TaintRecordLength(const std::u16string& string) {
+  return std::min(string.length(), kMaxTaintStringLength);
+}
+
+// Foxhound: what the reader charges for a node, see kMaxTaintBytes.
+static uint64_t TaintNodeCost(const TaintOperation& operation) {
+  const TaintLocation& location = operation.location();
+  uint64_t cost = kTaintNodeCost + TaintRecordName(operation).length() +
+                  2 * (TaintRecordLength(location.filename()) +
+                       TaintRecordLength(location.function()));
+  for (size_t i = 0; i < TaintRecordArgumentCount(operation); i++) {
+    cost +=
+        kTaintArgumentCost + 2 * TaintRecordLength(operation.arguments()[i]);
+  }
+  return cost;
+}
+
 // Foxhound: the taint record of a string is
 //   <SCTAG_STRING_TAINT, number of ranges>
 //   number of new taint nodes
@@ -1428,30 +1481,49 @@ bool JSStructuredCloneWriter::writeStringTaint(JSString* str) {
     TaintNode* head = range.flow().head();
     uint32_t begin = std::max(range.begin(), lastEnd);
     uint32_t end = std::min(range.end(), uint32_t(str->length()));
-    if (!head || begin >= end) {
+    if (!head || begin >= end || kTaintRangeCost > kMaxTaintBytes - taintCost) {
       continue;
     }
-    lastEnd = end;
+    // The nodes of the flow without an index get one, oldest first, as long
+    // as they fit within kMaxTaintBytes, so that a flow that does not fit
+    // keeps its source. |newest| ends at the newest node with an index, and a
+    // range without one is left out.
     size_t firstNew = newNodes.length();
-    for (TaintNode* node = head; node && !taintNodeIndexes.has(node);
-         node = node->parent()) {
-      if (!newNodes.append(node)) {
+    TaintNode* newest = head;
+    for (; newest && !taintNodeIndexes.has(newest); newest = newest->parent()) {
+      if (!newNodes.append(newest)) {
         ReportOutOfMemory(context());
         return false;
       }
     }
-    if (newNodes.length() > firstNew) {
-      std::reverse(newNodes.begin() + firstNew, newNodes.end());
-      for (size_t i = firstNew; i < newNodes.length(); i++) {
-        if (!taintNodeIndexes.putNew(newNodes[i], taintNodeIndexes.count())) {
-          ReportOutOfMemory(context());
-          return false;
-        }
+    std::reverse(newNodes.begin() + firstNew, newNodes.end());
+    uint64_t cost = taintCost + kTaintRangeCost;
+    size_t fitting = firstNew;
+    for (; fitting < newNodes.length(); fitting++) {
+      uint64_t nodeCost = TaintNodeCost(newNodes[fitting]->operation());
+      if (nodeCost > kMaxTaintBytes - cost) {
+        break;
       }
-      taintFlows.push_back(range.flow());
+      if (!taintNodeIndexes.putNew(newNodes[fitting],
+                                   taintNodeIndexes.count())) {
+        ReportOutOfMemory(context());
+        return false;
+      }
+      cost += nodeCost;
+      newest = newNodes[fitting];
     }
+    newNodes.shrinkTo(fitting);
+    if (!newest) {
+      continue;
+    }
+    if (fitting > firstNew && !taintFlows.append(range.flow())) {
+      ReportOutOfMemory(context());
+      return false;
+    }
+    taintCost = cost;
+    lastEnd = end;
     if (!ranges.append(uint64_t(end) << 32 | begin) ||
-        !ranges.append(taintNodeIndexes.lookup(head)->value())) {
+        !ranges.append(taintNodeIndexes.lookup(newest)->value())) {
       ReportOutOfMemory(context());
       return false;
     }
@@ -1482,16 +1554,15 @@ bool JSStructuredCloneWriter::writeStringTaint(JSString* str) {
 
 bool JSStructuredCloneWriter::writeTaintOperation(
     const TaintOperation& operation) {
-  std::string_view name(operation.name());
-  name = name.substr(0, kMaxTaintStringLength);
+  std::string_view name = TaintRecordName(operation);
+  size_t nargs = TaintRecordArgumentCount(operation);
   if (!out.write(name.length()) ||
       !out.writeBytes(name.data(), name.length()) ||
-      !out.write(operation.isSource() ? 1 : 0) ||
-      !out.write(operation.arguments().size())) {
+      !out.write(operation.isSource() ? 1 : 0) || !out.write(nargs)) {
     return false;
   }
-  for (const std::u16string& argument : operation.arguments()) {
-    if (!writeTaintString(argument)) {
+  for (size_t i = 0; i < nargs; i++) {
+    if (!writeTaintString(operation.arguments()[i])) {
       return false;
     }
   }
@@ -1507,7 +1578,7 @@ bool JSStructuredCloneWriter::writeTaintOperation(
 }
 
 bool JSStructuredCloneWriter::writeTaintString(const std::u16string& string) {
-  size_t length = std::min(string.length(), kMaxTaintStringLength);
+  size_t length = TaintRecordLength(string);
   return out.write(length) && out.writeChars(string.data(), length);
 }
 
@@ -2825,6 +2896,14 @@ bool JSStructuredCloneReader::reportBadTaint() {
   return false;
 }
 
+bool JSStructuredCloneReader::chargeTaint(uint64_t cost) {
+  if (cost > kMaxTaintBytes - taintCost) {
+    return reportBadTaint();
+  }
+  taintCost += cost;
+  return true;
+}
+
 bool JSStructuredCloneReader::readTaintString(std::u16string& string) {
   uint64_t length;
   if (!in.read(&length)) {
@@ -2833,11 +2912,22 @@ bool JSStructuredCloneReader::readTaintString(std::u16string& string) {
   if (length > kMaxTaintStringLength) {
     return reportBadTaint();
   }
-  string.resize(length);
-  return in.readChars(string.data(), length);
+  if (!chargeTaint(2 * length)) {
+    return false;
+  }
+  if (!taintChars.resize(length)) {
+    ReportOutOfMemory(context());
+    return false;
+  }
+  if (!in.readChars(taintChars.begin(), length)) {
+    return false;
+  }
+  string.assign(taintChars.begin(), length);
+  return true;
 }
 
-bool JSStructuredCloneReader::readTaintName(std::string& name) {
+// Reads the name of an operation into |taintName|.
+bool JSStructuredCloneReader::readTaintName() {
   uint64_t length;
   if (!in.read(&length)) {
     return false;
@@ -2845,21 +2935,31 @@ bool JSStructuredCloneReader::readTaintName(std::string& name) {
   if (length > kMaxTaintStringLength) {
     return reportBadTaint();
   }
-  name.resize(length);
-  return in.readBytes(name.data(), length);
+  if (!chargeTaint(length)) {
+    return false;
+  }
+  if (!taintName.resize(length + 1)) {
+    ReportOutOfMemory(context());
+    return false;
+  }
+  taintName[length] = '\0';
+  return in.readBytes(taintName.begin(), length);
 }
 
 // Reads one operation and extends |flow| by it.
 bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
-  std::string name;
   uint64_t source, nargs;
-  if (!readTaintName(name) || !in.read(&source) || !in.read(&nargs)) {
+  if (!readTaintName() || !in.read(&source) || !in.read(&nargs)) {
     return false;
   }
-  if (source > 1) {
+  if (source > 1 || nargs > kMaxTaintArguments) {
     return reportBadTaint();
   }
+  if (!chargeTaint(nargs * kTaintArgumentCost)) {
+    return false;
+  }
   std::vector<std::u16string> arguments;
+  arguments.reserve(nargs);
   for (uint64_t i = 0; i < nargs; i++) {
     std::u16string argument;
     if (!readTaintString(argument)) {
@@ -2883,7 +2983,7 @@ bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
       std::move(filename), uint32_t(position), uint32_t(position >> 32),
       uint32_t(nextPosition), uint32_t(nextPosition >> 32),
       uint32_t(scriptStartLine), scriptHash, std::move(function));
-  TaintOperation operation(name.c_str(), std::move(location),
+  TaintOperation operation(taintName.begin(), std::move(location),
                            std::move(arguments));
   if (source) {
     operation.setSource();
@@ -2894,8 +2994,9 @@ bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
 
 // Reads a record written by JSStructuredCloneWriter::writeStringTaint. Every
 // count is followed by that many reads, each of which fails at the end of the
-// buffer. A node refers to an earlier node only, and the ranges must be
-// ordered, non-empty and refer to a node that was read, so that a malformed
+// buffer, and is charged before anything is allocated for it, see
+// kMaxTaintBytes. A node refers to an earlier node only, and the ranges must
+// be ordered, non-empty and refer to a node that was read, so that a malformed
 // record fails the read.
 bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
                                               StringTaint& taint,
@@ -2907,12 +3008,18 @@ bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
   if (!in.read(&nnodes)) {
     return false;
   }
+  if (nnodes > kMaxTaintBytes / kTaintNodeCost) {
+    return reportBadTaint();
+  }
+  if (!chargeTaint(nnodes * kTaintNodeCost + nranges * kTaintRangeCost)) {
+    return false;
+  }
   for (uint64_t i = 0; i < nnodes; i++) {
     uint64_t parentIndex;
     if (!in.read(&parentIndex)) {
       return false;
     }
-    if (parentIndex > taintFlows.size()) {
+    if (parentIndex > taintFlows.length()) {
       return reportBadTaint();
     }
     TaintFlow flow;
@@ -2922,7 +3029,10 @@ bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
     if (!readTaintOperation(flow)) {
       return false;
     }
-    taintFlows.push_back(std::move(flow));
+    if (!taintFlows.append(std::move(flow))) {
+      ReportOutOfMemory(context());
+      return false;
+    }
   }
 
   *end = 0;
@@ -2933,7 +3043,7 @@ bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
     }
     uint32_t begin = uint32_t(bounds);
     uint32_t rangeEnd = uint32_t(bounds >> 32);
-    if (begin < *end || begin >= rangeEnd || index >= taintFlows.size()) {
+    if (begin < *end || begin >= rangeEnd || index >= taintFlows.length()) {
       return reportBadTaint();
     }
     taint.append(TaintRange(begin, rangeEnd, taintFlows[index]));

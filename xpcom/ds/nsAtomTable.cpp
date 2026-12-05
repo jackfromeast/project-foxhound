@@ -87,7 +87,9 @@ nsDynamicAtom* nsDynamicAtom::Create(const nsAString& aString, uint32_t aHash) {
   const bool isAsciiLower =
       ::IsAsciiLowercase(aString.Data(), aString.Length());
   RefPtr<mozilla::StringBuffer> buffer = aString.GetStringBuffer();
-  if (!buffer) {
+  // Foxhound: every string with this text gets the atom's buffer, and its
+  // taint with it, so a tainted buffer is copied instead of taken over.
+  if (!buffer || buffer->isTainted()) {
     buffer = mozilla::StringBuffer::Create(aString.Data(), aString.Length());
     if (MOZ_UNLIKELY(!buffer)) {
       MOZ_CRASH("Out of memory atomizing");

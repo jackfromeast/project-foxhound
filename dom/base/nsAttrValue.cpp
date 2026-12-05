@@ -2174,14 +2174,13 @@ already_AddRefed<mozilla::StringBuffer> nsAttrValue::GetStringBuffer(
   if (!len) {
     return nullptr;
   }
+  // Foxhound: the buffer can be shared, with an atom among others, so taint is
+  // never written into it. A tainted value gets a buffer of its own.
   if (mozilla::StringBuffer* buf = aValue.GetStringBuffer();
-      buf && (buf->StorageSize() / sizeof(char16_t) - 1) == len) {
+      buf && (buf->StorageSize() / sizeof(char16_t) - 1) == len &&
+      !aValue.isTainted() && !buf->isTainted()) {
     // We can only reuse the buffer if it's exactly sized, since we rely on
     // StorageSize() to get the string length in ToString().
-    // Foxhound: propagate taint.
-    if (aValue.isTainted()) {
-      buf->AssignTaint(aValue.Taint());
-    }
     return do_AddRef(buf);
   }
   return mozilla::StringBuffer::Create(aValue.Data(), aValue.Length(), aValue.Taint());

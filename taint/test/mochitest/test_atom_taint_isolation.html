@@ -1,0 +1,154 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that atoms made from tainted markup do not taint other strings</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SOURCE = "manual taint source";
+      const SVG_NS = "http://www.w3.org/2000/svg";
+
+      // Atoms are shared by the whole process, so every text is new to it and
+      // its atom is made from the tainted markup that uses the text first.
+      function freshText(prefix) {
+        let bytes = crypto.getRandomValues(new Uint8Array(4));
+        return prefix + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      function mixedCase(word) {
+        let bits = crypto.getRandomValues(new Uint8Array(word.length));
+        let text = Array.from(word, (c, i) => (bits[i] & 1 ? c.toUpperCase() : c)).join("");
+        return text == word ? word.toUpperCase() : text;
+      }
+
+      // Passing a tainted string to a function adds an operation to its flow,
+      // so the helpers take the strings inside objects.
+      function taintOf({s}) {
+        if (!s.taint.length) {
+          return "untainted";
+        }
+        let fromSource = s.taint.every(range => range.flow.some(op => op.operation == SOURCE));
+        return fromSource ? SOURCE : JSON.stringify(s.taint);
+      }
+
+      function checkUntainted(strings, what) {
+        for (let [role, s] of Object.entries(strings)) {
+          is(taintOf({s}), "untainted", `${what}: ${role}`);
+        }
+      }
+
+      function parseTainted(markup) {
+        let holder = document.createElement("div");
+        holder.innerHTML = String.tainted(markup);
+        return holder;
+      }
+
+      // The text in every role that atomizes it, set from untainted strings and
+      // markup, in this document and in another one.
+      function readBack(text) {
+        let element = document.createElement("div");
+        element.id = text;
+        element.className = text;
+        element.setAttribute("name", text);
+        let named = document.createElement("div");
+        named.setAttribute(text, "1");
+        let parsed = document.createElement("div");
+        parsed.innerHTML =
+          `<div id="${text}" class="${text}" name="${text}"></div><${text} ${text}="1"></${text}>`;
+        let other = new DOMParser().parseFromString(`<div id="${text}"></div>`, "text/html");
+        return {
+          "id": element.id,
+          "className": element.className,
+          "classList item": element.classList.item(0),
+          "name attribute": element.getAttribute("name"),
+          "attribute name": named.attributes[0].name,
+          "element name": document.createElement(text).localName,
+          "parsed id": parsed.firstChild.id,
+          "parsed class": parsed.firstChild.className,
+          "parsed name attribute": parsed.firstChild.getAttribute("name"),
+          "parsed element name": parsed.lastChild.localName,
+          "parsed attribute name": parsed.lastChild.attributes[0].name,
+          "id in another document": other.body.firstChild.id,
+        };
+      }
+
+      // getAttribute is a taint source of its own by default.
+      add_setup(async function() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.element.attribute", false]]});
+      });
+
+      // A parsed style, number, enum or SVG length keeps its text as an atom if
+      // it has 12 characters or fewer.
+      add_task(async function test_parsed_values() {
+        let n = 100000 + Math.floor(Math.random() * 900000);
+        let cases = [
+          ["div", "style", `top:${n}px`],
+          ["div", "tabindex", `00${n}`],
+          ["input", "type", mixedCase("checkbox")],
+          ["rect", "width", `${n}.5`],
+        ];
+        for (let [tag, name, text] of cases) {
+          let markup = `<${tag} ${name}="${text}"></${tag}>`;
+          let svg = tag == "rect";
+          if (svg) {
+            markup = `<svg>${markup}</svg>`;
+          }
+          parseTainted(markup);
+          let script = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+          script.setAttribute(name, text);
+          let parsed = document.createElement("div");
+          parsed.innerHTML = markup;
+          let parsedElement = svg ? parsed.firstChild.firstChild : parsed.firstChild;
+          checkUntainted({
+            "set by script": script.getAttribute(name),
+            "parsed": parsedElement.getAttribute(name),
+          }, `${tag} ${name}="${text}" after the same tainted value`);
+        }
+      });
+
+      // A short style keeps any text as an atom, which other elements then use
+      // as an id, a class or a name.
+      add_task(async function test_style_text() {
+        let text = freshText("s");
+        parseTainted(`<div style="${text}"></div>`);
+        checkUntainted(readBack(text), "after a tainted style");
+      });
+
+      // commandfor is parsed into an atom that keeps its taint in the attribute,
+      // as id and class are.
+      add_task(async function test_atom_values() {
+        let text = freshText("c");
+        let id = freshText("i");
+        let klass = freshText("k");
+        let tainted =
+          parseTainted(`<button commandfor="${text}" id="${id}" class="${klass}"></button>`).firstChild;
+        is(taintOf({s: tainted.getAttribute("commandfor")}), SOURCE, "the tainted commandfor");
+        is(taintOf({s: tainted.id}), SOURCE, "the tainted id");
+        is(taintOf({s: tainted.getAttribute("class")}), SOURCE, "the tainted class");
+        checkUntainted(readBack(text), "after a tainted commandfor");
+      });
+
+      // The parser makes an atom of every name value. SVG and MathML elements
+      // store it as a plain string, which must keep its taint to itself.
+      add_task(async function test_name_on_svg_and_mathml() {
+        for (let [tag, prefix] of [["svg", "g"], ["math", "m"]]) {
+          let text = freshText(prefix);
+          let tainted = parseTainted(`<${tag} name="${text}"></${tag}>`).firstChild;
+          is(taintOf({s: tainted.getAttribute("name")}), SOURCE, `the tainted ${tag} name`);
+          checkUntainted(readBack(text), `after a tainted ${tag} name`);
+        }
+      });
+
+      // The parser atomizes the is value of a customized built-in element.
+      add_task(async function test_is_value() {
+        let text = freshText("x-");
+        let tainted = parseTainted(`<button is="${text}"></button>`).firstChild;
+        is(taintOf({s: tainted.getAttribute("is")}), SOURCE, "the tainted is attribute");
+        checkUntainted(readBack(text), "after a tainted is value");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

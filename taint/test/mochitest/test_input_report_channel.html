@@ -84,6 +84,31 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // Under byte pressure excerpts go first: past half of the 4 MiB cap new
+      // records keep their key but lose their excerpt, and no distinct key is
+      // dropped.
+      add_task(async function test_byte_cap_drops_excerpts_first() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        let pairs = [];
+        for (let i = 0; i < 1900; i++) {
+          pairs.push("k" + "x".repeat(240) + i + "=" + "v".repeat(128));
+        }
+        state.win.p = new state.win.URLSearchParams(state.win.location.search + "&" + pairs.join("&"));
+        runInFrame(state, `for (let i = 0; i < 1900; i++) p.get("k" + "x".repeat(240) + i);`);
+        await settle();
+        let records = findRecords(state, {operation: "get"});
+        let dropped = state.events[state.events.length - 1].dropped;
+        is(records.length, 1900, "every distinct key is kept");
+        ok(dropped.excerpt > 0, `excerpts are dropped: ${dropped.excerpt}`);
+        is(records[0]?.excerpt, "v".repeat(128), "an early record keeps its excerpt");
+        is(records[1899]?.excerpt, null, "a record past half of the cap has none");
+        is(dropped.bytes, 0, "no record is dropped for bytes");
+        is(dropped.distinct_key, 0, "no distinct key is dropped");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       // A read made while a report is dispatched, as in a listener, is not
       // recorded, so a listener cannot feed itself. Reads by privileged script
       // are tested in taint/test/chrome/test_input_report_privileged.html,

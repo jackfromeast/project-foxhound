@@ -34,8 +34,10 @@
       }
 
       // `element` is the expected description of the element: its XPath, or
-      // a pattern for an element that is not connected.
-      function checkOneReport(reports, what, attribute, element = /\S/) {
+      // a pattern for an element that is not connected. By default it is an
+      // XPath, or the name and number of an element without a parent, never
+      // an address.
+      function checkOneReport(reports, what, attribute, element = /^(\/|[\w-]+@\d+( |$))/) {
         is(sinksOf(reports), "eventHandler", `${what}: one eventHandler report`);
         if (reports.length != 1) {
           return;
@@ -55,7 +57,7 @@
       add_task(async function test_ways_to_set_a_handler() {
         let detached = document.createElement("button");
         checkOneReport(reportsOf(() => detached.setAttribute("onclick", String.tainted(CODE))),
-                       "setAttribute, element not connected", "onclick", /^button@/);
+                       "setAttribute, element not connected", "onclick", /^button@\d+( |$)/);
 
         let connected = document.body.appendChild(document.createElement("button"));
         connected.id = "connected-button";
@@ -72,7 +74,7 @@
         checkOneReport(reportsOf(() => { attr.value = String.tainted(CODE); }), "Attr.value", "onclick");
 
         checkOneReport(reportsOf(() => document.createElementNS(SVG, "rect").setAttribute("onclick", String.tainted(CODE))),
-                       "SVG element", "onclick", /^rect@/);
+                       "SVG element", "onclick", /^rect@\d+( |$)/);
 
         checkOneReport(reportsOf(() => document.createElement("body").setAttribute("onload", String.tainted(CODE))),
                        "a window event handler on body", "onload");
@@ -95,7 +97,7 @@
       add_task(async function test_mathml() {
         let mi = document.createElementNS(MATHML, "mi");
         checkOneReport(reportsOf(() => mi.setAttribute("onclick", String.tainted(CODE))),
-                       "MathML element", "onclick", /^mi@/);
+                       "MathML element", "onclick", /^mi@\d+( |$)/);
         is(typeof mi.onclick, "function", "MathML element: the handler compiles");
       });
 

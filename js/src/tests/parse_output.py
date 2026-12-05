@@ -5,6 +5,11 @@ from junit_xml import TestSuite, TestCase
 run_tests = True
 failure_message = ""
 
+UNEXPECTED_PASS_MESSAGE = (
+    "Expected to fail, but passed. Remove its fails annotation from the test's "
+    "|reftest| line or from jstests.list."
+)
+
 def parse_report(report):
     res = []
     for line in report.splitlines():
@@ -19,7 +24,12 @@ def parse_line(line):
     parts = line.split(" | ")
     test_status = parts[0]
 
-    if test_status not in ["TEST-PASS", "TEST-KNOWN-FAIL", "TEST-UNEXPECTED-FAIL"]:
+    if test_status not in [
+        "TEST-PASS",
+        "TEST-KNOWN-FAIL",
+        "TEST-UNEXPECTED-FAIL",
+        "TEST-UNEXPECTED-PASS",
+    ]:
         # Line is part of an failure message
         failure_message += line + "\n"
         return None
@@ -28,6 +38,11 @@ def parse_line(line):
     test_case = TestCase(parts[1], elapsed_sec=time)
     if test_status == "TEST-UNEXPECTED-FAIL":
         test_case.add_failure_info(output=failure_message)
+    if test_status == "TEST-UNEXPECTED-PASS":
+        test_case.add_failure_info(
+            message=UNEXPECTED_PASS_MESSAGE,
+            output=f"{line}\n{UNEXPECTED_PASS_MESSAGE}",
+        )
     if test_status == "TEST-KNOWN-FAIL":
         test_case.add_skipped_info()
 

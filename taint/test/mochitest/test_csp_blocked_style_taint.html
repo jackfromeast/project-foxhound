@@ -46,6 +46,18 @@
         is(insertionReports(link).length, 0, "the reported href is not reported again on insertion");
       });
 
+      // The parser hands a single digit over as an atom, and the bind does not
+      // parse such a style again, so the value that the parser stores for a
+      // blocked style must not carry taint either.
+      add_task(async function test_single_digit_style_from_the_parser() {
+        let holder = document.createElement("div");
+        holder.innerHTML = String.tainted(`<a style="5"></a>`);
+        let link = holder.firstChild;
+        ok(link.getAttribute("style") === "", "the CSP blocks the parsed style");
+        link.setAttribute("href", String.tainted(URL));
+        is(insertionReports(link).length, 0, "the reported href of a parsed link is not reported again on insertion");
+      });
+
       add_task(async function test_tainted_href_is_reported() {
         let parsed = new DOMParser().parseFromString(
           String.tainted(`<a title="a tainted title" href="${URL}"></a>`), "text/html").body.firstChild;

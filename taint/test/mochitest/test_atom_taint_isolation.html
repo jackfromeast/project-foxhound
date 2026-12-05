@@ -114,7 +114,7 @@
       add_task(async function test_style_text() {
         let text = freshText("s");
         parseTainted(`<div style="${text}"></div>`);
-        checkUntainted(readBack(text), "after a tainted style");
+        checkUntainted(readBack(text), `after a tainted style="${text}"`);
       });
 
       // commandfor is parsed into an atom that keeps its taint in the attribute,
@@ -125,10 +125,10 @@
         let klass = freshText("k");
         let tainted =
           parseTainted(`<button commandfor="${text}" id="${id}" class="${klass}"></button>`).firstChild;
-        is(taintOf({s: tainted.getAttribute("commandfor")}), SOURCE, "the tainted commandfor");
-        is(taintOf({s: tainted.id}), SOURCE, "the tainted id");
-        is(taintOf({s: tainted.getAttribute("class")}), SOURCE, "the tainted class");
-        checkUntainted(readBack(text), "after a tainted commandfor");
+        is(taintOf({s: tainted.getAttribute("commandfor")}), SOURCE, `the tainted commandfor="${text}"`);
+        is(taintOf({s: tainted.id}), SOURCE, `the tainted id="${id}"`);
+        is(taintOf({s: tainted.getAttribute("class")}), SOURCE, `the tainted class="${klass}"`);
+        checkUntainted(readBack(text), `after a tainted commandfor="${text}"`);
       });
 
       // The parser makes an atom of every name value. SVG and MathML elements
@@ -137,8 +137,8 @@
         for (let [tag, prefix] of [["svg", "g"], ["math", "m"]]) {
           let text = freshText(prefix);
           let tainted = parseTainted(`<${tag} name="${text}"></${tag}>`).firstChild;
-          is(taintOf({s: tainted.getAttribute("name")}), SOURCE, `the tainted ${tag} name`);
-          checkUntainted(readBack(text), `after a tainted ${tag} name`);
+          is(taintOf({s: tainted.getAttribute("name")}), SOURCE, `the tainted ${tag} name="${text}"`);
+          checkUntainted(readBack(text), `after a tainted ${tag} name="${text}"`);
         }
       });
 
@@ -146,8 +146,8 @@
       add_task(async function test_is_value() {
         let text = freshText("x-");
         let tainted = parseTainted(`<button is="${text}"></button>`).firstChild;
-        is(taintOf({s: tainted.getAttribute("is")}), SOURCE, "the tainted is attribute");
-        checkUntainted(readBack(text), "after a tainted is value");
+        is(taintOf({s: tainted.getAttribute("is")}), SOURCE, `the tainted is="${text}"`);
+        checkUntainted(readBack(text), `after a tainted is="${text}"`);
       });
     </script>
   </head>

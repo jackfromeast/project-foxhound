@@ -132,6 +132,11 @@ run-or-load taint. A mark covers the node's own attributes and text, not its
 descendants. Setting one of the attributes above, or changing the node's text,
 removes it.
 
+A report of an insertion sink holds the markup of the inserted nodes, followed
+by the markup of each node with run-or-load taint in their shadow roots, which
+the markup of the inserted nodes does not contain. The nodes are marked only
+once the report went out.
+
 In dom/base/Location.cpp
 * location.hash
 * location.host

@@ -115,9 +115,12 @@ void ClearTaintReported(nsINode& aNode);
 void ClearTaintReportedForAttribute(mozilla::dom::Element& aElement,
                                     const nsAtom* aName);
 
-// Foxhound: The first node in aRoot's tree, shadow trees included, that holds
-// run-or-load taint and is not marked as reported, or null.
-nsINode* FindUnreportedRunOrLoadTaint(nsINode& aRoot);
+// Foxhound: Whether aRoot's tree, shadow trees included, holds run-or-load
+// taint that is not marked as reported. Appends to aInShadowRoots the
+// outermost nodes with such taint that lie in a shadow root, which the markup
+// of aRoot does not contain.
+bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
+                                  nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots);
 
 // Foxhound: Marks every node in aRoot's tree, shadow trees included, that
 // holds run-or-load taint.

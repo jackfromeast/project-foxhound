@@ -202,6 +202,16 @@
         is(reports[0]?.sink, "element.appendChild", "SVG style: sink name");
       });
 
+      add_task(async function test_connected_text_moved_into_a_script() {
+        let script = document.createElement("script");
+        script.type = "text/plain";
+        newParent().appendChild(script);
+        let text = newParent().appendChild(document.createTextNode(String.tainted("void 3;")));
+        checkOneReport(reportsOf(() => script.appendChild(text)), "element.appendChild", "void 3;");
+        is(reportsOf(() => newParent().appendChild(text)).length, 0,
+           "moving the text on in the page reports nothing");
+      });
+
       add_task(async function test_tainted_text_elsewhere() {
         // Inserted text stays text, wherever its data comes from.
         let item = document.createElement("li");
@@ -403,7 +413,8 @@
         }
         customElements.define("tainted-card", TaintedCard);
         let card = document.createElement("tainted-card");
-        checkOneReport(reportsOf(() => newParent().appendChild(card)), "element.appendChild");
+        checkOneReport(reportsOf(() => newParent().appendChild(card)), "element.appendChild",
+                       "<tainted-card></tainted-card>" + MARKUP);
         card.remove();
         is(reportsOf(() => newParent().appendChild(card)).length, 0, "connected again");
 
@@ -412,6 +423,44 @@
         let shadow = host.attachShadow({mode: "open"});
         checkOneReport(reportsOf(() => shadow.appendChild(taintedFragment())), "element.appendChild");
         is(reportsOf(() => newParent().appendChild(host)).length, 0, "host connected later");
+      });
+
+      function shadowHost(markup, source) {
+        let template = document.createElement("template");
+        template.innerHTML = String.tainted(markup, source);
+        let host = document.createElement("div");
+        host.attachShadow({mode: "open"}).appendChild(document.importNode(template.content, true));
+        return host;
+      }
+
+      function sourcesOf(str) {
+        return str.taint.map(range => range.flow[range.flow.length - 1].operation);
+      }
+
+      add_task(async function test_report_holds_the_shadow_root_taint() {
+        // The host's own markup carries other taint, in a title, which is not
+        // run-or-load taint.
+        let host = shadowHost('<a href="#shadow">shadow</a>', "shadow source");
+        host.title = String.tainted("light", "light source");
+        let reports = reportsOf(() => newParent().appendChild(host));
+        is(reports.length, 1, "host with a tainted title: one report");
+        is(reports[0]?.str, '<div title="light"></div><a href="#shadow">shadow</a>',
+           "host with a tainted title: reported markup");
+        ok(sourcesOf(reports[0].str).includes("shadow source"),
+           "host with a tainted title: the shadow root's taint is reported");
+
+        // Every shadow root's flow is reported, not only the first one.
+        let parent = document.createElement("div");
+        parent.appendChild(shadowHost('<a href="#first">first</a>', "first source"));
+        parent.appendChild(shadowHost('<a href="#second">second</a>', "second source"));
+        reports = reportsOf(() => newParent().appendChild(parent));
+        is(reports.length, 1, "two shadow hosts: one report");
+        is(reports[0]?.str,
+           '<div><div></div><div></div></div><a href="#first">first</a><a href="#second">second</a>',
+           "two shadow hosts: reported markup");
+        let sources = sourcesOf(reports[0].str);
+        ok(sources.includes("first source") && sources.includes("second source"),
+           `two shadow hosts: both flows are reported (${sources})`);
       });
 
       add_task(async function test_other_sinks_report_once() {

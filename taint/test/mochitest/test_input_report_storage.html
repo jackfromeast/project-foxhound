@@ -1,0 +1,119 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of localStorage and sessionStorage</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Storage is an input itself, so its reads need no attacker taint.
+      // getItem(), key() and length report through their own WebIDL entries,
+      // and every named read (property get, in, a property descriptor, and
+      // Object.entries, values, spread and JSON.stringify) through
+      // NamedGetter. Object.keys and for...in list the names without reading
+      // a value, and report one enumeration.
+
+      add_task(async function test_keyed_reads() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          localStorage.clear();
+          sessionStorage.clear();
+          localStorage.setItem("prefs", "dark");
+          sessionStorage.setItem("token", "t1");
+          localStorage.getItem("prefs");
+          localStorage.getItem("absentPrefs");
+          localStorage.lastPage;
+          localStorage.prefs;
+          "token" in sessionStorage;
+          "noToken" in sessionStorage;
+          Object.getOwnPropertyDescriptor(localStorage, "prefs");
+          localStorage.key(0);
+          localStorage.key(5);
+          localStorage.length;
+        `);
+        await settle();
+
+        let getItem = findRecords(state, {operation: "getItem", key: "prefs"});
+        is(getItem.length, 1, "getItem hit: one record");
+        is(getItem[0]?.source, "localStorage", "getItem: source");
+        is(getItem[0]?.present, true, "getItem hit: present");
+        is(getItem[0]?.excerpt, "dark", "getItem hit: excerpt");
+        ok(getItem[0]?.taint_sources.includes("localStorage.getItem"), "getItem hit: taint source");
+        is(findRecords(state, {operation: "getItem", key: "absentPrefs"})[0]?.present, false, "getItem miss");
+
+        is(findRecords(state, {operation: "named", key: "lastPage"})[0]?.present, false, "named miss");
+        is(findRecords(state, {operation: "named", key: "prefs"}).filter(r => r.present).length, 2,
+           "named hit and a property descriptor read");
+        let token = findRecords(state, {operation: "named", key: "token"});
+        is(token[0]?.source, "sessionStorage", "in: sessionStorage");
+        is(token[0]?.present, true, "in: present");
+        is(findRecords(state, {operation: "named", key: "noToken"})[0]?.present, false, "in: absent");
+
+        let keys = findRecords(state, {operation: "key"});
+        is(keys.length, 2, "key(): one record per site");
+        is(keys[0].key, "prefs", "key(0): the name it returned is the key");
+        is(keys[0].present, true, "key(0): present");
+        is(keys[1].key, null, "key(5): no name");
+        is(keys[1].present, false, "key(5): absent");
+        let length = findRecords(state, {operation: "length"});
+        is(length.length, 1, "length: one record");
+        is(length[0]?.key, null, "length: no key");
+        is(length[0]?.present, true, "length: present");
+        is(findRecords(state, {operation: "setItem"}).length, 0, "writes are not reads");
+
+        runInFrame(state, `localStorage.clear(); sessionStorage.clear();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_name_listing() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          localStorage.clear();
+          localStorage.setItem("alpha", "1");
+          localStorage.setItem("beta", "2");
+        `);
+        await settle();
+        state.events.length = 0;
+        runInFrame(state, `Object.keys(localStorage);`);
+        await settle();
+        let listing = recordsOf(state);
+        is(listing.length, 1, "Object.keys: one record");
+        is(listing[0]?.kind, "enumerate", "Object.keys: an enumeration");
+        is(listing[0]?.operation, "keys", "Object.keys: operation");
+        is(JSON.stringify([...listing[0].names].sort()), JSON.stringify(["alpha", "beta"]), "Object.keys: the names");
+        is(findRecords(state, {operation: "named"}).length, 0, "Object.keys reads no value");
+
+        state.events.length = 0;
+        runInFrame(state, `for (const k in localStorage) {}`);
+        await settle();
+        is(findRecords(state, {operation: "keys"}).length, 1, "for...in: one enumeration");
+        is(findRecords(state, {operation: "named"}).length, 0, "for...in reads no value");
+
+        state.events.length = 0;
+        runInFrame(state, `
+          Object.entries(localStorage);
+          Object.values(localStorage);
+          ({...localStorage});
+          JSON.stringify(localStorage);
+        `);
+        await settle();
+        let named = findRecords(state, {operation: "named"});
+        let sites = new Set(named.map(r => r.site.line));
+        is(sites.size, 4, "entries, values, spread and JSON.stringify read every value");
+        for (let key of ["alpha", "beta"]) {
+          is(named.filter(r => r.key === key).length, 4, `${key}: one record per site, entries' two reads folded`);
+        }
+
+        runInFrame(state, `localStorage.clear();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

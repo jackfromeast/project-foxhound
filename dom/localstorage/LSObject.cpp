@@ -592,6 +592,7 @@ void LSObject::GetSupportedNames(nsTArray<nsString>& aNames) {
   if (NS_WARN_IF(NS_FAILED(rv))) {
     return;
   }
+  ReportNameListing(aNames);
 }
 
 void LSObject::SetItem(const nsAString& aKey, const nsAString& aValue,

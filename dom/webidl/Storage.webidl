@@ -12,13 +12,13 @@
 
 [Exposed=Window]
 interface Storage {
-  [Throws, NeedsSubjectPrincipal]
+  [Throws, NeedsSubjectPrincipal, BinaryName="lengthFromJS"]
   readonly attribute unsigned long length;
 
-  [Throws, NeedsSubjectPrincipal]
+  [Throws, NeedsSubjectPrincipal, BinaryName="keyFromJS"]
   DOMString? key(unsigned long index);
 
-  [Throws, NeedsSubjectPrincipal]
+  [Throws, NeedsSubjectPrincipal, BinaryName="getItemFromJS"]
   getter DOMString? getItem(DOMString key);
 
   [Throws, NeedsSubjectPrincipal]

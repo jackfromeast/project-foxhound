@@ -76,6 +76,7 @@ void PartitionedLocalStorage::GetSupportedNames(nsTArray<nsString>& aKeys) {
   }
 
   mCache->GetKeys(aKeys);
+  ReportNameListing(aKeys);
 }
 
 void PartitionedLocalStorage::SetItem(const nsAString& aKey,

@@ -67,11 +67,20 @@ class Storage : public nsISupports, public nsWrapperCache {
 
   virtual void GetSupportedNames(nsTArray<nsString>& aKeys) = 0;
 
+  // Foxhound: reports a listing of the names, for Object.keys and for...in.
+  void ReportNameListing(const nsTArray<nsString>& aKeys);
+
   void NamedGetter(const nsAString& aKey, bool& aFound, nsAString& aResult,
-                   nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv) {
-    GetItem(aKey, aResult, aSubjectPrincipal, aRv);
-    aFound = !aResult.IsVoid();
-  }
+                   nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
+
+  // Foxhound: the WebIDL entries of length, key() and getItem(), which report
+  // the read and then call the virtual methods (dom/tainting/InputReport.h).
+  // NamedGetter reports the named reads.
+  uint32_t GetLengthFromJS(nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
+  void KeyFromJS(uint32_t aIndex, nsAString& aResult,
+                 nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
+  void GetItemFromJS(const nsAString& aKey, nsAString& aResult,
+                     nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
 
   virtual void SetItem(const nsAString& aKey, const nsAString& aValue,
                        nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv) = 0;

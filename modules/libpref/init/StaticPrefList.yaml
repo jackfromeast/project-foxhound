@@ -19301,6 +19301,12 @@
   value: true
   mirror: always
 
+# Foxhound: the cookie values that cookieStore.get and getAll return.
+- name: tainting.source.cookieStore
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: the URL of a Navigation API history entry.
 - name: tainting.source.NavigationHistoryEntry.url
   type: RelaxedAtomicBool

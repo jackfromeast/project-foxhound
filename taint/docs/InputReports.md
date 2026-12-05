@@ -52,6 +52,7 @@ Each read is reported by the C++ method the WebIDL binding calls, so every JIT t
 | `NavigationHistoryEntry.url`, `NavigationDestination.url` | `get`, no key, for `navigation.currentEntry.url` (any history entry's `url`) and a navigate event's `destination.url`. Both are also taint sources | the URL is not empty |
 | `WorkerLocation.href`, `.origin`, `.protocol`, `.host`, `.hostname`, `.port`, `.pathname`, `.search`, `.hash` | `get`, no key, for `self.location` in a worker. `String(self.location)` reports as `WorkerLocation.href`. All are also taint sources | the value is not empty |
 | `StorageEvent` | `key`, `newValue`, `oldValue` and `url`, no key. All four are also the taint source `StorageEvent`, marked when read | the field is not null or empty |
+| `cookieStore` | `get` and `getAll` with the name as the key, at the calling script's site, recorded when the promise resolves. The values are also the taint source `cookieStore.get` | a cookie was found. `getAll` adds `count` |
 | `localStorage`, `sessionStorage` | `getItem`, `named` (a property get, `in`, a property descriptor, `Object.entries`, `Object.values`, spread and `JSON.stringify`) with the key, `key` (the returned name is the key), `length`, and `keys` (an enumeration of the names, for `Object.keys` and `for...in`) | the key exists. `key`: a name was returned. `length`, `keys`: at least one item |
 
 A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.

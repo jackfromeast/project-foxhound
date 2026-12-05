@@ -1,0 +1,78 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the cookieStore source and its input reports</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // cookieStore.get(name) and getAll(name) are input reads with the name
+      // as the key, recorded at the calling script's site and completed with
+      // present when the promise resolves. The values they return are a taint
+      // source, cookieStore.get, behind the pref tainting.source.cookieStore.
+
+      add_task(async function test_get_and_get_all() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          window.fxDone = (async () => {
+            await cookieStore.set("cs1", "fxcanary1");
+            const hit = await cookieStore.get("cs1");
+            const miss = await cookieStore.get("noCs");
+            const all = await cookieStore.getAll("cs1");
+            await cookieStore.delete("cs1");
+            return {value: hit.value, miss, all: all.length};
+          })();
+        `);
+        let values = await state.win.fxDone;
+        await settle();
+        is(values.value, "fxcanary1", "the cookie was read");
+        ok(taintOperationsOf(values.value).has("cookieStore.get"), "the value is tainted");
+        let hit = findRecords(state, {source: "cookieStore", operation: "get", key: "cs1"});
+        is(hit.length, 1, "get hit: one record");
+        is(hit[0]?.present, true, "get hit: present");
+        is(hit[0]?.excerpt, "fxcanary1", "get hit: excerpt");
+        ok(hit[0]?.site.filename.includes("frame.html"), "get hit: the calling script's site");
+        ok(hit[0]?.site.line > 0, "get hit: a line");
+        is(findRecords(state, {source: "cookieStore", operation: "get", key: "noCs"})[0]?.present, false,
+           "get miss: absent");
+        let all = findRecords(state, {source: "cookieStore", operation: "getAll", key: "cs1"})[0];
+        is(all?.present, true, "getAll: present");
+        is(all?.count, 1, "getAll: count");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_source_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.cookieStore", false]]});
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          window.fxDone = (async () => {
+            await cookieStore.set("cs2", "x");
+            const hit = await cookieStore.get("cs2");
+            await cookieStore.delete("cs2");
+            return hit.value;
+          })();
+        `);
+        let value = await state.win.fxDone;
+        is(value.taint.length, 0, "the value is untainted with its pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `window.fxDone = cookieStore.get("cs3");`);
+        await state.win.fxDone;
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

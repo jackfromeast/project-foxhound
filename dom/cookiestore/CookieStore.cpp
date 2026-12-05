@@ -13,6 +13,7 @@
 #include "mozilla/StaticPrefs_network.h"
 #include "mozilla/StorageAccess.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/Promise.h"
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerPrivate.h"
@@ -29,6 +30,7 @@
 #include "nsIURL.h"
 #include "nsReadableUtils.h"
 #include "nsSandboxFlags.h"
+#include "nsTaintingUtils.h"
 
 using namespace mozilla::net;
 
@@ -739,6 +741,33 @@ bool CookieStore::MaybeCreateActor() {
   return true;
 }
 
+namespace {
+
+// Foxhound: completes the input record of a get or getAll.
+void ReportCookieRead(DeferredInputRead& aRead, bool aOnlyTheFirstMatch,
+                      const nsAString* aName,
+                      const nsTArray<CookieListItem>& aList) {
+  nsTArray<nsCString> sources;
+  const nsCString* value = nullptr;
+  if (!aList.IsEmpty() && aList[0].mValue.WasPassed()) {
+    value = &aList[0].mValue.Value();
+    CollectAttackerSources(value->Taint(), sources);
+  }
+  InputRead read;
+  read.mSource = "cookieStore";
+  read.mOperation = aOnlyTheFirstMatch ? "get" : "getAll";
+  read.mKey = aName;
+  read.mPresent = !aList.IsEmpty();
+  if (!aOnlyTheFirstMatch) {
+    read.mCount = Some(uint32_t(aList.Length()));
+  }
+  read.mValueUTF8 = value;
+  read.mTaintSources = &sources;
+  aRead.Complete(read);
+}
+
+}  // namespace
+
 already_AddRefed<Promise> CookieStore::GetInternal(
     const CookieStoreGetOptions& aOptions, bool aOnlyTheFirstMatch,
     ErrorResult& aRv) {
@@ -768,12 +797,19 @@ already_AddRefed<Promise> CookieStore::GetInternal(
       break;
   }
 
+  // Foxhound: the read of cookies, completed when the promise resolves. The
+  // site is taken now, from the calling script.
+  RefPtr<DeferredInputRead> inputRead;
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    inputRead = DeferredInputRead::Capture();
+  }
+
   NS_DispatchToCurrentThread(NS_NewRunnableFunction(
       __func__,
       [self = RefPtr(this), promise = RefPtr(promise), aOptions,
        cookiePrincipal = RefPtr(cookiePrincipal.get()),
        partitionedCookiePrincipal = RefPtr(partitionedCookiePrincipal.get()),
-       aOnlyTheFirstMatch]() {
+       aOnlyTheFirstMatch, inputRead]() {
         nsAutoString name;
         if (aOptions.mName.WasPassed()) {
           name = TrimTabAndSpace(aOptions.mName.Value());
@@ -896,7 +932,9 @@ already_AddRefed<Promise> CookieStore::GetInternal(
 
         ipcPromise->Then(
             NS_GetCurrentThread(), __func__,
-            [promise = RefPtr<dom::Promise>(promise), aOnlyTheFirstMatch](
+            [promise = RefPtr<dom::Promise>(promise), aOnlyTheFirstMatch,
+             inputRead, name = nsString(name),
+             hasName = aOptions.mName.WasPassed()](
                 const CookieStoreChild::GetRequestPromise::ResolveOrRejectValue&
                     aResult) {
               if (!aResult.IsResolve()) {
@@ -906,6 +944,16 @@ already_AddRefed<Promise> CookieStore::GetInternal(
 
               nsTArray<CookieListItem> list;
               CookieStructToList(aResult.ResolveValue(), list);
+              // Foxhound: cookie values are a source, and the read an input.
+              for (CookieListItem& item : list) {
+                if (item.mValue.WasPassed()) {
+                  MarkTaintSource(item.mValue.Value(), "cookieStore.get");
+                }
+              }
+              if (inputRead) {
+                ReportCookieRead(*inputRead, aOnlyTheFirstMatch,
+                                 hasName ? &name : nullptr, list);
+              }
 
               if (!aOnlyTheFirstMatch) {
                 promise->MaybeResolve(list);

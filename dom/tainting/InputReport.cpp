@@ -228,8 +228,11 @@ class InputReportBuffer final {
   }
   double NextSeq() { return double(mNextSeq++); }
 
+  // aLocation is the site's location when it was taken earlier, else it is
+  // computed from aCx.
   void Add(JSContext* aCx, const InputRead& aRead,
-           const JS::InputReadSite& aSite, const nsAString* aInputUrl);
+           const JS::InputReadSite& aSite, const nsAString* aInputUrl,
+           const TaintLocation* aLocation = nullptr);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
   MOZ_CAN_RUN_SCRIPT void Flush();
@@ -495,7 +498,8 @@ void PageUrl(Document* aReaderDoc, nsString& aOut) {
 
 void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
                             const JS::InputReadSite& aSite,
-                            const nsAString* aInputUrl) {
+                            const nsAString* aInputUrl,
+                            const TaintLocation* aLocation) {
   InputReportRecord record;
   record.mKind = aRead.mKind;
   record.mSource = aRead.mSource;
@@ -598,7 +602,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
 
   // The full location is computed once per record, from the same frame as the
   // site key.
-  TaintLocation location = JS_GetTaintLocation(aCx);
+  TaintLocation location =
+      aLocation ? *aLocation : JS_GetTaintLocation(aCx);
   record.mFilename.Assign(location.filename().data(),
                           location.filename().size());
   CutTo(record.mFilename, kFilenameCut);
@@ -953,28 +958,37 @@ InputReportBuffer* NewInputReportBuffer(nsIGlobalObject* aGlobal) {
   return new InputReportBuffer(aGlobal);
 }
 
-void ReportInputRead(const InputRead& aRead) {
-  if (!StaticPrefs::tainting_active()) {
-    return;
+namespace {
+
+// The global and the site of a read by page script, or nothing when the read
+// is excluded.
+struct Reader {
+  RefPtr<nsIGlobalObject> mGlobal;
+  JS::InputReadSite mSite;
+  bool mHasInputUrl = false;
+  nsString mInputUrl;
+};
+
+Maybe<Reader> FindReader(JSContext* aCx) {
+  if (!StaticPrefs::tainting_active() || !aCx ||
+      JS::IsInTaintReportDispatch(aCx)) {
+    return Nothing();
   }
-  JSContext* cx = nsContentUtils::GetCurrentJSContext();
-  if (!cx || JS::IsInTaintReportDispatch(cx)) {
-    return;
-  }
-  JS::InputReadSite site;
-  if (!JS::GetInputReadSite(cx, &site) || site.introducedByDebugger ||
+  Reader reader;
+  JS::InputReadSite& site = reader.mSite;
+  if (!JS::GetInputReadSite(aCx, &site) || site.introducedByDebugger ||
       !site.realm) {
-    return;
+    return Nothing();
   }
   if (site.filename && strcmp(site.filename, "taint_reporting.js") == 0) {
-    return;
+    return Nothing();
   }
-  if (nsContentUtils::ThreadsafeIsSystemCaller(cx)) {
-    return;
+  if (nsContentUtils::ThreadsafeIsSystemCaller(aCx)) {
+    return Nothing();
   }
   JSObject* readerGlobalObject = JS::GetRealmGlobalOrNull(site.realm);
   if (!readerGlobalObject) {
-    return;
+    return Nothing();
   }
   if (NS_IsMainThread()) {
     // The reader's realm, not the realm the getter runs in: chrome code that
@@ -985,32 +999,89 @@ void ReportInputRead(const InputRead& aRead) {
     if (!principal || principal->IsSystemPrincipal() ||
         principal->GetIsExpandedPrincipal() ||
         !xpc::WindowOrNull(readerGlobalObject)) {
-      return;
+      return Nothing();
     }
   }
-  if (aRead.mNeedsAttackerSource &&
-      (!aRead.mTaintSources || aRead.mTaintSources->IsEmpty())) {
-    return;
+  reader.mGlobal = xpc::NativeGlobal(readerGlobalObject);
+  if (!reader.mGlobal || reader.mGlobal->IsDying()) {
+    return Nothing();
   }
-  nsIGlobalObject* reader = xpc::NativeGlobal(readerGlobalObject);
-  if (!reader || reader->IsDying()) {
-    return;
-  }
-
   // The document that owns the input, when the reader read another
   // document's input through a same-origin wrapper.
-  nsString inputUrl;
-  bool hasInputUrl = false;
-  if (NS_IsMainThread() && JS::CurrentGlobalOrNull(cx)) {
-    nsIGlobalObject* owner = xpc::CurrentNativeGlobal(cx);
-    if (owner && owner != reader && IsWindowGlobal(owner)) {
-      DocumentUrl(owner->GetAsInnerWindow()->GetExtantDoc(), inputUrl);
-      hasInputUrl = true;
+  if (NS_IsMainThread() && JS::CurrentGlobalOrNull(aCx)) {
+    nsIGlobalObject* owner = xpc::CurrentNativeGlobal(aCx);
+    if (owner && owner != reader.mGlobal && IsWindowGlobal(owner)) {
+      DocumentUrl(owner->GetAsInnerWindow()->GetExtantDoc(),
+                  reader.mInputUrl);
+      reader.mHasInputUrl = true;
     }
   }
+  return Some(std::move(reader));
+}
 
-  InputReportBuffer& buffer = reader->EnsureInputReports();
-  buffer.Add(cx, aRead, site, hasInputUrl ? &inputUrl : nullptr);
+bool LacksAttackerSource(const InputRead& aRead) {
+  return aRead.mNeedsAttackerSource &&
+         (!aRead.mTaintSources || aRead.mTaintSources->IsEmpty());
+}
+
+}  // namespace
+
+void ReportInputRead(const InputRead& aRead) {
+  if (LacksAttackerSource(aRead)) {
+    return;
+  }
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  Maybe<Reader> reader = FindReader(cx);
+  if (!reader) {
+    return;
+  }
+  reader->mGlobal->EnsureInputReports().Add(
+      cx, aRead, reader->mSite,
+      reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
+}
+
+struct DeferredInputRead::Data {
+  Reader mReader;
+  nsCString mFilename;
+  TaintLocation mLocation;
+};
+
+/* static */
+already_AddRefed<DeferredInputRead> DeferredInputRead::Capture() {
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  Maybe<Reader> reader = FindReader(cx);
+  if (!reader) {
+    return nullptr;
+  }
+  auto data = MakeUnique<Data>();
+  data->mReader = std::move(*reader);
+  // The site's file name is only valid until the next GC.
+  if (data->mReader.mSite.filename) {
+    data->mFilename.Assign(data->mReader.mSite.filename);
+  }
+  data->mReader.mSite.filename = nullptr;
+  data->mLocation = JS_GetTaintLocation(cx);
+  return do_AddRef(new DeferredInputRead(std::move(data)));
+}
+
+DeferredInputRead::DeferredInputRead(UniquePtr<Data>&& aData)
+    : mData(std::move(aData)) {}
+
+DeferredInputRead::~DeferredInputRead() = default;
+
+void DeferredInputRead::Complete(const InputRead& aRead) {
+  if (!InputReportsEnabled() || LacksAttackerSource(aRead) ||
+      mData->mReader.mGlobal->IsDying()) {
+    return;
+  }
+  JS::InputReadSite site = mData->mReader.mSite;
+  if (!mData->mFilename.IsEmpty()) {
+    site.filename = mData->mFilename.get();
+  }
+  mData->mReader.mGlobal->EnsureInputReports().Add(
+      nullptr, aRead, site,
+      mData->mReader.mHasInputUrl ? &mData->mReader.mInputUrl : nullptr,
+      &mData->mLocation);
 }
 
 namespace {

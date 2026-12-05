@@ -18,6 +18,8 @@
 #include "mozilla/ErrorResult.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/UniquePtr.h"
+#include "nsISupportsImpl.h"
 #include "nsString.h"
 #include "nsTArray.h"
 
@@ -68,6 +70,23 @@ inline bool InputReportsEnabled() {
 
 // Records a read by the calling script. Call only when InputReportsEnabled().
 void ReportInputRead(const InputRead& aRead);
+
+// A read whose result comes later, as from a promise. Capture() takes the
+// reader and the site from the calling script and returns null when the read
+// is excluded. Complete() records the read with them once the result is known.
+class DeferredInputRead final {
+ public:
+  NS_INLINE_DECL_REFCOUNTING(DeferredInputRead)
+
+  static already_AddRefed<DeferredInputRead> Capture();
+  void Complete(const InputRead& aRead);
+
+ private:
+  struct Data;
+  explicit DeferredInputRead(UniquePtr<Data>&& aData);
+  ~DeferredInputRead();
+  UniquePtr<Data> mData;
+};
 
 // Records a whole-value read of a string input: no key, present when the value
 // is not empty, the value's attacker sources and an excerpt.

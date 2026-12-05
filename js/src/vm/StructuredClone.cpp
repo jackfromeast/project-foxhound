@@ -177,6 +177,16 @@ enum StructuredDataType : uint32_t {
   SCTAG_END_OF_BUILTIN_TYPES
 };
 
+// Foxhound: precedes a tainted string or String object, see writeStringTaint.
+// The value lies outside the ranges of the engine's tags, so that tags added
+// to the engine later never move it, because IndexedDB keeps clone buffers on
+// disk.
+static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
+
+// Foxhound: the longest string inside a taint record. The writer cuts longer
+// ones, and the reader rejects them before it allocates.
+static constexpr size_t kMaxTaintStringLength = 1 << 20;
+
 /*
  * Format of transfer map:
  *   - <SCTAG_TRANSFER_MAP_HEADER, UNREAD|TRANSFERRING|TRANSFERRED>
@@ -458,6 +468,19 @@ struct JSStructuredCloneReader {
   JSString* readStringImpl(uint32_t nchars, ShouldAtomizeStrings atomize);
   JSString* readString(uint32_t data, ShouldAtomizeStrings atomize);
 
+  // Foxhound: reads a taint record and the string that follows it.
+  JSString* readTaintedString(uint32_t nranges, ShouldAtomizeStrings atomize,
+                              uint32_t* tag);
+  bool readStringTaint(uint32_t nranges, StringTaint& taint, uint32_t* end);
+  bool readTaintOperation(TaintFlow& flow);
+  bool readTaintString(std::u16string& string);
+  bool readTaintName(std::string& name);
+  bool reportBadTaint();
+
+  // Foxhound: the flow that ends at each taint node read so far, by the index
+  // of the node.
+  std::vector<TaintFlow> taintFlows;
+
   BigInt* readBigInt(uint32_t data);
 
   [[nodiscard]] bool readTypedArray(uint32_t arrayType, uint64_t nelems,
@@ -621,6 +644,19 @@ struct JSStructuredCloneWriter {
   bool writeTransferMap();
 
   bool writeString(uint32_t tag, JSString* str);
+
+  // Foxhound: writes the taint of a tainted string ahead of the string.
+  bool writeStringTaint(JSString* str);
+  bool writeTaintOperation(const TaintOperation& operation);
+  bool writeTaintString(const std::u16string& string);
+
+  // Foxhound: the index of each taint node written so far. The flows keep the
+  // nodes alive, so that no address comes back for another node.
+  using TaintNodeIndexes =
+      HashMap<TaintNode*, uint64_t, PointerHasher<TaintNode*>,
+              SystemAllocPolicy>;
+  TaintNodeIndexes taintNodeIndexes;
+  std::vector<TaintFlow> taintFlows;
   bool writeBigInt(uint32_t tag, BigInt* bi);
   bool writeArrayBuffer(HandleObject obj);
   bool writeTypedArray(HandleObject obj);
@@ -697,6 +733,8 @@ JS_PUBLIC_API uint64_t js::GetSCOffset(JSStructuredCloneWriter* writer) {
 }
 
 static_assert(SCTAG_END_OF_BUILTIN_TYPES <= JS_SCTAG_USER_MIN);
+static_assert(SCTAG_END_OF_BUILTIN_TYPES <= SCTAG_STRING_TAINT &&
+              SCTAG_STRING_TAINT < JS_SCTAG_USER_MIN);
 static_assert(JS_SCTAG_USER_MIN <= JS_SCTAG_USER_MAX);
 static_assert(Scalar::Int8 == 0);
 
@@ -1349,14 +1387,6 @@ bool JSStructuredCloneWriter::writeString(uint32_t tag, JSString* str) {
     return false;
   }
 
-  // Foxhound: TODO(samuel) Depending on the current context, this might be a sink.
-  // On the other hand, should probably just make the JSStructuredCloneWriter taint aware.
-  //
-  // TODO(tom) the structured clone can be used to send messages within the DOM
-  // ie from window.postMessage to window.onMessage (see https://domgo.at/cxss/example/5)
-  // and the taint is getting lost.
-  //
-  // Need to add taint information to this serialization class
   if (useBuffer) {
     mozilla::StringBuffer* buffer = linear->stringBuffer();
     if (!out.buf.stringBufferRefsHeld_.emplaceBack(buffer)) {
@@ -1371,6 +1401,114 @@ bool JSStructuredCloneWriter::writeString(uint32_t tag, JSString* str) {
   return linear->hasLatin1Chars()
              ? out.writeChars(linear->latin1Chars(nogc), length)
              : out.writeChars(linear->twoByteChars(nogc), length);
+}
+
+// Foxhound: the taint record of a string is
+//   <SCTAG_STRING_TAINT, number of ranges>
+//   number of new taint nodes
+//   for each new node: the index of its parent plus one, or zero for a node
+//     without parent, then its operation: name, whether it is a source,
+//     arguments and location
+//   for each range: begin and end, then the index of the newest node of its
+//     flow
+// A node is written once per clone buffer, parents first, and takes the next
+// index. Later records refer to it, so the clone shares the nodes that the
+// original flows share.
+bool JSStructuredCloneWriter::writeStringTaint(JSString* str) {
+  if (!str->isTainted()) {
+    return true;
+  }
+
+  Vector<TaintNode*, 8, SystemAllocPolicy> newNodes;
+  Vector<uint64_t, 8, SystemAllocPolicy> ranges;
+  uint32_t lastEnd = 0;
+  for (const TaintRange& range : str->taint()) {
+    // Ranges that the reader would reject are clipped or left out, so that
+    // inconsistent taint never fails a clone.
+    TaintNode* head = range.flow().head();
+    uint32_t begin = std::max(range.begin(), lastEnd);
+    uint32_t end = std::min(range.end(), uint32_t(str->length()));
+    if (!head || begin >= end) {
+      continue;
+    }
+    lastEnd = end;
+    size_t firstNew = newNodes.length();
+    for (TaintNode* node = head; node && !taintNodeIndexes.has(node);
+         node = node->parent()) {
+      if (!newNodes.append(node)) {
+        ReportOutOfMemory(context());
+        return false;
+      }
+    }
+    if (newNodes.length() > firstNew) {
+      std::reverse(newNodes.begin() + firstNew, newNodes.end());
+      for (size_t i = firstNew; i < newNodes.length(); i++) {
+        if (!taintNodeIndexes.putNew(newNodes[i], taintNodeIndexes.count())) {
+          ReportOutOfMemory(context());
+          return false;
+        }
+      }
+      taintFlows.push_back(range.flow());
+    }
+    if (!ranges.append(uint64_t(end) << 32 | begin) ||
+        !ranges.append(taintNodeIndexes.lookup(head)->value())) {
+      ReportOutOfMemory(context());
+      return false;
+    }
+  }
+  if (ranges.empty()) {
+    return true;
+  }
+
+  if (!out.writePair(SCTAG_STRING_TAINT, uint32_t(ranges.length() / 2)) ||
+      !out.write(newNodes.length())) {
+    return false;
+  }
+  for (TaintNode* node : newNodes) {
+    TaintNode* parent = node->parent();
+    uint64_t parentIndex =
+        parent ? taintNodeIndexes.lookup(parent)->value() + 1 : 0;
+    if (!out.write(parentIndex) || !writeTaintOperation(node->operation())) {
+      return false;
+    }
+  }
+  for (uint64_t word : ranges) {
+    if (!out.write(word)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool JSStructuredCloneWriter::writeTaintOperation(
+    const TaintOperation& operation) {
+  std::string_view name(operation.name());
+  name = name.substr(0, kMaxTaintStringLength);
+  if (!out.write(name.length()) ||
+      !out.writeBytes(name.data(), name.length()) ||
+      !out.write(operation.isSource() ? 1 : 0) ||
+      !out.write(operation.arguments().size())) {
+    return false;
+  }
+  for (const std::u16string& argument : operation.arguments()) {
+    if (!writeTaintString(argument)) {
+      return false;
+    }
+  }
+  const TaintLocation& location = operation.location();
+  uint64_t position = uint64_t(location.pos()) << 32 | location.line();
+  uint64_t nextPosition =
+      uint64_t(location.next_pos()) << 32 | location.next_line();
+  return writeTaintString(location.filename()) &&
+         writeTaintString(location.function()) && out.write(position) &&
+         out.write(nextPosition) && out.write(location.scriptStartLine()) &&
+         out.writeBytes(location.scriptHash().data(),
+                        location.scriptHash().size());
+}
+
+bool JSStructuredCloneWriter::writeTaintString(const std::u16string& string) {
+  size_t length = std::min(string.length(), kMaxTaintStringLength);
+  return out.write(length) && out.writeChars(string.data(), length);
 }
 
 bool JSStructuredCloneWriter::writeBigInt(uint32_t tag, BigInt* bi) {
@@ -2125,7 +2263,8 @@ bool JSStructuredCloneWriter::writePrimitive(HandleValue v) {
   context()->check(v);
 
   if (v.isString()) {
-    return writeString(SCTAG_STRING, v.toString());
+    return writeStringTaint(v.toString()) &&
+           writeString(SCTAG_STRING, v.toString());
   } else if (v.isInt32()) {
     if (js::SupportDifferentialTesting()) {
       return out.writeDouble(v.toInt32());
@@ -2189,7 +2328,8 @@ bool JSStructuredCloneWriter::startWrite(HandleValue v) {
       if (!Unbox(context(), obj, &unboxed)) {
         return false;
       }
-      return writeString(SCTAG_STRING_OBJECT, unboxed.toString());
+      return writeStringTaint(unboxed.toString()) &&
+             writeString(SCTAG_STRING_OBJECT, unboxed.toString());
     }
     case ESClass::Boolean: {
       RootedValue unboxed(context());
@@ -2677,6 +2817,166 @@ JSString* JSStructuredCloneReader::readString(uint32_t data,
 
   return latin1 ? readStringImpl<Latin1Char>(nchars, atomize)
                 : readStringImpl<char16_t>(nchars, atomize);
+}
+
+bool JSStructuredCloneReader::reportBadTaint() {
+  JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
+                            JSMSG_SC_BAD_SERIALIZED_DATA, "taint");
+  return false;
+}
+
+bool JSStructuredCloneReader::readTaintString(std::u16string& string) {
+  uint64_t length;
+  if (!in.read(&length)) {
+    return false;
+  }
+  if (length > kMaxTaintStringLength) {
+    return reportBadTaint();
+  }
+  string.resize(length);
+  return in.readChars(string.data(), length);
+}
+
+bool JSStructuredCloneReader::readTaintName(std::string& name) {
+  uint64_t length;
+  if (!in.read(&length)) {
+    return false;
+  }
+  if (length > kMaxTaintStringLength) {
+    return reportBadTaint();
+  }
+  name.resize(length);
+  return in.readBytes(name.data(), length);
+}
+
+// Reads one operation and extends |flow| by it.
+bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
+  std::string name;
+  uint64_t source, nargs;
+  if (!readTaintName(name) || !in.read(&source) || !in.read(&nargs)) {
+    return false;
+  }
+  if (source > 1) {
+    return reportBadTaint();
+  }
+  std::vector<std::u16string> arguments;
+  for (uint64_t i = 0; i < nargs; i++) {
+    std::u16string argument;
+    if (!readTaintString(argument)) {
+      return false;
+    }
+    arguments.push_back(std::move(argument));
+  }
+  std::u16string filename, function;
+  uint64_t position, nextPosition, scriptStartLine;
+  TaintMd5 scriptHash;
+  if (!readTaintString(filename) || !readTaintString(function) ||
+      !in.read(&position) || !in.read(&nextPosition) ||
+      !in.read(&scriptStartLine) ||
+      !in.readBytes(scriptHash.data(), scriptHash.size())) {
+    return false;
+  }
+  if (scriptStartLine > UINT32_MAX) {
+    return reportBadTaint();
+  }
+  TaintLocation location(
+      std::move(filename), uint32_t(position), uint32_t(position >> 32),
+      uint32_t(nextPosition), uint32_t(nextPosition >> 32),
+      uint32_t(scriptStartLine), scriptHash, std::move(function));
+  TaintOperation operation(name.c_str(), std::move(location),
+                           std::move(arguments));
+  if (source) {
+    operation.setSource();
+  }
+  flow.extend(std::move(operation));
+  return true;
+}
+
+// Reads a record written by JSStructuredCloneWriter::writeStringTaint. Every
+// count is followed by that many reads, each of which fails at the end of the
+// buffer. A node refers to an earlier node only, and the ranges must be
+// ordered, non-empty and refer to a node that was read, so that a malformed
+// record fails the read.
+bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
+                                              StringTaint& taint,
+                                              uint32_t* end) {
+  if (nranges == 0) {
+    return reportBadTaint();
+  }
+  uint64_t nnodes;
+  if (!in.read(&nnodes)) {
+    return false;
+  }
+  for (uint64_t i = 0; i < nnodes; i++) {
+    uint64_t parentIndex;
+    if (!in.read(&parentIndex)) {
+      return false;
+    }
+    if (parentIndex > taintFlows.size()) {
+      return reportBadTaint();
+    }
+    TaintFlow flow;
+    if (parentIndex) {
+      flow = taintFlows[parentIndex - 1];
+    }
+    if (!readTaintOperation(flow)) {
+      return false;
+    }
+    taintFlows.push_back(std::move(flow));
+  }
+
+  *end = 0;
+  for (uint32_t i = 0; i < nranges; i++) {
+    uint64_t bounds, index;
+    if (!in.read(&bounds) || !in.read(&index)) {
+      return false;
+    }
+    uint32_t begin = uint32_t(bounds);
+    uint32_t rangeEnd = uint32_t(bounds >> 32);
+    if (begin < *end || begin >= rangeEnd || index >= taintFlows.size()) {
+      return reportBadTaint();
+    }
+    taint.append(TaintRange(begin, rangeEnd, taintFlows[index]));
+    *end = rangeEnd;
+  }
+  return true;
+}
+
+JSString* JSStructuredCloneReader::readTaintedString(
+    uint32_t nranges, ShouldAtomizeStrings atomize, uint32_t* tag) {
+  SafeStringTaint taint;
+  uint32_t end;
+  if (!readStringTaint(nranges, taint, &end)) {
+    return nullptr;
+  }
+
+  uint32_t data;
+  if (!in.readPair(tag, &data)) {
+    return nullptr;
+  }
+  if (*tag != SCTAG_STRING && *tag != SCTAG_STRING_OBJECT) {
+    reportBadTaint();
+    return nullptr;
+  }
+  Rooted<JSString*> str(context(), readString(data, atomize));
+  if (!str) {
+    return nullptr;
+  }
+  if (end > str->length()) {
+    reportBadTaint();
+    return nullptr;
+  }
+  // Atoms cannot carry taint, and object keys are atoms.
+  if (!atomize) {
+    if (str->isAtom()) {
+      str = NewDependentString(context(), str, 0, str->length());
+      if (!str) {
+        return nullptr;
+      }
+    }
+    str->setTaint(context(), taint);
+  }
+  return str;
 }
 
 [[nodiscard]] bool JSStructuredCloneReader::readUint32(uint32_t* num) {
@@ -3186,6 +3486,20 @@ bool JSStructuredCloneReader::startReadUnchecked(
         return false;
       }
       break;
+
+    case SCTAG_STRING_TAINT: {
+      uint32_t stringTag;
+      JSString* str = readTaintedString(data, atomizeStrings, &stringTag);
+      if (!str) {
+        return false;
+      }
+      vp.setString(str);
+      if (stringTag == SCTAG_STRING_OBJECT &&
+          !PrimitiveToObject(context(), vp)) {
+        return false;
+      }
+      break;
+    }
 
     case SCTAG_STRING:
     case SCTAG_STRING_OBJECT: {

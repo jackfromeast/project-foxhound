@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Structured clone micro-benchmark</title>
+<body>
+<script>
+const STRINGS = 1000;
+
+// An object holding STRINGS strings of 40 characters, tainted or not.
+function objectOf(tainted) {
+  const object = {};
+  for (let i = 0; i < STRINGS; i++) {
+    const s = `value number ${i} `.padEnd(40, 'x');
+    object['k' + i] = tainted ? String.tainted(s) : s;
+  }
+  return object;
+}
+
+// A tainted string whose flow has 39 operations.
+function longFlow() {
+  let s = String.tainted('a tainted string with a long history');
+  for (let i = 0; i < 19; i++) {
+    s = s.substring(0, 36).toLowerCase();
+  }
+  return s;
+}
+
+function time(fn) {
+  const t0 = performance.now();
+  fn();
+  return performance.now() - t0;
+}
+
+async function timeAsync(fn) {
+  const t0 = performance.now();
+  await fn();
+  return performance.now() - t0;
+}
+
+function postMessageRoundTrips(value, count) {
+  return new Promise((resolve) => {
+    let left = count;
+    const listener = () => {
+      if (--left === 0) {
+        window.removeEventListener('message', listener);
+        resolve();
+      } else {
+        window.postMessage(value, '*');
+      }
+    };
+    window.addEventListener('message', listener);
+    window.postMessage(value, '*');
+  });
+}
+
+function request(r) {
+  return new Promise((resolve, reject) => {
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+async function indexedDBRoundTrips(value, count) {
+  const open = indexedDB.open('bench-' + Math.random(), 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('store');
+  const db = await request(open);
+  return timeAsync(async () => {
+    for (let i = 0; i < count; i++) {
+      const write = db.transaction('store', 'readwrite');
+      write.objectStore('store').put(value, 'key');
+      await new Promise((resolve) => { write.oncomplete = resolve; });
+      await request(db.transaction('store').objectStore('store').get('key'));
+    }
+  });
+}
+
+const cases = {
+  'structuredClone, 1000 untainted strings, 100 times': () => {
+    const value = objectOf(false);
+    return time(() => { for (let i = 0; i < 100; i++) structuredClone(value); });
+  },
+  'structuredClone, 1000 tainted strings, 100 times': () => {
+    const value = objectOf(true);
+    return time(() => { for (let i = 0; i < 100; i++) structuredClone(value); });
+  },
+  'structuredClone, a string with a 39-operation flow, 10000 times': () => {
+    const value = longFlow();
+    return time(() => { for (let i = 0; i < 10000; i++) structuredClone(value); });
+  },
+  'postMessage to self, 1000 untainted strings, 100 times': () =>
+    timeAsync(() => postMessageRoundTrips(objectOf(false), 100)),
+  'postMessage to self, 1000 tainted strings, 100 times': () =>
+    timeAsync(() => postMessageRoundTrips(objectOf(true), 100)),
+  'IndexedDB put and get, 1000 untainted strings, 20 times': () =>
+    indexedDBRoundTrips(objectOf(false), 20),
+  'IndexedDB put and get, 1000 tainted strings, 20 times': () =>
+    indexedDBRoundTrips(objectOf(true), 20),
+};
+
+window.caseNames = Object.keys(cases);
+window.runCase = (name) => cases[name]();
+</script>

@@ -224,6 +224,18 @@ storage is being used:
 * localstorage/LSObject.cpp
 * dom/storage/SessionStorage.cpp
 
+## Structured clone
+
+Strings keep their taint through structured clone, for example through
+structuredClone, history.pushState and history.replaceState, postMessage to a
+window, a worker or a MessagePort, and IndexedDB. In js/src/vm/StructuredClone.cpp
+the writer puts a taint record (tag SCTAG_STRING_TAINT) ahead of each tainted
+string or String object, and the reader sets the taint on the string that
+follows. The record holds the taint ranges and each node of their flows once
+per clone buffer, so the clone shares nodes the way the original flows do.
+MessageEvent.data still adds its MessageEvent source on top of the cloned flow.
+Property names are atoms and do not keep taint.
+
 ## Modified string classes
 
 This is a hopefully complete list of all the different string classes that where patched throughout the engine.

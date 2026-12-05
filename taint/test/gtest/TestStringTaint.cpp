@@ -413,6 +413,27 @@ TEST(TaintFlow, ExtendAndAppendBuildTheExpectedChain)
   EXPECT_STREQ("location.hash", joined.source().name());
 }
 
+TEST(TaintFlow, FreeingALongFlowDoesNotOverflowTheStack)
+{
+  TaintFlow flow(Source("location.hash"));
+  for (int i = 0; i < 1000000; i++) {
+    flow.extend(TaintOperation("step"));
+  }
+  EXPECT_STREQ("location.hash", flow.source().name());
+}
+
+TEST(TaintFlow, FreeingABranchKeepsTheSharedNodes)
+{
+  TaintFlow trunk(Source("location.hash"));
+  trunk.extend(TaintOperation("shared"));
+  {
+    TaintFlow branch = TaintFlow::extend(trunk, TaintOperation("branch"));
+    EXPECT_STREQ("branch", branch.head()->operation().name());
+  }
+  EXPECT_STREQ("shared", trunk.head()->operation().name());
+  EXPECT_STREQ("location.hash", trunk.source().name());
+}
+
 TEST(TaintFlow, EmptyFlowIsFalsy)
 {
   TaintFlow flow;

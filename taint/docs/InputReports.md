@@ -32,6 +32,17 @@ A record holds `kind` (`read` or `enumerate`), `source`, `operation`, `key` (nul
 
 `site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
 
+## Sources
+
+Each read is reported by the C++ method the WebIDL binding calls, so every JIT tier reports it.
+
+| Source | Operations | `present` |
+|---|---|---|
+| `URLSearchParams` (also through `URL.searchParams`) | `get`, `getAll`, `has`, `delete`, `set` with the key, `size`, `toString`, and `iterate` (an enumeration of the keys, for every iteration and `forEach`) | the key exists. `getAll`: at least one value. `size`, `toString`, `iterate`: at least one entry |
+| `localStorage`, `sessionStorage` | `getItem`, `named` (a property get, `in`, a property descriptor, `Object.entries`, `Object.values`, spread and `JSON.stringify`) with the key, `key` (the returned name is the key), `length`, and `keys` (an enumeration of the names, for `Object.keys` and `for...in`) | the key exists. `key`: a name was returned. `length`, `keys`: at least one item |
+
+A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.
+
 ## What is not recorded
 
 A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.
@@ -46,4 +57,4 @@ Records are deduplicated on kind, source, operation, key and call site, with a r
 
 ## Workers
 
-A dedicated worker sends its records to its parent, which delivers them with the window's next event. It also sends them when it starts shutting down. Records of shared and service workers are dropped and counted.
+A dedicated worker, nested or not, sends its records to its owner window on the main thread, which delivers them with the window's next event. It also sends them when it is terminated. Records of shared and service workers are dropped and counted.

@@ -671,6 +671,11 @@ static_assert(sizeof(StringTaint) == sizeof(void*),
 // inline constexpr const StringTaint& EmptyTaint = StringTaint();
 #define EmptyTaint (StringTaint())
 
+// Foxhound: an empty taint that lives as long as the program. EmptyTaint is a
+// temporary, which dangles when it is bound to a reference that outlives the
+// expression, as the parser's source units keep their taint.
+const StringTaint& EmptyTaintRef();
+
 /*
  * A version of StringTaint which deletes the taint range pointer when
  * destroyed.

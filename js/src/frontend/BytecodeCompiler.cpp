@@ -1379,7 +1379,7 @@ static bool CompileLazyFunctionToStencilMaybeInstantiate(
     return false;
   }
 
-  Parser<FullParseHandler, Unit> parser(fc, input.options, units, length, EmptyTaint,
+  Parser<FullParseHandler, Unit> parser(fc, input.options, units, length, EmptyTaintRef(),
                                         compilationState,
                                         /* syntaxParser = */ nullptr);
   if (!parser.checkOptions()) {

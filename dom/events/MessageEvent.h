@@ -49,6 +49,10 @@ class MessageEvent final : public Event {
                ErrorResult& aRv);
   void GetOrigin(nsAString&) const;
   void GetLastEventId(nsAString&) const;
+  // Foxhound: records a read of the message (dom/tainting/InputReport.h).
+  void ReportRead(const char* aOperation, bool aPresent,
+                  const nsAString* aValue, const char* aValueTag,
+                  const nsTArray<nsCString>& aSources) const;
   void GetSource(
       Nullable<OwningWindowProxyOrMessagePortOrServiceWorker>& aValue) const;
 

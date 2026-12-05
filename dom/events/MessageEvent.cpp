@@ -10,14 +10,89 @@
 #include "jsapi.h"
 #include "mozilla/HoldDropJSObjects.h"
 #include "mozilla/dom/BrowsingContext.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/MessageEventBinding.h"
 #include "mozilla/dom/MessagePort.h"
 #include "mozilla/dom/MessagePortBinding.h"
 #include "mozilla/dom/ServiceWorker.h"
 
+#include "nsJSUtils.h"
 #include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
+
+namespace {
+
+// Foxhound: the object a message arrived on, as the name of its interface,
+// such as Window, MessagePort, BroadcastChannel, Worker, WebSocket or
+// EventSource.
+const char* MessageChannelOf(EventTarget* aTarget) {
+  if (!aTarget) {
+    return "unknown";
+  }
+  if (aTarget->IsInnerWindow() || aTarget->IsOuterWindow()) {
+    return "Window";
+  }
+  JSObject* wrapper = aTarget->GetWrapperPreserveColor();
+  return wrapper ? JS::GetClass(wrapper)->name : "unknown";
+}
+
+const char* ValueTagOf(const JS::Value& aValue) {
+  if (aValue.isObject()) {
+    return "[object]";
+  }
+  if (aValue.isNumber()) {
+    return "[number]";
+  }
+  if (aValue.isBoolean()) {
+    return "[boolean]";
+  }
+  if (aValue.isBigInt()) {
+    return "[bigint]";
+  }
+  if (aValue.isSymbol()) {
+    return "[symbol]";
+  }
+  return nullptr;
+}
+
+void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
+                    JS::Handle<JS::Value> aData) {
+  nsTArray<nsCString> sources;
+  bool present = !aData.isNullOrUndefined();
+  nsAutoJSString data;
+  if (aData.isString()) {
+    if (!data.init(aCx, aData)) {
+      JS_ClearPendingException(aCx);
+      return;
+    }
+    CollectAttackerSources(data.Taint(), sources);
+  } else if (present) {
+    // Message data is an attacker source as a whole, whether or not this
+    // read was the one that marked its strings.
+    sources.AppendElement("MessageEvent"_ns);
+  }
+  aEvent.ReportRead("data", present, aData.isString() ? &data : nullptr,
+                    ValueTagOf(aData), sources);
+}
+
+}  // namespace
+
+void MessageEvent::ReportRead(const char* aOperation, bool aPresent,
+                              const nsAString* aValue, const char* aValueTag,
+                              const nsTArray<nsCString>& aSources) const {
+  InputRead read;
+  read.mSource = "MessageEvent";
+  read.mOperation = aOperation;
+  read.mPresent = aPresent;
+  read.mValue = aValue;
+  read.mValueTag = aValueTag;
+  read.mTaintSources = &aSources;
+  read.mChannel = MessageChannelOf(GetTarget());
+  read.mOrigin = &mOrigin;
+  read.mTrusted = Some(IsTrusted());
+  ReportInputRead(read);
+}
 
 NS_IMPL_CYCLE_COLLECTION_CLASS(MessageEvent)
 
@@ -76,12 +151,28 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
     aRv.Throw(NS_ERROR_FAILURE);
     return;
   }
+
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportDataRead(*this, aCx, aData);
+  }
 }
 
-void MessageEvent::GetOrigin(nsAString& aOrigin) const { aOrigin = mOrigin; }
+void MessageEvent::GetOrigin(nsAString& aOrigin) const {
+  aOrigin = mOrigin;
+  // Foxhound: the origin check that gates a handler.
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    nsTArray<nsCString> sources;
+    ReportRead("origin", !mOrigin.IsEmpty(), &mOrigin, nullptr, sources);
+  }
+}
 
 void MessageEvent::GetLastEventId(nsAString& aLastEventId) const {
   aLastEventId = mLastEventId;
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    nsTArray<nsCString> sources;
+    ReportRead("lastEventId", !mLastEventId.IsEmpty(), &mLastEventId, nullptr,
+               sources);
+  }
 }
 
 void MessageEvent::GetSource(

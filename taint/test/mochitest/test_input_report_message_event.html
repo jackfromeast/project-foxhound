@@ -1,0 +1,177 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of MessageEvent data, origin and lastEventId</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A read of e.data is reported with source MessageEvent, operation data,
+      // key null and present when the data is not null or undefined. A string
+      // gets an excerpt, other data a type tag. e.origin and e.lastEventId
+      // report their value. Each record names the channel (the interface of
+      // the object the message arrived on), the event's origin and isTrusted.
+
+      SimpleTest.requestFlakyTimeout("messages and workers are asynchronous");
+
+      const READER = `
+        window.reads = 0;
+        function fxOnMessage(e) {
+          e.data;
+          e.origin;
+          e.lastEventId;
+          reads++;
+        }
+      `;
+
+      add_task(async function test_window_messages() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, READER + `window.addEventListener("message", fxOnMessage);`);
+        state.win.postMessage("fxcanary1", "*");
+        state.win.postMessage({fxdecoy: 1}, "*");
+        state.win.postMessage(null, "*");
+        await settle(200);
+        is(state.win.reads, 3, "three messages handled");
+        let data = findRecords(state, {source: "MessageEvent", operation: "data"});
+        is(data.length, 1, "one site, so one record with a count");
+        let r = data[0];
+        is(r?.kind, "read", "data: kind");
+        is(r?.key, null, "data: no key");
+        is(r?.present, true, "data: present");
+        is(r?.excerpt, "fxcanary1", "data: a string's excerpt");
+        ok(r?.taint_sources.includes("MessageEvent"), "data: taint source");
+        is(r?.channel, "Window", "data: channel");
+        is(r?.origin, location.origin, "data: the event's origin");
+        is(r?.trusted, true, "data: trusted");
+        let counts = state.events.flatMap(d => d.counts).filter(([seq]) => seq === r?.seq);
+        is(counts.at(-1)?.[1], 3, "data: three reads counted");
+        let origin = findRecords(state, {source: "MessageEvent", operation: "origin"});
+        is(origin.length, 1, "origin: one record");
+        is(origin[0]?.present, true, "origin: present");
+        is(origin[0]?.excerpt, location.origin, "origin: excerpt");
+        let lastEventId = findRecords(state, {source: "MessageEvent", operation: "lastEventId"});
+        is(lastEventId[0]?.present, false, "lastEventId of a postMessage: absent");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_object_and_null_data() {
+        await setInputPrefs();
+        for (let [message, present, excerpt] of [[{fxdecoy: 1}, true, "[object]"],
+                                                 [null, false, undefined],
+                                                 [7, true, "[number]"]]) {
+          let state = await openInputFrame("?fxdecoy=1");
+          runInFrame(state, `window.addEventListener("message", e => { e.data; });`);
+          state.win.postMessage(message, "*");
+          await settle(100);
+          let data = findRecords(state, {source: "MessageEvent", operation: "data"});
+          let what = JSON.stringify(message);
+          is(data.length, 1, `${what}: one record`);
+          is(data[0]?.present, present, `${what}: present`);
+          if (excerpt) {
+            is(data[0]?.excerpt, excerpt, `${what}: type tag`);
+            ok(data[0]?.taint_sources.includes("MessageEvent"), `${what}: source`);
+          } else {
+            is(data[0]?.excerpt, null, `${what}: no excerpt`);
+          }
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_channels() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        // One handler per channel, because records of one site are folded.
+        runInFrame(state, `
+          const channel = new MessageChannel();
+          channel.port1.onmessage = e => e.data;
+          channel.port2.postMessage("fxport");
+          const bc1 = new BroadcastChannel("fxinput");
+          const bc2 = new BroadcastChannel("fxinput");
+          bc1.onmessage = e => e.data;
+          bc2.postMessage("fxbroadcast");
+          const worker = new Worker(URL.createObjectURL(new Blob(["postMessage('fxworker')"])));
+          worker.onmessage = e => e.data;
+          window.channelObjects = [channel, bc1, bc2, worker];
+        `);
+        await settle(500);
+        let channels = new Set(findRecords(state, {source: "MessageEvent", operation: "data"}).map(r => r.channel));
+        ok(channels.has("MessagePort"), `MessagePort: ${[...channels]}`);
+        ok(channels.has("BroadcastChannel"), "BroadcastChannel");
+        ok(channels.has("Worker"), "Worker");
+        runInFrame(state, `channelObjects[3].terminate(); channelObjects[1].close(); channelObjects[2].close();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_untrusted_event() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const ev = new MessageEvent("message", {data: "fxforged", origin: "https://forged.example"});
+          ev.data;
+        `);
+        await settle();
+        let data = findRecords(state, {source: "MessageEvent", operation: "data"});
+        is(data.length, 1, "an untrusted event's read is reported");
+        is(data[0]?.trusted, false, "trusted false");
+        is(data[0]?.origin, "https://forged.example", "the event's origin");
+        is(data[0]?.channel, "unknown", "no target");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_worker_reads() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const source = "onmessage = e => { e.data; e.origin; };";
+          window.readerWorker = new Worker(URL.createObjectURL(new Blob([source])));
+          readerWorker.postMessage("fxcanary2");
+        `);
+        await settle(500);
+        let data = findRecords(state, {source: "MessageEvent", operation: "data"});
+        is(data.length, 1, "a worker's read reaches the owner window");
+        is(data[0]?.excerpt, "fxcanary2", "worker: excerpt");
+        is(data[0]?.channel, "DedicatedWorkerGlobalScope", "worker: channel");
+        ok("worker" in data[0], "worker: the record names its worker");
+        runInFrame(state, `readerWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        for (let op of ["data", "origin"]) {
+          let state = await openInputFrame("?fxdecoy=1");
+          runInFrame(state, `
+            window.addEventListener("message", e => {
+              ${warmReads(`function fxRead() { return e.${op}; }`)}
+            });
+          `);
+          state.win.postMessage("fxcanary3", "*");
+          await settle(200);
+          checkEveryTier(findRecords(state, {source: "MessageEvent", operation: op}), `e.${op}`);
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, READER + `window.addEventListener("message", fxOnMessage);`);
+        state.win.postMessage("x", "*");
+        await settle(100);
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -57,6 +57,7 @@
 #include "js/experimental/JitInfo.h"  // JSJitInfo
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"    // js::AutoCheckRecursionLimit
+#include "js/friend/TaintInputReport.h"  // JS::TaintReportTargets
 #include "js/GlobalObject.h"
 #include "js/Initialization.h"
 #include "js/Interrupt.h"
@@ -5273,14 +5274,26 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 
   JS::Rooted<JSObject*> global(cx, cx->global());
 
+  // Foxhound: while input reports are on, the report carries the document id
+  // and the sequence number its sink takes in the global's document, and goes
+  // to the own window (mode 1) or to the own and the parent window (mode 2).
+  // Mode 0 keeps the targets the report always had.
+  JS::TaintReportTargets targets;
+  int32_t mode = 0;
+  if (cx->inputReportCallbacks &&
+      cx->inputReportCallbacks->taintReportTargets &&
+      cx->inputReportCallbacks->taintReportTargets(cx, global, &targets)) {
+    mode = targets.toParent ? 2 : 1;
+  }
+
   RootedValue slot(cx, JS::GetReservedSlot(global, TAINT_REPORT_FUNCTION_SLOT));
   if (slot.isUndefined()) {
     // Need to compile.
-    const char* argnames[3] = {"str", "sink", "stack"};
+    const char* argnames[6] = {"str", "sink", "stack", "mode", "doc", "seq"};
     const char* funbody =
       "if (typeof window !== 'undefined' && typeof document !== 'undefined') {\n"
       "    var t = window;\n"
-      "    if (location.protocol == 'javascript:' || location.protocol == 'data:' || location.protocol == 'about:') {\n"
+      "    if (mode === 0 && (location.protocol == 'javascript:' || location.protocol == 'data:' || location.protocol == 'about:')) {\n"
       "        t = parent.window;\n"
       "    }\n"
       "    var pl;\n"
@@ -5306,8 +5319,29 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
       "        stack: stack,\n"
       "        timestamp: timestamp\n"
       "    }\n"
+      "    if (mode !== 0) {\n"
+      "        info.doc = doc;\n"
+      "        info.seq = seq;\n"
+      "    }\n"
       "    e.initCustomEvent('__taintreport', true, false, info);\n"
       "    t.dispatchEvent(e);\n"
+      "    if (mode === 2) {\n"
+      "        var copy = {\n"
+      "            subframe: true,\n"
+      "            loc: info.loc,\n"
+      "            parentloc: pl,\n"
+      "            referrer: info.referrer,\n"
+      "            str: str,\n"
+      "            sink: sink,\n"
+      "            stack: stack,\n"
+      "            timestamp: timestamp,\n"
+      "            doc: doc,\n"
+      "            seq: seq\n"
+      "        }\n"
+      "        var pe = document.createEvent('CustomEvent');\n"
+      "        pe.initCustomEvent('__taintreport', true, false, copy);\n"
+      "        parent.window.dispatchEvent(pe);\n"
+      "    }\n"
       "    return info;\n"
       "} else {\n"
       "    return undefined;\n"
@@ -5317,7 +5351,7 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 
     JS::EnvironmentChain emptyChain(cx, JS::SupportUnscopables::No);
     report = CompileFunctionUtf8(cx, emptyChain,
-                                 options, "ReportTaintSink", 3,
+                                 options, "ReportTaintSink", 6,
                                  argnames, funbody, strlen(funbody));
     MOZ_ASSERT(report);
 
@@ -5334,7 +5368,7 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     return;
   }
 
-  JS::RootedValueArray<3> arguments(cx);
+  JS::RootedValueArray<6> arguments(cx);
   arguments[0].setString(str);
   arguments[1].setString(NewStringCopyZ<CanGC>(cx, sink));
   if (stack) {
@@ -5342,9 +5376,27 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   } else {
     arguments[2].setUndefined();
   }
+  arguments[3].setInt32(mode);
+  if (mode != 0) {
+    JS::Rooted<JS::Value> doc(cx, JS::NumberValue(targets.doc));
+    JSString* docString = JS::ToString(cx, doc);
+    if (!docString) {
+      JS_ClearPendingException(cx);
+      return;
+    }
+    arguments[4].setString(docString);
+  }
+  arguments[5].setDouble(targets.seq);
 
   RootedValue retVal(cx);
-  JS_CallFunction(cx, nullptr, report, arguments, &retVal);
+  {
+    JS::AutoTaintReportDispatch dispatching(cx);
+    // Foxhound: a report that fails, such as a dispatch on a cross-origin
+    // parent window, must never throw into the page.
+    if (!JS_CallFunction(cx, nullptr, report, arguments, &retVal)) {
+      JS_ClearPendingException(cx);
+    }
+  }
   MOZ_ASSERT(!cx->isExceptionPending());
 
 // Enable this with ac_add_options --enable-taintspew

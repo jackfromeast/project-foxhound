@@ -9,6 +9,7 @@
 #include "mozilla/LinkedList.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/OriginTrials.h"
+#include "mozilla/UniquePtr.h"
 #include "mozilla/dom/ClientInfo.h"
 #include "mozilla/dom/ClientState.h"
 #include "mozilla/dom/ServiceWorkerDescriptor.h"
@@ -29,6 +30,8 @@ class nsIPrincipal;
 class nsIURI;
 class nsPIDOMWindowInner;
 enum class PropertiesFile : uint8_t;
+
+class nsIGlobalObject;
 
 namespace mozilla {
 class DOMEventTargetHelper;
@@ -53,6 +56,12 @@ class ServiceWorkerRegistrationDescriptor;
 class StorageManager;
 class WebTaskSchedulingState;
 enum class CallerType : uint32_t;
+// Foxhound: see dom/tainting/InputReport.h.
+class InputReportBuffer;
+struct InputReportBufferDeleter {
+  void operator()(InputReportBuffer* aBuffer) const;
+};
+InputReportBuffer* NewInputReportBuffer(nsIGlobalObject* aGlobal);
 }  // namespace dom
 namespace ipc {
 class PrincipalInfo;
@@ -103,6 +112,18 @@ class nsIGlobalObject : public nsISupports {
    * a window from going away.
    */
   bool IsDying() const { return mIsDying; }
+
+  // Foxhound: the input reports this global's script made, see
+  // dom/tainting/InputReport.h.
+  mozilla::dom::InputReportBuffer* GetInputReports() const {
+    return mInputReports.get();
+  }
+  mozilla::dom::InputReportBuffer& EnsureInputReports() {
+    if (!mInputReports) {
+      mInputReports.reset(mozilla::dom::NewInputReportBuffer(this));
+    }
+    return *mInputReports;
+  }
 
   /**
    * Is it currently forbidden to call into script?  JS-implemented WebIDL is
@@ -419,6 +440,10 @@ class nsIGlobalObject : public nsISupports {
 
   // https://streams.spec.whatwg.org/#byte-length-queuing-strategy-size-function
   RefPtr<mozilla::dom::Function> mByteLengthQueuingStrategySizeFunction;
+
+  mozilla::UniquePtr<mozilla::dom::InputReportBuffer,
+                     mozilla::dom::InputReportBufferDeleter>
+      mInputReports;
 };
 
 #endif  // nsIGlobalObject_h_

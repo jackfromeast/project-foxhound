@@ -578,6 +578,10 @@ class EventListenerManager final : public EventListenerManagerBase {
    */
   void RemoveAllListeners();
 
+  // Foxhound: RemoveAllListeners, except the listeners of the event types
+  // aKept1 and aKept2 ("on"-prefixed atoms).
+  void RemoveAllListenersExcept(nsAtom* aKept1, nsAtom* aKept2);
+
  protected:
   MOZ_CAN_RUN_SCRIPT
   void HandleEventInternal(nsPresContext* aPresContext, WidgetEvent* aEvent,

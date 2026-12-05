@@ -120,6 +120,8 @@
 #include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/StaticPrefs_fission.h"
 #include "mozilla/StaticPrefs_full_screen_api.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/StaticPrefs_layout.h"
 #include "mozilla/StaticPrefs_network.h"
 #include "mozilla/StaticPrefs_page_load.h"
@@ -10379,7 +10381,15 @@ Document* Document::Open(const Optional<nsAString>& /* unused */,
     if (win->GetExtantDoc() == this) {
       if (EventListenerManager* elm =
               nsGlobalWindowInner::Cast(win)->GetExistingListenerManager()) {
-        elm->RemoveAllListeners();
+        // Foxhound: taint and input reports keep reaching their listeners
+        // after document.open().
+        if (StaticPrefs::tainting_active()) {
+          RefPtr<nsAtom> taintReport = NS_Atomize(u"on__taintreport"_ns);
+          RefPtr<nsAtom> inputReport = NS_Atomize(u"on__inputreport"_ns);
+          elm->RemoveAllListenersExcept(taintReport, inputReport);
+        } else {
+          elm->RemoveAllListeners();
+        }
       }
     }
   }
@@ -12644,6 +12654,14 @@ static void DispatchFullscreenChange(Document& aDocument, nsINode* aTarget) {
 
 void Document::OnPageHide(bool aPersisted, EventTarget* aDispatchStartTarget,
                           bool aOnlySystemGroup) {
+  // Foxhound: deliver the input reports of this document before pagehide.
+  if (InputReportsEnabled()) {
+    if (nsPIDOMWindowInner* inner = GetInnerWindow()) {
+      if (inner->GetExtantDoc() == this) {
+        FlushInputReports(nsGlobalWindowInner::Cast(inner));
+      }
+    }
+  }
   if (MOZ_LOG_TEST(gSHIPBFCacheLog, LogLevel::Debug)) {
     nsCString uri;
     if (GetDocumentURI()) {

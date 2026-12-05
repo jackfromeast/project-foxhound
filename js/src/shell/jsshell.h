@@ -9,6 +9,9 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/TimeStamp.h"
 
+#include <string>
+#include <vector>
+
 #include "builtin/MapObject.h"
 #include "js/CompileOptions.h"
 #include "js/GCVector.h"
@@ -251,6 +254,27 @@ struct ShellContext {
 
   using ObjectVector = GCVector<JSObject*, 0, SystemAllocPolicy>;
   JS::PersistentRooted<ObjectVector> taskCallbacks;
+
+  // Foxhound: records of JS::ReportInputRecord while recording is on, for the
+  // tests of the input report site (setInputRecording, drainInputRecords).
+  struct InputRecord {
+    std::string kind;
+    std::string source;
+    std::string operation;
+    std::u16string key;
+    bool hasKey;
+    bool present;
+    std::string filename;
+    uint32_t line;
+    uint32_t column;
+    uint32_t sourceId;
+    uint32_t sourceStart;
+    uint32_t pcOffset;
+    uint8_t tier;
+    bool introducedByDebugger;
+  };
+  bool inputRecording = false;
+  std::vector<InputRecord> inputRecords;
 };
 
 extern ShellContext* GetShellContext(JSContext* cx);

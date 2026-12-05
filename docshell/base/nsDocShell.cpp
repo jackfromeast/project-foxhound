@@ -65,6 +65,7 @@
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/FragmentDirective.h"
 #include "mozilla/dom/HTMLAnchorElement.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/HTMLIFrameElement.h"
 #include "mozilla/dom/Navigation.h"
 #include "mozilla/dom/NavigationBinding.h"
@@ -8475,6 +8476,14 @@ nsresult nsDocShell::InternalLoad(nsDocShellLoadState* aLoadState,
   // Cancel loads coming from Docshells that are being destroyed.
   if (mIsBeingDestroyed) {
     return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  // Foxhound: deliver the input reports of the current document before a
+  // navigation, at the next point where script may run.
+  if (InputReportsEnabled() && mScriptGlobal) {
+    if (nsPIDOMWindowInner* inner = mScriptGlobal->GetCurrentInnerWindow()) {
+      FlushInputReportsSoon(nsGlobalWindowInner::Cast(inner));
+    }
   }
 
   nsresult rv = EnsureScriptEnvironment();

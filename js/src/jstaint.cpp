@@ -16,9 +16,11 @@
 #include <utility>
 
 #include "jsapi.h"
+#include "jit/BaselineFrame.h"
 #include "js/Array.h"
 #include "js/CharacterEncoding.h"
 #include "js/ErrorReport.h"
+#include "js/friend/TaintInputReport.h"
 #include "js/UniquePtr.h"
 #include "util/GetPidProvider.h"  // getpid()
 #include "vm/FrameIter.h"
@@ -644,4 +646,90 @@ void JS::MaybeSpewMessage(JSContext* cx, JSString* str) {
 // Print a warning message to stdout and the JS console
 void JS::TaintFoxReport(JSContext* cx, const char* msg) {
   JS_ReportWarningUTF8(cx, "%s", msg);
+}
+
+// Debugger.Object.executeInGlobal names its script "debugger eval code", and
+// an eval or Function inside it is named after it, "debugger eval code line 3
+// > eval". A page cannot give its scripts such a file name.
+static bool IsIntroducedByDebugger(js::ScriptSource* ss) {
+  if (!ss) {
+    return false;
+  }
+  if (ss->hasIntroductionType() &&
+      strcmp(ss->introductionType(), "debugger eval") == 0) {
+    return true;
+  }
+  const char* introducer = ss->introducerFilename();
+  static const char kDebuggerEval[] = "debugger eval code";
+  return introducer &&
+         strncmp(introducer, kDebuggerEval, sizeof(kDebuggerEval) - 1) == 0;
+}
+
+bool JS::GetInputReadSite(JSContext* cx, InputReadSite* site) {
+  JS::AutoSuppressGCAnalysis nogc(cx);
+  for (js::AllFramesIter i(cx); !i.done(); ++i) {
+    const char* filename =
+        i.hasScript() ? JS_GetScriptFilename(i.script()) : i.filename();
+    // The same frame TaintLocationFromContext records.
+    if (!filename || strcmp(filename, "self-hosted") == 0) {
+      continue;
+    }
+    site->filename = filename;
+    site->realm = i.realm();
+    if (!i.hasScript()) {
+      JS::TaggedColumnNumberOneOrigin column;
+      site->sourceId = 0;
+      site->sourceStart = i.computeLine(&column);
+      site->pcOffset = column.oneOriginValue();
+      site->tier = InputReadTier::Wasm;
+      site->introducedByDebugger = false;
+      return true;
+    }
+    JSScript* script = i.script();
+    js::ScriptSource* ss = script->scriptSource();
+    site->sourceId = ss ? ss->id() : 0;
+    site->sourceStart = script->sourceStart();
+    site->pcOffset = uint32_t(script->pcToOffset(i.pc()));
+    site->introducedByDebugger = IsIntroducedByDebugger(ss);
+    if (i.isIon()) {
+      site->tier = InputReadTier::Ion;
+    } else if (i.isBaseline()) {
+      site->tier =
+          i.abstractFramePtr().asBaselineFrame()->runningInInterpreter()
+              ? InputReadTier::BaselineInterpreter
+              : InputReadTier::Baseline;
+    } else {
+      site->tier = InputReadTier::Interpreter;
+    }
+    return true;
+  }
+  return false;
+}
+
+void JS::SetInputReportCallbacks(JSContext* cx,
+                                 const InputReportCallbacks* callbacks) {
+  cx->inputReportCallbacks = callbacks;
+}
+
+const JS::InputReportCallbacks* JS::GetInputReportCallbacks(JSContext* cx) {
+  return cx->inputReportCallbacks;
+}
+
+void JS::ReportInputRecord(JSContext* cx, const InputRecord& record) {
+  if (cx->inputReportCallbacks && cx->inputReportCallbacks->report) {
+    cx->inputReportCallbacks->report(cx, record);
+  }
+}
+
+bool JS::IsInTaintReportDispatch(JSContext* cx) {
+  return cx->taintReportDispatchDepth > 0;
+}
+
+JS::AutoTaintReportDispatch::AutoTaintReportDispatch(JSContext* cx) : cx_(cx) {
+  cx_->taintReportDispatchDepth++;
+}
+
+JS::AutoTaintReportDispatch::~AutoTaintReportDispatch() {
+  MOZ_ASSERT(cx_->taintReportDispatchDepth > 0);
+  cx_->taintReportDispatchDepth--;
 }

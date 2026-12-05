@@ -9,12 +9,18 @@ EXPORTS += [
     "nsTaintingUtils.h"
 ]
 
+EXPORTS.mozilla.dom += [
+    "InputReport.h",
+]
+
 UNIFIED_SOURCES += [
-    "nsTaintingUtils.cpp"
+    "InputReport.cpp",
+    "nsTaintingUtils.cpp",
 ]
 
 LOCAL_INCLUDES += [
     "/dom/base",
+    "/dom/workers",
 ]
 
 include("/ipc/chromium/chromium-config.mozbuild")

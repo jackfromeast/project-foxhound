@@ -19098,6 +19098,22 @@
   value: true
   mirror: always
 
+# Foxhound: native input reports. Each read of an attacker-controllable input
+# by page script is recorded with the key the page asked for and whether it
+# was present, and delivered as a trusted __inputreport event. Off by default,
+# and a read then pays one load and one branch. See taint/docs/InputReports.md.
+- name: tainting.input_report.enabled
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
+# Foxhound: for tests only. Puts the tier of the reading frame into the dedup
+# key of input reports, so that every tier that reads an input reports it.
+- name: tainting.input_report.tier_in_key
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
 # Foxhound: per-source switches, looked up by source name in
 # dom/tainting/nsTaintingUtils.cpp.
 - name: tainting.source.location.hash

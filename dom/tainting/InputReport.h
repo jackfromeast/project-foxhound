@@ -1,0 +1,81 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/*
+ * Foxhound: input reports, the DOM side of the __inputreport channel. A report
+ * point in a getter or method that page script calls records the read of an
+ * input. Records are kept per global, deduplicated, bounded, and delivered as
+ * trusted __inputreport events once per microtask. See
+ * taint/docs/InputReports.md.
+ */
+
+#ifndef mozilla_dom_InputReport_h
+#define mozilla_dom_InputReport_h
+
+#include "mozilla/Maybe.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "nsString.h"
+#include "nsTArray.h"
+
+#include "js/TypeDecls.h"
+
+class nsIGlobalObject;
+class StringTaint;
+
+namespace mozilla::dom {
+
+enum class InputReportKind : uint8_t { Read, Enumerate };
+
+// A read of an input, as its report point describes it. Every pointer is
+// borrowed for the call only.
+struct InputRead {
+  InputReportKind mKind = InputReportKind::Read;
+  // Static strings.
+  const char* mSource = nullptr;
+  const char* mOperation = nullptr;
+  // The key the page asked for, if any.
+  const nsAString* mKey = nullptr;
+  const nsACString* mKeyUTF8 = nullptr;
+  // The listed names of an enumeration.
+  const nsTArray<nsString>* mNames = nullptr;
+  const nsTArray<nsCString>* mNamesUTF8 = nullptr;
+  bool mPresent = false;
+  // The number of values, for reads that return several.
+  Maybe<uint32_t> mCount;
+  Maybe<bool> mValueMatch;
+  // The value read, for the excerpt, or a tag for a value that is no string.
+  const nsAString* mValue = nullptr;
+  const nsACString* mValueUTF8 = nullptr;
+  const char* mValueTag = nullptr;
+  // The attacker sources of the value, or of the object a miss was made on.
+  const nsTArray<nsCString>* mTaintSources = nullptr;
+  // A derived object is an input only when it carries an attacker source.
+  bool mNeedsAttackerSource = false;
+  // MessageEvent only.
+  const char* mChannel = nullptr;
+  const nsAString* mOrigin = nullptr;
+  Maybe<bool> mTrusted;
+};
+
+inline bool InputReportsEnabled() {
+  return StaticPrefs::tainting_input_report_enabled();
+}
+
+// Records a read by the calling script. Call only when InputReportsEnabled().
+void ReportInputRead(const InputRead& aRead);
+
+// Delivers the pending records of aGlobal now, or as soon as script may run.
+MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);
+
+// Delivers them from a script runner, when a navigation starts.
+void FlushInputReportsSoon(nsIGlobalObject* aGlobal);
+
+// Installs the engine callbacks (js/friend/TaintInputReport.h) on a context.
+void InstallInputReportCallbacks(JSContext* aCx);
+
+}  // namespace mozilla::dom
+
+#endif  // mozilla_dom_InputReport_h

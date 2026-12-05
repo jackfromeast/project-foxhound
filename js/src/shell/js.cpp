@@ -67,6 +67,7 @@
 
 #include "jsapi.h"
 #include "jsfriendapi.h"
+#include "jstaint.h"
 #include "jstypes.h"
 #include "fmt/format.h"
 #ifndef JS_WITHOUT_NSPR
@@ -129,6 +130,7 @@
 #include "js/friend/DumpFunctions.h"     // JS::FormatStackDump
 #include "js/friend/ErrorMessages.h"     // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"       // js::AutoCheckRecursionLimit
+#include "js/friend/TaintInputReport.h"  // JS::ReportInputRecord
 #include "js/friend/WindowProxy.h"  // js::IsWindowProxy, js::SetWindowProxyClass, js::ToWindowProxyIfWindow, js::ToWindowIfWindowProxy
 #include "js/GCAPI.h"               // JS::AutoCheckCannotGC
 #include "js/GCVector.h"
@@ -10010,11 +10012,124 @@ static bool DisableExecutionTracing(JSContext* cx, unsigned argc,
 
 #endif  // MOZ_EXECUTION_TRACING
 
+// Foxhound: the shell's side of input reports. It keeps each record with its
+// site, so that jstests can compare the site and the tier across JIT tiers.
+static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
+  ShellContext* sc = GetShellContext(cx);
+  if (!sc || !sc->inputRecording) {
+    return;
+  }
+  JS::InputReadSite site;
+  if (!JS::GetInputReadSite(cx, &site)) {
+    return;
+  }
+  TaintLocation location = JS::TaintLocationFromContext(cx);
+  ShellContext::InputRecord r;
+  r.kind = record.kind ? record.kind : "";
+  r.source = record.source ? record.source : "";
+  r.operation = record.operation ? record.operation : "";
+  r.hasKey = record.hasKey;
+  if (record.hasKey) {
+    r.key.assign(record.key, record.keyLength);
+  }
+  r.present = record.present;
+  r.filename = site.filename ? site.filename : "";
+  r.line = location.line();
+  r.column = location.pos();
+  r.sourceId = site.sourceId;
+  r.sourceStart = site.sourceStart;
+  r.pcOffset = site.pcOffset;
+  r.tier = uint8_t(site.tier);
+  r.introducedByDebugger = site.introducedByDebugger;
+  sc->inputRecords.push_back(std::move(r));
+}
+
+static const JS::InputReportCallbacks shellInputReportCallbacks = {
+    ShellInputReport, nullptr};
+
+static bool SetInputRecording(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  ShellContext* sc = GetShellContext(cx);
+  sc->inputRecording = ToBoolean(args.get(0));
+  sc->inputRecords.clear();
+  args.rval().setUndefined();
+  return true;
+}
+
+static bool DefineStringProperty(JSContext* cx, HandleObject obj,
+                                 const char* name, const char* value) {
+  RootedString str(cx, JS_NewStringCopyZ(cx, value));
+  return str && JS_DefineProperty(cx, obj, name, str, JSPROP_ENUMERATE);
+}
+
+static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
+  static const char* const tiers[] = {"interp", "blinterp", "baseline", "ion",
+                                      "wasm"};
+  CallArgs args = CallArgsFromVp(argc, vp);
+  ShellContext* sc = GetShellContext(cx);
+  RootedObject array(cx, JS::NewArrayObject(cx, 0));
+  if (!array) {
+    return false;
+  }
+  uint32_t index = 0;
+  for (const ShellContext::InputRecord& r : sc->inputRecords) {
+    RootedObject obj(cx, JS_NewPlainObject(cx));
+    if (!obj || !DefineStringProperty(cx, obj, "kind", r.kind.c_str()) ||
+        !DefineStringProperty(cx, obj, "source", r.source.c_str()) ||
+        !DefineStringProperty(cx, obj, "operation", r.operation.c_str()) ||
+        !DefineStringProperty(cx, obj, "filename", r.filename.c_str()) ||
+        !DefineStringProperty(cx, obj, "tier", tiers[r.tier])) {
+      return false;
+    }
+    RootedValue key(cx, JS::NullValue());
+    if (r.hasKey) {
+      JSString* str = JS_NewUCStringCopyN(cx, r.key.data(), r.key.size());
+      if (!str) {
+        return false;
+      }
+      key.setString(str);
+    }
+    if (!JS_DefineProperty(cx, obj, "key", key, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "present",
+                           r.present ? JS::TrueHandleValue
+                                     : JS::FalseHandleValue,
+                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "line", r.line, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "column", r.column, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "sourceId", r.sourceId,
+                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "sourceStart", r.sourceStart,
+                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "pcOffset", r.pcOffset,
+                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "debugger",
+                           r.introducedByDebugger ? JS::TrueHandleValue
+                                                  : JS::FalseHandleValue,
+                           JSPROP_ENUMERATE) ||
+        !JS_DefineElement(cx, array, index++, obj, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  sc->inputRecords.clear();
+  args.rval().setObject(*array);
+  return true;
+}
+
 // clang-format off
 static const JSFunctionSpecWithHelp shell_functions[] = {
     JS_FN_HELP("options", Options, 0, 0,
 "options([option ...])",
 "  Get or toggle JavaScript options."),
+
+    JS_FN_HELP("setInputRecording", SetInputRecording, 1, 0,
+"setInputRecording(on)",
+"  Foxhound: Turn the recording of input reports on or off, and clear the\n"
+"  records. FakeDOMObject's doFoo and inputRead make records."),
+
+    JS_FN_HELP("drainInputRecords", DrainInputRecords, 0, 0,
+"drainInputRecords()",
+"  Foxhound: Return the input records made since the last call, each with\n"
+"  its site and the tier of the frame that made it."),
 
     JS_FN_HELP("load", Load, 1, 0,
 "load(['foo.js' ...])",
@@ -11435,8 +11550,49 @@ static bool dom_doFoo(JSContext* cx, HandleObject obj, void* self,
   MOZ_ASSERT(self == DOM_PRIVATE_VALUE);
   MOZ_ASSERT(cx->realm() == args.callee().as<JSFunction>().realm());
 
+  // Foxhound: a keyed input read for the tests of the input report site.
+  if (GetShellContext(cx)->inputRecording) {
+    JS::InputRecord record;
+    record.kind = "read";
+    record.source = "FakeDOMObject";
+    record.operation = "doFoo";
+    if (args.length() > 0 && args[0].isString()) {
+      JSLinearString* key = args[0].toString()->ensureLinear(cx);
+      if (!key) {
+        return false;
+      }
+      std::u16string chars(key->length(), u'\0');
+      CopyChars(reinterpret_cast<char16_t*>(chars.data()), *key);
+      record.key = chars.data();
+      record.keyLength = chars.size();
+      record.hasKey = true;
+      record.present = key->length() % 2 == 0;
+      JS::ReportInputRecord(cx, record);
+    } else {
+      JS::ReportInputRecord(cx, record);
+    }
+  }
+
   /* Just return args.length(). */
   args.rval().setInt32(args.length());
+  return true;
+}
+
+// Foxhound: a keyless input read through a DOM getter that is neither
+// movable nor eliminatable, as every getter of an input is.
+static bool dom_get_inputRead(JSContext* cx, HandleObject obj, void* self,
+                              JSJitGetterCallArgs args) {
+  MOZ_ASSERT(JS::GetClass(obj) == GetDomClass());
+  MOZ_ASSERT(self == DOM_PRIVATE_VALUE);
+  if (GetShellContext(cx)->inputRecording) {
+    JS::InputRecord record;
+    record.kind = "read";
+    record.source = "FakeDOMObject";
+    record.operation = "inputRead";
+    record.present = true;
+    JS::ReportInputRecord(cx, record);
+  }
+  args.rval().setInt32(1);
   return true;
 }
 
@@ -11543,6 +11699,22 @@ static const JSJitInfo dom_global_setterinfo = {
     0                           /* slotIndex */
 };
 
+static const JSJitInfo dom_inputRead_getterinfo = {
+    {(JSJitGetterOp)dom_get_inputRead},
+    {0}, /* protoID */
+    {0}, /* depth */
+    JSJitInfo::Getter,
+    JSJitInfo::AliasEverything, /* aliasSet */
+    JSVAL_TYPE_UNKNOWN,         /* returnType */
+    false,                      /* isInfallible. False in setters. */
+    false,                      /* isMovable */
+    false,                      /* isEliminatable */
+    false,                      /* isAlwaysInSlot */
+    false,                      /* isLazilyCachedInSlot */
+    false,                      /* isTypedMethod */
+    0                           /* slotIndex */
+};
+
 static const JSJitInfo doFoo_methodinfo = {
     {(JSJitGetterOp)dom_doFoo},
     {0}, /* protoID */
@@ -11584,6 +11756,9 @@ static const JSPropertySpec dom_props[] = {
     JSPropertySpec::nativeAccessors("global", JSPROP_ENUMERATE,
                                     dom_genericGetter, &dom_global_getterinfo,
                                     dom_genericSetter, &dom_global_setterinfo),
+    JSPropertySpec::nativeAccessors("inputRead", JSPROP_ENUMERATE,
+                                    dom_genericGetter,
+                                    &dom_inputRead_getterinfo),
     JS_PS_END,
 };
 
@@ -12367,6 +12542,7 @@ bool ShellContext::registerWithCx(JSContext* cx) {
   }
 
   JS::SetWarningReporter(cx, WarningReporter);
+  JS::SetInputReportCallbacks(cx, &shellInputReportCallbacks);
   JS_SetFutexCanWait(cx);
   JS_InitDestroyPrincipalsCallback(cx, ShellPrincipals::destroy);
   JS_SetDestroyCompartmentCallback(cx, DestroyShellCompartmentPrivate);

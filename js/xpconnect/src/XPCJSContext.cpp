@@ -54,6 +54,7 @@
 #include "fmt/format.h"
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/ContentChild.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/ScriptLoader.h"
@@ -1388,6 +1389,8 @@ nsresult XPCJSContext::Initialize() {
   PROFILER_SET_JS_CONTEXT(this);
 
   JS_AddInterruptCallback(cx, InterruptCallback);
+
+  mozilla::dom::InstallInputReportCallbacks(cx);
 
   Runtime()->Initialize(cx);
 

@@ -32,6 +32,7 @@
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/ErrorEventBinding.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/EventTargetBinding.h"
 #include "mozilla/dom/FetchUtil.h"
 #include "mozilla/dom/IndexedDatabaseManager.h"
@@ -798,6 +799,8 @@ bool InitJSContextForWorker(WorkerPrivate* aWorkerPrivate,
   }
 
   JS_AddInterruptCallback(aWorkerCx, InterruptCallback);
+
+  mozilla::dom::InstallInputReportCallbacks(aWorkerCx);
 
   JS::SetCTypesActivityCallback(aWorkerCx, CTypesActivityCallback);
 

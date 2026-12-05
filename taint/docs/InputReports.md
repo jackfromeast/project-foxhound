@@ -1,0 +1,49 @@
+# Input reports
+
+An input report records a read of an attacker-controllable input by page script: the input, the key the page asked for, whether it was present, and the page frame that read it. Taint reports (`__taintreport`) show where tainted data ends up. Input reports show which inputs a page reads, including the names it asks for and does not find.
+
+## Prefs
+
+| Pref | Default | Effect |
+|---|---|---|
+| `tainting.input_report.enabled` | `false` | Turns input reports on. Off, each report point costs one load and one branch |
+| `tainting.input_report.tier_in_key` | `false` | For tests only. Adds the tier of the reading frame to the dedup key |
+
+Both need `tainting.active`.
+
+## The event
+
+Records are kept per global and delivered once per microtask as a trusted `CustomEvent` named `__inputreport`, dispatched from C++ on the reading document's window. An `about:`, `data:` or `javascript:` document (`srcdoc` is `about:srcdoc`) whose parent's principal covers its own also gets a copy dispatched on the parent window, with `subframe` true. A consumer that runs in every frame dedupes the copies on `doc` and `seq`.
+
+`detail` holds:
+
+| Field | Meaning |
+|---|---|
+| `records` | the new records, in `seq` order |
+| `counts` | `[seq, n]` for records whose repeat count grew since the last event |
+| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `oom`, `no_window`, `worker_shutdown` |
+| `doc` | a random id of the reading document, as a decimal string |
+| `frame_url` | the reading document's URL |
+| `page_url` | the top document's URL when its principal covers the reader's, else null |
+| `workers` | the `worker_url` of each dedicated worker whose records are included |
+| `subframe` | true on the copy dispatched on the parent |
+
+A record holds `kind` (`read` or `enumerate`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into `workers`) and `seq`.
+
+`site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
+
+## What is not recorded
+
+A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.
+
+## Budgets
+
+Records are deduplicated on kind, source, operation, key and call site, with a repeat count. The first record of each distinct (kind, source, key) is kept until a document holds 4096 of them per kind. A known key at another site or operation has a budget of 4096 records. A keyless source keeps the first record of up to 256 sites. Enumerations have 1024 records. A document holds at most 4 MiB. Under pressure excerpts go first, then repeats, then keyless sites, and a distinct key last.
+
+## Taint reports while input reports are on
+
+`__taintreport` then carries `doc` and `seq` from the same counter, and goes to the own window and the parent by the rule above. With input reports off it keeps its old targets. In either case a report that cannot be delivered never throws into the page. While `tainting.active` is set, `document.open()` keeps the window's listeners of `__taintreport` and `__inputreport`.
+
+## Workers
+
+A dedicated worker sends its records to its parent, which delivers them with the window's next event. It also sends them when it starts shutting down. Records of shared and service workers are dropped and counted.

@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input read micro-benchmark</title>
+<body>
+<script>
+// 10^6 reads of each input from one site. The page is loaded with
+// ?q=1&fxdecoy=1, and a message is posted to itself first.
+const N = 1000000;
+
+localStorage.setItem("fxbench", "1");
+const params = new URLSearchParams(location.search);
+let lastMessage = null;
+
+const cases = {
+  "location.search": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += location.search.length;
+    return n;
+  },
+  "location.href": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += location.href.length;
+    return n;
+  },
+  "URLSearchParams.get hit": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += params.get("q").length;
+    return n;
+  },
+  "URLSearchParams.get miss": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += params.get("absent") === null ? 1 : 0;
+    return n;
+  },
+  "localStorage.getItem": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += localStorage.getItem("fxbench").length;
+    return n;
+  },
+  "localStorage.foo": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += localStorage.fxbench.length;
+    return n;
+  },
+  "MessageEvent.data": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += lastMessage.data.length;
+    return n;
+  },
+};
+
+window.caseNames = Object.keys(cases);
+window.ready = new Promise(resolve => {
+  addEventListener("message", e => { lastMessage = e; resolve(); }, {once: true});
+  postMessage("fxbench", "*");
+});
+window.runCase = async name => {
+  await window.ready;
+  const start = performance.now();
+  cases[name]();
+  return performance.now() - start;
+};
+</script>

@@ -236,6 +236,14 @@ per clone buffer, so the clone shares nodes the way the original flows do.
 MessageEvent.data still adds its MessageEvent source on top of the cloned flow.
 Property names are atoms and do not keep taint.
 
+The taint of one buffer is limited, so that a hostile buffer fails the read
+instead of making the reader allocate without bound: a string inside a record
+holds at most 2^20 characters, an operation at most 1024 arguments, and the
+reader allocates about 256 MiB at most for the records of one buffer, which
+allows 2^20 nodes. The writer stays within these limits. It cuts longer
+strings, drops the extra arguments, and leaves out the newest nodes of a flow
+that does not fit, so that the flow keeps its source.
+
 ## Modified string classes
 
 This is a hopefully complete list of all the different string classes that where patched throughout the engine.

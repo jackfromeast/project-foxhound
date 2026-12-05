@@ -114,8 +114,9 @@ function sharedFlowTest() {
              "two ranges with one flow: size");
 }
 
-// Nothing limits the length of a flow, the number of ranges or the number of
-// arguments. A string inside the record is cut at 2^20 characters.
+// Long flows and many ranges fit the limits of a buffer, see
+// structured-clone-limits.js. A string inside the record is cut at 2^20
+// characters.
 function largeTaintTest() {
     let long = withOperations(taint("payload"), 5000);
     assertEq(long.taint[0].flow.length > 5000, true, "long flow");
@@ -128,10 +129,6 @@ function largeTaintTest() {
     let ranges = parts.join("");
     assertEq(ranges.taint.length, 2000, "many ranges");
     assertSameTaint({actual: roundTrip({ranges}, "DifferentProcess").ranges, expected: ranges}, "many ranges");
-
-    let manyArguments = String.tainted("abc", "source", ...Array(1500).fill("argument"));
-    assertSameTaint({actual: roundTrip({manyArguments}, "DifferentProcess").manyArguments,
-                     expected: manyArguments}, "many arguments");
 
     const LIMIT = 1 << 20;
     let longArgument = String.tainted("abc", "source", "x".repeat(LIMIT + 5));
@@ -171,13 +168,6 @@ function readError(w) {
 
 function assertReadFails(w, reason, what) {
     assertEq(readError(w), `InternalError: bad serialized structured data (${reason})`, what);
-}
-
-// For a count that sends the reader into the data that follows, where either
-// check can fail first.
-function assertReadFailsSomehow(w, what) {
-    assertEq(/^InternalError: bad serialized structured data \((taint|truncated)\)$/.test(readError(w)),
-             true, `${what}: ${readError(w)}`);
 }
 
 function malformedRecordTest() {
@@ -229,9 +219,12 @@ function malformedRecordTest() {
     assertReadFails(edit(sourceFlag, 2), "taint", "source flag other than 0 and 1");
     assertReadFails(edit(argumentLength, 0x100001), "taint", "argument too long");
     assertReadFails(edit(stringIndex, SCTAG_STRING_TAINT), "taint", "no string after the taint");
-    assertReadFailsSomehow(edit(argumentCount, 0xffffffff), "more arguments than written");
-    assertReadFailsSomehow(edit(nodeCount + 1, 0xffffffff), "node count over 32 bits");
-    assertReadFailsSomehow(edit(argumentCount + 1, 0xffffffff), "argument count over 32 bits");
+    // Huge counts fail on their own limits, before anything is read for them.
+    assertReadFails(edit(rangeCount, 0xffffffff), "taint", "2^32 - 1 ranges");
+    assertReadFails(edit(nodeCount, 0xffffffff), "taint", "2^32 - 1 nodes");
+    assertReadFails(edit(nodeCount + 1, 0xffffffff), "taint", "node count over 32 bits");
+    assertReadFails(edit(argumentCount, 0xffffffff), "taint", "2^32 - 1 arguments");
+    assertReadFails(edit(argumentCount + 1, 0xffffffff), "taint", "argument count over 32 bits");
 
     let two = words(serialize("a" + taint("bc") + "d" + taint("ef"), [], {scope: "DifferentProcess"}));
     let twoStringIndex = findTag(two, SCTAG_STRING, findTag(two, SCTAG_STRING_TAINT));

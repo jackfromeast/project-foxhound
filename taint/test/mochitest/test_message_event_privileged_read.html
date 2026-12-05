@@ -1,0 +1,81 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a read of MessageEvent.data that marks nothing leaves the marking to the next reader</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // MessageEvent.data marks the strings of a message as a MessageEvent
+      // source once. Privileged script, for example DevTools inspecting the
+      // event, is no source while tainting.skipChromeSources is set, and no
+      // read is while the source's pref is off. Such a read must not use up the
+      // marking, or the page's own read gets the sender's flow without the
+      // MessageEvent step.
+
+      // Receives |value| through a MessageChannel and returns the event before
+      // anything has read its data. SimpleTest's own message listener is on the
+      // window, not on the port.
+      function receive(value) {
+        let channel = new MessageChannel();
+        return new Promise(resolve => {
+          channel.port2.onmessage = resolve;
+          channel.port1.postMessage(value);
+        });
+      }
+
+      function newValue() {
+        let s = String.tainted("<b>payload</b>");
+        return {s, deep: {list: [s, "untainted"]}};
+      }
+
+      // Passing a tainted string to a function adds an operation to its flow,
+      // so the helpers take the strings inside objects and never pass them on.
+      function checkUnmarked({copy, original}, what) {
+        ok(copy === original, `${what}: string`);
+        is(JSON.stringify(copy.taint), JSON.stringify(original.taint),
+           `${what}: the original flow without a MessageEvent source`);
+      }
+
+      function checkMarked({copy, original}, what) {
+        ok(copy === original, `${what}: string`);
+        let flow = copy.taint[0]?.flow ?? [];
+        ok(flow[0]?.operation === "MessageEvent" && flow[0].source,
+           `${what}: MessageEvent source on top, got ${JSON.stringify(flow.map(op => op.operation))}`);
+        is(JSON.stringify(flow.slice(1)), JSON.stringify(original.taint[0].flow),
+           `${what}: the original flow follows`);
+      }
+
+      function checkData(data, value, what) {
+        checkMarked({copy: data.s, original: value.s}, `${what}, property`);
+        checkMarked({copy: data.deep.list[0], original: value.s}, `${what}, nested array element`);
+        let untainted = data.deep.list[1].taint;
+        ok(untainted.length === 1 && untainted[0].flow.length === 1 &&
+           untainted[0].flow[0].operation === "MessageEvent",
+           `${what}, untainted string: one MessageEvent source, got ${JSON.stringify(untainted)}`);
+      }
+
+      add_task(async function test_privileged_read_first() {
+        let value = newValue();
+        let event = await receive(value);
+        let privileged = SpecialPowers.wrap(event).data;
+        checkUnmarked({copy: privileged.s, original: value.s}, "privileged read");
+        checkData(event.data, value, "page read after a privileged read");
+        // Later reads, privileged or not, add nothing.
+        SpecialPowers.wrap(event).data;
+        checkData(event.data, value, "second page read");
+      });
+
+      add_task(async function test_read_while_source_off() {
+        let value = newValue();
+        let event = await receive(value);
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.MessageEvent", false]]});
+        checkUnmarked({copy: event.data.s, original: value.s}, "read while the source is off");
+        await SpecialPowers.popPrefEnv();
+        checkData(event.data, value, "read after the source is on again");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

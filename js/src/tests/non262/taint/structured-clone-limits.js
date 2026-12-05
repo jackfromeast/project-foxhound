@@ -156,6 +156,90 @@ function writerLimitTest() {
     assertNotTainted(copy.late);
 }
 
+// Strings whose flows reach a node that does not fit are cut at the newest
+// node of their flow that fits, whether they end at that node, further along
+// the flow or on a branch off it, and also when that newest node is written by
+// the walk that finds the cut. The writer remembers the nodes that do not fit,
+// so that it walks them once rather than once per string. This guards what is
+// written, which is the same without that memory, not the time it saves.
+function writerSharedCutTest() {
+    const LIMIT = 1 << 20;
+    let big = "x".repeat(LIMIT);
+    let root = String.tainted("abc", "chain source");
+    // Each operation with |big| is charged a little over 2 MiB. 127 of the
+    // filler's fit after the root, and what remains, less than 2 MiB, takes
+    // neither the node of |cut| nor that of |huge|, only small nodes and ranges.
+    let filler = String.tainted("fill", "filler source");
+    for (let i = 0; i < 130; i++) {
+        filler = filler.replace("z" + i, big);
+    }
+    let cut = root.replace("z", big);
+    let s = cut;
+    let along = [];
+    for (let i = 0; i < 20000; i++) {
+        s = s.substring(0, 3);
+        if (i % 5000 === 0) {
+            along.push(s);
+        }
+    }
+    let branches = [];
+    for (let i = 0; i < 1000; i++) {
+        branches.push(s.substring(0, 3));
+    }
+    // Nothing writes this root before the walk of its first branch, which
+    // writes it and stops at the next node, so every later branch must be cut
+    // at the root that walk wrote.
+    let second = String.tainted("def", "second chain source");
+    let secondTail = second.replace("z", big);
+    for (let i = 0; i < 5000; i++) {
+        secondTail = secondTail.substring(0, 3);
+    }
+    let secondBranches = [];
+    for (let i = 0; i < 300; i++) {
+        secondBranches.push(secondTail.substring(0, 3));
+    }
+    let small = String.tainted("small", "small source");
+    let huge = String.tainted("huge", "huge source", big);
+    let hugeBranches = [];
+    for (let i = 0; i < 100; i++) {
+        hugeBranches.push(huge.substring(0, 4));
+    }
+    let buffer = serialize({root, filler, branches, s, along, cut, secondBranches, secondTail, second,
+                            small, huge, hugeBranches}, [], {scope: "DifferentProcess"});
+    big = root = filler = cut = s = along = branches = small = huge = hugeBranches = null;
+    second = secondTail = secondBranches = null;
+    gc();
+    let copy = deserialize(buffer, {scope: "DifferentProcess"});
+    buffer = null;
+    gc();
+
+    assertEq(copy.root.taint[0].flow.length, 1, "root: its own flow");
+    assertEq(copy.along.length, 4, "strings along the cut flow");
+    assertEq(copy.branches.length, 1000, "branches");
+    assertEq(copy.hugeBranches.length, 100, "branches of the huge string");
+    assertEq(copy.second.taint[0].flow.length, 1, "second root: its own flow");
+    assertEq(copy.secondBranches.length, 300, "branches of the second chain");
+    let rootTaint = JSON.stringify(copy.root.taint);
+    let secondTaint = JSON.stringify(copy.second.taint);
+    let strings = [["string at the cut", [copy.cut], "abc", rootTaint],
+                   ["string after the cut", [copy.s], "abc", rootTaint],
+                   ["string along the cut flow", copy.along, "abc", rootTaint],
+                   ["branch", copy.branches, "abc", rootTaint],
+                   ["end of the second chain", [copy.secondTail], "def", secondTaint],
+                   ["branch of the second chain", copy.secondBranches, "def", secondTaint]];
+    for (let [what, list, value, expected] of strings) {
+        for (let i = 0; i < list.length; i++) {
+            assertEq(list[i], value, `${what} ${i}: string`);
+            assertEq(JSON.stringify(list[i].taint), expected, `${what} ${i}: cut after its root`);
+        }
+    }
+    assertEq(copy.small.taint[0].flow[0].operation, "small source", "a later flow of its own fits");
+    assertNotTainted(copy.huge);
+    for (let i = 0; i < copy.hugeBranches.length; i++) {
+        assertNotTainted(copy.hugeBranches[i]);
+    }
+}
+
 // Run once: the buffers are large, and the reader and writer are C++ in every
 // tier.
 argumentLimitTest();
@@ -164,6 +248,8 @@ gc();
 argumentChargeTest();
 gc();
 writerLimitTest();
+gc();
+writerSharedCutTest();
 
 if (typeof reportCompare === 'function')
   reportCompare(true, true);

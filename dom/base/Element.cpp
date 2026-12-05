@@ -3892,7 +3892,8 @@ nsresult Element::SetNoNameSpaceAttrOnNewlyCreatedElement(
         value.SetToAssumeUnset(valueAtom.forget());
       }  // else `ParseAttribute` already set `value` above.
     }
-    if (valueTaint.hasTaint()) {
+    // Foxhound: see SetAttrInternal.
+    if (valueTaint.hasTaint() && !value.IsEmptyString()) {
       value.SetAtomTaint(valueTaint);
     }
   } else {

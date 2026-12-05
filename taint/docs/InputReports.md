@@ -15,6 +15,8 @@ Both need `tainting.active`.
 
 Records are kept per global and delivered once per microtask as a trusted `CustomEvent` named `__inputreport`, dispatched from C++ on the reading document's window. An `about:`, `data:` or `javascript:` document (`srcdoc` is `about:srcdoc`) whose parent's principal covers its own also gets a copy dispatched on the parent window, with `subframe` true. A consumer that runs in every frame dedupes the copies on `doc` and `seq`.
 
+Records still pending when a document is hidden, as when its frame is removed, are delivered before its `pagehide` event, and the records of `pagehide` and `unload` handlers after the `unload` event. A flush never runs listeners inside a navigation: a `location` setter returns before any listener runs, and the records arrive at the next microtask checkpoint.
+
 `detail` holds:
 
 | Field | Meaning |

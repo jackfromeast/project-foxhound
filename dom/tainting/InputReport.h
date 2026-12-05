@@ -104,9 +104,6 @@ class MOZ_RAII AutoReportValueRead final {
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);
 
-// Delivers them from a script runner, when a navigation starts.
-void FlushInputReportsSoon(nsIGlobalObject* aGlobal);
-
 // Installs the engine callbacks (js/friend/TaintInputReport.h) on a context.
 void InstallInputReportCallbacks(JSContext* aCx);
 

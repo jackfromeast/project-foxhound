@@ -7,6 +7,8 @@
     <script src="input_report_utils.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
+      SimpleTest.requestFlakyTimeout("frames navigate and are removed");
+
       add_task(async function test_dedup_and_counts() {
         await setInputPrefs();
         let state = await openInputFrame("?a=1&fxdecoy=1");
@@ -34,7 +36,10 @@
       add_task(async function test_distinct_key_budget() {
         await setInputPrefs();
         let state = await openInputFrame("?a=1&fxdecoy=1");
-        runInFrame(state, `window.p = new URLSearchParams(location.search);`);
+        // Built from a read by this page, so that the frame's only records
+        // are its keyed reads. Its own location.search read would take one
+        // distinct name of the budget.
+        state.win.p = new state.win.URLSearchParams(state.win.location.search);
         for (let chunk = 0; chunk < 4; chunk++) {
           runInFrame(state, `for (let i = ${chunk * 1025}; i < ${(chunk + 1) * 1025}; i++) p.get("k" + i);`);
           await settle();
@@ -79,34 +84,21 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // A read made while a report is dispatched, as in a listener, is not
+      // recorded, so a listener cannot feed itself. Reads by privileged script
+      // are tested in taint/test/chrome/test_input_report_privileged.html,
+      // where the reader is a window that could receive records.
       add_task(async function test_exclusions() {
         await setInputPrefs();
         let state = await openInputFrame("?a=1&fxdecoy=1");
-        runInFrame(state, `window.p = new URLSearchParams(location.search);`);
-
-        // Chrome reading through a waived Xray: the getter runs in the content
-        // realm, the reader is chrome.
-        let waived = SpecialPowers.Cu.waiveXrays(SpecialPowers.wrap(state.win));
-        waived.p.get("chromeWaived");
-        SpecialPowers.wrap(state.win).wrappedJSObject.p.get("chromeWrapped");
-
-        // A sandbox with the page's principal.
-        let sandbox = SpecialPowers.Cu.Sandbox(state.win, {sandboxPrototype: state.win, wantXrays: false});
-        SpecialPowers.Cu.evalInSandbox(`p.get("sandboxRead")`, sandbox);
-
-        // A listener that reads during the dispatch must not feed itself.
         runInFrame(state, `
+          window.p = new URLSearchParams(location.search);
           window.addEventListener("__inputreport", () => { p.get("inListener"); });
           p.get("beforeListener");
         `);
         await settle();
-        is(findRecords(state, {key: "chromeWaived"}).length, 0, "no record of a waived Xray read by chrome");
-        is(findRecords(state, {key: "chromeWrapped"}).length, 0, "no record of a wrappedJSObject read by chrome");
-        is(findRecords(state, {key: "sandboxRead"}).length, 0, "no record of a sandbox read");
         is(findRecords(state, {key: "beforeListener"}).length, 1, "the page's own read is recorded");
         is(findRecords(state, {key: "inListener"}).length, 0, "a read inside a dispatch is not recorded");
-
-        // The test's own reads come from this page's script, not the frame's.
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
       });
@@ -185,6 +177,91 @@
         await settle();
         is(findRecords(state, {key: "dw"}).length, 1, "a read after document.open() reaches the kept listener");
         closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // No __inputreport listener runs inside a location setter: the setter
+      // returns first, and the records arrive at the next microtask
+      // checkpoint, before the navigation commits.
+      add_task(async function test_no_listener_inside_location_setters() {
+        await setInputPrefs();
+        for (let [name, navigate] of [
+          ["hash", `location.hash = "#fxset";`],
+          ["href", `location.href = location.href.split("#")[0] + "#fxhref";`],
+          ["replace", `location.replace("frame.html?replaced");`],
+          ["assign", `location.assign("frame.html?assigned");`],
+        ]) {
+          let state = await openInputFrame("?set=1&fxdecoy=1");
+          let phases = [];
+          state.win.addEventListener("__inputreport", () => phases.push(state.win.fxPhase), true);
+          runInFrame(state, `
+            window.fxPhase = "before";
+            new URLSearchParams(location.search).get("set");
+            window.fxPhase = "inside";
+            ${navigate}
+            window.fxPhase = "after";
+          `);
+          await settle(100);
+          is(findRecords(state, {key: "set"}).length, 1, `${name}: the read was delivered`);
+          ok(phases.length > 0 && phases.every(p => p === "after"),
+             `${name}: listeners ran only after the setter returned: ${phases}`);
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A read and then a navigation to a 302: the record of the old document
+      // arrives, and the new document starts its own records.
+      add_task(async function test_redirect_loses_nothing() {
+        await setInputPrefs();
+        for (let [name, navigate] of [
+          ["location", `location.href = "input_report_redirect.sjs";`],
+          ["link", `const a = document.createElement("a"); a.href = "input_report_redirect.sjs";
+                    document.body.appendChild(a); a.click();`],
+        ]) {
+          let state = await openInputFrame("?redir=1&fxdecoy=1");
+          let navigated = new Promise(resolve => { state.frame.onload = resolve; });
+          runInFrame(state, `new URLSearchParams(location.search).get("redir"); ${navigate}`);
+          await navigated;
+          await settle();
+          is(state.frame.contentWindow.location.search, "?redirected=1", `${name}: the 302 was followed`);
+          is(findRecords(state, {key: "redir"}).length, 1, `${name}: the read before the redirect arrived`);
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A frame removed in the same task as its read: its microtask runs only
+      // after the frame is gone. The flush at pagehide delivers the record,
+      // before the frame's pagehide listeners run.
+      add_task(async function test_frame_removed_after_read() {
+        await setInputPrefs();
+        let state = await openInputFrame("?rm=1&fxdecoy=1");
+        let seenAtPagehide = -1;
+        state.win.addEventListener("pagehide", () => {
+          seenAtPagehide = findRecords(state, {key: "rm"}).length;
+        });
+        runInFrame(state, `new URLSearchParams(location.search).get("rm");`);
+        state.frame.remove();
+        await settle();
+        is(findRecords(state, {key: "rm"}).length, 1, "a read right before the frame is removed is delivered");
+        is(seenAtPagehide, 1, "it is delivered before the pagehide event");
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Reads in pagehide and unload handlers of a frame removed by script:
+      // only the flush after the unload event can deliver them.
+      add_task(async function test_reads_in_unload_handlers() {
+        await setInputPrefs();
+        let state = await openInputFrame("?ph=1&ul=1&fxdecoy=1");
+        runInFrame(state, `
+          window.addEventListener("pagehide", () => new URLSearchParams(location.search).get("ph"));
+          window.addEventListener("unload", () => new URLSearchParams(location.search).get("ul"));
+        `);
+        state.frame.remove();
+        await settle();
+        is(findRecords(state, {key: "ph"}).length, 1, "a read in a pagehide handler is delivered");
+        is(findRecords(state, {key: "ul"}).length, 1, "a read in an unload handler is delivered");
         await SpecialPowers.popPrefEnv();
       });
 

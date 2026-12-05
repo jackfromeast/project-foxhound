@@ -799,7 +799,9 @@ void InputReportBuffer::Flush() {
     return;
   }
   if (!nsContentUtils::IsSafeToRunScript()) {
-    FlushInputReportsSoon(mGlobal);
+    // A queued microtask, never a script runner, which would run page
+    // listeners inside the DOM call that blocked script.
+    QueueFlush();
     return;
   }
 
@@ -1022,16 +1024,6 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
   if (InputReportBuffer* buffer = aGlobal->GetInputReports()) {
     buffer->Flush();
   }
-}
-
-void FlushInputReportsSoon(nsIGlobalObject* aGlobal) {
-  if (!aGlobal || !aGlobal->GetInputReports()) {
-    return;
-  }
-  RefPtr<nsIGlobalObject> global = aGlobal;
-  nsContentUtils::AddScriptRunner(NS_NewRunnableFunction(
-      "FlushInputReportsSoon",
-      [global]() MOZ_CAN_RUN_SCRIPT_BOUNDARY { FlushInputReports(global); }));
 }
 
 namespace {

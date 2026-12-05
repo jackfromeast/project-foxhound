@@ -64,7 +64,7 @@ function structuredCloneNestedTest() {
         assertSameTaint({actual: copy.map.get("key"), expected: s}, `${scope} Map value`);
         assertSameTaint({actual: copy.object.valueOf(), expected: s}, `${scope} String object`);
         assertEq(copy.sameObject, copy.object, `${scope} String object back reference`);
-        assertEq(copy.error.message, "payload", `${scope} Error message`);
+        assertSameTaint({actual: copy.error.message, expected: s}, `${scope} Error message`);
     }
 }
 
@@ -178,7 +178,8 @@ function malformedRecordTest() {
     // Layout after the tag pair: node count, then per node the index of its
     // parent plus one and its operation, then per range its bounds and the
     // index of its node. The name of the operation, "manual taint source",
-    // takes six words with padding.
+    // takes six words with padding. The operation ends with the start line of
+    // its script and the 16-byte hash of the script.
     let rangeCount = tagIndex - 1;
     let nodeCount = tagIndex + 1;
     let parentIndex = tagIndex + 3;
@@ -186,6 +187,7 @@ function malformedRecordTest() {
     let sourceFlag = tagIndex + 13;
     let argumentCount = tagIndex + 15;
     let argumentLength = tagIndex + 17;
+    let scriptStartLine = stringIndex - 11;
     let rangeBounds = stringIndex - 5;
     let rangeNode = stringIndex - 3;
     assertEq(good[rangeCount], 1, "one range");
@@ -195,6 +197,8 @@ function malformedRecordTest() {
     assertEq(good[sourceFlag], 1, "source flag");
     assertEq(good[argumentCount], 1, "one argument");
     assertEq(good[argumentLength], 3, "argument length");
+    assertEq(good[scriptStartLine], s.taint[0].flow[0].location.scriptline, "start line");
+    assertEq(good[scriptStartLine + 1], 0, "start line under 2^32");
     assertEq(good[rangeBounds], 0, "range begin");
     assertEq(good[rangeBounds + 1], 3, "range end");
     assertEq(good[rangeNode], 0, "range node");
@@ -218,6 +222,7 @@ function malformedRecordTest() {
     assertReadFails(edit(nameLength + 1, 1), "taint", "name length over 32 bits");
     assertReadFails(edit(sourceFlag, 2), "taint", "source flag other than 0 and 1");
     assertReadFails(edit(argumentLength, 0x100001), "taint", "argument too long");
+    assertReadFails(edit(scriptStartLine + 1, 1), "taint", "start line over 32 bits");
     assertReadFails(edit(stringIndex, SCTAG_STRING_TAINT), "taint", "no string after the taint");
     // Huge counts fail on their own limits, before anything is read for them.
     assertReadFails(edit(rangeCount, 0xffffffff), "taint", "2^32 - 1 ranges");
@@ -254,6 +259,86 @@ function malformedRecordTest() {
     assertSameTaint({actual: deserialize(buffer), expected: s}, "unmodified buffer");
 }
 
+function readWords(w) {
+    let buffer = serialize("", [], {scope: "DifferentProcess"});
+    buffer.arraybuffer = w.buffer;
+    return deserialize(buffer, {scope: "DifferentProcess"});
+}
+
+// Only a hostile buffer holds a record in front of an object key. The record
+// is read and its taint dropped, because keys are atoms, but its node takes
+// an index, so that a later record can refer to it.
+function keyRecordTest() {
+    let s = taint("abc");
+    let w = words(serialize({payload: s, other: s}, [], {scope: "DifferentProcess"}));
+    // The pairs of the first key, of the record of its value and of its value.
+    let key = findTag(w, SCTAG_STRING) - 1;
+    let record = findTag(w, SCTAG_STRING_TAINT) - 1;
+    let value = findTag(w, SCTAG_STRING, record + 1) - 1;
+    let second = findTag(w, SCTAG_STRING_TAINT, value + 1);
+    assertEq(key < record && record < value, true, "layout");
+    assertEq(w[second + 1], 0, "the second record has no node");
+    assertEq(w[second + 5], 0, "the second record refers to the node of the first");
+
+    let moved = new Uint32Array(w.length);
+    moved.set(w.subarray(0, key));
+    moved.set(w.subarray(record, value), key);
+    moved.set(w.subarray(key, record), key + value - record);
+    moved.set(w.subarray(value), value);
+    let copy = readWords(moved);
+    assertEq(JSON.stringify(Object.keys(copy)), '["payload","other"]', "keys");
+    assertEq(copy.payload, "abc", "value after the key record");
+    assertNotTainted(copy.payload);
+    assertSameTaint({actual: copy.other, expected: s}, "record that refers to the key record");
+}
+
+// Written on main (b6e597da11), which writes no taint records, by
+// serialize(oldValue(), [], {scope: "DifferentProcess"}).
+const MAIN_BUFFER = [
+    2,4293984256,0,4294901768,2147483654,4294901764,1769234796,12654,2147483658,4294901764,
+    1767992432,1702109294,29816,0,2147483655,4294901764,1114601332,6648953,8,4294901764,
+    2106883,7209075,7798895,637730848,2147483654,4294901764,1701470831,29795,2147483663,4294901771,
+    1951604833,1735289202,1784835872,7627621,2147483654,4294901764,1953719662,25701,0,4294901768,
+    2147483652,4294901764,1953720684,0,3,4294901767,0,4294901763,2147483649,4294901764,
+    97,0,1,4294901763,2147483650,4294901764,25442,0,2,4294901763,
+    2147483651,4294901764,6710628,0,0,4294901779,2147483654,4294901764,1651340654,29285,
+    42,4294901763,0,4294901779,2147483651,4294901764,7364973,0,0,4294901777,
+    2147483651,4294901764,7955819,0,2147483657,4294901764,544235885,1970037110,101,0,
+    0,4294901779,0,4294901779,
+];
+
+function oldValue() {
+    return {
+        latin1: "plain text",
+        twoByte: "☃ snow ☃",
+        object: new String("a String object"),
+        nested: {list: ["a", "bc", "def"], number: 42},
+        map: new Map([["key", "map value"]]),
+    };
+}
+
+// Untainted values are written byte for byte as on main, and a buffer written
+// by main, for example into an IndexedDB database, still reads.
+function oldBufferTest() {
+    let expected = oldValue();
+    let copy = readWords(new Uint32Array(MAIN_BUFFER));
+    let strings = [
+        [copy.latin1, expected.latin1],
+        [copy.twoByte, expected.twoByte],
+        [copy.object.valueOf(), expected.object.valueOf()],
+        [copy.nested.list.join(), expected.nested.list.join()],
+        [copy.map.get("key"), expected.map.get("key")],
+    ];
+    for (let [actual, wanted] of strings) {
+        assertEq(actual, wanted, "string from main");
+        assertNotTainted(actual);
+    }
+    assertEq(typeof copy.object, "object", "String object from main");
+    assertEq(copy.nested.number, 42, "number from main");
+    assertEq(JSON.stringify(Array.from(words(serialize(expected, [], {scope: "DifferentProcess"})))),
+             JSON.stringify(MAIN_BUFFER), "the bytes of main");
+}
+
 runTaintTest(structuredCloneRoundTripTest);
 runTaintTest(structuredCloneNestedTest);
 runTaintTest(structuredCloneUntaintedTest);
@@ -261,6 +346,8 @@ runTaintTest(sharedFlowTest);
 // Runs once: its strings are large, and the serializer is C++ in every tier.
 largeTaintTest();
 runTaintTest(malformedRecordTest);
+runTaintTest(keyRecordTest);
+runTaintTest(oldBufferTest);
 
 if (typeof reportCompare === 'function')
   reportCompare(true, true);

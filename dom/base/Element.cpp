@@ -3703,8 +3703,9 @@ nsresult Element::SetAttrInternal(int32_t aNamespaceID, nsAtom* aName,
   nsAttrValue attrValue;
   aParseFn(attrValue);
   // Foxhound: a value parsed into a number, an enum or an atom has no string
-  // that could carry the taint of the one it was parsed from.
-  if (aValue.String().isTainted()) {
+  // that could carry the taint of the one it was parsed from. A value stored
+  // empty, such as a style that the CSP blocks, gets no taint.
+  if (aValue.String().isTainted() && !attrValue.IsEmptyString()) {
     attrValue.SetAtomTaint(aValue.String().Taint());
   }
 
@@ -3909,7 +3910,7 @@ nsresult Element::SetNoNameSpaceAttrOnNewlyCreatedElement(
     bool parsed =
         ParseAttribute(kNameSpaceID_None, namePtr, str, nullptr, value);
     // Foxhound: see SetAttrInternal.
-    if (parsed && str.isTainted()) {
+    if (parsed && str.isTainted() && !value.IsEmptyString()) {
       value.SetAtomTaint(str.Taint());
     }
     if (!parsed) {

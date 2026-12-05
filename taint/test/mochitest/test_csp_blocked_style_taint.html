@@ -1,0 +1,60 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a style blocked by the CSP carries no taint</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The CSP of this page, style-src 'self', blocks every inline style.
+      const STYLE = "color: red";
+      const URL = "https://example.com/";
+
+      // Taint reports are dispatched synchronously from the sink.
+      function insertionReports(node) {
+        let parent = document.createElement("div");
+        document.body.append(parent);
+        let reports = [];
+        let listener = report => reports.push(report.detail);
+        addEventListener("__taintreport", listener);
+        try {
+          parent.appendChild(node);
+        } finally {
+          removeEventListener("__taintreport", listener);
+        }
+        return reports;
+      }
+
+      // A DOMParser document keeps the style as a string, which is parsed when
+      // the element is inserted into this page. A tainted title is not
+      // run-or-load taint, so only a tainted style could make it a report.
+      add_task(async function test_style_parsed_on_insertion() {
+        let parsed = new DOMParser().parseFromString(
+          String.tainted(`<div title="a tainted title" style="${STYLE}"></div>`), "text/html").body.firstChild;
+        ok(parsed.getAttribute("style") === STYLE, "the DOMParser document keeps the style");
+        is(insertionReports(document.adoptNode(parsed)).length, 0, "inserting the element reports nothing");
+        ok(parsed.getAttribute("style") === "", "the CSP blocks the style on insertion");
+      });
+
+      // The href sink marks the element as reported only if no other attribute
+      // holds run-or-load taint, so a blocked style must not count as tainted.
+      add_task(async function test_setAttribute() {
+        let link = document.createElement("a");
+        link.setAttribute("style", String.tainted(STYLE));
+        ok(link.getAttribute("style") === "", "the CSP blocks the style");
+        link.setAttribute("href", String.tainted(URL));
+        is(insertionReports(link).length, 0, "the reported href is not reported again on insertion");
+      });
+
+      add_task(async function test_tainted_href_is_reported() {
+        let parsed = new DOMParser().parseFromString(
+          String.tainted(`<a title="a tainted title" href="${URL}"></a>`), "text/html").body.firstChild;
+        let reports = insertionReports(document.adoptNode(parsed));
+        is(reports.length, 1, "a tainted href: one report");
+        is(reports[0]?.sink, "element.appendChild", "a tainted href: sink name");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

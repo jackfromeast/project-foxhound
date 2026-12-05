@@ -1,0 +1,146 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of URL and of link URL decomposition</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A URL object or an <a> or <area> link is an input when its URL carries
+      // an attacker source. Each component getter reports with the member as
+      // the operation, key null, present when the value is not empty. An empty
+      // component is attributed through the whole URL. href, toString() and
+      // toJSON() report as href. Response.redirect() reads a URL from C++ and
+      // reports nothing.
+
+      SimpleTest.requestFlakyTimeout("a worker needs time to start, read and relay");
+
+      const MEMBERS = ["href", "origin", "protocol", "username", "password", "host",
+                       "hostname", "port", "pathname", "search", "hash"];
+
+      add_task(async function test_url_members() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=fxcanary1&fxdecoy=1", "#h1");
+        runInFrame(state, `
+          const u = new URL(location.href);
+          ${MEMBERS.map(m => `u.${m};`).join("\n")}
+          u.toString();
+          JSON.stringify({u});
+        `);
+        await settle();
+        let url = new state.win.URL(state.win.location.href);
+        for (let m of MEMBERS) {
+          let records = findRecords(state, {source: "URL", operation: m});
+          is(records.length, m === "href" ? 3 : 1, `URL.${m}: one record per site`);
+          let r = records[0];
+          is(r?.kind, "read", `URL.${m}: kind`);
+          is(r?.key, null, `URL.${m}: no key`);
+          is(r?.present, url[m] !== "", `URL.${m}: present when not empty`);
+          is(r?.excerpt, url[m], `URL.${m}: excerpt`);
+          ok(r?.taint_sources.includes("location.href"), `URL.${m}: attributed to location.href`);
+        }
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_absent_and_constant() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          new URL(location.href).hash;
+          new URL("https://example.org/a?b=1#c").search;
+          Response.redirect(location.href);
+        `);
+        await settle();
+        let hash = findRecords(state, {source: "URL", operation: "hash"});
+        is(hash.length, 1, "an empty hash: reported");
+        is(hash[0]?.present, false, "an empty hash: absent");
+        ok(hash[0]?.taint_sources.includes("location.href"), "an empty hash: attributed through the URL");
+        is(findRecords(state, {source: "URL", operation: "search"}).length, 0, "a constant URL is no input");
+        is(findRecords(state, {source: "URL", operation: "href"}).length, 0,
+           "Response.redirect() reads href from C++ and reports nothing");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_links() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=fxcanary2&fxdecoy=1");
+        runInFrame(state, `
+          const a = document.createElement("a");
+          a.href = location.href;
+          a.search;
+          a.hash;
+          a.pathname;
+          const area = document.createElement("area");
+          area.href = location.href;
+          area.search;
+          const constant = document.createElement("a");
+          constant.href = "/static?x=1";
+          constant.search;
+        `);
+        await settle();
+        let search = findRecords(state, {source: "Link", operation: "search"});
+        is(search.length, 2, "<a> and <area>: one record per site, the constant link none");
+        is(search[0]?.present, true, "a.search: present");
+        is(search[0]?.excerpt, "?a=fxcanary2&fxdecoy=1", "a.search: excerpt");
+        ok(search[0]?.taint_sources.includes("location.href"), "a.search: attributed to location.href");
+        let hash = findRecords(state, {source: "Link", operation: "hash"});
+        is(hash.length, 1, "a.hash: reported");
+        is(hash[0]?.present, false, "a.hash: absent");
+        is(findRecords(state, {source: "Link", operation: "pathname"}).length, 1, "a.pathname: reported");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_worker() {
+        await setInputPrefs();
+        let state = await openInputFrame("?wu=fxcanary3&fxdecoy=1");
+        runInFrame(state, `
+          const source = "onmessage = e => { const u = new URL(e.data); u.search; u.hash; };";
+          window.urlWorker = new Worker(URL.createObjectURL(new Blob([source])));
+          urlWorker.postMessage(location.href);
+        `);
+        await settle(500);
+        let search = findRecords(state, {source: "URL", operation: "search"});
+        is(search.length, 1, "worker: URL.search reported to the owner window");
+        is(search[0]?.present, true, "worker: present");
+        ok(search[0]?.taint_sources.includes("MessageEvent"), "worker: attributed to the message");
+        ok("worker" in search[0], "worker: the record names its worker");
+        is(findRecords(state, {source: "URL", operation: "hash"})[0]?.present, false, "worker: absent");
+        runInFrame(state, `urlWorker.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        for (let [filter, setup, read] of [
+          [{source: "URL", operation: "search"}, "const u = new URL(location.href);", "u.search"],
+          [{source: "URL", operation: "href"}, "const u = new URL(location.href);", "String(u)"],
+          [{source: "Link", operation: "search"}, "const a = document.createElement('a'); a.href = location.href;", "a.search"],
+        ]) {
+          let state = await openInputFrame("?a=1&fxdecoy=1");
+          runInFrame(state, setup + warmReads(`function fxRead() { return ${read}; }`));
+          await settle();
+          checkEveryTier(findRecords(state, filter), read);
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?a=1");
+        runInFrame(state, `new URL(location.href).search;`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

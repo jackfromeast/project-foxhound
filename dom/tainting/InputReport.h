@@ -24,6 +24,7 @@
 #include "js/TypeDecls.h"
 
 class nsIGlobalObject;
+class nsIURI;
 class StringTaint;
 
 namespace mozilla::dom {
@@ -72,6 +73,12 @@ void ReportInputRead(const InputRead& aRead);
 // is not empty, the value's attacker sources and an excerpt.
 void ReportValueRead(const char* aSource, const nsAString& aValue);
 void ReportValueRead(const char* aSource, const nsACString& aValue);
+
+// Records a read of a component of a URL object or a link. Its URI makes it
+// an input only when the value, or else the whole URI, carries an attacker
+// source.
+void ReportURLRead(const char* aSource, const char* aOperation,
+                   const nsACString& aValue, nsIURI* aURI);
 
 // Reports a whole-value read when the getter returns without throwing, on
 // every return path.

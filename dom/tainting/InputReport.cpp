@@ -995,6 +995,26 @@ void ReportValueRead(const char* aSource, const nsACString& aValue) {
   ReportStringValueRead(aSource, aValue);
 }
 
+void ReportURLRead(const char* aSource, const char* aOperation,
+                   const nsACString& aValue, nsIURI* aURI) {
+  nsTArray<nsCString> sources;
+  CollectAttackerSources(aValue.Taint(), sources);
+  if (sources.IsEmpty() && aURI) {
+    nsAutoCString spec;
+    if (NS_SUCCEEDED(aURI->GetSpec(spec))) {
+      CollectAttackerSources(spec.Taint(), sources);
+    }
+  }
+  InputRead read;
+  read.mSource = aSource;
+  read.mOperation = aOperation;
+  read.mPresent = !aValue.IsEmpty();
+  read.mValueUTF8 = &aValue;
+  read.mTaintSources = &sources;
+  read.mNeedsAttackerSource = true;
+  ReportInputRead(read);
+}
+
 void FlushInputReports(nsIGlobalObject* aGlobal) {
   if (!aGlobal) {
     return;

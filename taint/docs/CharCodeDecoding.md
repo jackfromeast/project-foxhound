@@ -10,7 +10,7 @@ Taint lives on strings only: a `JSString` holds a `StringTaint`, and a number ho
 2. `code.toString(16)`, `"%" + code` and template literals over a code.
 3. Percent escapes built from codes and decoded with `decodeURIComponent`.
 
-Libraries decode this way. jwt-decode 4.0.0 decodes the payload of a token with `atob`, which keeps the taint, and then percent-escapes each character in `b64DecodeUnicode`. From its `build/esm/index.js`, Copyright (c) 2015 Auth0, Inc., MIT License (the full notice is in `charcode-decoding-replace.js`):
+Libraries decode this way. jwt-decode 4.0.0 decodes the payload of a token with `atob`, which keeps the taint, and then percent-escapes each character in `b64DecodeUnicode`. The function below is from its `build/esm/index.js`, Copyright (c) 2015 Auth0, Inc., under the MIT License, whose full notice is in `charcode-decoding-replace.js`:
 
 ```js
 function b64DecodeUnicode(str) {
@@ -26,11 +26,21 @@ function b64DecodeUnicode(str) {
 
 The callback returns an untainted escape for every character, so the decoded payload is untainted. A token taken from `location.search` and decoded this way reaches `innerHTML` without a report. On `main` at b6e597d (Firefox 153.0), none of 10 runs reported while the payload ran in all of them, with playwright-core 1.58.2, 1.61.0 and 1.62.0. `atob`, `decodeURIComponent` and `JSON.parse` alone keep the taint.
 
+Other common decoders lose the taint as well, and need more than tainted character codes. They are open cases, and no test covers them:
+
+1. `new TextDecoder().decode(Uint8Array.from(atob(s), (m) => m.codePointAt(0)))`, the base64 to UTF-8 idiom in the "Unicode strings" section of MDN's `Window.btoa()` page. The codes pass through the bytes of a typed array and through `TextDecoder`, and neither carries taint.
+2. Base64 decoders that look each character up in an alphabet with `alphabet.indexOf(c)`. The number depends on the character through a lookup, not through its value.
+3. Hex decoders that build each character with `String.fromCharCode(parseInt(h, 16))`. The number comes from `parseInt`.
+
+In the JS shell of `main` at b6e597d, a base64 decoder built on `alphabet.indexOf` and a hex decoder built on `parseInt` return the right string from a tainted input, without taint.
+
 ## Options
 
 ### Option 1. Tainted numbers
 
-Primitaint, the upstream work on tainted primitives, lets numbers carry taint, so `charCodeAt` can return a tainted number that `fromCharCode` and `toString` turn back into a tainted string. That covers all the patterns above. Upstream plans to merge it within about a year (`SAP/project-foxhound#408`). The plan turns the taint flow from a list into a graph, which changes what consumers of taint reports read, and it includes a rebase on a recent release, a correctness validation and performance work, the JITs included.
+Primitaint, the upstream work on tainted primitives, lets numbers carry taint, so `charCodeAt` can return a tainted number that `fromCharCode` and `toString` turn back into a tainted string. That covers the strings built from `charCodeAt` and `codePointAt` above, jwt-decode included. It covers the open cases only if Primitaint also taints the bytes of typed arrays, the output of `TextDecoder`, and the results of `indexOf` and `parseInt`.
+
+`SAP/project-foxhound#408`, opened on 27 October 2026 and still open on 5 December 2026, plans to merge Primitaint over the next year, calls that timeline pessimistic, expects it to take at least six to nine months, and says that the merge may fail if the performance is not adequate. The plan in the issue turns the taint flow from a list into a graph, which changes what consumers of taint reports read, and includes a rebase on a recent Foxhound release, a correctness validation, and work on performance and JIT support.
 
 ### Option 2. A heuristic for replace callbacks
 

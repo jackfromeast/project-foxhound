@@ -15,6 +15,7 @@
 #ifndef mozilla_dom_InputReport_h
 #define mozilla_dom_InputReport_h
 
+#include "mozilla/ErrorResult.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "nsString.h"
@@ -66,6 +67,32 @@ inline bool InputReportsEnabled() {
 
 // Records a read by the calling script. Call only when InputReportsEnabled().
 void ReportInputRead(const InputRead& aRead);
+
+// Records a whole-value read of a string input: no key, present when the value
+// is not empty, the value's attacker sources and an excerpt.
+void ReportValueRead(const char* aSource, const nsAString& aValue);
+void ReportValueRead(const char* aSource, const nsACString& aValue);
+
+// Reports a whole-value read when the getter returns without throwing, on
+// every return path.
+template <typename T>
+class MOZ_RAII AutoReportValueRead final {
+ public:
+  AutoReportValueRead(const char* aSource, const T& aValue,
+                      const ErrorResult& aRv)
+      : mSource(aSource), mValue(aValue), mRv(aRv) {}
+
+  ~AutoReportValueRead() {
+    if (MOZ_UNLIKELY(InputReportsEnabled()) && !mRv.Failed()) {
+      ReportValueRead(mSource, mValue);
+    }
+  }
+
+ private:
+  const char* mSource;
+  const T& mValue;
+  const ErrorResult& mRv;
+};
 
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);

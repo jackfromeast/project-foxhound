@@ -51,14 +51,7 @@ class Location final : public nsISupports,
               ErrorResult& aError);
 
   void GetHref(nsACString& aHref, nsIPrincipal& aSubjectPrincipal,
-               ErrorResult& aError) {
-    if (!CallerSubsumes(&aSubjectPrincipal)) {
-      aError.Throw(NS_ERROR_DOM_SECURITY_ERR);
-      return;
-    }
-
-    aError = GetHref(aHref);
-  }
+               ErrorResult& aError);
 
   void GetOrigin(nsACString& aOrigin, nsIPrincipal& aSubjectPrincipal,
                  ErrorResult& aError);

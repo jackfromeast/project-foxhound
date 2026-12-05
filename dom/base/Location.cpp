@@ -17,6 +17,7 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/DocumentInlines.h"
 #include "mozilla/dom/FragmentDirective.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/LocationBinding.h"
 #include "mozilla/dom/ScriptSettings.h"
 #include "nsCOMPtr.h"
@@ -40,6 +41,10 @@
 #include "nsReadableUtils.h"
 
 namespace mozilla::dom {
+
+// Foxhound: every location getter reports its read when it returns.
+// Cross-origin callers throw before the report exists.
+using AutoReportLocationRead = AutoReportValueRead<nsACString>;
 
 nsTArray<nsString> ProduceAncestorOriginsList(
     const nsTArray<nsCOMPtr<nsIPrincipal>>& aPrincipals) {
@@ -143,6 +148,7 @@ void Location::GetHash(nsACString& aHash, nsIPrincipal& aSubjectPrincipal,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.hash", aHash, aRv);
 
   if (!mCachedHash.IsVoid()) {
     aHash = mCachedHash;
@@ -252,6 +258,7 @@ void Location::GetHost(nsACString& aHost, nsIPrincipal& aSubjectPrincipal,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.host", aHost, aRv);
 
   aHost.Truncate();
 
@@ -295,6 +302,7 @@ void Location::GetHostname(nsACString& aHostname,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.hostname", aHostname, aRv);
 
   aHostname.Truncate();
 
@@ -329,6 +337,17 @@ void Location::SetHostname(const nsACString& aHostname,
   Navigate(uri, aSubjectPrincipal, aRv);
 }
 
+void Location::GetHref(nsACString& aHref, nsIPrincipal& aSubjectPrincipal,
+                       ErrorResult& aError) {
+  if (!CallerSubsumes(&aSubjectPrincipal)) {
+    aError.Throw(NS_ERROR_DOM_SECURITY_ERR);
+    return;
+  }
+
+  AutoReportLocationRead report("location.href", aHref, aError);
+  aError = GetHref(aHref);
+}
+
 nsresult Location::GetHref(nsACString& aHref) {
   aHref.Truncate();
 
@@ -355,6 +374,7 @@ void Location::GetOrigin(nsACString& aOrigin, nsIPrincipal& aSubjectPrincipal,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.origin", aOrigin, aRv);
 
   aOrigin.Truncate();
 
@@ -380,6 +400,7 @@ void Location::GetPathname(nsACString& aPathname,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.pathname", aPathname, aRv);
 
   aPathname.Truncate();
 
@@ -428,6 +449,7 @@ void Location::GetPort(nsACString& aPort, nsIPrincipal& aSubjectPrincipal,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.port", aPort, aRv);
 
   aPort.SetLength(0);
 
@@ -491,6 +513,7 @@ void Location::GetProtocol(nsACString& aProtocol,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.protocol", aProtocol, aRv);
 
   aProtocol.SetLength(0);
 
@@ -571,6 +594,7 @@ void Location::GetSearch(nsACString& aSearch, nsIPrincipal& aSubjectPrincipal,
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
   }
+  AutoReportLocationRead report("location.search", aSearch, aRv);
 
   aSearch.SetLength(0);
 

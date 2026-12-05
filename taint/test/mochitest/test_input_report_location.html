@@ -1,0 +1,146 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of location</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Every location getter is a whole-value read: key null, present when
+      // the value is not empty, the value's source as the record's source.
+      // href, toString() and String(location) report as location.href.
+
+      const GETTERS = ["href", "origin", "protocol", "host", "hostname", "port",
+                       "pathname", "search", "hash"];
+
+      add_task(async function test_every_getter_present() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=fxcanary1&fxdecoy=1", "#h1");
+        runInFrame(state, `
+          ${GETTERS.map(g => `location.${g};`).join("\n")}
+          location.toString();
+          String(location);
+        `);
+        await settle();
+        for (let g of GETTERS) {
+          let records = findRecords(state, {source: `location.${g}`});
+          is(records.length, g === "href" ? 3 : 1, `location.${g}: one record per site`);
+          let r = records[0];
+          is(r?.kind, "read", `location.${g}: kind`);
+          is(r?.operation, "get", `location.${g}: operation`);
+          is(r?.key, null, `location.${g}: no key`);
+          is(r?.present, true, `location.${g}: present`);
+          is(r?.excerpt, state.win.location[g], `location.${g}: excerpt`);
+        }
+        ok(findRecords(state, {source: "location.search"})[0]?.taint_sources.includes("location.search"),
+           "location.search: taint source");
+        ok(findRecords(state, {source: "location.href"})[0]?.taint_sources.includes("location.href"),
+           "location.href: taint source");
+        is(findRecords(state, {source: "location.origin"})[0]?.taint_sources.length, 0,
+           "location.origin is no attacker source");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_absent() {
+        await setInputPrefs();
+        let state = await openInputFrame("");
+        runInFrame(state, `
+          location.search;
+          location.hash;
+          location.hash;
+        `);
+        await settle();
+        let search = findRecords(state, {source: "location.search"});
+        is(search.length, 1, "empty location.search: reported");
+        is(search[0]?.present, false, "empty location.search: absent");
+        is(search[0]?.excerpt, "", "empty location.search: empty excerpt");
+        let hash = findRecords(state, {source: "location.hash"});
+        is(hash.length, 2, "location.hash: the cached second read reports too");
+        ok(hash.every(r => r.present === false), "empty location.hash: absent");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_own_document() {
+        await setInputPrefs();
+        let own = listenForInputReports(window);
+        let value = location.pathname;
+        await settle();
+        own.stop();
+        let records = recordsOf(own).filter(r => r.source === "location.pathname");
+        is(records.length, 1, "the test document's own read");
+        is(records[0]?.excerpt, value, "its excerpt");
+        ok(!("input_url" in records[0]), "no input_url for an own read");
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_read_through_a_frame_wrapper() {
+        await setInputPrefs();
+        let state = await openInputFrame("?w=fxcanary2&fxdecoy=1");
+        let own = listenForInputReports(window);
+        let search = state.win.location.search;
+        await settle();
+        own.stop();
+        let records = recordsOf(own).filter(r => r.source === "location.search");
+        is(records.length, 1, "the reader's window gets the record");
+        is(records[0]?.excerpt, search, "the frame's value");
+        ok(records[0]?.input_url?.includes("frame.html?w=fxcanary2"), "input_url names the frame");
+        is(findRecords(state, {source: "location.search"}).length, 0, "the frame's window gets nothing");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_cross_origin_reads_nothing() {
+        await setInputPrefs();
+        let frame = document.createElement("iframe");
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "http://example.com/tests/taint/test/mochitest/frame.html?x=1";
+        document.body.appendChild(frame);
+        await loaded;
+        let own = listenForInputReports(window);
+        let threw = false;
+        try {
+          frame.contentWindow.location.search;
+        } catch (e) {
+          threw = true;
+        }
+        await settle();
+        own.stop();
+        ok(threw, "a cross-origin getter throws");
+        is(recordsOf(own).filter(r => r.source.startsWith("location.")).length, 0, "and reports nothing");
+        frame.remove();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        for (let [source, read] of [
+          ["location.search", "location.search"],
+          ["location.href", "String(location)"],
+          ["location.hash", "location.hash"],
+        ]) {
+          let state = await openInputFrame("?a=1&fxdecoy=1", "#h");
+          runInFrame(state, warmReads(`function fxRead() { return ${read}; }`));
+          await settle();
+          checkEveryTier(findRecords(state, {source}), read);
+          closeInputFrame(state);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?a=1");
+        runInFrame(state, `location.search; location.href;`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

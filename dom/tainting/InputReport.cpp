@@ -35,6 +35,8 @@
 #include "nsThreadUtils.h"
 #include "xpcpublic.h"
 
+#include <type_traits>
+
 namespace mozilla::dom {
 
 namespace {
@@ -962,6 +964,35 @@ void ReportInputRead(const InputRead& aRead) {
   InputReportBuffer& buffer = reader->EnsureInputReports();
   buffer.EnsureWorkerShutdownFlush();
   buffer.Add(cx, aRead, site, hasInputUrl ? &inputUrl : nullptr);
+}
+
+namespace {
+
+template <typename T>
+void ReportStringValueRead(const char* aSource, const T& aValue) {
+  nsTArray<nsCString> sources;
+  CollectAttackerSources(aValue.Taint(), sources);
+  InputRead read;
+  read.mSource = aSource;
+  read.mOperation = "get";
+  read.mPresent = !aValue.IsEmpty();
+  if constexpr (std::is_same_v<T, nsAString>) {
+    read.mValue = &aValue;
+  } else {
+    read.mValueUTF8 = &aValue;
+  }
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
+}
+
+}  // namespace
+
+void ReportValueRead(const char* aSource, const nsAString& aValue) {
+  ReportStringValueRead(aSource, aValue);
+}
+
+void ReportValueRead(const char* aSource, const nsACString& aValue) {
+  ReportStringValueRead(aSource, aValue);
 }
 
 void FlushInputReports(nsIGlobalObject* aGlobal) {

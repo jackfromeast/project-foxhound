@@ -156,6 +156,68 @@ function writerLimitTest() {
     assertNotTainted(copy.late);
 }
 
+// Strings whose flows reach a node that does not fit are cut at the newest
+// node of their flow that fits, whether they end at that node, further along
+// the flow or on a branch off it. The writer remembers the nodes that do not
+// fit, so that it walks them once rather than once per string.
+function writerSharedCutTest() {
+    const LIMIT = 1 << 20;
+    let big = "x".repeat(LIMIT);
+    let root = String.tainted("abc", "chain source");
+    // Each operation with |big| is charged a little over 2 MiB. 127 of the
+    // filler's fit after the root, and what remains, less than 2 MiB, takes
+    // neither the node of |cut| nor that of |huge|, only small nodes and ranges.
+    let filler = String.tainted("fill", "filler source");
+    for (let i = 0; i < 130; i++) {
+        filler = filler.replace("z" + i, big);
+    }
+    let cut = root.replace("z", big);
+    let s = cut;
+    let along = [];
+    for (let i = 0; i < 20000; i++) {
+        s = s.substring(0, 3);
+        if (i % 5000 === 0) {
+            along.push(s);
+        }
+    }
+    let branches = [];
+    for (let i = 0; i < 1000; i++) {
+        branches.push(s.substring(0, 3));
+    }
+    let small = String.tainted("small", "small source");
+    let huge = String.tainted("huge", "huge source", big);
+    let hugeBranches = [];
+    for (let i = 0; i < 100; i++) {
+        hugeBranches.push(huge.substring(0, 4));
+    }
+    let buffer = serialize({root, filler, branches, s, along, cut, small, huge, hugeBranches}, [],
+                           {scope: "DifferentProcess"});
+    big = root = filler = cut = s = along = branches = small = huge = hugeBranches = null;
+    gc();
+    let copy = deserialize(buffer, {scope: "DifferentProcess"});
+    buffer = null;
+    gc();
+
+    assertEq(copy.root.taint[0].flow.length, 1, "root: its own flow");
+    assertEq(copy.along.length, 4, "strings along the cut flow");
+    assertEq(copy.branches.length, 1000, "branches");
+    assertEq(copy.hugeBranches.length, 100, "branches of the huge string");
+    let expected = JSON.stringify(copy.root.taint);
+    let strings = [["string at the cut", [copy.cut]], ["string after the cut", [copy.s]],
+                   ["string along the cut flow", copy.along], ["branch", copy.branches]];
+    for (let [what, list] of strings) {
+        for (let i = 0; i < list.length; i++) {
+            assertEq(list[i], "abc", `${what} ${i}: string`);
+            assertEq(JSON.stringify(list[i].taint), expected, `${what} ${i}: cut after the root`);
+        }
+    }
+    assertEq(copy.small.taint[0].flow[0].operation, "small source", "a later flow of its own fits");
+    assertNotTainted(copy.huge);
+    for (let i = 0; i < copy.hugeBranches.length; i++) {
+        assertNotTainted(copy.hugeBranches[i]);
+    }
+}
+
 // Run once: the buffers are large, and the reader and writer are C++ in every
 // tier.
 argumentLimitTest();
@@ -164,6 +226,8 @@ gc();
 argumentChargeTest();
 gc();
 writerLimitTest();
+gc();
+writerSharedCutTest();
 
 if (typeof reportCompare === 'function')
   reportCompare(true, true);

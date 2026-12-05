@@ -684,6 +684,11 @@ struct JSStructuredCloneWriter {
       HashMap<TaintNode*, uint64_t, PointerHasher<TaintNode*>,
               SystemAllocPolicy>;
   TaintNodeIndexes taintNodeIndexes;
+  // Foxhound: each taint node that did not fit within kMaxTaintBytes, with the
+  // newest node of its flow that did, or null. The flows keep these alive too.
+  using TaintCutNodes = HashMap<TaintNode*, TaintNode*,
+                                PointerHasher<TaintNode*>, SystemAllocPolicy>;
+  TaintCutNodes taintCutNodes;
   Vector<TaintFlow, 0, SystemAllocPolicy> taintFlows;
   // Foxhound: what the reader will charge for the records written so far.
   uint64_t taintCost = 0;
@@ -1490,7 +1495,15 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
     // range without one is left out.
     size_t firstNew = newNodes.length();
     TaintNode* newest = head;
+    bool cut = false;
     for (; newest && !taintNodeIndexes.has(newest); newest = newest->parent()) {
+      // A node that did not fit never will, since the charges only grow, and
+      // the nodes after it need it written first.
+      if (auto p = taintCutNodes.lookup(newest)) {
+        cut = true;
+        newest = p->value();
+        break;
+      }
       if (!newNodes.append(newest)) {
         ReportOutOfMemory(context());
         return false;
@@ -1499,7 +1512,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
     std::reverse(newNodes.begin() + firstNew, newNodes.end());
     uint64_t cost = taintCost + kTaintRangeCost;
     size_t fitting = firstNew;
-    for (; fitting < newNodes.length(); fitting++) {
+    for (; !cut && fitting < newNodes.length(); fitting++) {
       uint64_t nodeCost = TaintNodeCost(newNodes[fitting]->operation());
       if (nodeCost > kMaxTaintBytes - cost) {
         break;
@@ -1512,13 +1525,21 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
       cost += nodeCost;
       newest = newNodes[fitting];
     }
+    // The nodes that do not fit are remembered, so that a later flow through
+    // them stops there instead of walking them again.
+    for (size_t i = fitting; i < newNodes.length(); i++) {
+      if (!taintCutNodes.putNew(newNodes[i], newest)) {
+        ReportOutOfMemory(context());
+        return false;
+      }
+    }
+    if (newNodes.length() > firstNew && !taintFlows.append(range.flow())) {
+      ReportOutOfMemory(context());
+      return false;
+    }
     newNodes.shrinkTo(fitting);
     if (!newest) {
       continue;
-    }
-    if (fitting > firstNew && !taintFlows.append(range.flow())) {
-      ReportOutOfMemory(context());
-      return false;
     }
     taintCost = cost;
     lastEnd = end;

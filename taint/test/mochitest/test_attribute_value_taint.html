@@ -1,0 +1,205 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that attribute values keep their own taint</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SOURCE = "manual taint source";
+
+      // Values that are stored as numbers, enums, atoms, atom arrays or style
+      // declarations, and a plain string for comparison.
+      const CASES = [
+        ["div", "title", "a title"],
+        ["div", "tabindex", "1"],
+        ["div", "tabindex", "01"],
+        ["img", "width", "10"],
+        ["td", "colspan", "2"],
+        ["input", "type", "text"],
+        ["input", "type", "TeXt"],
+        ["div", "dir", "rtl"],
+        ["img", "align", "left"],
+        ["div", "class", "a b"],
+        ["div", "class", "a list of classes longer than twelve characters"],
+        ["div", "part", "a b"],
+        ["div", "style", "color:red"],
+        ["div", "style", "color: red; margin-top: 1px"],
+      ];
+
+      function sourceOf(str) {
+        return str.taint.length ? str.taint.map(range => range.flow[range.flow.length - 1].operation).join()
+                                : "untainted";
+      }
+
+      // getAttribute is a taint source of its own by default.
+      add_setup(async function() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.element.attribute", false]]});
+      });
+
+      add_task(async function test_setAttribute() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, String.tainted(value));
+          let read = element.getAttribute(name);
+          ok(read === value, `setAttribute ${tag} ${name}="${value}": value`);
+          is(sourceOf(read), SOURCE, `setAttribute ${tag} ${name}="${value}": taint`);
+        }
+      });
+
+      // Parsed into this document: template content is parsed into an inert
+      // document, which keeps a style attribute as a plain string.
+      add_task(async function test_parser() {
+        for (let [tag, name, value] of CASES) {
+          let holder = document.createElement(tag == "td" ? "tr" : "div");
+          holder.innerHTML = String.tainted(`<${tag} ${name}="${value}"></${tag}>`);
+          let read = holder.firstChild.getAttribute(name);
+          ok(read === value, `parsed ${tag} ${name}="${value}": value`);
+          is(sourceOf(read), SOURCE, `parsed ${tag} ${name}="${value}": taint`);
+        }
+      });
+
+      add_task(async function test_untainted() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, value);
+          is(sourceOf(element.getAttribute(name)), "untainted", `untainted ${tag} ${name}="${value}"`);
+        }
+      });
+
+      // Elements with the same style text share one parsed style through a
+      // cache, which must not share the taint of the text.
+      add_task(async function test_style_attribute_cache() {
+        let text = "color: blue; margin-left: 2px";
+        let tainted = document.createElement("div");
+        let untainted = document.createElement("div");
+        tainted.setAttribute("style", String.tainted(text));
+        untainted.setAttribute("style", text);
+        is(sourceOf(tainted.getAttribute("style")), SOURCE, "tainted text first: the tainted element");
+        is(sourceOf(untainted.getAttribute("style")), "untainted", "tainted text first: the untainted element");
+
+        text = "color: green; margin-left: 3px";
+        untainted = document.createElement("div");
+        tainted = document.createElement("div");
+        untainted.setAttribute("style", text);
+        tainted.setAttribute("style", String.tainted(text));
+        is(sourceOf(untainted.getAttribute("style")), "untainted", "untainted text first: the untainted element");
+        is(sourceOf(tainted.getAttribute("style")), SOURCE, "untainted text first: the tainted element");
+      });
+
+      add_task(async function test_sink_after_a_round_trip() {
+        let element = document.createElement("div");
+        element.setAttribute("class", String.tainted("<b>bold</b>"));
+        let reports = [];
+        let listener = report => reports.push(report.detail);
+        addEventListener("__taintreport", listener);
+        document.createElement("div").innerHTML = element.getAttribute("class");
+        removeEventListener("__taintreport", listener);
+        is(reports.length, 1, "innerHTML of a class read back: one report");
+        is(reports[0]?.sink, "innerHTML", "innerHTML of a class read back: sink name");
+      });
+
+      // Passing a tainted string to a function adds an operation to its flow,
+      // so the strings come inside an object, and sourceOf runs last.
+      function checkCopy({copy, original}, what) {
+        ok(copy === original, `${what}: value`);
+        is(JSON.stringify(copy.taint), JSON.stringify(original.taint), `${what}: taint`);
+        is(sourceOf(copy), SOURCE, `${what}: source`);
+      }
+
+      // A new atom made from a short value of tainted markup takes over the
+      // parser's tainted string, and every element with that value then reads
+      // back its taint. Untainted atoms made first keep the tests independent.
+      const untaintedAtoms = [];
+      function makeUntaintedAtoms(cases) {
+        for (let [tag, name, value] of cases) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, value);
+          untaintedAtoms.push(element);
+        }
+      }
+
+      add_task(async function test_cloneNode() {
+        for (let [tag, name, value] of CASES) {
+          let element = document.createElement(tag);
+          element.setAttribute(name, String.tainted(value));
+          checkCopy({copy: element.cloneNode(true).getAttribute(name), original: element.getAttribute(name)},
+                    `cloneNode ${tag} ${name}="${value}"`);
+
+          let untainted = document.createElement(tag);
+          untainted.setAttribute(name, value);
+          is(sourceOf(untainted.cloneNode(true).getAttribute(name)), "untainted",
+             `cloneNode untainted ${tag} ${name}="${value}"`);
+        }
+      });
+
+      add_task(async function test_template_clone() {
+        makeUntaintedAtoms(CASES);
+        for (let [tag, name, value] of CASES) {
+          let template = document.createElement("template");
+          template.innerHTML = String.tainted(`<${tag} ${name}="${value}"></${tag}>`);
+          let original = template.content.firstChild.getAttribute(name);
+          let what = `template ${tag} ${name}="${value}"`;
+          checkCopy({copy: template.content.cloneNode(true).firstChild.getAttribute(name), original},
+                    `${what}, content.cloneNode`);
+          checkCopy({copy: document.importNode(template.content, true).firstChild.getAttribute(name), original},
+                    `${what}, importNode`);
+        }
+      });
+
+      add_task(async function test_attributeChangedCallback() {
+        let observed = ["title", "tabindex", "dir", "class", "part", "style"];
+        let changes = [];
+        customElements.define("taint-observer", class extends HTMLElement {
+          static observedAttributes = observed;
+          attributeChangedCallback(name, oldValue, newValue) {
+            changes.push({newValue});
+          }
+        });
+        for (let [, name, value] of CASES.filter(([, name]) => observed.includes(name))) {
+          let element = document.createElement("taint-observer");
+          element.setAttribute(name, String.tainted(value));
+          let what = `attributeChangedCallback ${name}="${value}"`;
+          is(changes.length, 1, `${what}: one call`);
+          let {newValue} = changes.pop();
+          ok(newValue === value, `${what}: value`);
+          is(sourceOf(newValue), SOURCE, `${what}: taint`);
+        }
+      });
+
+      // A data document keeps a style as a string and parses it when the
+      // element is inserted into this document or its style is read.
+      add_task(async function test_style_from_data_document() {
+        let style = "top:5px";
+        makeUntaintedAtoms([["div", "style", style]]);
+        let markup = String.tainted(`<div style="${style}"></div>`);
+        let container = document.createElement("div");
+        document.body.append(container);
+
+        let template = document.createElement("template");
+        template.innerHTML = markup;
+        let original = template.content.firstChild.getAttribute("style");
+        let cloned = template.content.cloneNode(true).firstChild;
+        container.append(cloned);
+        checkCopy({copy: cloned.getAttribute("style"), original}, "template content cloned into the page");
+        let imported = document.importNode(template.content, true).firstChild;
+        container.append(imported);
+        checkCopy({copy: imported.getAttribute("style"), original}, "template content imported into the page");
+
+        let parsed = new DOMParser().parseFromString(markup, "text/html").body.firstChild;
+        original = parsed.getAttribute("style");
+        container.append(document.adoptNode(parsed));
+        checkCopy({copy: parsed.getAttribute("style"), original}, "DOMParser element adopted into the page");
+
+        parsed = new DOMParser().parseFromString(markup, "text/html").body.firstChild;
+        original = parsed.getAttribute("style");
+        is(parsed.style.top, "5px", "DOMParser element: style read");
+        checkCopy({copy: parsed.getAttribute("style"), original}, "DOMParser element after its style is read");
+
+        container.remove();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

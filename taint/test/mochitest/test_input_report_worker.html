@@ -9,8 +9,11 @@
     <script>
       // A worker reads a URLSearchParams built from a message whose data is
       // the frame's location.search, so the object carries MessageEvent and
-      // location.search. A worker flushes from its microtasks, and from its
-      // shutdown path when it is terminated in a long task.
+      // location.search. A worker flushes from its microtask checkpoint, which
+      // still runs when terminate() interrupts a long task, and relays its
+      // records by the owner window's id, which still works after terminate().
+      // Shared workers have no owner window: their records are dropped, with a
+      // console warning.
 
       SimpleTest.requestFlakyTimeout("workers need time to start, read and relay");
 
@@ -93,7 +96,7 @@
         `);
         await settle(1500);
         is(findRecords(state, {key: "wk3"}).length, 1,
-           "read then terminated in the same task: the shutdown flush delivers the record");
+           "read then terminated in the same task: the relay by window id delivers the record");
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
       });
@@ -113,6 +116,31 @@
         let detail = state.events.find(d => d.records.some(r => r.key === "wk4"));
         is(detail?.workers[records[0]?.worker]?.worker_url, state.win.innerUrl,
            "the record names the nested worker");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_shared_worker_drops_with_a_warning() {
+        await setInputPrefs();
+        let warned = new Promise(resolve => {
+          SpecialPowers.registerConsoleListener(msg => {
+            let text = msg.errorMessage || msg.message || "";
+            if (text.includes("input report records of a shared or service worker were dropped")) {
+              resolve(text);
+            }
+          });
+        });
+        let state = await openInputFrame("?wk6=1&fxdecoy=1");
+        runInFrame(state, `
+          const source = "onconnect = c => { c.ports[0].onmessage = e => { new URLSearchParams(e.data).get('wk6'); }; };";
+          window.sharedWorker = new SharedWorker(URL.createObjectURL(new Blob([source])));
+          sharedWorker.port.postMessage(location.search);
+        `);
+        let message = await warned;
+        SpecialPowers.postConsoleSentinel();
+        ok(/Foxhound: \d+ input report records/.test(message), `the warning counts the records: ${message}`);
+        await settle(200);
+        is(findRecords(state, {key: "wk6"}).length, 0, "a shared worker's record reaches no window");
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
       });

@@ -21,11 +21,11 @@
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerPrivate.h"
-#include "mozilla/dom/WorkerRef.h"
 #include "mozilla/dom/WorkerScope.h"
 #include "nsContentUtils.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIGlobalObject.h"
+#include "nsIScriptError.h"
 #include "nsIURI.h"
 #include "nsJSPrincipals.h"
 #include "nsPIDOMWindow.h"
@@ -99,7 +99,6 @@ struct Dropped {
   uint32_t mDedupTable = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
-  uint32_t mWorkerShutdown = 0;
 
   void Add(const Dropped& aOther) {
     mExcerpt += aOther.mExcerpt;
@@ -111,7 +110,6 @@ struct Dropped {
     mDedupTable += aOther.mDedupTable;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
-    mWorkerShutdown += aOther.mWorkerShutdown;
   }
 };
 
@@ -176,13 +174,14 @@ struct InputReportRecord {
   Maybe<bool> mTrusted;
   bool mHasInputUrl = false;
   nsString mInputUrl;
-  int32_t mWorker = -1;
+  // The script URL of the dedicated worker that made the record, if any.
+  nsString mWorkerUrl;
 
   size_t Bytes() const {
     size_t bytes = sizeof(*this) +
                    2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
                         mFunction.Length() + mOrigin.Length() +
-                        mInputUrl.Length()) +
+                        mInputUrl.Length() + mWorkerUrl.Length()) +
                    mScriptHash.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
@@ -214,7 +213,6 @@ class InputReportBuffer final {
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
   MOZ_CAN_RUN_SCRIPT void Flush();
-  void EnsureWorkerShutdownFlush();
 
  private:
   enum class Admission : uint8_t { Enumerate, Keyless, Distinct, Repeat };
@@ -224,6 +222,8 @@ class InputReportBuffer final {
   void Store(InputReportRecord&& aRecord);
   void QueueFlush();
   void RelayToParent();
+  void WarnDroppedWithoutWindow(size_t aCount);
+  void CountLostBatch(size_t aCount, bool aSubframe);
   MOZ_CAN_RUN_SCRIPT void Dispatch(nsGlobalWindowInner* aTarget,
                                    Document* aReaderDoc,
                                    const nsTArray<InputReportRecord>& aRecords,
@@ -243,13 +243,11 @@ class InputReportBuffer final {
   uint32_t mRepeats = 0;
   uint32_t mEnumerates = 0;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
-  nsTArray<nsString> mWorkerUrls;
   size_t mBytes = 0;
   Dropped mDropped;
   bool mDroppedChanged = false;
   bool mFlushQueued = false;
   bool mWarnedNoWindow = false;
-  RefPtr<WeakWorkerRef> mWorkerRef;
 };
 
 namespace {
@@ -347,7 +345,7 @@ bool DefineAsciiStrings(JSContext* aCx, JS::Handle<JSObject*> aObj,
 }
 
 bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
-                JS::MutableHandle<JSObject*> aOut) {
+                int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
   JS::Rooted<JSObject*> obj(aCx, JS_NewPlainObject(aCx));
   if (!obj || !DefineAscii(aCx, obj, "kind", KindName(aRecord.mKind)) ||
       !DefineAscii(aCx, obj, "source", aRecord.mSource) ||
@@ -409,9 +407,8 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
       !DefineString(aCx, obj, "input_url", aRecord.mInputUrl)) {
     return false;
   }
-  if (aRecord.mWorker >= 0 && !JS_DefineProperty(aCx, obj, "worker",
-                                                 aRecord.mWorker,
-                                                 JSPROP_ENUMERATE)) {
+  if (aWorker >= 0 &&
+      !JS_DefineProperty(aCx, obj, "worker", aWorker, JSPROP_ENUMERATE)) {
     return false;
   }
   if (!JS_DefineProperty(aCx, obj, "seq", double(aRecord.mSeq),
@@ -442,8 +439,6 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
-                         JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(aCx, obj, "worker_shutdown", aDropped.mWorkerShutdown,
                          JSPROP_ENUMERATE)) {
     return false;
   }
@@ -673,34 +668,34 @@ void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
 }
 
 void InputReportBuffer::Store(InputReportRecord&& aRecord) {
-  mPending.AppendElement(std::move(aRecord));
+  if (!mPending.AppendElement(std::move(aRecord), fallible)) {
+    mDropped.mOom++;
+    mDroppedChanged = true;
+  }
   QueueFlush();
 }
 
 void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                                       const nsAString& aWorkerUrl,
                                       const Dropped& aDropped) {
-  int32_t worker = mWorkerUrls.IndexOf(aWorkerUrl);
-  if (worker < 0) {
-    worker = int32_t(mWorkerUrls.Length());
-    nsString url(aWorkerUrl);
-    CutTo(url, kFilenameCut);
-    mWorkerUrls.AppendElement(std::move(url));
-  }
+  // Records share one buffer of the URL, cut once.
+  nsString url(aWorkerUrl);
+  CutTo(url, kFilenameCut);
   mDropped.Add(aDropped);
   mDroppedChanged = true;
   for (InputReportRecord& record : aRecords) {
+    record.mWorkerUrl = url;
     size_t bytes = record.Bytes();
     if (mBytes + bytes > kByteCap) {
       mDropped.mBytes++;
       continue;
     }
-    mBytes += bytes;
     record.mSeq = mNextSeq++;
-    if (record.mWorker < 0) {
-      record.mWorker = worker;
+    if (!mPending.AppendElement(std::move(record), fallible)) {
+      mDropped.mOom++;
+      continue;
     }
-    mPending.AppendElement(std::move(record));
+    mBytes += bytes;
   }
   QueueFlush();
 }
@@ -716,22 +711,6 @@ void InputReportBuffer::QueueFlush() {
   mFlushQueued = true;
   RefPtr<InputReportFlushTask> task = new InputReportFlushTask(mGlobal);
   context->DispatchToMicroTask(task.forget());
-}
-
-void InputReportBuffer::EnsureWorkerShutdownFlush() {
-  if (mWorkerRef || NS_IsMainThread()) {
-    return;
-  }
-  WorkerPrivate* worker = GetCurrentThreadWorkerPrivate();
-  if (!worker) {
-    return;
-  }
-  // A worker that is terminated in the middle of a task never runs its
-  // microtasks, so its records are flushed when it starts shutting down.
-  mWorkerRef = WeakWorkerRef::Create(worker, [this]() {
-    RelayToParent();
-    mWorkerRef = nullptr;
-  });
 }
 
 // A dedicated worker, nested or not, hands its records to the main thread with
@@ -758,11 +737,7 @@ void InputReportBuffer::RelayToParent() {
   mDroppedChanged = false;
   uint64_t windowId = worker->WindowID();
   if (!worker->IsDedicatedWorker() || windowId == UINT64_MAX) {
-    if (!mWarnedNoWindow) {
-      mWarnedNoWindow = true;
-      NS_WARNING(
-          "Foxhound: input reports of a shared or service worker are dropped");
-    }
+    WarnDroppedWithoutWindow(records.Length());
     return;
   }
   nsString workerUrl(worker->ScriptURL());
@@ -776,6 +751,40 @@ void InputReportBuffer::RelayToParent() {
                                                      workerUrl, dropped);
         }
       }));
+}
+
+// Shared and service workers have no owner window, so their records are
+// dropped. The first drop of each global logs one console warning with its
+// count.
+void InputReportBuffer::WarnDroppedWithoutWindow(size_t aCount) {
+  mDropped.mNoWindow += aCount;
+  if (mWarnedNoWindow || aCount == 0) {
+    return;
+  }
+  mWarnedNoWindow = true;
+  nsAutoString message;
+  message.AppendLiteral("Foxhound: ");
+  message.AppendInt(uint64_t(aCount));
+  message.AppendLiteral(
+      " input report records of a shared or service worker were dropped, "
+      "because it has no owner window. Later drops of this worker are not "
+      "logged.");
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "InputReportBuffer::WarnDroppedWithoutWindow", [message]() {
+        nsContentUtils::LogSimpleConsoleError(message, "Foxhound"_ns, false,
+                                              false,
+                                              nsIScriptError::warningFlag);
+      }));
+}
+
+// A batch whose event could not be built is lost. The own window's copy
+// counts it, so that the next event reports it.
+void InputReportBuffer::CountLostBatch(size_t aCount, bool aSubframe) {
+  if (aSubframe) {
+    return;
+  }
+  mDropped.mOom += aCount;
+  mDroppedChanged = true;
 }
 
 void InputReportBuffer::Flush() {
@@ -833,6 +842,7 @@ void InputReportBuffer::Dispatch(
   {
     AutoJSAPI jsapi;
     if (!jsapi.Init(aTarget)) {
+      CountLostBatch(aRecords.Length(), aSubframe);
       return;
     }
     JSContext* cx = jsapi.cx();
@@ -843,13 +853,26 @@ void InputReportBuffer::Dispatch(
     JS::Rooted<JSObject*> dropped(cx);
     if (!detail || !records || !counts || !workers) {
       JS_ClearPendingException(cx);
+      CountLostBatch(aRecords.Length(), aSubframe);
       return;
     }
+    // Only the workers of this batch, indexed per batch.
+    nsTArray<nsString> workerUrls;
     for (uint32_t i = 0; i < aRecords.Length(); i++) {
+      int32_t worker = -1;
+      if (!aRecords[i].mWorkerUrl.IsEmpty()) {
+        size_t index = workerUrls.IndexOf(aRecords[i].mWorkerUrl);
+        if (index == workerUrls.NoIndex) {
+          index = workerUrls.Length();
+          workerUrls.AppendElement(aRecords[i].mWorkerUrl);
+        }
+        worker = int32_t(index);
+      }
       JS::Rooted<JSObject*> record(cx);
-      if (!RecordToJS(cx, aRecords[i], &record) ||
+      if (!RecordToJS(cx, aRecords[i], worker, &record) ||
           !JS_DefineElement(cx, records, i, record, JSPROP_ENUMERATE)) {
         JS_ClearPendingException(cx);
+        CountLostBatch(aRecords.Length(), aSubframe);
         return;
       }
     }
@@ -861,14 +884,16 @@ void InputReportBuffer::Dispatch(
                             JSPROP_ENUMERATE) ||
           !JS_DefineElement(cx, counts, i, pair, JSPROP_ENUMERATE)) {
         JS_ClearPendingException(cx);
+        CountLostBatch(aRecords.Length(), aSubframe);
         return;
       }
     }
-    for (uint32_t i = 0; i < mWorkerUrls.Length(); i++) {
+    for (uint32_t i = 0; i < workerUrls.Length(); i++) {
       JS::Rooted<JSObject*> worker(cx, JS_NewPlainObject(cx));
-      if (!worker || !DefineString(cx, worker, "worker_url", mWorkerUrls[i]) ||
+      if (!worker || !DefineString(cx, worker, "worker_url", workerUrls[i]) ||
           !JS_DefineElement(cx, workers, i, worker, JSPROP_ENUMERATE)) {
         JS_ClearPendingException(cx);
+        CountLostBatch(aRecords.Length(), aSubframe);
         return;
       }
     }
@@ -887,6 +912,7 @@ void InputReportBuffer::Dispatch(
         !JS_DefineProperty(cx, detail, "workers", workers, JSPROP_ENUMERATE) ||
         !DefineBool(cx, detail, "subframe", aSubframe)) {
       JS_ClearPendingException(cx);
+      CountLostBatch(aRecords.Length(), aSubframe);
       return;
     }
     JS::Rooted<JS::Value> detailValue(cx, JS::ObjectValue(*detail));
@@ -964,7 +990,6 @@ void ReportInputRead(const InputRead& aRead) {
   }
 
   InputReportBuffer& buffer = reader->EnsureInputReports();
-  buffer.EnsureWorkerShutdownFlush();
   buffer.Add(cx, aRead, site, hasInputUrl ? &inputUrl : nullptr);
 }
 

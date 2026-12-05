@@ -23,14 +23,14 @@ Records still pending when a document is hidden, as when its frame is removed, a
 |---|---|
 | `records` | the new records, in `seq` order |
 | `counts` | `[seq, n]` for records whose repeat count grew since the last event |
-| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `oom`, `no_window`, `worker_shutdown` |
+| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
 | `frame_url` | the reading document's URL |
 | `page_url` | the top document's URL when its principal covers the reader's, else null |
-| `workers` | the `worker_url` of each dedicated worker whose records are included |
+| `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
 | `subframe` | true on the copy dispatched on the parent |
 
-A record holds `kind` (`read` or `enumerate`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into `workers`) and `seq`.
+A record holds `kind` (`read` or `enumerate`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`.
 
 `site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
 
@@ -64,4 +64,4 @@ Records are deduplicated on kind, source, operation, key and call site, with a r
 
 ## Workers
 
-A dedicated worker, nested or not, sends its records to its owner window on the main thread, which delivers them with the window's next event. It also sends them when it is terminated. Records of shared and service workers are dropped and counted.
+A dedicated worker, nested or not, sends its records to its owner window on the main thread from its microtask checkpoint, which delivers them with the window's next event. The relay goes by the owner window's id, so it also arrives after the owner terminates the worker. Shared and service workers have no owner window: their records are dropped, and the first drop of each worker logs one console warning with its count.

@@ -74,6 +74,12 @@ void ReportInputRead(const InputRead& aRead);
 void ReportValueRead(const char* aSource, const nsAString& aValue);
 void ReportValueRead(const char* aSource, const nsACString& aValue);
 
+// Records a whole-value read of a JS value with no key: a string's excerpt and
+// attacker sources, or a type tag such as [object] for other values.
+void ReportJSValueRead(JSContext* aCx, const char* aSource,
+                       const char* aOperation, JS::Handle<JS::Value> aValue,
+                       bool aPresent);
+
 // Records a read of a component of a URL object or a link. Its URI makes it
 // an input only when the value, or else the whole URI, carries an attacker
 // source.

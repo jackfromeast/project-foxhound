@@ -28,6 +28,7 @@
 #include "nsIScriptError.h"
 #include "nsIURI.h"
 #include "nsJSPrincipals.h"
+#include "nsJSUtils.h"
 #include "nsPIDOMWindow.h"
 #include "nsTHashMap.h"
 #include "nsTHashSet.h"
@@ -112,6 +113,25 @@ struct Dropped {
     mNoWindow += aOther.mNoWindow;
   }
 };
+
+const char* ValueTag(const JS::Value& aValue) {
+  if (aValue.isObject()) {
+    return "[object]";
+  }
+  if (aValue.isNumber()) {
+    return "[number]";
+  }
+  if (aValue.isBoolean()) {
+    return "[boolean]";
+  }
+  if (aValue.isBigInt()) {
+    return "[bigint]";
+  }
+  if (aValue.isSymbol()) {
+    return "[symbol]";
+  }
+  return nullptr;
+}
 
 const char* KindName(InputReportKind aKind) {
   return aKind == InputReportKind::Enumerate ? "enumerate" : "read";
@@ -1020,6 +1040,29 @@ void ReportValueRead(const char* aSource, const nsAString& aValue) {
 
 void ReportValueRead(const char* aSource, const nsACString& aValue) {
   ReportStringValueRead(aSource, aValue);
+}
+
+void ReportJSValueRead(JSContext* aCx, const char* aSource,
+                       const char* aOperation, JS::Handle<JS::Value> aValue,
+                       bool aPresent) {
+  nsTArray<nsCString> sources;
+  nsAutoJSString string;
+  bool isString = aValue.isString();
+  if (isString) {
+    if (!string.init(aCx, aValue)) {
+      JS_ClearPendingException(aCx);
+      return;
+    }
+    CollectAttackerSources(string.Taint(), sources);
+  }
+  InputRead read;
+  read.mSource = aSource;
+  read.mOperation = aOperation;
+  read.mPresent = aPresent;
+  read.mValue = isString ? &string : nullptr;
+  read.mValueTag = isString ? nullptr : ValueTag(aValue);
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
 }
 
 void ReportURLRead(const char* aSource, const char* aOperation,

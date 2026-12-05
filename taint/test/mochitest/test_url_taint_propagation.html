@@ -1,0 +1,88 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that taint survives URL parsing, every URL getter and URLSearchParams built from a URL</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A frame loaded with a query parses its own location into URL objects.
+      // Every string read from them, and from URLSearchParams built from them,
+      // must keep the location's taint, and with it the source name.
+
+      function sourcesOf(str) {
+        let names = new Set();
+        for (let range of str.taint) {
+          for (let op of range.flow) {
+            names.add(op.operation);
+          }
+        }
+        return names;
+      }
+
+      function checkTainted(str, source, what) {
+        ok(typeof str === "string" && str.taint.length > 0, `${what}: tainted (${JSON.stringify(str)})`);
+        ok(sourcesOf(str).has(source), `${what}: carries ${source}: ${[...sourcesOf(str)]}`);
+      }
+
+      add_task(async function test_url_from_location() {
+        let state = await openInputFrame("?redirect_url=fxcanary1&next=%2Fhome&fxdecoy=1", "#frag");
+        runInFrame(state, `
+          const u = new URL(location.href);
+          window.fxValues = {
+            href: u.href,
+            toString: u.toString(),
+            toJSON: u.toJSON(),
+            search: u.search,
+            pathname: u.pathname,
+            hash: u.hash,
+            param: u.searchParams.get("redirect_url"),
+            fromSearch: new URLSearchParams(u.search).get("redirect_url"),
+            fromUrl: new URLSearchParams(u.searchParams).get("redirect_url"),
+            json: JSON.stringify({u}),
+          };
+        `);
+        let values = state.win.fxValues;
+        for (let [what, value] of Object.entries(values)) {
+          checkTainted(value, "location.href", `new URL(location.href).${what}`);
+        }
+        closeInputFrame(state);
+      });
+
+      add_task(async function test_url_from_a_parameter_and_a_base() {
+        let state = await openInputFrame("?redirect_url=%2Fnext%3Fa%3Dfxcanary2&fxdecoy=1");
+        runInFrame(state, `
+          const param = new URLSearchParams(location.search).get("redirect_url");
+          const u = new URL(param, location.origin);
+          window.fxValues = {
+            href: u.href,
+            toString: String(u),
+            pathname: u.pathname,
+            search: u.search,
+            param: u.searchParams.get("a"),
+          };
+        `);
+        for (let [what, value] of Object.entries(state.win.fxValues)) {
+          checkTainted(value, "location.search", `new URL(param, base).${what}`);
+        }
+        closeInputFrame(state);
+      });
+
+      add_task(async function test_into_a_link() {
+        let state = await openInputFrame("?redirect_url=%2Fnext&fxdecoy=1");
+        let sinks = [];
+        state.win.addEventListener("__taintreport", e => sinks.push(e.detail.sink), true);
+        runInFrame(state, `
+          const param = new URLSearchParams(location.search).get("redirect_url");
+          const a = document.createElement("a");
+          a.href = new URL(param, location.href).href;
+        `);
+        ok(sinks.includes("a.href"), `the flow reaches a.href: ${sinks}`);
+        closeInputFrame(state);
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -222,4 +222,318 @@ add_task(async function test_collections_enum_and_clone() {
     await SpecialPowers.popPrefEnv();
   }
 });
+
+add_task(async function test_collections_edge_cases_and_gczeal() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const dbName = "foxtrot_input_objects_gczeal_" + Date.now();
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(
+      null, "",
+      "?fxEmpty=%7B%22%22%3A1%2C%22alpha%22%3A2%7D&fxBare=%7B%7D&fxTok=val");
+    const params = new URLSearchParams(location.search);
+    const taintedVal = params.get("fxTok");
+    const taintedKey = Array.from(params.keys())[0];
+    const emptyJson = params.get("fxEmpty");
+    const bareJson = params.get("fxBare");
+    const sym = Symbol("fxEdgeSym");
+
+    // Warm iterator ICs on unmarked collections before RS1 live-mark checks.
+    const nextMapKey = it => it.next();
+    const nextSetVal = it => it.next();
+    for (let i = 0; i < 60; i++) {
+      const um = new Map([["u1", 1]]);
+      const us = new Set(["u2"]);
+      nextMapKey(um.keys());
+      nextSetVal(us.values());
+    }
+
+    function runEdgeWorkload() {
+      // Empty key "" and symbol key enumeration across all APIs.
+      const withEmpty = JSON.parse(emptyJson);
+      withEmpty[sym] = 3;
+      const keys = Object.keys(withEmpty);
+      if (keys.length !== 2) {
+        throw new Error("unexpected Object.keys length: " + keys.length);
+      }
+      for (const k of keys) {
+        if (k === "" ? k.taint.length !== 0 : k.taint.length === 0) {
+          throw new Error("bad Object.keys taint for key: " + JSON.stringify(k));
+        }
+      }
+      const entries = Object.entries(withEmpty);
+      for (const [k] of entries) {
+        if (k === "" ? k.taint.length !== 0 : k.taint.length === 0) {
+          throw new Error("bad Object.entries taint for key: " + JSON.stringify(k));
+        }
+      }
+      const names = Object.getOwnPropertyNames(withEmpty);
+      if (names.length !== 2) {
+        throw new Error("unexpected getOwnPropertyNames length");
+      }
+      const own = Reflect.ownKeys(withEmpty);
+      if (own.length !== 3 || own[2] !== sym) {
+        throw new Error("unexpected Reflect.ownKeys result");
+      }
+      for (const k of own) {
+        if (typeof k === "string" &&
+            (k === "" ? k.taint.length !== 0 : k.taint.length === 0)) {
+          throw new Error("bad Reflect.ownKeys taint");
+        }
+      }
+      for (const k in withEmpty) {
+        if (k === "" ? k.taint.length !== 0 : k.taint.length === 0) {
+          throw new Error("bad for...in taint");
+        }
+      }
+      if ("".taint.length !== 0 || "alpha".taint.length !== 0) {
+        throw new Error("literal atom tainted by empty-key enumeration");
+      }
+
+      // Empty marked prototype for...in (JSITER_OWNONLY vs proto flow).
+      const emptyProto = JSON.parse(bareJson);
+      const child = Object.create(emptyProto);
+      child.ownProp = 7;
+      let sawOwn = false;
+      for (const k in child) {
+        sawOwn = true;
+        if (k !== "ownProp" || k.taint.length === 0) {
+          throw new Error("empty marked proto for...in key untainted");
+        }
+      }
+      if (!sawOwn || "ownProp".taint.length !== 0) {
+        throw new Error("empty marked proto check failed");
+      }
+
+      // new Map(Object.entries(...)) + Map.getOrInsert + Map.getOrInsertComputed.
+      const fromEntries = new Map(Object.entries(withEmpty));
+      if (fromEntries.get("alpha") !== 2) {
+        throw new Error("fromEntries get failed");
+      }
+      const giMap = new Map();
+      if (giMap.getOrInsert("giKey", taintedVal) !== "val") {
+        throw new Error("getOrInsert insert failed");
+      }
+      if (giMap.getOrInsert("giKey", "other") !== "val") {
+        throw new Error("getOrInsert hit failed");
+      }
+      if (giMap.get("giMiss") !== undefined) {
+        throw new Error("getOrInsert miss failed");
+      }
+      const gicMap = new Map();
+      if (gicMap.getOrInsertComputed("gicKey", () => taintedVal) !== "val") {
+        throw new Error("getOrInsertComputed insert failed");
+      }
+      if (gicMap.getOrInsertComputed("gicKey", () => "unused") !== "val") {
+        throw new Error("getOrInsertComputed hit failed");
+      }
+      if (gicMap.getOrInsertComputed("gicMiss", () => "clean") !== "clean") {
+        throw new Error("getOrInsertComputed second insert failed");
+      }
+
+      // Map.groupBy marks on tainted key and suppresses internal lookup.
+      const grouped = Map.groupBy([1, 2], () => taintedKey);
+      if (grouped.get("groupMiss") !== undefined) {
+        throw new Error("Map.groupBy miss failed");
+      }
+
+      // ES2025 Set methods propagate marks.
+      const sMarked = new Set([taintedKey]);
+      const sClean = new Set(["otherKey"]);
+      const u = sClean.union(sMarked);
+      const inter = sMarked.intersection(new Set([taintedKey, "x"]));
+      const symDiff = sClean.symmetricDifference(sMarked);
+      const diff = sMarked.difference(sClean);
+      void u.has("uMiss");
+      void inter.has("interMiss");
+      void symDiff.has("symDiffMiss");
+      void diff.has("diffMiss");
+
+      // Live pre-existing and exhausted Map/Set iterators (RS1).
+      const liveMap = new Map([["first", 1], ["second", 2]]);
+      const liveMapIt = liveMap.keys();
+      const firstMapStep = nextMapKey(liveMapIt);
+      if (firstMapStep.value !== "first" || firstMapStep.value.taint.length !== 0) {
+        throw new Error("pre-mark Map iterator key should be untainted");
+      }
+      liveMap.set("markKey", taintedVal);
+      const secondMapStep = nextMapKey(liveMapIt);
+      if (secondMapStep.value !== "second" || secondMapStep.value.taint.length === 0) {
+        throw new Error("post-mark live Map iterator key should be tainted");
+      }
+      nextMapKey(liveMapIt);
+      const mapDone1 = nextMapKey(liveMapIt);
+      const mapDone2 = nextMapKey(liveMapIt);
+      if (!mapDone1.done || !mapDone2.done) {
+        throw new Error("exhausted Map iterator failed");
+      }
+
+      const liveSet = new Set(["sFirst", "sSecond"]);
+      const liveSetIt = liveSet.values();
+      const firstSetStep = nextSetVal(liveSetIt);
+      if (firstSetStep.value !== "sFirst" || firstSetStep.value.taint.length !== 0) {
+        throw new Error("pre-mark Set iterator value should be untainted");
+      }
+      liveSet.add(taintedVal);
+      const secondSetStep = nextSetVal(liveSetIt);
+      if (secondSetStep.value !== "sSecond" || secondSetStep.value.taint.length === 0) {
+        throw new Error("post-mark live Set iterator value should be tainted");
+      }
+      nextSetVal(liveSetIt);
+      const setDone1 = nextSetVal(liveSetIt);
+      const setDone2 = nextSetVal(liveSetIt);
+      if (!setDone1.done || !setDone2.done) {
+        throw new Error("exhausted Set iterator failed");
+      }
+
+      // Set.prototype.entries() taints both [v, v] slots without tainting atoms.
+      const pair = liveSet.entries().next().value;
+      if (pair[0] !== "sFirst" || pair[1] !== "sFirst" ||
+          pair[0].taint.length === 0 || pair[1].taint.length === 0) {
+        throw new Error("Set.entries pair slots not both tainted");
+      }
+      if ("sFirst".taint.length !== 0 || "second".taint.length !== 0) {
+        throw new Error("literal atom tainted by collection iterator");
+      }
+
+      // Non-string keys: int32 recorded, BigInt/Infinity/out-of-range skipped safely.
+      void giMap.get(BigInt(1));
+      void giMap.get(Infinity);
+      void giMap.get(-Infinity);
+      void giMap.get(2147483648);
+      void giMap.get(-2147483648);
+      void sMarked.has(BigInt(1));
+      void sMarked.has(Infinity);
+      void sMarked.has(-2147483648);
+
+      // Map.prototype / Set.prototype cannot be marked as input objects (N3).
+      try {
+        Map.prototype.fxProtoProbe = taintedVal;
+        Set.prototype.fxProtoProbe = taintedVal;
+        const cleanMap = new Map();
+        const cleanSet = new Set();
+        void cleanMap.get("cleanProtoMapMiss");
+        void cleanSet.has("cleanProtoSetMiss");
+      } finally {
+        delete Map.prototype.fxProtoProbe;
+        delete Set.prototype.fxProtoProbe;
+      }
+
+      // Cyclic structuredClone allObjs back-reference integrity.
+      const cycObj = JSON.parse(bareJson);
+      cycObj.self = cycObj;
+      const cycObjClone = structuredClone(cycObj);
+      if (cycObjClone.self !== cycObjClone) {
+        throw new Error("cyclic PlainObject clone broke self ref");
+      }
+      void cycObjClone.cycObjMiss;
+
+      const cycMap = new Map([["m", taintedVal]]);
+      cycMap.set("self", cycMap);
+      const cycMapClone = structuredClone(cycMap);
+      if (cycMapClone.get("self") !== cycMapClone) {
+        throw new Error("cyclic Map clone broke self ref");
+      }
+      void cycMapClone.get("cycMapMiss");
+
+      const cycSet = new Set([taintedKey]);
+      cycSet.add(cycSet);
+      const cycSetClone = structuredClone(cycSet);
+      if (!cycSetClone.has(cycSetClone)) {
+        throw new Error("cyclic Set clone broke self ref");
+      }
+      void cycSetClone.has("cycSetMiss");
+    }
+
+    is(typeof Map.prototype.getOrInsertComputed, "function",
+       "Map.prototype.getOrInsertComputed is available");
+    runEdgeWorkload();
+    await flushMicrotasks();
+
+    const hasRec = (source, op, key, present) =>
+      records.some(r => r.kind === "property" && r.source === source &&
+                        r.operation === op && r.key === key &&
+                        r.present === present);
+    ok(hasRec("Map", "MapGet", "giKey", true), "getOrInsert hit recorded");
+    ok(hasRec("Map", "MapGet", "giMiss", false), "getOrInsert marks map");
+    ok(hasRec("Map", "MapHas", "gicKey", true), "getOrInsertComputed hit MapHas recorded");
+    ok(hasRec("Map", "MapGet", "gicKey", true), "getOrInsertComputed hit MapGet recorded");
+    ok(hasRec("Map", "MapHas", "gicMiss", false), "getOrInsertComputed miss MapHas recorded");
+    ok(!hasRec("Map", "MapGet", taintedKey, true), "Map.groupBy internal lookup suppressed");
+    ok(hasRec("Map", "MapGet", "groupMiss", false), "Map.groupBy marks map");
+    ok(hasRec("Set", "SetHas", "uMiss", false), "Set.union propagates mark");
+    ok(hasRec("Set", "SetHas", "interMiss", false), "Set.intersection propagates mark");
+    ok(hasRec("Set", "SetHas", "symDiffMiss", false), "Set.symmetricDifference propagates mark");
+    ok(hasRec("Set", "SetHas", "diffMiss", false), "Set.difference propagates mark");
+    ok(hasRec("Map", "MapGet", "-2147483648", false), "Map records INT32_MIN key");
+    ok(hasRec("Set", "SetHas", "-2147483648", false), "Set records INT32_MIN key");
+    ok(!records.some(r => r.source === "Map" &&
+                          (r.key === "1" || r.key === "Infinity" ||
+                           r.key === "-Infinity" || r.key === "2147483648")),
+       "Map skips BigInt, Infinity, and out-of-range int keys");
+    ok(!records.some(r => r.key === "cleanProtoMapMiss" ||
+                          r.key === "cleanProtoSetMiss"),
+       "Map.prototype and Set.prototype remain unmarked");
+    ok(hasRec("object", "GetProp", "cycObjMiss", false), "cyclic PlainObject clone stays marked");
+    ok(hasRec("Map", "MapGet", "cycMapMiss", false), "cyclic Map clone stays marked");
+    ok(hasRec("Set", "SetHas", "cycSetMiss", false), "cyclic Set clone stays marked");
+
+    // Debug-active gczeal stress pass across modes 2, 10, 14, and 19.
+    const testing = SpecialPowers.Cu.getJSTestingFunctions();
+    if (typeof testing.gczeal === "function") {
+      try {
+        for (const mode of [2, 10, 14, 19]) {
+          if (typeof testing.finishgc === "function") {
+            testing.finishgc();
+          }
+          testing.gczeal(mode, 1);
+          runEdgeWorkload();
+          testing.gczeal(0);
+          ok(true, "gczeal(" + mode + ", 1) edge-case stress passed");
+        }
+        // Exercise TaintIndexedDBCollectionKeys synchronously under compacting GC.
+        const idbDb = await new Promise((resolve, reject) => {
+          const open = indexedDB.open(dbName, 1);
+          open.onupgradeneeded = () => open.result.createObjectStore("store");
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => resolve(open.result);
+        });
+        try {
+          const tx = idbDb.transaction("store", "readwrite");
+          const done = new Promise((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+          const keyMap = new Map([[taintedKey, 1], ["plainKey", 2]]);
+          const keySet = new Set([taintedKey, "plainSetKey"]);
+          testing.gczeal(14, 1);
+          tx.objectStore("store").put({keyMap, keySet}, "zealEntry");
+          testing.gczeal(0);
+          await done;
+          ok(true, "gczeal(14, 1) IndexedDB collection key cloning passed");
+        } finally {
+          idbDb.close();
+        }
+      } finally {
+        testing.gczeal(0);
+        if (typeof testing.finishgc === "function") {
+          testing.finishgc();
+        }
+      }
+    }
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    await deleteDb(dbName);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
 </script>

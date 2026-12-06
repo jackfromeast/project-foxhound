@@ -224,6 +224,13 @@ function testSetMethodsPropagationAndSuppression() {
   assertEq(collectionRecords.length, 0,
            "Set methods emitted spurious collection records: " +
                JSON.stringify(collectionRecords));
+  // Self-hosted Set.js for-of loops still emit transient {value, done} plain-object
+  // reads from the deferred Wave 3a S3 iterator-result follow-up; reject all else.
+  const unexpectedRecords = records.filter(
+      r => !(r.source === "object" && (r.key === "done" || r.key === "value")));
+  assertEq(unexpectedRecords.length, 0,
+           "Set methods emitted unexpected non-iterator-result records: " +
+               JSON.stringify(unexpectedRecords));
 
   // User-defined set-like has() callback MUST still record its own reads.
   const watched = new Set([attacker("secret")]);

@@ -444,6 +444,16 @@ bool BaselineCacheIRCompiler::emitGuardFunctionScript(
 
 bool BaselineCacheIRCompiler::emitGuardSpecificAtom(StringOperandId strId,
                                                     uint32_t expectedOffset) {
+  return emitGuardSpecificAtomShared(strId, expectedOffset, false);
+}
+
+bool BaselineCacheIRCompiler::emitGuardSpecificUntaintedAtom(
+    StringOperandId strId, uint32_t expectedOffset) {
+  return emitGuardSpecificAtomShared(strId, expectedOffset, true);
+}
+
+bool BaselineCacheIRCompiler::emitGuardSpecificAtomShared(
+    StringOperandId strId, uint32_t expectedOffset, bool requireUntainted) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
   Register str = allocator.useRegister(masm, strId);
   AutoScratchRegister scratch(allocator, masm);
@@ -462,6 +472,11 @@ bool BaselineCacheIRCompiler::emitGuardSpecificAtom(StringOperandId strId,
   // must be a different string.
   masm.branchTest32(Assembler::NonZero, Address(str, JSString::offsetOfFlags()),
                     Imm32(StringFlags::ATOM_BIT), failure->label());
+
+  if (requireUntainted) {
+    masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                   ImmPtr(nullptr), failure->label());
+  }
 
   masm.tryFastAtomize(str, scratch, scratch, &notCachedAtom);
   masm.branchPtr(Assembler::Equal, atomAddr, scratch, &done);
@@ -493,6 +508,42 @@ bool BaselineCacheIRCompiler::emitGuardSpecificAtom(StringOperandId strId,
   masm.branchIfFalseBool(scratch, failure->label());
 
   masm.bind(&done);
+  return true;
+}
+
+bool BaselineCacheIRCompiler::emitGuardNotTaintedString(ValOperandId valueId) {
+  ValueOperand value = allocator.useValueRegister(masm, valueId);
+  AutoScratchRegister scratch(allocator, masm);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  Label done;
+  masm.branchTestString(Assembler::NotEqual, value, &done);
+  masm.unboxString(value, scratch);
+  masm.branchPtr(Assembler::NotEqual,
+                 Address(scratch, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                 failure->label());
+  masm.bind(&done);
+  return true;
+}
+
+bool BaselineCacheIRCompiler::emitGuardNoObjectFlag(ObjOperandId objId,
+                                                    uint32_t flag) {
+  Register obj = allocator.useRegister(masm, objId);
+  AutoScratchRegister scratch(allocator, masm);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  masm.loadObjShapeUnsafe(obj, scratch);
+  masm.branchTest32(Assembler::NonZero,
+                    Address(scratch, Shape::offsetOfObjectFlags()), Imm32(flag),
+                    failure->label());
   return true;
 }
 

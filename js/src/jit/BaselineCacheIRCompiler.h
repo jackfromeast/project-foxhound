@@ -75,6 +75,9 @@ class MOZ_RAII BaselineCacheIRCompiler : public CacheIRCompiler {
   [[nodiscard]] bool emitStoreSlotShared(bool isFixed, ObjOperandId objId,
                                          uint32_t offsetOffset,
                                          ValOperandId rhsId);
+  [[nodiscard]] bool emitGuardSpecificAtomShared(StringOperandId strId,
+                                                 uint32_t expectedOffset,
+                                                 bool requireUntainted);
   [[nodiscard]] bool emitAddAndStoreSlotShared(
       CacheOp op, ObjOperandId objId, uint32_t offsetOffset, ValOperandId rhsId,
       uint32_t newShapeOffset, mozilla::Maybe<uint32_t> numNewSlotsOffset,

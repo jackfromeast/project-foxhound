@@ -586,6 +586,7 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
     DECLARE_CACHEOP_CASE(GuardIsNotUninitializedLexical);
     DECLARE_CACHEOP_CASE(GuardToBoolean);
     DECLARE_CACHEOP_CASE(GuardToString);
+    DECLARE_CACHEOP_CASE(GuardNotTaintedString);
     DECLARE_CACHEOP_CASE(GuardToSymbol);
     DECLARE_CACHEOP_CASE(GuardToBigInt);
     DECLARE_CACHEOP_CASE(GuardIsNumber);
@@ -602,6 +603,7 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
     DECLARE_CACHEOP_CASE(GuardProto);
     DECLARE_CACHEOP_CASE(GuardNullProto);
     DECLARE_CACHEOP_CASE(GuardClass);
+    DECLARE_CACHEOP_CASE(GuardNoObjectFlag);
     DECLARE_CACHEOP_CASE(GuardAnyClass);
     DECLARE_CACHEOP_CASE(GuardGlobalGeneration);
     DECLARE_CACHEOP_CASE(HasClassResult);
@@ -618,6 +620,7 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
     DECLARE_CACHEOP_CASE(GuardSpecificFunction);
     DECLARE_CACHEOP_CASE(GuardFunctionScript);
     DECLARE_CACHEOP_CASE(GuardSpecificAtom);
+    DECLARE_CACHEOP_CASE(GuardSpecificUntaintedAtom);
     DECLARE_CACHEOP_CASE(GuardSpecificSymbol);
     DECLARE_CACHEOP_CASE(GuardSpecificInt32);
     DECLARE_CACHEOP_CASE(GuardNoDenseElements);
@@ -979,6 +982,15 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
         DISPATCH_CACHEOP();
       }
 
+      CACHEOP_CASE(GuardNotTaintedString) {
+        ValOperandId valueId = cacheIRReader.valOperandId();
+        Value value = READ_VALUE_REG(valueId.id());
+        if (value.isString() && value.toString()->isTainted()) {
+          FAIL_IC();
+        }
+        DISPATCH_CACHEOP();
+      }
+
       CACHEOP_CASE(GuardToSymbol) {
         ValOperandId inputId = cacheIRReader.valOperandId();
         Value v = READ_VALUE_REG(inputId.id());
@@ -1254,6 +1266,16 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
         DISPATCH_CACHEOP();
       }
 
+      CACHEOP_CASE(GuardNoObjectFlag) {
+        ObjOperandId objId = cacheIRReader.objOperandId();
+        uint32_t flag = cacheIRReader.uint32Immediate();
+        JSObject* obj = reinterpret_cast<JSObject*>(READ_REG(objId.id()));
+        if (obj->hasFlag(static_cast<ObjectFlag>(flag))) {
+          FAIL_IC();
+        }
+        DISPATCH_CACHEOP();
+      }
+
       CACHEOP_CASE(GuardAnyClass) {
         ObjOperandId objId = cacheIRReader.objOperandId();
         uint32_t claspOffset = cacheIRReader.stubOffset();
@@ -1442,6 +1464,17 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
         uintptr_t expected = stubInfo->getStubRawWord(cstub, expectedOffset);
         if (expected != READ_REG(strId.id())) {
           // TODO: BaselineCacheIRCompiler also checks for equal strings
+          FAIL_IC();
+        }
+        DISPATCH_CACHEOP();
+      }
+
+      CACHEOP_CASE(GuardSpecificUntaintedAtom) {
+        StringOperandId strId = cacheIRReader.stringOperandId();
+        uint32_t expectedOffset = cacheIRReader.stubOffset();
+        JSString* str = reinterpret_cast<JSString*>(READ_REG(strId.id()));
+        uintptr_t expected = stubInfo->getStubRawWord(cstub, expectedOffset);
+        if (str->isTainted() || expected != READ_REG(strId.id())) {
           FAIL_IC();
         }
         DISPATCH_CACHEOP();

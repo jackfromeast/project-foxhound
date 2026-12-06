@@ -71,6 +71,12 @@ struct InputRecord {
   size_t keyLength = 0;
   bool hasKey = false;
   bool present = false;
+  uint32_t taintSourceMask = 0;
+  const char16_t* value = nullptr;
+  size_t valueLength = 0;
+  const char* valueTag = nullptr;
+  uint64_t markId = 0;
+  const char* via = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are
@@ -115,6 +121,18 @@ class MOZ_RAII JS_PUBLIC_API AutoTaintReportDispatch {
   explicit AutoTaintReportDispatch(JSContext* cx);
   ~AutoTaintReportDispatch();
 };
+
+// Mirrors tainting.active && tainting.input_report.enabled &&
+// tainting.input_objects.enabled into SpiderMonkey via a relaxed atomic.
+extern JS_PUBLIC_API void SetInputObjectsEnabled(bool enabled);
+extern JS_PUBLIC_API bool GetInputObjectsEnabled();
+
+// Discards JIT code, megamorphic property caches, and per-realm plain-object
+// assign caches after input-object tracking transitions from off to on.
+extern JS_PUBLIC_API void FlushJITAndCachesForInputObjects(JSContext* cx);
+
+// Drains the count of objects skipped in |zone| due to the per-zone mark cap.
+extern JS_PUBLIC_API uint32_t TakeDroppedZoneMarkCount(JS::Zone* zone);
 
 }  // namespace JS
 

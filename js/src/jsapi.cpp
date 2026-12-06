@@ -90,6 +90,7 @@
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
 #include "vm/FunctionPrefixKind.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSAtomState.h"
 #include "vm/JSAtomUtils.h"  // Atomize, AtomizeWithoutActiveZone, AtomizeChars, PinAtom, ClassName
@@ -5126,62 +5127,98 @@ static bool IsTaintSourceContainer(JSObject* obj) {
 // so that a flow keeps a hop such as a message however deep its string sits.
 // The strings share one source node. Each object is visited once, at most
 // kMaxTaintSourceValues values are visited, and nothing in the walk can GC.
-JS_PUBLIC_API void
-JS_MarkTaintSource(JSContext* cx, JS::MutableHandleValue value, const TaintOperation& op)
-{
-  JS::AutoAssertNoGC nogc(cx);
+JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
+                                      JS::MutableHandleValue value,
+                                      const TaintOperation& op) {
   TaintFlow source(op);
-  Vector<NativeObject*, 8, SystemAllocPolicy> pending;
-  HashSet<JSObject*, PointerHasher<JSObject*>, SystemAllocPolicy> seen;
-  size_t budget = kMaxTaintSourceValues;
-  auto visit = [&](const Value& v) {
-    if (budget == 0) {
-      return false;
-    }
-    budget--;
-    if (v.isString()) {
-      JSString* str = v.toString();
-      if (!str->isAtom() && str->length() > 0) {
-        str->taint().overlay(0, str->length(), source);
-      }
-    } else if (v.isObject() && IsTaintSourceContainer(&v.toObject())) {
-      JSObject* obj = &v.toObject();
-      auto p = seen.lookupForAdd(obj);
-      if (!p &&
-          (!seen.add(p, obj) || !pending.append(&obj->as<NativeObject>()))) {
+  uint32_t attackerMask =
+      InputObjectsEnabled() && op.isSource() ? AttackerSourceBit(op.name()) : 0;
+  static constexpr size_t kMaxMarkedObjectsPerMessage = 256;
+  JS::RootedVector<JSObject*> toMark(cx);
+  bool allocationFailed = false;
+  {
+    JS::AutoAssertNoGC nogc(cx);
+    Vector<NativeObject*, 8, SystemAllocPolicy> pending;
+    HashSet<JSObject*, PointerHasher<JSObject*>, SystemAllocPolicy> seen;
+    size_t budget = kMaxTaintSourceValues;
+    auto visit = [&](const Value& v) {
+      if (budget == 0) {
         return false;
       }
-    }
-    return true;
-  };
+      budget--;
+      if (v.isString()) {
+        JSString* str = v.toString();
+        if (!str->isAtom() && str->length() > 0) {
+          str->taint().overlay(0, str->length(), source);
+        }
+      } else if (v.isObject() && IsTaintSourceContainer(&v.toObject())) {
+        JSObject* obj = &v.toObject();
+        auto p = seen.lookupForAdd(obj);
+        bool isNew = !p;
+        if (isNew &&
+            (!seen.add(p, obj) || !pending.append(&obj->as<NativeObject>()))) {
+          allocationFailed = true;
+          return false;
+        }
+        if (isNew && attackerMask != 0 && IsMarkableInputObject(obj) &&
+            toMark.length() < kMaxMarkedObjectsPerMessage &&
+            !toMark.append(obj)) {
+          allocationFailed = true;
+          return false;
+        }
+      }
+      return true;
+    };
 
-  if (!visit(value)) {
-    return;
+    if (visit(value)) {
+      while (!pending.empty()) {
+        NativeObject* obj = pending.popCopy();
+        bool more = true;
+        for (uint32_t i = 0; i < obj->slotSpan(); i++) {
+          if (!visit(obj->getSlot(i))) {
+            more = false;
+            break;
+          }
+        }
+        if (!more) {
+          break;
+        }
+        for (uint32_t i = 0; i < obj->getDenseInitializedLength(); i++) {
+          if (!visit(obj->getDenseElement(i))) {
+            more = false;
+            break;
+          }
+        }
+        if (!more) {
+          break;
+        }
+        if (obj->is<MapObject>()) {
+          more =
+              MapObject::Table(&obj->as<MapObject>())
+                  .forEachEntry([&](auto& entry) {
+                    return visit(entry.key.get()) && visit(entry.value.get());
+                  });
+        } else if (obj->is<SetObject>()) {
+          more = SetObject::Table(&obj->as<SetObject>())
+                     .forEachEntry(
+                         [&](auto& entry) { return visit(entry.get()); });
+        }
+        if (!more) {
+          break;
+        }
+      }
+    }
   }
-  while (!pending.empty()) {
-    NativeObject* obj = pending.popCopy();
-    for (uint32_t i = 0; i < obj->slotSpan(); i++) {
-      if (!visit(obj->getSlot(i))) {
-        return;
-      }
-    }
-    for (uint32_t i = 0; i < obj->getDenseInitializedLength(); i++) {
-      if (!visit(obj->getDenseElement(i))) {
-        return;
-      }
-    }
-    bool more = true;
-    if (obj->is<MapObject>()) {
-      more = MapObject::Table(&obj->as<MapObject>())
-                 .forEachEntry([&](auto& entry) {
-                   return visit(entry.key.get()) && visit(entry.value.get());
-                 });
-    } else if (obj->is<SetObject>()) {
-      more = SetObject::Table(&obj->as<SetObject>())
-                 .forEachEntry([&](auto& entry) { return visit(entry.get()); });
-    }
-    if (!more) {
-      return;
+  if (allocationFailed) {
+    cx->recoverFromOutOfMemory();
+  }
+  for (size_t i = 0; i < toMark.length(); i++) {
+    RootedObject obj(cx, toMark[i]);
+    JSAutoRealm ar(cx, obj);
+    if (!MaybeMarkInputObject(cx, obj, attackerMask, source,
+                              InputMarkVia::MessageEvent)) {
+      cx->recoverFromOutOfMemory();
+      break;
     }
   }
 }

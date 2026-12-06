@@ -6,14 +6,19 @@
 
 #include "mozilla/dom/InputReport.h"
 
+#include <type_traits>
+
+#include "Taint.h"
 #include "js/Array.h"
-#include "js/friend/TaintInputReport.h"
+#include "js/HeapAPI.h"
 #include "js/PropertyAndElement.h"
 #include "js/String.h"
+#include "js/friend/TaintInputReport.h"
 #include "jsapi.h"
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/CycleCollectedJSContext.h"
 #include "mozilla/EventDispatcher.h"
+#include "mozilla/Preferences.h"
 #include "mozilla/RandomNum.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CustomEvent.h"
@@ -22,6 +27,7 @@
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerPrivate.h"
 #include "mozilla/dom/WorkerScope.h"
+#include "mozilla/dom/workerinternals/RuntimeService.h"
 #include "nsContentUtils.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIGlobalObject.h"
@@ -36,8 +42,6 @@
 #include "nsThreadUtils.h"
 #include "xpcpublic.h"
 
-#include <type_traits>
-
 namespace mozilla::dom {
 
 namespace {
@@ -45,6 +49,7 @@ namespace {
 // Budgets, see "Dedup, budgets and dropped counts" in
 // taint/docs/InputReports.md.
 constexpr uint32_t kDistinctKeysPerKind = 4096;
+constexpr uint32_t kMaxRepeatRecordsPerObject = 256;
 constexpr uint32_t kRepeatRecords = 4096;
 constexpr uint32_t kKeylessSitesPerSource = 256;
 constexpr uint32_t kEnumerateRecords = 1024;
@@ -99,22 +104,26 @@ bool DefineBool(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
 struct Dropped {
   uint32_t mExcerpt = 0;
   uint32_t mRepeat = 0;
+  uint32_t mObjectRepeat = 0;
   uint32_t mKeylessSite = 0;
   uint32_t mKindBudget = 0;
   uint32_t mDistinctKey = 0;
   uint32_t mBytes = 0;
   uint32_t mDedupTable = 0;
+  uint32_t mZoneMarkCap = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
   void Add(const Dropped& aOther) {
     mExcerpt += aOther.mExcerpt;
     mRepeat += aOther.mRepeat;
+    mObjectRepeat += aOther.mObjectRepeat;
     mKeylessSite += aOther.mKeylessSite;
     mKindBudget += aOther.mKindBudget;
     mDistinctKey += aOther.mDistinctKey;
     mBytes += aOther.mBytes;
     mDedupTable += aOther.mDedupTable;
+    mZoneMarkCap += aOther.mZoneMarkCap;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -140,7 +149,15 @@ const char* ValueTag(const JS::Value& aValue) {
 }
 
 const char* KindName(InputReportKind aKind) {
-  return aKind == InputReportKind::Enumerate ? "enumerate" : "read";
+  switch (aKind) {
+    case InputReportKind::Read:
+      return "read";
+    case InputReportKind::Enumerate:
+      return "enumerate";
+    case InputReportKind::Property:
+      return "property";
+  }
+  MOZ_CRASH("Unexpected input report kind");
 }
 
 const char* TierName(JS::InputReadTier aTier) {
@@ -183,6 +200,8 @@ struct InputReportRecord {
   nsTArray<nsString> mNames;
   bool mNamesCut = false;
   bool mPresent = false;
+  uint64_t mMarkId = 0;
+  const char* mVia = nullptr;
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
   nsTArray<nsCString> mTaintSources;
@@ -241,6 +260,8 @@ class InputReportBuffer final {
            const TaintLocation* aLocation = nullptr);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
+  void AddZoneMarkDrops(uint32_t aCount);
+  void NoteZoneMarkDrops(JS::Zone* aZone);
   MOZ_CAN_RUN_SCRIPT void Flush();
 
  private:
@@ -268,10 +289,11 @@ class InputReportBuffer final {
   nsTHashMap<nsCStringHashKey, std::pair<double, uint32_t>> mDedup;
   nsTArray<nsCString> mDirtyCounts;
   nsTHashSet<nsCStringHashKey> mDistinct;
-  uint32_t mDistinctPerKind[2] = {0, 0};
+  uint32_t mDistinctPerKind[3] = {0, 0, 0};
   uint32_t mRepeats = 0;
   uint32_t mEnumerates = 0;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
+  nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
   size_t mBytes = 0;
   Dropped mDropped;
   bool mDroppedChanged = false;
@@ -397,6 +419,12 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
   if (!DefineBool(aCx, obj, "present", aRecord.mPresent)) {
     return false;
   }
+  if (aRecord.mKind == InputReportKind::Property &&
+      (!JS_DefineProperty(aCx, obj, "mark", double(aRecord.mMarkId),
+                          JSPROP_ENUMERATE) ||
+       !DefineAscii(aCx, obj, "via", aRecord.mVia))) {
+    return false;
+  }
   if (aRecord.mValueMatch &&
       !DefineBool(aCx, obj, "value_match", *aRecord.mValueMatch)) {
     return false;
@@ -456,6 +484,8 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "repeat", aDropped.mRepeat,
                          JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "object_repeat", aDropped.mObjectRepeat,
+                         JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "keyless_site", aDropped.mKeylessSite,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "kind_budget", aDropped.mKindBudget,
@@ -465,6 +495,8 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
       !JS_DefineProperty(aCx, obj, "bytes", aDropped.mBytes,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "dedup_table", aDropped.mDedupTable,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "zone_mark_cap", aDropped.mZoneMarkCap,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
@@ -510,6 +542,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mKind = aRead.mKind;
   record.mSource = aRead.mSource;
   record.mOperation = aRead.mOperation;
+  record.mPresent = aRead.mPresent;
+  record.mMarkId = aRead.mMarkId;
+  record.mVia = aRead.mVia;
   if (aRead.mKey) {
     record.mHasKey = true;
     CopyUntainted(*aRead.mKey, record.mKey);
@@ -519,12 +554,13 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   CutTo(record.mKey, kKeyCut, &record.mKeyCut);
 
-  // Distinct names are (kind, source, key), records add the operation and the
-  // site.
   nsAutoCString distinctKey;
   distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
                            record.mHasKey);
   AppendUTF16toUTF8(record.mKey, distinctKey);
+  if (record.mKind == InputReportKind::Property) {
+    distinctKey.AppendPrintf("|%d", record.mPresent);
+  }
   nsAutoCString dedupKey(distinctKey);
   dedupKey.AppendPrintf("|%s|%u:%u:%u", record.mOperation, aSite.sourceId,
                         aSite.sourceStart, aSite.pcOffset);
@@ -567,7 +603,6 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       record.mNamesCut = true;
     }
   }
-  record.mPresent = aRead.mPresent;
   record.mCount = aRead.mCount;
   record.mValueMatch = aRead.mValueMatch;
   if (aRead.mTaintSources) {
@@ -631,6 +666,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   mBytes += bytes;
   Count(*admission, record.mSource);
+  if (record.mKind == InputReportKind::Property &&
+      *admission == Admission::Repeat && record.mMarkId != 0) {
+    mRepeatsPerObject.LookupOrInsert(record.mMarkId, 0)++;
+  }
   record.mSeq = mNextSeq++;
   mDedup.InsertOrUpdate(dedupKey, std::make_pair(double(record.mSeq), 1u));
   if (!mDistinct.Contains(distinctKey)) {
@@ -675,6 +714,12 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
       return drop(mDropped.mDistinctKey);
     }
     return Some(Admission::Distinct);
+  }
+  if (aRecord.mKind == InputReportKind::Property && aRecord.mMarkId != 0 &&
+      !StaticPrefs::tainting_input_report_tier_in_key() &&
+      mRepeatsPerObject.MaybeGet(aRecord.mMarkId).valueOr(0) >=
+          kMaxRepeatRecordsPerObject) {
+    return drop(mDropped.mObjectRepeat);
   }
   if (mRepeats >= kRepeatRecords || mBytes > kByteCap / 4 * 3) {
     return drop(mDropped.mRepeat);
@@ -818,8 +863,22 @@ void InputReportBuffer::CountLostBatch(size_t aCount, bool aSubframe) {
   mDroppedChanged = true;
 }
 
+void InputReportBuffer::AddZoneMarkDrops(uint32_t aCount) {
+  if (aCount != 0) {
+    mDropped.mZoneMarkCap += aCount;
+    mDroppedChanged = true;
+  }
+}
+
+void InputReportBuffer::NoteZoneMarkDrops(JS::Zone* aZone) {
+  AddZoneMarkDrops(JS::TakeDroppedZoneMarkCount(aZone));
+}
+
 void InputReportBuffer::Flush() {
   mFlushQueued = false;
+  if (JSObject* global = mGlobal->GetGlobalJSObjectPreserveColor()) {
+    NoteZoneMarkDrops(JS::GetObjectZone(global));
+  }
   if (mPending.IsEmpty() && mDirtyCounts.IsEmpty() && !mDroppedChanged) {
     return;
   }
@@ -1173,7 +1232,33 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
   }
   if (InputReportBuffer* buffer = aGlobal->GetInputReports()) {
     buffer->Flush();
+    return;
   }
+  if (!InputReportsEnabled()) {
+    return;
+  }
+  JSObject* global = aGlobal->GetGlobalJSObjectPreserveColor();
+  if (!global) {
+    return;
+  }
+  if (NS_IsMainThread()) {
+    nsPIDOMWindowInner* inner = aGlobal->GetAsInnerWindow();
+    nsIPrincipal* principal = aGlobal->PrincipalOrNull();
+    if (!inner || !inner->GetExtantDoc() || !inner->IsCurrentInnerWindow() ||
+        !principal || principal->IsSystemPrincipal() ||
+        principal->GetIsExpandedPrincipal()) {
+      return;
+    }
+  } else if (!IsWorkerGlobal(global)) {
+    return;
+  }
+  uint32_t dropped = JS::TakeDroppedZoneMarkCount(JS::GetObjectZone(global));
+  if (dropped == 0) {
+    return;
+  }
+  InputReportBuffer& buffer = aGlobal->EnsureInputReports();
+  buffer.AddZoneMarkDrops(dropped);
+  buffer.Flush();
 }
 
 namespace {
@@ -1183,6 +1268,11 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     return;
   }
   InputRead read;
+  if (aRecord.kind && strcmp(aRecord.kind, "property") == 0) {
+    read.mKind = InputReportKind::Property;
+  } else if (aRecord.kind && strcmp(aRecord.kind, "enumerate") == 0) {
+    read.mKind = InputReportKind::Enumerate;
+  }
   read.mSource = aRecord.source;
   read.mOperation = aRecord.operation;
   nsString key;
@@ -1191,7 +1281,40 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     read.mKey = &key;
   }
   read.mPresent = aRecord.present;
-  ReportInputRead(read);
+  read.mMarkId = aRecord.markId;
+  read.mVia = aRecord.via;
+  nsTArray<nsCString> sources;
+  for (size_t i = 0; i < std::size(kAttackerSources); ++i) {
+    if ((aRecord.taintSourceMask & (uint32_t{1} << i)) != 0u) {
+      sources.AppendElement(
+          nsCString(kAttackerSources[i].data(), kAttackerSources[i].size()));
+    }
+  }
+  read.mTaintSources = &sources;
+  read.mNeedsAttackerSource = read.mKind == InputReportKind::Property;
+  nsString value;
+  if (aRecord.present &&
+      (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
+    if (aRecord.value) {
+      value.Assign(aRecord.value, aRecord.valueLength);
+      read.mValue = &value;
+    } else {
+      read.mValueTag = aRecord.valueTag;
+    }
+  }
+  if (LacksAttackerSource(read)) {
+    return;
+  }
+  Maybe<Reader> reader = FindReader(aCx);
+  if (!reader) {
+    return;
+  }
+  InputReportBuffer& buffer = reader->mGlobal->EnsureInputReports();
+  if (JSObject* global = JS::CurrentGlobalOrNull(aCx)) {
+    buffer.NoteZoneMarkDrops(JS::GetObjectZone(global));
+  }
+  buffer.Add(aCx, read, reader->mSite,
+             reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
 }
 
 bool GetTaintReportTargets(JSContext* aCx, JS::Handle<JSObject*> aGlobal,
@@ -1215,10 +1338,53 @@ bool GetTaintReportTargets(JSContext* aCx, JS::Handle<JSObject*> aGlobal,
 const JS::InputReportCallbacks kInputReportCallbacks = {ReportEngineRecord,
                                                         GetTaintReportTargets};
 
+constexpr const char* kInputObjectsPrefs[] = {
+    "tainting.active",
+    "tainting.input_report.enabled",
+    "tainting.input_objects.enabled",
+};
+
+bool EffectiveInputObjectsEnabled() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_input_report_enabled() &&
+         StaticPrefs::tainting_input_objects_enabled();
+}
+
+void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
+  MOZ_ASSERT(NS_IsMainThread());
+  bool wasEnabled = JS::GetInputObjectsEnabled();
+  bool nowEnabled = EffectiveInputObjectsEnabled();
+  JS::SetInputObjectsEnabled(nowEnabled);
+  if (!wasEnabled && nowEnabled) {
+    if (auto* cx = static_cast<JSContext*>(aClosure)) {
+      JS::FlushJITAndCachesForInputObjects(cx);
+    }
+    if (auto* rts = workerinternals::RuntimeService::GetService()) {
+      rts->FlushJITAndCachesForInputObjectsAllWorkers();
+    }
+  }
+}
+
 }  // namespace
 
 void InstallInputReportCallbacks(JSContext* aCx) {
   JS::SetInputReportCallbacks(aCx, &kInputReportCallbacks);
+  if (NS_IsMainThread()) {
+    JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
+    for (const char* pref : kInputObjectsPrefs) {
+      Preferences::RegisterCallback(OnInputObjectsPrefChanged,
+                                    nsDependentCString(pref), aCx);
+    }
+  }
+}
+
+void UninstallInputReportCallbacks(JSContext* aCx) {
+  if (NS_IsMainThread()) {
+    for (const char* pref : kInputObjectsPrefs) {
+      Preferences::UnregisterCallback(OnInputObjectsPrefChanged,
+                                      nsDependentCString(pref), aCx);
+    }
+  }
 }
 
 }  // namespace mozilla::dom

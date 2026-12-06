@@ -161,10 +161,10 @@ function CopyDataProperties(target, source, excludedItems) {
     // We abbreviate this by calling propertyIsEnumerable which is faster
     // and returns false for not defined properties.
     if (
-      !hasOwn(key, excludedItems) &&
+      !HasOwnSuppressed(excludedItems, key) &&
       callFunction(std_Object_propertyIsEnumerable, from, key)
     ) {
-      DefineDataProperty(target, key, from[key]);
+      DefineDataProperty(target, key, GetPropertySuppressed(from, key));
     }
   }
 
@@ -202,7 +202,7 @@ function CopyDataPropertiesUnfiltered(target, source) {
     // We abbreviate this by calling propertyIsEnumerable which is faster
     // and returns false for not defined properties.
     if (callFunction(std_Object_propertyIsEnumerable, from, key)) {
-      DefineDataProperty(target, key, from[key]);
+      DefineDataProperty(target, key, GetPropertySuppressed(from, key));
     }
   }
 

@@ -291,6 +291,14 @@
     obj: ObjId
     kind: GuardClassKindImm
 
+- name: GuardNoObjectFlag
+  shared: false
+  transpile: true
+  cost_estimate: 1
+  args:
+    obj: ObjId
+    flag: UInt32Imm
+
 # Guard on a realm fuse.
 - name: GuardFuse
   shared: true
@@ -581,6 +589,21 @@
   args:
     str: StringId
     expected: AtomField
+
+- name: GuardSpecificUntaintedAtom
+  shared: false
+  transpile: true
+  cost_estimate: 4
+  args:
+    str: StringId
+    expected: AtomField
+
+- name: GuardNotTaintedString
+  shared: false
+  transpile: true
+  cost_estimate: 1
+  args:
+    value: ValId
 
 - name: GuardSpecificSymbol
   shared: false

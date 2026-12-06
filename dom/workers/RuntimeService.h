@@ -136,6 +136,8 @@ class RuntimeService final : public nsIObserver {
 
   void UpdateAllWorkerContextOptions();
 
+  void FlushJITAndCachesForInputObjectsAllWorkers();
+
   void UpdateAllWorkerLanguages(const nsTArray<nsString>& aLanguages);
 
   static void SetDefaultJSGCSettings(JSGCParamKey aKey,

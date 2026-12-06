@@ -2988,6 +2988,42 @@
   lir_result_type: none
   lir_temps: 1
 
+- name: GuardSpecificUntaintedAtom
+  operands:
+    str: String
+  arguments:
+    atom: JSOffThreadAtom*
+  result_type: String
+  guard: true
+  alias_set:
+    load: ObjectFields
+  generate_lir: true
+  lir_result_type: none
+  lir_temps: 1
+
+- name: GuardNotTaintedString
+  operands:
+    value: Value
+  result_type: None
+  guard: true
+  alias_set:
+    load: ObjectFields
+  generate_lir: true
+  lir_temps: 1
+
+- name: GuardNoObjectFlag
+  operands:
+    object: Object
+  arguments:
+    flag: uint32_t
+  result_type: Object
+  guard: true
+  alias_set:
+    load: ObjectFields
+  generate_lir: true
+  lir_result_type: none
+  lir_temps: 1
+
 - name: GuardSpecificSymbol
   gen_boilerplate: false
 

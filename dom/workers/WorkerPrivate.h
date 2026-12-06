@@ -460,6 +460,8 @@ class WorkerPrivate final
   void UpdateContextOptionsInternal(JSContext* aCx,
                                     const JS::ContextOptions& aContextOptions);
 
+  void FlushJITAndCachesForInputObjectsInternal(JSContext* aCx);
+
   void UpdateTimezoneOverrideInternal(JSContext* aCx,
                                       const nsAString& aTimezone);
 
@@ -1129,6 +1131,8 @@ class WorkerPrivate final
   void MemoryPressure();
 
   void UpdateContextOptions(const JS::ContextOptions& aContextOptions);
+
+  void FlushJITAndCachesForInputObjects();
 
   void UpdateTimezoneOverride(const nsAString& aTimezone);
 

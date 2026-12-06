@@ -1,0 +1,269 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input objects from cross-frame messages</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+add_task(async function test_cross_frame_number_only_message() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  const frame = document.createElement("iframe");
+  let onMessage;
+  try {
+    const received = new Promise(resolve => {
+      onMessage = event => {
+        if (event.source !== frame.contentWindow) {
+          return;
+        }
+        window.removeEventListener("message", onMessage);
+        const data = event.data;
+        is(data.fxNumber, 7, "number-only message retains its value");
+        is(data.fxMissing, undefined, "missing message property is absent");
+        resolve();
+      };
+      window.addEventListener("message", onMessage);
+    });
+    frame.srcdoc = '<script>parent.postMessage({fxNumber: 7}, "*")</' + 'script>';
+    document.body.appendChild(frame);
+    await received;
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const present = records.find(record => record.kind === "property" &&
+      record.key === "fxNumber");
+    const absent = records.find(record => record.kind === "property" &&
+      record.key === "fxMissing");
+    ok(present, "message object reports its number property");
+    ok(absent, "message object reports its missing property");
+    if (present && absent) {
+      is(present.present, true, "number property is present");
+      is(present.excerpt, "[number]", "number value is tagged");
+      is(present.via, "message", "message walk marked the object");
+      ok(present.taint_sources.includes("MessageEvent"),
+         "record includes the message source");
+      is(absent.present, false, "missing property is absent");
+      is(absent.excerpt, null, "missing property has no excerpt");
+    }
+  } finally {
+    frame.remove();
+    window.removeEventListener("message", onMessage);
+    window.removeEventListener("__inputreport", onReport);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_cross_compartment_message_event_read() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const records = [];
+  const onReport = event => {
+    if (!event.detail.subframe) {
+      records.push(...event.detail.records);
+    }
+  };
+  window.addEventListener("__inputreport", onReport);
+  const frame = document.createElement("iframe");
+  let onMessage;
+  try {
+    let resolveReady;
+    let resolveStashed;
+    const ready = new Promise(resolve => { resolveReady = resolve; });
+    const stashed = new Promise(resolve => { resolveStashed = resolve; });
+    onMessage = event => {
+      if (event.source !== frame.contentWindow) {
+        return;
+      }
+      if (event.data === "fx-frame-ready") {
+        resolveReady();
+      } else if (event.data === "fx-stashed") {
+        resolveStashed();
+      }
+    };
+    window.addEventListener("message", onMessage);
+    frame.srcdoc = '<script>' +
+      'window.addEventListener("message", event => {' +
+      '  window.stashedEvent = event;' +
+      '  parent.postMessage("fx-stashed", "*");' +
+      '});' +
+      'parent.postMessage("fx-frame-ready", "*");' +
+      '</' + 'script>';
+    document.body.appendChild(frame);
+    await ready;
+
+    frame.contentWindow.postMessage({fxCrossRealm: 42}, "*");
+    await stashed;
+
+    const iframeEvent = frame.contentWindow.stashedEvent;
+    ok(iframeEvent, "iframe stashed MessageEvent without reading data");
+    const data = iframeEvent.data;
+    is(data.fxCrossRealm, 42, "parent reads stashed iframe MessageEvent data");
+    is(data.fxCrossRealmMissing, undefined,
+       "missing property on stashed iframe MessageEvent data stays absent");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const present = records.find(record => record.kind === "property" &&
+      record.key === "fxCrossRealm");
+    const absent = records.find(record => record.kind === "property" &&
+      record.key === "fxCrossRealmMissing");
+    ok(present, "cross-realm MessageEvent data reports present property");
+    ok(absent, "cross-realm MessageEvent data reports absent property");
+    if (present && absent) {
+      is(present.present, true, "cross-realm property is present");
+      is(present.excerpt, "[number]", "cross-realm number value is tagged");
+      is(present.via, "message", "cross-realm object is marked via message");
+      ok(present.taint_sources.includes("MessageEvent"),
+         "cross-realm record includes MessageEvent source");
+      is(absent.present, false, "cross-realm missing property is absent");
+      is(absent.excerpt, null, "cross-realm missing property has no excerpt");
+      is(absent.mark, present.mark, "cross-realm reads share one mark");
+    }
+  } finally {
+    frame.remove();
+    window.removeEventListener("message", onMessage);
+    window.removeEventListener("__inputreport", onReport);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_worker_pref_enable_after_warmup() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", false],
+  ]});
+
+  let prefLevels = 1;
+  const originalURL = location.href;
+  const observations = [];
+  const onReport = event => {
+    for (const record of event.detail.records) {
+      observations.push({record, workers: event.detail.workers});
+    }
+  };
+  window.addEventListener("__inputreport", onReport);
+
+  const workerScript = `
+    const retained = self.location.href;
+    function write(value) {
+      const target = {};
+      target.fxWorkerPrefToggle = value;
+      return target;
+    }
+    for (let i = 0; i < 3000; i++) {
+      write("clean");
+    }
+    self.onmessage = event => {
+      if (event.data !== "probe") {
+        return;
+      }
+      const target = write(retained);
+      postMessage({phase: "probe", length: target.fxWorkerPrefToggle.length});
+    };
+    const offTarget = write(retained);
+    postMessage({phase: "ready", length: offTarget.fxWorkerPrefToggle.length});
+  `;
+  let workerURL;
+  let worker;
+  let onWorkerMessage;
+  const phases = new Map();
+
+  async function waitForPhase(phase) {
+    await SimpleTest.promiseWaitForCondition(
+      () => phases.has(phase), `worker did not send ${phase}`, 25, 400);
+    return phases.get(phase);
+  }
+
+  try {
+    workerURL = URL.createObjectURL(
+      new Blob([workerScript], {type: "application/javascript"}));
+    worker = new Worker(workerURL);
+    onWorkerMessage = event => {
+      const data = event.data;
+      if (data?.phase) {
+        phases.set(data.phase, data);
+      }
+    };
+    worker.addEventListener("message", onWorkerMessage);
+    history.replaceState(null, "", "?foxtrotInput=workerToggle");
+    const retained = location.search;
+    function writeMain(value) {
+      const target = {};
+      target.fxMainWorkerToggle = value;
+      return target;
+    }
+    for (let i = 0; i < 3000; i++) {
+      writeMain("clean");
+    }
+    const ready = await waitForPhase("ready");
+    ok(ready && ready.length > 0, "worker warmed while the pref was off");
+    if (!ready) {
+      return;
+    }
+    is(writeMain(retained).fxMainWorkerToggle, retained,
+       "main-thread pref-off write remains readable");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!observations.some(({record}) =>
+      record.kind === "property" && record.key === "fxWorkerPrefToggle"),
+       "pref-off worker read has no property record");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", true],
+    ]});
+    prefLevels++;
+    is(writeMain(retained).fxMainWorkerToggle, retained,
+       "main-thread pref-on write remains readable");
+    worker.postMessage("probe");
+    const probe = await waitForPhase("probe");
+    ok(probe && probe.length > 0, "worker responds after pref enable");
+
+    await SimpleTest.promiseWaitForCondition(
+      () => observations.some(({record}) =>
+        record.kind === "property" && record.key === "fxMainWorkerToggle") &&
+        observations.some(({record}) =>
+          record.kind === "property" && record.key === "fxWorkerPrefToggle" &&
+          typeof record.worker === "number"),
+      "main and worker property reports did not arrive", 25, 400);
+    const mainRecord = observations.find(({record}) =>
+        record.kind === "property" && record.key === "fxMainWorkerToggle");
+    const workerRecord = observations.find(({record}) =>
+        record.kind === "property" && record.key === "fxWorkerPrefToggle" &&
+        typeof record.worker === "number");
+    ok(mainRecord, "main thread reports its warmed write after enabling");
+    ok(workerRecord, "worker relays its warmed write report after enabling");
+    if (mainRecord && workerRecord) {
+      is(mainRecord.record.via, "value", "main target was value-marked");
+      is(workerRecord.record.via, "value", "worker target was value-marked");
+      ok(mainRecord.record.taint_sources.includes("location.search"),
+         "main record retains its pref-off attacker source");
+      ok(workerRecord.record.taint_sources.includes("WorkerLocation.href"),
+         "worker record retains its pref-off attacker source");
+      const workerInfo = workerRecord.workers[workerRecord.record.worker];
+      ok(workerInfo && workerInfo.worker_url.startsWith("blob:"),
+         "worker report identifies its dedicated worker");
+    }
+  } finally {
+    if (worker && onWorkerMessage) {
+      worker.removeEventListener("message", onWorkerMessage);
+    }
+    worker?.terminate();
+    if (workerURL) {
+      URL.revokeObjectURL(workerURL);
+    }
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    while (prefLevels-- > 0) {
+      await SpecialPowers.popPrefEnv();
+    }
+  }
+});
+</script>

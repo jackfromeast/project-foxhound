@@ -1119,6 +1119,12 @@ struct JSRuntime {
 
  public:
   js::MainThreadData<js::RuntimeFuses> runtimeFuses;
+
+ private:
+  js::MainThreadData<uint64_t> nextInputObjectMarkId_{1};
+
+ public:
+  uint64_t nextInputObjectMarkId() { return nextInputObjectMarkId_.ref()++; }
 };
 
 namespace js {

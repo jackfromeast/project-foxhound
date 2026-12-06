@@ -1,0 +1,215 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
+ * vim: set ts=8 sts=2 et sw=2 tw=80:
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#ifndef vm_InputObject_h
+#define vm_InputObject_h
+
+#include "mozilla/Assertions.h"
+#include "mozilla/Likely.h"
+
+#include <stdint.h>
+#include <utility>
+
+#include "jstaint.h"
+#include "Taint.h"
+#include "gc/Barrier.h"
+#include "gc/Policy.h"
+#include "js/AllocPolicy.h"
+#include "js/GCHashTable.h"
+#include "js/GCPolicyAPI.h"
+#include "js/GCVector.h"
+#include "js/RootingAPI.h"
+#include "js/SweepingAPI.h"
+#include "vm/JSObject.h"
+#include "vm/ObjectFlags.h"
+#include "vm/StringType.h"
+
+class JSTracer;
+
+namespace js {
+
+inline constexpr uint32_t kMaxMarkedObjectsPerZone = 4096;
+
+enum class InputMarkVia : uint8_t {
+  Key,
+  Value,
+  JsonParse,
+  ObjectAssign,
+  Spread,
+  MessageEvent,
+  Clone,
+  MapKey,
+  MapValue,
+  SetValue,
+  SetCopy,
+  Proto,
+};
+
+const char* InputMarkViaName(InputMarkVia via);
+
+struct InputObjectMetadata {
+  uint64_t markId = 0;
+  uint32_t taintSourceMask = 0;
+  InputMarkVia via = InputMarkVia::Key;
+  TaintFlow representativeFlow;
+};
+
+}  // namespace js
+
+namespace JS {
+
+template <>
+struct GCPolicy<js::InputObjectMetadata>
+    : public IgnoreGCPolicy<js::InputObjectMetadata> {};
+
+}  // namespace JS
+
+namespace js {
+
+// Per-Zone weak metadata table for objects carrying ObjectFlag::IsInputObject.
+// Uses UnsafeBarePtr<JSObject*> with manual minor-GC tracking so nursery
+// objects remain truly weak without polluting the zone UniqueId table, while
+// JS::WeakCache<GCRekeyableHashMap> handles major and compacting GC sweeps.
+class InputObjectMetadataMap {
+ public:
+  using Map = GCRekeyableHashMap<UnsafeBarePtr<JSObject*>, InputObjectMetadata,
+                                 DefaultHasher<UnsafeBarePtr<JSObject*>>,
+                                 SystemAllocPolicy>;
+
+ private:
+  struct SweptMap final : public JS::WeakCache<Map> {
+    const GCVector<JSObject*, 0, SystemAllocPolicy>& nurseryKeys_;
+
+    SweptMap(JS::Zone* zone,
+             const GCVector<JSObject*, 0, SystemAllocPolicy>& nurseryKeys)
+        : JS::WeakCache<Map>(zone), nurseryKeys_(nurseryKeys) {}
+
+    size_t traceWeak(JSTracer* trc, NeedsLock needsLock) override;
+  };
+
+  GCVector<JSObject*, 0, SystemAllocPolicy> nurseryKeys_;
+  SweptMap map_;
+  bool nurseryKeysValid_ = true;
+
+ public:
+  explicit InputObjectMetadataMap(JS::Zone* zone) : map_(zone, nurseryKeys_) {}
+
+  uint32_t count() const { return map_.get().count(); }
+  bool empty() const { return map_.get().empty(); }
+
+  InputObjectMetadata* lookup(JSObject* obj) {
+    auto p = map_.get().lookup(UnsafeBarePtr<JSObject*>(obj));
+    return p ? &p->value() : nullptr;
+  }
+
+  const InputObjectMetadata* lookup(JSObject* obj) const {
+    auto p = map_.get().lookup(UnsafeBarePtr<JSObject*>(obj));
+    return p ? &p->value() : nullptr;
+  }
+
+  [[nodiscard]] bool put(JSObject* obj, InputObjectMetadata&& meta) {
+    auto existing = map_.get().lookup(UnsafeBarePtr<JSObject*>(obj));
+    if (existing) {
+      existing->value() = std::move(meta);
+      return true;
+    }
+    if (!obj->isTenured() && nurseryKeysValid_) {
+      if (!nurseryKeys_.append(obj)) {
+        nurseryKeysValid_ = false;
+      }
+    }
+    auto p = map_.get().lookupForAdd(UnsafeBarePtr<JSObject*>(obj));
+    MOZ_ASSERT(!p);
+    return map_.get().add(p, UnsafeBarePtr<JSObject*>(obj), std::move(meta));
+  }
+
+  void remove(JSObject* obj) {
+    map_.get().remove(UnsafeBarePtr<JSObject*>(obj));
+  }
+
+  void sweepAfterMinorGC(JSTracer* trc);
+};
+
+// Returns true for objects eligible to carry ObjectFlag::IsInputObject.
+// Wave 3a restricts this to PlainObject (excluding unmarked prototypes,
+// GlobalObject, ArrayObject, ProxyObject, DOM objects, and Map/Set).
+bool IsMarkableInputObject(const JSObject* obj);
+
+inline JSObject* FindInputObjectOnProtoChain(JSObject* obj) {
+  for (JSObject* cur = obj; cur;) {
+    if (MOZ_UNLIKELY(cur->hasFlag(ObjectFlag::IsInputObject))) {
+      return cur;
+    }
+    if (cur->hasDynamicPrototype()) {
+      return nullptr;
+    }
+    cur = cur->staticPrototype();
+  }
+  return nullptr;
+}
+
+inline bool HasInputObjectOnProtoChain(const JSObject* obj) {
+  for (const JSObject* cur = obj; cur;) {
+    if (MOZ_UNLIKELY(cur->hasFlag(ObjectFlag::IsInputObject))) {
+      return true;
+    }
+    if (cur->hasDynamicPrototype()) {
+      return false;
+    }
+    cur = cur->staticPrototype();
+  }
+  return false;
+}
+
+// Unwraps static wrappers (CCWs) and same-compartment scripted proxies to find
+// an underlying marked input object for propagation. Returns nullptr if a
+// security wrapper blocks unwrapping.
+JSObject* UnwrapInputObjectSource(JSObject* src);
+
+bool MaybeMarkInputObject(JSContext* cx, HandleObject obj,
+                          uint32_t attackerSourceMask, const TaintFlow& flow,
+                          InputMarkVia via, uint64_t inheritedMarkId = 0);
+
+bool MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
+                                        JSString* str, InputMarkVia via);
+
+inline bool MaybeMarkInputObjectFromString(JSContext* cx, HandleObject obj,
+                                           JSString* str, InputMarkVia via) {
+  if (MOZ_LIKELY(!InputObjectsEnabled() || !str || !str->isTainted())) {
+    return true;
+  }
+  return MaybeMarkInputObjectFromStringSlow(cx, obj, str, via);
+}
+
+inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
+                                          const Value& v, InputMarkVia via) {
+  if (MOZ_LIKELY(!InputObjectsEnabled() || !v.isString())) {
+    return true;
+  }
+  return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via);
+}
+
+bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
+                              InputMarkVia via,
+                              bool adoptSourceIdentity = false);
+
+bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,
+                                  MutableHandleId id, uint32_t* outMask,
+                                  TaintFlow* outFlow);
+
+inline bool MaybeMarkInputObjectOnReceiver(JSContext* cx, HandleValue receiver,
+                                           uint32_t mask, const TaintFlow& flow,
+                                           InputMarkVia via) {
+  if (MOZ_LIKELY(mask == 0u) || !receiver.isObject()) {
+    return true;
+  }
+  RootedObject recvObj(cx, &receiver.toObject());
+  return MaybeMarkInputObject(cx, recvObj, mask, flow, via);
+}
+
+}  // namespace js
+
+#endif /* vm_InputObject_h */

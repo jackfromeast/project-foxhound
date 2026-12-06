@@ -51,6 +51,7 @@ UNIFIED_SOURCES += [
     "HelperThreads.cpp",
     "Id.cpp",
     "Initialization.cpp",
+    "InputObject.cpp",
     "Int128.cpp",
     "InternalThreadPool.cpp",
     "InvalidatingFuse.cpp",

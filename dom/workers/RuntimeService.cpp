@@ -1949,6 +1949,11 @@ void RuntimeService::UpdateAllWorkerContextOptions() {
   });
 }
 
+void RuntimeService::FlushJITAndCachesForInputObjectsAllWorkers() {
+  BroadcastAllWorkers(
+      [](auto& worker) { worker.FlushJITAndCachesForInputObjects(); });
+}
+
 void RuntimeService::UpdateAppVersionOverridePreference(
     const nsAString& aValue) {
   AssertIsOnMainThread();

@@ -145,7 +145,10 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 2-3.
   RootedValue propertyKey(cx, args.get(1));
   RootedId key(cx);
-  if (!ToPropertyKey(cx, propertyKey, &key)) {
+  uint32_t keyMask = 0u;
+  TaintFlow keyFlow;
+  if (!ToPropertyKeyAndExtractTaint(cx, propertyKey, &key, &keyMask,
+                                    &keyFlow)) {
     return false;
   }
 
@@ -157,6 +160,12 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
   RootedValue value(cx, args.get(2));
   if (!SetProperty(cx, target, key, value, receiver, result)) {
     return false;
+  }
+  if (MOZ_UNLIKELY(keyMask != 0u && result.ok())) {
+    if (!MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
+                                        InputMarkVia::Key)) {
+      return false;
+    }
   }
   args.rval().setBoolean(result.ok());
   return true;

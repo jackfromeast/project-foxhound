@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input object cookie redaction</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+add_task(async function test_cookie_redaction() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=cookie");
+    document.cookie = "foxtrot_input_object=private_value; path=/tests/dom/base/test";
+    const cookie = document.cookie;
+    ok(cookie.includes("foxtrot_input_object=private_value"),
+       "test cookie is available");
+
+    const object = {foxhoundQuery: location.search};
+    object.foxhoundCookie = cookie;
+    is(object.foxhoundQuery, location.search, "query property is present");
+    is(object.foxhoundCookie, cookie, "cookie property is present");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const propertyRecords = records.filter(record =>
+      record.kind === "property" &&
+      ["foxhoundQuery", "foxhoundCookie"].includes(record.key));
+    is(propertyRecords.length, 2, "both properties are reported");
+    for (const record of propertyRecords) {
+      is(record.excerpt, null, "cookie source redacts every object excerpt");
+      ok(record.taint_sources.includes("document.cookie"),
+         "record retains the cookie source name");
+    }
+
+    object.foxhoundCookie = 42;
+    const roundTrip = JSON.parse(JSON.stringify(object));
+    is(roundTrip.foxhoundQuery, location.search,
+       "round-tripped query property is preserved");
+    is(roundTrip.foxhoundCookie, 42,
+       "round-tripped overwritten numeric property is preserved");
+    is(roundTrip.foxhoundRoundTripMissing, undefined,
+       "round-tripped absent property stays absent");
+
+    const combined = location.search + "&" + cookie;
+    const multi = {fxMultiRange: combined};
+    is(multi.fxMultiRange, combined, "multi-range string retains its value");
+
+    await cookieStore.set("foxtrot_cs_obj", "cs_private_value");
+    const csItem = await cookieStore.get("foxtrot_cs_obj");
+    ok(csItem && csItem.value === "cs_private_value",
+       "cookieStore.get returned the test cookie");
+    const csObject = {fxCookieStore: csItem.value, fxPublic: location.search};
+    is(csObject.fxCookieStore, "cs_private_value",
+       "cookieStore property keeps its value");
+    is(csObject.fxPublic, location.search,
+       "public sibling on cookieStore object keeps its value");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const roundTripRecords = records.filter(record =>
+      record.kind === "property" &&
+      ["foxhoundQuery", "foxhoundCookie", "foxhoundRoundTripMissing"].includes(record.key) &&
+      record.mark !== propertyRecords[0]?.mark);
+    is(roundTripRecords.length, 3,
+       "round-tripped object reports all three properties");
+    for (const record of roundTripRecords) {
+      is(record.excerpt, null,
+         "JSON round-trip retains cookie redaction after overwriting property with number");
+      ok(record.taint_sources.includes("document.cookie"),
+         "JSON round-trip retains document.cookie source after overwrite");
+    }
+
+    const multiRecord = records.find(record =>
+      record.kind === "property" && record.key === "fxMultiRange");
+    ok(multiRecord, "multi-range object property is reported");
+    if (multiRecord) {
+      is(multiRecord.excerpt, null,
+         "multi-range string with cookie redacts excerpt");
+      ok(multiRecord.taint_sources.includes("location.search"),
+         "multi-range record retains location.search source");
+      ok(multiRecord.taint_sources.includes("document.cookie"),
+         "multi-range record retains document.cookie source");
+    }
+
+    const csRecords = records.filter(record =>
+      record.kind === "property" &&
+      ["fxCookieStore", "fxPublic"].includes(record.key));
+    is(csRecords.length, 2, "both cookieStore object properties are reported");
+    for (const record of csRecords) {
+      is(record.excerpt, null,
+         "cookieStore.get source redacts every object excerpt");
+      ok(record.taint_sources.includes("cookieStore.get"),
+         "record retains cookieStore.get source name");
+    }
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    if (typeof cookieStore !== "undefined") {
+      await cookieStore.delete("foxtrot_cs_obj");
+    }
+    document.cookie =
+      "foxtrot_input_object=; path=/tests/dom/base/test; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+</script>

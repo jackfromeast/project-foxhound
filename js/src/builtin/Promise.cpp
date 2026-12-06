@@ -1518,8 +1518,12 @@ static bool Promise_then_impl(JSContext* cx, HandleValue promiseVal,
 
   // Step 9. Let then be Get(resolution, "then").
   RootedField<Value, 1> thenVal(roots);
-  bool status =
-      GetProperty(cx, resolution, resolutionVal, cx->names().then, &thenVal);
+  bool status;
+  {
+    AutoSuppressInputObjectRecord suppress(cx);
+    status =
+        GetProperty(cx, resolution, resolutionVal, cx->names().then, &thenVal);
+  }
 
   RootedField<Value, 3> error(roots);
   RootedField<SavedFrame*, 2> errorStack(roots);
@@ -3065,7 +3069,13 @@ static bool PromiseResolveBuiltinThenableJob(JSContext* cx,
   // Step 3.
   RootedObject resolutionObj(cx, &resolution.toObject());
   RootedValue thenVal(cx);
-  if (!GetProperty(cx, resolutionObj, resolution, cx->names().then, &thenVal)) {
+  bool gotThen;
+  {
+    AutoSuppressInputObjectRecord suppress(cx);
+    gotThen =
+        GetProperty(cx, resolutionObj, resolution, cx->names().then, &thenVal);
+  }
+  if (!gotThen) {
     // Step 4.
     RootedValue exn(cx);
     Rooted<SavedFrame*> stack(cx);
@@ -4331,8 +4341,13 @@ template <typename GetNextFuncT, typename GetResolveAndRejectFuncT>
       // We don't use the Promise lookup cache here, because this code
       // is only called when we had a lookup cache miss, so it's likely
       // we'd get another cache miss when trying to use the cache here.
-      if (!GetProperty(cx, nextPromiseObj, nextPromise, cx->names().then,
-                       &thenVal)) {
+      bool gotThen;
+      {
+        AutoSuppressInputObjectRecord suppress(cx);
+        gotThen = GetProperty(cx, nextPromiseObj, nextPromise, cx->names().then,
+                              &thenVal);
+      }
+      if (!gotThen) {
         return false;
       }
 

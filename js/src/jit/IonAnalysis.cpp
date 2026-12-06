@@ -9,6 +9,8 @@
 
 #include <algorithm>
 
+#include "jstaint.h"
+
 #include "jit/AliasAnalysis.h"
 #include "jit/CompileInfo.h"
 #include "jit/DominatorTree.h"
@@ -2194,6 +2196,12 @@ static bool FindSafeIteratorMoreInstructions(MIRGraph& graph,
 }
 
 bool jit::OptimizeIteratorIndices(const MIRGenerator* mir, MIRGraph& graph) {
+  if (InputObjectsEnabled()) {
+    // Iterator-index loads, ownership checks, and stores bypass input-object
+    // recording and marking.
+    return true;
+  }
+
   bool changed = false;
 
   uint32_t numInitialBlocks = graph.numBlockIds();

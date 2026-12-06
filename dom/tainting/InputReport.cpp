@@ -1,0 +1,1224 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "mozilla/dom/InputReport.h"
+
+#include "js/Array.h"
+#include "js/friend/TaintInputReport.h"
+#include "js/PropertyAndElement.h"
+#include "js/String.h"
+#include "jsapi.h"
+#include "mozilla/BasePrincipal.h"
+#include "mozilla/CycleCollectedJSContext.h"
+#include "mozilla/EventDispatcher.h"
+#include "mozilla/RandomNum.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/dom/CustomEvent.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/dom/ScriptSettings.h"
+#include "mozilla/dom/WorkerCommon.h"
+#include "mozilla/dom/WorkerPrivate.h"
+#include "mozilla/dom/WorkerScope.h"
+#include "nsContentUtils.h"
+#include "nsGlobalWindowInner.h"
+#include "nsIGlobalObject.h"
+#include "nsIScriptError.h"
+#include "nsIURI.h"
+#include "nsJSPrincipals.h"
+#include "nsJSUtils.h"
+#include "nsPIDOMWindow.h"
+#include "nsTHashMap.h"
+#include "nsTHashSet.h"
+#include "nsTaintingUtils.h"
+#include "nsThreadUtils.h"
+#include "xpcpublic.h"
+
+#include <type_traits>
+
+namespace mozilla::dom {
+
+namespace {
+
+// Budgets, see "Dedup, budgets and dropped counts" in
+// taint/docs/InputReports.md.
+constexpr uint32_t kDistinctKeysPerKind = 4096;
+constexpr uint32_t kRepeatRecords = 4096;
+constexpr uint32_t kKeylessSitesPerSource = 256;
+constexpr uint32_t kEnumerateRecords = 1024;
+constexpr uint32_t kDedupEntries = 65536;
+constexpr size_t kByteCap = 4 * 1024 * 1024;
+constexpr uint32_t kKeyCut = 256;
+constexpr uint32_t kExcerptCut = 128;
+constexpr uint32_t kFilenameCut = 2048;
+constexpr uint32_t kFunctionCut = 160;
+constexpr uint32_t kNamesMax = 256;
+constexpr size_t kEntryOverhead = 64;
+
+// Cut at a UTF-16 boundary that does not split a surrogate pair.
+void CutTo(nsString& aString, uint32_t aMax, bool* aCut = nullptr) {
+  if (aString.Length() <= aMax) {
+    return;
+  }
+  uint32_t length = aMax;
+  if (NS_IS_HIGH_SURROGATE(aString[length - 1])) {
+    length--;
+  }
+  aString.Truncate(length);
+  if (aCut) {
+    *aCut = true;
+  }
+}
+
+// A copy of the characters without their taint, so that a consumer's handling
+// of a record never enters later flows.
+void CopyUntainted(const nsAString& aFrom, nsString& aTo) {
+  aTo.Assign(aFrom.BeginReading(), aFrom.Length());
+  aTo.Taint().clear();
+}
+
+void CopyUntaintedUTF8(const nsACString& aFrom, nsString& aTo) {
+  CopyUTF8toUTF16(aFrom, aTo);
+  aTo.Taint().clear();
+}
+
+// Every object of an event's detail has a null prototype, so that values or
+// setters a page puts on Object.prototype never show through as fields.
+JSObject* NewNullProtoObject(JSContext* aCx) {
+  return JS_NewObjectWithGivenProto(aCx, nullptr, nullptr);
+}
+
+bool DefineBool(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
+                bool aValue) {
+  JS::Rooted<JS::Value> value(aCx, JS::BooleanValue(aValue));
+  return JS_DefineProperty(aCx, aObj, aName, value, JSPROP_ENUMERATE);
+}
+
+struct Dropped {
+  uint32_t mExcerpt = 0;
+  uint32_t mRepeat = 0;
+  uint32_t mKeylessSite = 0;
+  uint32_t mKindBudget = 0;
+  uint32_t mDistinctKey = 0;
+  uint32_t mBytes = 0;
+  uint32_t mDedupTable = 0;
+  uint32_t mOom = 0;
+  uint32_t mNoWindow = 0;
+
+  void Add(const Dropped& aOther) {
+    mExcerpt += aOther.mExcerpt;
+    mRepeat += aOther.mRepeat;
+    mKeylessSite += aOther.mKeylessSite;
+    mKindBudget += aOther.mKindBudget;
+    mDistinctKey += aOther.mDistinctKey;
+    mBytes += aOther.mBytes;
+    mDedupTable += aOther.mDedupTable;
+    mOom += aOther.mOom;
+    mNoWindow += aOther.mNoWindow;
+  }
+};
+
+const char* ValueTag(const JS::Value& aValue) {
+  if (aValue.isObject()) {
+    return "[object]";
+  }
+  if (aValue.isNumber()) {
+    return "[number]";
+  }
+  if (aValue.isBoolean()) {
+    return "[boolean]";
+  }
+  if (aValue.isBigInt()) {
+    return "[bigint]";
+  }
+  if (aValue.isSymbol()) {
+    return "[symbol]";
+  }
+  return nullptr;
+}
+
+const char* KindName(InputReportKind aKind) {
+  return aKind == InputReportKind::Enumerate ? "enumerate" : "read";
+}
+
+const char* TierName(JS::InputReadTier aTier) {
+  switch (aTier) {
+    case JS::InputReadTier::Interpreter:
+      return "interp";
+    case JS::InputReadTier::BaselineInterpreter:
+      return "blinterp";
+    case JS::InputReadTier::Baseline:
+      return "baseline";
+    case JS::InputReadTier::Ion:
+      return "ion";
+    case JS::InputReadTier::Wasm:
+      return "wasm";
+  }
+  return "";
+}
+
+void HexDigest(const TaintMd5& aDigest, nsCString& aOut) {
+  static const char kHex[] = "0123456789abcdef";
+  aOut.Truncate();
+  for (unsigned char byte : aDigest) {
+    aOut.Append(kHex[byte >> 4]);
+    aOut.Append(kHex[byte & 0xf]);
+  }
+}
+
+}  // namespace
+
+// One record, as an __inputreport event carries it.
+struct InputReportRecord {
+  uint64_t mSeq = 0;
+  InputReportKind mKind = InputReportKind::Read;
+  const char* mSource = nullptr;
+  const char* mOperation = nullptr;
+  bool mHasKey = false;
+  nsString mKey;
+  bool mKeyCut = false;
+  bool mHasNames = false;
+  nsTArray<nsString> mNames;
+  bool mNamesCut = false;
+  bool mPresent = false;
+  Maybe<uint32_t> mCount;
+  Maybe<bool> mValueMatch;
+  nsTArray<nsCString> mTaintSources;
+  bool mHasExcerpt = false;
+  nsString mExcerpt;
+  nsString mFilename;
+  uint32_t mLine = 0;
+  uint32_t mPos = 0;
+  uint32_t mScriptLine = 0;
+  nsString mFunction;
+  nsCString mScriptHash;
+  JS::InputReadTier mTier = JS::InputReadTier::Interpreter;
+  const char* mChannel = nullptr;
+  nsString mOrigin;
+  Maybe<bool> mTrusted;
+  bool mHasInputUrl = false;
+  nsString mInputUrl;
+  // The script URL of the dedicated worker that made the record, if any.
+  nsString mWorkerUrl;
+
+  size_t Bytes() const {
+    size_t bytes = sizeof(*this) +
+                   2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
+                        mFunction.Length() + mOrigin.Length() +
+                        mInputUrl.Length() + mWorkerUrl.Length()) +
+                   mScriptHash.Length();
+    for (const nsString& name : mNames) {
+      bytes += kEntryOverhead + 2 * name.Length();
+    }
+    for (const nsCString& source : mTaintSources) {
+      bytes += kEntryOverhead + source.Length();
+    }
+    return bytes;
+  }
+};
+
+class InputReportBuffer final {
+ public:
+  explicit InputReportBuffer(nsIGlobalObject* aGlobal)
+      : mGlobal(aGlobal),
+        mDoc(double(RandomUint64OrDie() & ((uint64_t(1) << 53) - 1))) {}
+
+  double Doc() const { return mDoc; }
+  // The id as the decimal string a taint report's JS::ToString(doc) gives.
+  nsAutoString DocId() const {
+    nsAutoString id;
+    id.AppendInt(uint64_t(mDoc));
+    return id;
+  }
+  double NextSeq() { return double(mNextSeq++); }
+
+  // aLocation is the site's location when it was taken earlier, else it is
+  // computed from aCx.
+  void Add(JSContext* aCx, const InputRead& aRead,
+           const JS::InputReadSite& aSite, const nsAString* aInputUrl,
+           const TaintLocation* aLocation = nullptr);
+  void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
+                     const nsAString& aWorkerUrl, const Dropped& aDropped);
+  MOZ_CAN_RUN_SCRIPT void Flush();
+
+ private:
+  enum class Admission : uint8_t { Enumerate, Keyless, Distinct, Repeat };
+  Maybe<Admission> Admit(const InputReportRecord& aRecord,
+                         const nsCString& aDistinctKey, bool aKeyless);
+  void Count(Admission aAdmission, const char* aSource);
+  void Store(InputReportRecord&& aRecord);
+  void QueueFlush();
+  void RelayToParent();
+  void WarnDroppedWithoutWindow(size_t aCount);
+  void CountLostBatch(size_t aCount, bool aSubframe);
+  MOZ_CAN_RUN_SCRIPT void Dispatch(nsGlobalWindowInner* aTarget,
+                                   Document* aReaderDoc,
+                                   const nsTArray<InputReportRecord>& aRecords,
+                                   const nsTArray<std::pair<double, uint32_t>>&
+                                       aCounts,
+                                   bool aSubframe);
+
+  nsIGlobalObject* mGlobal;
+  double mDoc;
+  uint64_t mNextSeq = 1;
+
+  nsTArray<InputReportRecord> mPending;
+  nsTHashMap<nsCStringHashKey, std::pair<double, uint32_t>> mDedup;
+  nsTArray<nsCString> mDirtyCounts;
+  nsTHashSet<nsCStringHashKey> mDistinct;
+  uint32_t mDistinctPerKind[2] = {0, 0};
+  uint32_t mRepeats = 0;
+  uint32_t mEnumerates = 0;
+  nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
+  size_t mBytes = 0;
+  Dropped mDropped;
+  bool mDroppedChanged = false;
+  bool mFlushQueued = false;
+  bool mWarnedNoWindow = false;
+};
+
+namespace {
+
+class InputReportFlushTask final : public MicroTaskRunnable {
+ public:
+  explicit InputReportFlushTask(nsIGlobalObject* aGlobal) : mGlobal(aGlobal) {}
+
+  MOZ_CAN_RUN_SCRIPT void Run(AutoSlowOperation& aAso) override {
+    FlushInputReports(mGlobal);
+  }
+
+ private:
+  RefPtr<nsIGlobalObject> mGlobal;
+};
+
+bool IsWindowGlobal(nsIGlobalObject* aGlobal) {
+  return aGlobal && aGlobal->GetAsInnerWindow();
+}
+
+// A report also goes to the parent window for about:, data: and javascript:
+// documents (srcdoc is about:srcdoc) whose principal the parent covers.
+nsGlobalWindowInner* ParentCopyTarget(Document* aDoc) {
+  nsIURI* uri = aDoc->GetDocumentURI();
+  if (!uri || !(uri->SchemeIs("about") || uri->SchemeIs("data") ||
+                uri->SchemeIs("javascript"))) {
+    return nullptr;
+  }
+  nsPIDOMWindowOuter* outer = aDoc->GetWindow();
+  if (!outer) {
+    return nullptr;
+  }
+  nsPIDOMWindowOuter* parentOuter = outer->GetInProcessScriptableParentOrNull();
+  if (!parentOuter) {
+    return nullptr;
+  }
+  nsPIDOMWindowInner* parentInner = parentOuter->GetCurrentInnerWindow();
+  Document* parentDoc = parentInner ? parentInner->GetExtantDoc() : nullptr;
+  if (!parentDoc || !BasePrincipal::Cast(parentDoc->NodePrincipal())
+                         ->FastSubsumes(aDoc->NodePrincipal())) {
+    return nullptr;
+  }
+  return nsGlobalWindowInner::Cast(parentInner);
+}
+
+bool DefineString(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
+                  const nsAString& aValue) {
+  JS::Rooted<JSString*> str(
+      aCx, JS_NewUCStringCopyN(aCx, aValue.BeginReading(), aValue.Length()));
+  return str && JS_DefineProperty(aCx, aObj, aName, str, JSPROP_ENUMERATE);
+}
+
+bool DefineAscii(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
+                 const char* aValue) {
+  JS::Rooted<JSString*> str(aCx, JS_NewStringCopyZ(aCx, aValue));
+  return str && JS_DefineProperty(aCx, aObj, aName, str, JSPROP_ENUMERATE);
+}
+
+bool DefineNull(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName) {
+  return JS_DefineProperty(aCx, aObj, aName, JS::NullHandleValue,
+                           JSPROP_ENUMERATE);
+}
+
+bool DefineStrings(JSContext* aCx, JS::Handle<JSObject*> aObj,
+                   const char* aName, const nsTArray<nsString>& aValues) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  if (!array) {
+    return false;
+  }
+  for (uint32_t i = 0; i < aValues.Length(); i++) {
+    JS::Rooted<JSString*> str(aCx,
+                              JS_NewUCStringCopyN(aCx, aValues[i].BeginReading(),
+                                                  aValues[i].Length()));
+    if (!str || !JS_DefineElement(aCx, array, i, str, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  return JS_DefineProperty(aCx, aObj, aName, array, JSPROP_ENUMERATE);
+}
+
+bool DefineAsciiStrings(JSContext* aCx, JS::Handle<JSObject*> aObj,
+                        const char* aName, const nsTArray<nsCString>& aValues) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  if (!array) {
+    return false;
+  }
+  for (uint32_t i = 0; i < aValues.Length(); i++) {
+    JS::Rooted<JSString*> str(aCx, JS_NewStringCopyN(aCx, aValues[i].get(),
+                                                     aValues[i].Length()));
+    if (!str || !JS_DefineElement(aCx, array, i, str, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  return JS_DefineProperty(aCx, aObj, aName, array, JSPROP_ENUMERATE);
+}
+
+bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
+                int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
+  JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
+  if (!obj || !DefineAscii(aCx, obj, "kind", KindName(aRecord.mKind)) ||
+      !DefineAscii(aCx, obj, "source", aRecord.mSource) ||
+      !DefineAscii(aCx, obj, "operation", aRecord.mOperation)) {
+    return false;
+  }
+  if (aRecord.mHasKey ? !DefineString(aCx, obj, "key", aRecord.mKey)
+                      : !DefineNull(aCx, obj, "key")) {
+    return false;
+  }
+  if (aRecord.mKeyCut && !DefineBool(aCx, obj, "key_cut", true)) {
+    return false;
+  }
+  if (aRecord.mHasNames) {
+    if (!DefineStrings(aCx, obj, "names", aRecord.mNames) ||
+        (aRecord.mNamesCut && !DefineBool(aCx, obj, "names_cut", true))) {
+      return false;
+    }
+  }
+  if (!DefineBool(aCx, obj, "present", aRecord.mPresent)) {
+    return false;
+  }
+  if (aRecord.mValueMatch &&
+      !DefineBool(aCx, obj, "value_match", *aRecord.mValueMatch)) {
+    return false;
+  }
+  if (aRecord.mCount && !JS_DefineProperty(aCx, obj, "count", *aRecord.mCount,
+                                           JSPROP_ENUMERATE)) {
+    return false;
+  }
+  if (!DefineAsciiStrings(aCx, obj, "taint_sources", aRecord.mTaintSources)) {
+    return false;
+  }
+  if (aRecord.mHasExcerpt ? !DefineString(aCx, obj, "excerpt", aRecord.mExcerpt)
+                          : !DefineNull(aCx, obj, "excerpt")) {
+    return false;
+  }
+  JS::Rooted<JSObject*> site(aCx, NewNullProtoObject(aCx));
+  if (!site || !DefineString(aCx, site, "filename", aRecord.mFilename) ||
+      !JS_DefineProperty(aCx, site, "line", aRecord.mLine, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, site, "pos", aRecord.mPos, JSPROP_ENUMERATE) ||
+      !DefineString(aCx, site, "function", aRecord.mFunction) ||
+      !DefineString(aCx, site, "scripthash",
+                    NS_ConvertASCIItoUTF16(aRecord.mScriptHash)) ||
+      !JS_DefineProperty(aCx, site, "scriptline", aRecord.mScriptLine,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "site", site, JSPROP_ENUMERATE) ||
+      !DefineAscii(aCx, obj, "tier", TierName(aRecord.mTier))) {
+    return false;
+  }
+  if (aRecord.mChannel) {
+    if (!DefineAscii(aCx, obj, "channel", aRecord.mChannel) ||
+        !DefineString(aCx, obj, "origin", aRecord.mOrigin) ||
+        !DefineBool(aCx, obj, "trusted", aRecord.mTrusted.valueOr(false))) {
+      return false;
+    }
+  }
+  if (aRecord.mHasInputUrl &&
+      !DefineString(aCx, obj, "input_url", aRecord.mInputUrl)) {
+    return false;
+  }
+  if (aWorker >= 0 &&
+      !JS_DefineProperty(aCx, obj, "worker", aWorker, JSPROP_ENUMERATE)) {
+    return false;
+  }
+  if (!JS_DefineProperty(aCx, obj, "seq", double(aRecord.mSeq),
+                         JSPROP_ENUMERATE)) {
+    return false;
+  }
+  aOut.set(obj);
+  return true;
+}
+
+bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
+                 JS::MutableHandle<JSObject*> aOut) {
+  JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
+  if (!obj ||
+      !JS_DefineProperty(aCx, obj, "excerpt", aDropped.mExcerpt,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "repeat", aDropped.mRepeat,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "keyless_site", aDropped.mKeylessSite,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "kind_budget", aDropped.mKindBudget,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "distinct_key", aDropped.mDistinctKey,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "bytes", aDropped.mBytes,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "dedup_table", aDropped.mDedupTable,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
+                         JSPROP_ENUMERATE)) {
+    return false;
+  }
+  aOut.set(obj);
+  return true;
+}
+
+void DocumentUrl(Document* aDoc, nsString& aOut) {
+  aOut.Truncate();
+  if (nsIURI* uri = aDoc ? aDoc->GetDocumentURI() : nullptr) {
+    nsAutoCString spec;
+    if (NS_SUCCEEDED(uri->GetSpec(spec))) {
+      CopyUntaintedUTF8(spec, aOut);
+    }
+  }
+}
+
+// The top document's URL when its principal covers the reader's, else void.
+void PageUrl(Document* aReaderDoc, nsString& aOut) {
+  aOut.SetIsVoid(true);
+  nsPIDOMWindowOuter* outer = aReaderDoc->GetWindow();
+  nsPIDOMWindowOuter* topOuter =
+      outer ? outer->GetInProcessScriptableTop() : nullptr;
+  nsPIDOMWindowInner* topInner =
+      topOuter ? topOuter->GetCurrentInnerWindow() : nullptr;
+  Document* topDoc = topInner ? topInner->GetExtantDoc() : nullptr;
+  if (topDoc && BasePrincipal::Cast(topDoc->NodePrincipal())
+                    ->FastSubsumes(aReaderDoc->NodePrincipal())) {
+    DocumentUrl(topDoc, aOut);
+  }
+}
+
+}  // namespace
+
+void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
+                            const JS::InputReadSite& aSite,
+                            const nsAString* aInputUrl,
+                            const TaintLocation* aLocation) {
+  InputReportRecord record;
+  record.mKind = aRead.mKind;
+  record.mSource = aRead.mSource;
+  record.mOperation = aRead.mOperation;
+  if (aRead.mKey) {
+    record.mHasKey = true;
+    CopyUntainted(*aRead.mKey, record.mKey);
+  } else if (aRead.mKeyUTF8) {
+    record.mHasKey = true;
+    CopyUntaintedUTF8(*aRead.mKeyUTF8, record.mKey);
+  }
+  CutTo(record.mKey, kKeyCut, &record.mKeyCut);
+
+  // Distinct names are (kind, source, key), records add the operation and the
+  // site.
+  nsAutoCString distinctKey;
+  distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
+                           record.mHasKey);
+  AppendUTF16toUTF8(record.mKey, distinctKey);
+  nsAutoCString dedupKey(distinctKey);
+  dedupKey.AppendPrintf("|%s|%u:%u:%u", record.mOperation, aSite.sourceId,
+                        aSite.sourceStart, aSite.pcOffset);
+  if (aSite.sourceId == 0 && aSite.filename) {
+    dedupKey.AppendPrintf(":%s", aSite.filename);
+  }
+  if (StaticPrefs::tainting_input_report_tier_in_key()) {
+    dedupKey.AppendPrintf("|%s", TierName(aSite.tier));
+  }
+  if (auto entry = mDedup.Lookup(dedupKey)) {
+    entry.Data().second++;
+    if (!mDirtyCounts.Contains(dedupKey)) {
+      mDirtyCounts.AppendElement(dedupKey);
+    }
+    QueueFlush();
+    return;
+  }
+
+  bool keyless = !record.mHasKey && record.mKind == InputReportKind::Read;
+  Maybe<Admission> admission = Admit(record, distinctKey, keyless);
+  if (!admission) {
+    return;
+  }
+
+  if (aRead.mNames || aRead.mNamesUTF8) {
+    record.mHasNames = true;
+    uint32_t count = aRead.mNames ? aRead.mNames->Length()
+                                  : aRead.mNamesUTF8->Length();
+    for (uint32_t i = 0; i < count && i < kNamesMax; i++) {
+      nsString name;
+      if (aRead.mNames) {
+        CopyUntainted(aRead.mNames->ElementAt(i), name);
+      } else {
+        CopyUntaintedUTF8(aRead.mNamesUTF8->ElementAt(i), name);
+      }
+      CutTo(name, kKeyCut, &record.mNamesCut);
+      record.mNames.AppendElement(std::move(name));
+    }
+    if (count > kNamesMax) {
+      record.mNamesCut = true;
+    }
+  }
+  record.mPresent = aRead.mPresent;
+  record.mCount = aRead.mCount;
+  record.mValueMatch = aRead.mValueMatch;
+  if (aRead.mTaintSources) {
+    record.mTaintSources = aRead.mTaintSources->Clone();
+  }
+
+  // Excerpts are the first thing dropped under byte pressure.
+  bool wantsExcerpt = aRead.mValue || aRead.mValueUTF8 || aRead.mValueTag;
+  if (wantsExcerpt && mBytes > kByteCap / 2) {
+    mDropped.mExcerpt++;
+    mDroppedChanged = true;
+  } else if (aRead.mValue) {
+    record.mHasExcerpt = true;
+    CopyUntainted(*aRead.mValue, record.mExcerpt);
+    CutTo(record.mExcerpt, kExcerptCut);
+  } else if (aRead.mValueUTF8) {
+    record.mHasExcerpt = true;
+    CopyUntaintedUTF8(*aRead.mValueUTF8, record.mExcerpt);
+    CutTo(record.mExcerpt, kExcerptCut);
+  } else if (aRead.mValueTag) {
+    record.mHasExcerpt = true;
+    record.mExcerpt.AssignASCII(aRead.mValueTag);
+  }
+
+  if (aRead.mChannel) {
+    record.mChannel = aRead.mChannel;
+    if (aRead.mOrigin) {
+      CopyUntainted(*aRead.mOrigin, record.mOrigin);
+      CutTo(record.mOrigin, kFilenameCut);
+    }
+    record.mTrusted = aRead.mTrusted;
+  }
+  if (aInputUrl) {
+    record.mHasInputUrl = true;
+    CopyUntainted(*aInputUrl, record.mInputUrl);
+    CutTo(record.mInputUrl, kFilenameCut);
+  }
+
+  // The full location is computed once per record, from the same frame as the
+  // site key.
+  TaintLocation location =
+      aLocation ? *aLocation : JS_GetTaintLocation(aCx);
+  record.mFilename.Assign(location.filename().data(),
+                          location.filename().size());
+  CutTo(record.mFilename, kFilenameCut);
+  record.mLine = location.line();
+  record.mPos = location.pos();
+  record.mScriptLine = location.scriptStartLine();
+  record.mFunction.Assign(location.function().data(),
+                          location.function().size());
+  CutTo(record.mFunction, kFunctionCut);
+  HexDigest(location.scriptHash(), record.mScriptHash);
+  record.mTier = aSite.tier;
+
+  size_t bytes = record.Bytes() + 2 * (kEntryOverhead + dedupKey.Length());
+  if (mBytes + bytes > kByteCap) {
+    mDropped.mBytes++;
+    mDroppedChanged = true;
+    QueueFlush();
+    return;
+  }
+  mBytes += bytes;
+  Count(*admission, record.mSource);
+  record.mSeq = mNextSeq++;
+  mDedup.InsertOrUpdate(dedupKey, std::make_pair(double(record.mSeq), 1u));
+  if (!mDistinct.Contains(distinctKey)) {
+    mDistinct.Insert(distinctKey);
+    mDistinctPerKind[uint8_t(record.mKind)]++;
+  }
+  Store(std::move(record));
+}
+
+// Checks the budgets of a record that dedup did not fold. Completeness comes
+// first: the first record of a distinct name is the last thing dropped.
+Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
+    const InputReportRecord& aRecord, const nsCString& aDistinctKey,
+    bool aKeyless) {
+  auto drop = [this](uint32_t& aCounter) {
+    aCounter++;
+    mDroppedChanged = true;
+    QueueFlush();
+    return Nothing();
+  };
+  if (mDedup.Count() >= kDedupEntries) {
+    return drop(mDropped.mDedupTable);
+  }
+  bool distinct = !mDistinct.Contains(aDistinctKey);
+  if (aRecord.mKind == InputReportKind::Enumerate) {
+    if (mEnumerates >= kEnumerateRecords) {
+      return drop(mDropped.mKindBudget);
+    }
+    return Some(Admission::Enumerate);
+  }
+  if (aKeyless) {
+    uint32_t sites = mKeylessSites.MaybeGet(nsDependentCString(aRecord.mSource))
+                         .valueOr(0);
+    if (!distinct &&
+        (sites >= kKeylessSitesPerSource || mBytes > kByteCap / 10 * 9)) {
+      return drop(mDropped.mKeylessSite);
+    }
+    return Some(Admission::Keyless);
+  }
+  if (distinct) {
+    if (mDistinctPerKind[uint8_t(aRecord.mKind)] >= kDistinctKeysPerKind) {
+      return drop(mDropped.mDistinctKey);
+    }
+    return Some(Admission::Distinct);
+  }
+  if (mRepeats >= kRepeatRecords || mBytes > kByteCap / 4 * 3) {
+    return drop(mDropped.mRepeat);
+  }
+  return Some(Admission::Repeat);
+}
+
+void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
+  switch (aAdmission) {
+    case Admission::Enumerate:
+      mEnumerates++;
+      break;
+    case Admission::Keyless:
+      mKeylessSites.LookupOrInsert(nsDependentCString(aSource), 0)++;
+      break;
+    case Admission::Distinct:
+      break;
+    case Admission::Repeat:
+      mRepeats++;
+      break;
+  }
+}
+
+void InputReportBuffer::Store(InputReportRecord&& aRecord) {
+  if (!mPending.AppendElement(std::move(aRecord), fallible)) {
+    mDropped.mOom++;
+    mDroppedChanged = true;
+  }
+  QueueFlush();
+}
+
+void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
+                                      const nsAString& aWorkerUrl,
+                                      const Dropped& aDropped) {
+  // Records share one buffer of the URL, cut once.
+  nsString url(aWorkerUrl);
+  CutTo(url, kFilenameCut);
+  mDropped.Add(aDropped);
+  mDroppedChanged = true;
+  for (InputReportRecord& record : aRecords) {
+    record.mWorkerUrl = url;
+    size_t bytes = record.Bytes();
+    if (mBytes + bytes > kByteCap) {
+      mDropped.mBytes++;
+      continue;
+    }
+    record.mSeq = mNextSeq++;
+    if (!mPending.AppendElement(std::move(record), fallible)) {
+      mDropped.mOom++;
+      continue;
+    }
+    mBytes += bytes;
+  }
+  QueueFlush();
+}
+
+void InputReportBuffer::QueueFlush() {
+  if (mFlushQueued) {
+    return;
+  }
+  CycleCollectedJSContext* context = CycleCollectedJSContext::Get();
+  if (!context) {
+    return;
+  }
+  mFlushQueued = true;
+  RefPtr<InputReportFlushTask> task = new InputReportFlushTask(mGlobal);
+  context->DispatchToMicroTask(task.forget());
+}
+
+// A dedicated worker, nested or not, hands its records to the main thread with
+// the id of its owner window. That needs neither the Worker object nor the
+// WorkerPrivate, so it also works when the owner has terminated the worker,
+// after which runnables from the worker to its parent are dropped.
+void InputReportBuffer::RelayToParent() {
+  mFlushQueued = false;
+  // Repeat counts stay in the worker. The window counts only its own records.
+  mDirtyCounts.Clear();
+  if (mPending.IsEmpty() && !mDroppedChanged) {
+    return;
+  }
+  WorkerPrivate* worker = GetCurrentThreadWorkerPrivate();
+  if (!worker) {
+    return;
+  }
+  nsTArray<InputReportRecord> records = std::move(mPending);
+  for (const InputReportRecord& record : records) {
+    mBytes -= std::min(mBytes, record.Bytes());
+  }
+  Dropped dropped = mDropped;
+  mDropped = Dropped();
+  mDroppedChanged = false;
+  uint64_t windowId = worker->WindowID();
+  if (!worker->IsDedicatedWorker() || windowId == UINT64_MAX) {
+    WarnDroppedWithoutWindow(records.Length());
+    return;
+  }
+  nsString workerUrl(worker->ScriptURL());
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "InputReportBuffer::RelayToParent",
+      [records = std::move(records), workerUrl, dropped, windowId]() mutable {
+        nsGlobalWindowInner* window =
+            nsGlobalWindowInner::GetInnerWindowWithId(windowId);
+        if (window && !window->IsDying()) {
+          window->EnsureInputReports().AddFromWorker(std::move(records),
+                                                     workerUrl, dropped);
+        }
+      }));
+}
+
+// Shared and service workers have no owner window, so their records are
+// dropped. The first drop of each global logs one console warning with its
+// count.
+void InputReportBuffer::WarnDroppedWithoutWindow(size_t aCount) {
+  mDropped.mNoWindow += aCount;
+  if (mWarnedNoWindow || aCount == 0) {
+    return;
+  }
+  mWarnedNoWindow = true;
+  nsAutoString message;
+  message.AppendLiteral("Foxhound: ");
+  message.AppendInt(uint64_t(aCount));
+  message.AppendLiteral(
+      " input report records of a shared or service worker were dropped, "
+      "because it has no owner window. Later drops of this worker are not "
+      "logged.");
+  NS_DispatchToMainThread(NS_NewRunnableFunction(
+      "InputReportBuffer::WarnDroppedWithoutWindow", [message]() {
+        nsContentUtils::LogSimpleConsoleError(message, "Foxhound"_ns, false,
+                                              false,
+                                              nsIScriptError::warningFlag);
+      }));
+}
+
+// A batch whose event could not be built is lost. The own window's copy
+// counts it, so that the next event reports it.
+void InputReportBuffer::CountLostBatch(size_t aCount, bool aSubframe) {
+  if (aSubframe) {
+    return;
+  }
+  mDropped.mOom += aCount;
+  mDroppedChanged = true;
+}
+
+void InputReportBuffer::Flush() {
+  mFlushQueued = false;
+  if (mPending.IsEmpty() && mDirtyCounts.IsEmpty() && !mDroppedChanged) {
+    return;
+  }
+  if (!NS_IsMainThread()) {
+    RelayToParent();
+    return;
+  }
+  nsPIDOMWindowInner* inner = mGlobal->GetAsInnerWindow();
+  RefPtr<nsGlobalWindowInner> window =
+      inner ? nsGlobalWindowInner::Cast(inner) : nullptr;
+  RefPtr<Document> doc = window ? window->GetExtantDoc() : nullptr;
+  if (!window || !doc || !window->IsCurrentInnerWindow()) {
+    mDropped.mNoWindow += mPending.Length();
+    mPending.Clear();
+    mDirtyCounts.Clear();
+    mBytes = 0;
+    return;
+  }
+  if (!nsContentUtils::IsSafeToRunScript()) {
+    // A queued microtask, never a script runner, which would run page
+    // listeners inside the DOM call that blocked script.
+    QueueFlush();
+    return;
+  }
+
+  nsTArray<InputReportRecord> records = std::move(mPending);
+  for (const InputReportRecord& record : records) {
+    mBytes -= std::min(mBytes, record.Bytes());
+  }
+  nsTArray<std::pair<double, uint32_t>> counts;
+  for (const nsCString& key : mDirtyCounts) {
+    if (auto entry = mDedup.Lookup(key)) {
+      counts.AppendElement(entry.Data());
+    }
+  }
+  mDirtyCounts.Clear();
+  mDroppedChanged = false;
+
+  RefPtr<nsGlobalWindowInner> parent = ParentCopyTarget(doc);
+  Dispatch(window, doc, records, counts, false);
+  if (parent) {
+    Dispatch(parent, doc, records, counts, true);
+  }
+}
+
+void InputReportBuffer::Dispatch(
+    nsGlobalWindowInner* aTarget, Document* aReaderDoc,
+    const nsTArray<InputReportRecord>& aRecords,
+    const nsTArray<std::pair<double, uint32_t>>& aCounts, bool aSubframe) {
+  RefPtr<CustomEvent> event = NS_NewDOMCustomEvent(aTarget, nullptr, nullptr);
+  {
+    AutoJSAPI jsapi;
+    if (!jsapi.Init(aTarget)) {
+      CountLostBatch(aRecords.Length(), aSubframe);
+      return;
+    }
+    JSContext* cx = jsapi.cx();
+    JS::Rooted<JSObject*> detail(cx, NewNullProtoObject(cx));
+    JS::Rooted<JSObject*> records(cx, JS::NewArrayObject(cx, 0));
+    JS::Rooted<JSObject*> counts(cx, JS::NewArrayObject(cx, 0));
+    JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
+    JS::Rooted<JSObject*> dropped(cx);
+    if (!detail || !records || !counts || !workers) {
+      JS_ClearPendingException(cx);
+      CountLostBatch(aRecords.Length(), aSubframe);
+      return;
+    }
+    // Only the workers of this batch, indexed per batch.
+    nsTArray<nsString> workerUrls;
+    for (uint32_t i = 0; i < aRecords.Length(); i++) {
+      int32_t worker = -1;
+      if (!aRecords[i].mWorkerUrl.IsEmpty()) {
+        size_t index = workerUrls.IndexOf(aRecords[i].mWorkerUrl);
+        if (index == workerUrls.NoIndex) {
+          index = workerUrls.Length();
+          workerUrls.AppendElement(aRecords[i].mWorkerUrl);
+        }
+        worker = int32_t(index);
+      }
+      JS::Rooted<JSObject*> record(cx);
+      if (!RecordToJS(cx, aRecords[i], worker, &record) ||
+          !JS_DefineElement(cx, records, i, record, JSPROP_ENUMERATE)) {
+        JS_ClearPendingException(cx);
+        CountLostBatch(aRecords.Length(), aSubframe);
+        return;
+      }
+    }
+    for (uint32_t i = 0; i < aCounts.Length(); i++) {
+      JS::Rooted<JSObject*> pair(cx, JS::NewArrayObject(cx, 0));
+      if (!pair ||
+          !JS_DefineElement(cx, pair, 0, aCounts[i].first, JSPROP_ENUMERATE) ||
+          !JS_DefineElement(cx, pair, 1, aCounts[i].second,
+                            JSPROP_ENUMERATE) ||
+          !JS_DefineElement(cx, counts, i, pair, JSPROP_ENUMERATE)) {
+        JS_ClearPendingException(cx);
+        CountLostBatch(aRecords.Length(), aSubframe);
+        return;
+      }
+    }
+    for (uint32_t i = 0; i < workerUrls.Length(); i++) {
+      JS::Rooted<JSObject*> worker(cx, NewNullProtoObject(cx));
+      if (!worker || !DefineString(cx, worker, "worker_url", workerUrls[i]) ||
+          !JS_DefineElement(cx, workers, i, worker, JSPROP_ENUMERATE)) {
+        JS_ClearPendingException(cx);
+        CountLostBatch(aRecords.Length(), aSubframe);
+        return;
+      }
+    }
+    nsString frameUrl;
+    DocumentUrl(aReaderDoc, frameUrl);
+    nsString pageUrl;
+    PageUrl(aReaderDoc, pageUrl);
+    if (!JS_DefineProperty(cx, detail, "records", records, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, detail, "counts", counts, JSPROP_ENUMERATE) ||
+        !DroppedToJS(cx, mDropped, &dropped) ||
+        !JS_DefineProperty(cx, detail, "dropped", dropped, JSPROP_ENUMERATE) ||
+        !DefineString(cx, detail, "doc", DocId()) ||
+        !DefineString(cx, detail, "frame_url", frameUrl) ||
+        (pageUrl.IsVoid() ? !DefineNull(cx, detail, "page_url")
+                          : !DefineString(cx, detail, "page_url", pageUrl)) ||
+        !JS_DefineProperty(cx, detail, "workers", workers, JSPROP_ENUMERATE) ||
+        !DefineBool(cx, detail, "subframe", aSubframe)) {
+      JS_ClearPendingException(cx);
+      CountLostBatch(aRecords.Length(), aSubframe);
+      return;
+    }
+    JS::Rooted<JS::Value> detailValue(cx, JS::ObjectValue(*detail));
+    event->InitCustomEvent(cx, u"__inputreport"_ns, true, false, detailValue);
+    event->SetTrusted(true);
+  }
+  JSContext* cx = danger::GetJSContext();
+  JS::AutoTaintReportDispatch dispatching(cx);
+  RefPtr<nsGlobalWindowInner> target = aTarget;
+  EventDispatcher::DispatchDOMEvent(target, nullptr, event, nullptr, nullptr);
+}
+
+void InputReportBufferDeleter::operator()(InputReportBuffer* aBuffer) const {
+  delete aBuffer;
+}
+
+InputReportBuffer* NewInputReportBuffer(nsIGlobalObject* aGlobal) {
+  return new InputReportBuffer(aGlobal);
+}
+
+namespace {
+
+// The global and the site of a read by page script, or nothing when the read
+// is excluded.
+struct Reader {
+  RefPtr<nsIGlobalObject> mGlobal;
+  JS::InputReadSite mSite;
+  bool mHasInputUrl = false;
+  nsString mInputUrl;
+};
+
+Maybe<Reader> FindReader(JSContext* aCx) {
+  if (!StaticPrefs::tainting_active() || !aCx ||
+      JS::IsInTaintReportDispatch(aCx)) {
+    return Nothing();
+  }
+  Reader reader;
+  JS::InputReadSite& site = reader.mSite;
+  if (!JS::GetInputReadSite(aCx, &site) || site.introducedByDebugger ||
+      !site.realm) {
+    return Nothing();
+  }
+  if (site.filename && strcmp(site.filename, "taint_reporting.js") == 0) {
+    return Nothing();
+  }
+  if (nsContentUtils::ThreadsafeIsSystemCaller(aCx)) {
+    return Nothing();
+  }
+  JSObject* readerGlobalObject = JS::GetRealmGlobalOrNull(site.realm);
+  if (!readerGlobalObject) {
+    return Nothing();
+  }
+  // In a worker only the worker's own global reads as a page, never a worker
+  // debugger's global or sandbox, where Playwright's worker code runs.
+  if (!NS_IsMainThread() && !IsWorkerGlobal(readerGlobalObject)) {
+    return Nothing();
+  }
+  if (NS_IsMainThread()) {
+    // The reader's realm, not the realm the getter runs in: chrome code that
+    // reads through a waived Xray runs the getter in the content realm. On
+    // the main thread only a window reads as a page, never a sandbox.
+    nsIPrincipal* principal =
+        nsJSPrincipals::get(JS::GetRealmPrincipals(site.realm));
+    if (!principal || principal->IsSystemPrincipal() ||
+        principal->GetIsExpandedPrincipal() ||
+        !xpc::WindowOrNull(readerGlobalObject)) {
+      return Nothing();
+    }
+  }
+  reader.mGlobal = xpc::NativeGlobal(readerGlobalObject);
+  if (!reader.mGlobal || reader.mGlobal->IsDying()) {
+    return Nothing();
+  }
+  // The document that owns the input, when the reader read another
+  // document's input through a same-origin wrapper.
+  if (NS_IsMainThread() && JS::CurrentGlobalOrNull(aCx)) {
+    nsIGlobalObject* owner = xpc::CurrentNativeGlobal(aCx);
+    if (owner && owner != reader.mGlobal && IsWindowGlobal(owner)) {
+      DocumentUrl(owner->GetAsInnerWindow()->GetExtantDoc(),
+                  reader.mInputUrl);
+      reader.mHasInputUrl = true;
+    }
+  }
+  return Some(std::move(reader));
+}
+
+bool LacksAttackerSource(const InputRead& aRead) {
+  return aRead.mNeedsAttackerSource &&
+         (!aRead.mTaintSources || aRead.mTaintSources->IsEmpty());
+}
+
+}  // namespace
+
+void ReportInputRead(const InputRead& aRead) {
+  if (LacksAttackerSource(aRead)) {
+    return;
+  }
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  Maybe<Reader> reader = FindReader(cx);
+  if (!reader) {
+    return;
+  }
+  reader->mGlobal->EnsureInputReports().Add(
+      cx, aRead, reader->mSite,
+      reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
+}
+
+struct DeferredInputRead::Data {
+  Reader mReader;
+  nsCString mFilename;
+  TaintLocation mLocation;
+};
+
+/* static */
+already_AddRefed<DeferredInputRead> DeferredInputRead::Capture() {
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  Maybe<Reader> reader = FindReader(cx);
+  if (!reader) {
+    return nullptr;
+  }
+  auto data = MakeUnique<Data>();
+  data->mReader = std::move(*reader);
+  // The site's file name is only valid until the next GC.
+  if (data->mReader.mSite.filename) {
+    data->mFilename.Assign(data->mReader.mSite.filename);
+  }
+  data->mReader.mSite.filename = nullptr;
+  data->mLocation = JS_GetTaintLocation(cx);
+  return do_AddRef(new DeferredInputRead(std::move(data)));
+}
+
+DeferredInputRead::DeferredInputRead(UniquePtr<Data>&& aData)
+    : mData(std::move(aData)) {}
+
+DeferredInputRead::~DeferredInputRead() = default;
+
+void DeferredInputRead::Complete(const InputRead& aRead) {
+  if (!InputReportsEnabled() || LacksAttackerSource(aRead) ||
+      mData->mReader.mGlobal->IsDying()) {
+    return;
+  }
+  JS::InputReadSite site = mData->mReader.mSite;
+  if (!mData->mFilename.IsEmpty()) {
+    site.filename = mData->mFilename.get();
+  }
+  mData->mReader.mGlobal->EnsureInputReports().Add(
+      nullptr, aRead, site,
+      mData->mReader.mHasInputUrl ? &mData->mReader.mInputUrl : nullptr,
+      &mData->mLocation);
+}
+
+namespace {
+
+template <typename T>
+void ReportStringValueRead(const char* aSource, const T& aValue) {
+  nsTArray<nsCString> sources;
+  CollectAttackerSources(aValue.Taint(), sources);
+  InputRead read;
+  read.mSource = aSource;
+  read.mOperation = "get";
+  read.mPresent = !aValue.IsEmpty();
+  if constexpr (std::is_same_v<T, nsAString>) {
+    read.mValue = &aValue;
+  } else {
+    read.mValueUTF8 = &aValue;
+  }
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
+}
+
+}  // namespace
+
+void ReportValueRead(const char* aSource, const nsAString& aValue) {
+  ReportStringValueRead(aSource, aValue);
+}
+
+void ReportValueRead(const char* aSource, const nsACString& aValue) {
+  ReportStringValueRead(aSource, aValue);
+}
+
+void ReportJSValueRead(JSContext* aCx, const char* aSource,
+                       const char* aOperation, JS::Handle<JS::Value> aValue,
+                       bool aPresent) {
+  nsTArray<nsCString> sources;
+  nsAutoJSString string;
+  bool isString = aValue.isString();
+  if (isString) {
+    if (!string.init(aCx, aValue)) {
+      JS_ClearPendingException(aCx);
+      return;
+    }
+    CollectAttackerSources(string.Taint(), sources);
+  }
+  InputRead read;
+  read.mSource = aSource;
+  read.mOperation = aOperation;
+  read.mPresent = aPresent;
+  read.mValue = isString ? &string : nullptr;
+  read.mValueTag = isString ? nullptr : ValueTag(aValue);
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
+}
+
+void ReportURLRead(const char* aSource, const char* aOperation,
+                   const nsACString& aValue, nsIURI* aURI) {
+  nsTArray<nsCString> sources;
+  CollectAttackerSources(aValue.Taint(), sources);
+  if (sources.IsEmpty() && aURI) {
+    nsAutoCString spec;
+    if (NS_SUCCEEDED(aURI->GetSpec(spec))) {
+      CollectAttackerSources(spec.Taint(), sources);
+    }
+  }
+  InputRead read;
+  read.mSource = aSource;
+  read.mOperation = aOperation;
+  read.mPresent = !aValue.IsEmpty();
+  read.mValueUTF8 = &aValue;
+  read.mTaintSources = &sources;
+  read.mNeedsAttackerSource = true;
+  ReportInputRead(read);
+}
+
+void FlushInputReports(nsIGlobalObject* aGlobal) {
+  if (!aGlobal) {
+    return;
+  }
+  if (InputReportBuffer* buffer = aGlobal->GetInputReports()) {
+    buffer->Flush();
+  }
+}
+
+namespace {
+
+void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
+  if (!InputReportsEnabled()) {
+    return;
+  }
+  InputRead read;
+  read.mSource = aRecord.source;
+  read.mOperation = aRecord.operation;
+  nsString key;
+  if (aRecord.hasKey) {
+    key.Assign(aRecord.key, aRecord.keyLength);
+    read.mKey = &key;
+  }
+  read.mPresent = aRecord.present;
+  ReportInputRead(read);
+}
+
+bool GetTaintReportTargets(JSContext* aCx, JS::Handle<JSObject*> aGlobal,
+                           JS::TaintReportTargets* aTargets) {
+  if (!InputReportsEnabled() || !NS_IsMainThread()) {
+    return false;
+  }
+  nsIGlobalObject* global = xpc::NativeGlobal(aGlobal);
+  nsPIDOMWindowInner* inner = global ? global->GetAsInnerWindow() : nullptr;
+  Document* doc = inner ? inner->GetExtantDoc() : nullptr;
+  if (!doc) {
+    return false;
+  }
+  InputReportBuffer& buffer = global->EnsureInputReports();
+  aTargets->doc = buffer.Doc();
+  aTargets->seq = buffer.NextSeq();
+  aTargets->toParent = ParentCopyTarget(doc) != nullptr;
+  return true;
+}
+
+const JS::InputReportCallbacks kInputReportCallbacks = {ReportEngineRecord,
+                                                        GetTaintReportTargets};
+
+}  // namespace
+
+void InstallInputReportCallbacks(JSContext* aCx) {
+  JS::SetInputReportCallbacks(aCx, &kInputReportCallbacks);
+}
+
+}  // namespace mozilla::dom

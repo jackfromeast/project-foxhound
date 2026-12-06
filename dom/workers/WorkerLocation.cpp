@@ -4,7 +4,9 @@
 
 #include "mozilla/dom/WorkerLocation.h"
 
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/WorkerLocationBinding.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -29,6 +31,16 @@ already_AddRefed<WorkerLocation> WorkerLocation::Create(
 JSObject* WorkerLocation::WrapObject(JSContext* aCx,
                                      JS::Handle<JSObject*> aGivenProto) {
   return WorkerLocation_Binding::Wrap(aCx, this, aGivenProto);
+}
+
+/* static */
+void WorkerLocation::Read(const nsString& aStored, nsString& aValue,
+                          const char* aSource) {
+  aValue = aStored;
+  MarkTaintSource(aValue, aSource);
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportValueRead(aSource, aValue);
+  }
 }
 
 }  // namespace mozilla::dom

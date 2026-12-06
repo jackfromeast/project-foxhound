@@ -59,13 +59,18 @@ class StorageEvent : public Event {
                         const nsAString& aOldValue, const nsAString& aNewValue,
                         const nsAString& aURL, Storage* aStorageArea);
 
-  void GetKey(nsString& aRetVal) const { aRetVal = mKey; }
+  // Foxhound: each field is a source, marked when read, and an input.
+  void GetKey(nsString& aRetVal) const { Read(mKey, aRetVal, "key"); }
 
-  void GetOldValue(nsString& aRetVal) const { aRetVal = mOldValue; }
+  void GetOldValue(nsString& aRetVal) const {
+    Read(mOldValue, aRetVal, "oldValue");
+  }
 
-  void GetNewValue(nsString& aRetVal) const { aRetVal = mNewValue; }
+  void GetNewValue(nsString& aRetVal) const {
+    Read(mNewValue, aRetVal, "newValue");
+  }
 
-  void GetUrl(nsString& aRetVal) const { aRetVal = mUrl; }
+  void GetUrl(nsString& aRetVal) const { Read(mUrl, aRetVal, "url"); }
 
   Storage* GetStorageArea() const { return mStorageArea; }
 
@@ -76,6 +81,10 @@ class StorageEvent : public Event {
   }
 
   nsIPrincipal* GetPrincipal() const { return mPrincipal; }
+
+ private:
+  static void Read(const nsString& aStored, nsString& aValue,
+                   const char* aOperation);
 };
 
 }  // namespace mozilla::dom

@@ -6,10 +6,12 @@
 
 #include "mozilla/ErrorResult.h"
 #include "mozilla/dom/NavigationDestinationBinding.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/NavigationHistoryEntry.h"
 #include "nsError.h"
 #include "nsIURI.h"
 #include "nsReadableUtils.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -41,6 +43,12 @@ void NavigationDestination::GetUrl(nsString& aURL) const {
   }
 
   CopyUTF8toUTF16(uri, aURL);
+
+  // Foxhound: the destination URL is a source and an input.
+  MarkTaintSource(aURL, "NavigationDestination.url");
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportValueRead("NavigationDestination.url", aURL);
+  }
 }
 
 // https://html.spec.whatwg.org/#dom-navigationdestination-key

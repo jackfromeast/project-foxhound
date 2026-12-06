@@ -113,6 +113,14 @@ bool IsTaintSourceActive(const char* aName);
 // Foxhound: Whether tainting and the sink called aName are enabled.
 bool IsTaintSinkActive(const char* aName);
 
+// Foxhound: Whether aName is a source an attacker fills, see kAttackerSources.
+bool IsAttackerTaintSource(const char* aName);
+
+// Foxhound: Appends to aSources, each once, the attacker sources of aTaint's
+// flows.
+void CollectAttackerSources(const StringTaint& aTaint,
+                            nsTArray<nsCString>& aSources);
+
 // Foxhound: Run-or-load taint is tainted data in an attribute that runs code,
 // loads a resource or names an element (see kRunOrLoadAttributes), or in the
 // text of a script or style element. The insertion sinks report it once per

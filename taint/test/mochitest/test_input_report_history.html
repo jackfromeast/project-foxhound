@@ -1,0 +1,76 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of history.state</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // history.state is a whole-value read: source history.state, operation
+      // state, key null, present when the state is not null. A string state
+      // gets an excerpt and its attacker sources, other states a type tag.
+      // popstate's e.state is the same object, read through a generated event
+      // getter that does not report (a known gap). Its fields are Wave 3.
+
+      add_task(async function test_present_and_absent() {
+        await setInputPrefs();
+        let state = await openInputFrame("?q=fxcanary1&fxdecoy=1");
+        runInFrame(state, `
+          history.state;
+          history.replaceState({step: "fxcanary2"}, "");
+          history.state;
+          history.replaceState(location.search, "");
+          history.state;
+        `);
+        await settle();
+        let reads = findRecords(state, {source: "history.state"});
+        is(reads.length, 3, "one record per site");
+        is(reads[0]?.operation, "state", "operation");
+        is(reads[0]?.key, null, "no key");
+        is(reads[0]?.present, false, "no state yet: absent");
+        is(reads[1]?.present, true, "an object state: present");
+        is(reads[1]?.excerpt, "[object]", "an object state: type tag");
+        is(reads[2]?.present, true, "a string state: present");
+        is(reads[2]?.excerpt, "?q=fxcanary1&fxdecoy=1", "a string state: excerpt");
+        ok(reads[2]?.taint_sources.includes("location.search"),
+           `a string state keeps its taint: ${reads[2]?.taint_sources}`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_own_document() {
+        await setInputPrefs();
+        let own = listenForInputReports(window);
+        history.state;
+        await settle();
+        own.stop();
+        is(recordsOf(own).filter(r => r.source === "history.state").length, 1, "the test document's own read");
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `history.replaceState({s: 1}, "");` +
+                          warmReads(`function fxRead() { return history.state; }`));
+        await settle();
+        checkEveryTier(findRecords(state, {source: "history.state"}), "history.state");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?a=1");
+        runInFrame(state, `history.state;`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -7,6 +7,7 @@
 #include "jsapi.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/WindowContext.h"
 #include "nsCOMPtr.h"
 #include "nsContentUtils.h"
@@ -133,6 +134,12 @@ void nsHistory::GetState(JSContext* aCx, JS::MutableHandle<JS::Value> aResult,
   }
 
   aRv = doc->GetStateObject(aResult);
+  // Foxhound: the state is an input, whose fields keep their taint through
+  // structured clone. popstate's e.state is the same object.
+  if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+    ReportJSValueRead(aCx, "history.state", "state", aResult,
+                      !aResult.isNull());
+  }
 }
 
 // https://html.spec.whatwg.org/#dom-history-go

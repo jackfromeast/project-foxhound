@@ -1,0 +1,76 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a worker debugger's reads make no input report</title>
+    <script src="chrome://mochikit/content/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="chrome://mochikit/content/tests/SimpleTest/test.css"/>
+    <script>
+      // A content frame starts a worker. A worker debugger, as Playwright
+      // attaches one, reads the data of messages sent to it. Its global is not
+      // the worker's, so its reads make no record, while the worker's own read
+      // reaches the frame.
+
+      const wdm = Cc["@mozilla.org/dom/workers/workerdebuggermanager;1"]
+        .getService(Ci.nsIWorkerDebuggerManager);
+      const DEBUGGER_URL =
+        "chrome://mochitests/content/chrome/taint/test/chrome/input_report_worker_debugger.js";
+
+      add_task(async function test_debugger_reads() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        let registered = new Promise(resolve => {
+          wdm.addListener({
+            onRegister(dbg) {
+              wdm.removeListener(this);
+              dbg.initialize(DEBUGGER_URL);
+              resolve(dbg);
+            },
+          });
+        });
+
+        let frame = document.createElement("iframe");
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "data:text/html,<body>worker owner</body>";
+        document.body.appendChild(frame);
+        await loaded;
+        let records = [];
+        frame.contentWindow.addEventListener("__inputreport", e => records.push(...e.detail.records), true);
+        let win = frame.contentWindow.wrappedJSObject;
+        let script = frame.contentDocument.createElement("script");
+        script.textContent = `
+          window.fxWorker = new Worker(URL.createObjectURL(new Blob([
+            "onmessage = e => { postMessage(e.data); };"])));
+          window.fxEcho = new Promise(resolve => { fxWorker.onmessage = e => resolve(e.data); });
+        `;
+        frame.contentDocument.body.appendChild(script);
+
+        let dbg = await registered;
+        let answered = new Promise(resolve => {
+          dbg.addListener({
+            onMessage(message) {
+              dbg.removeListener(this);
+              resolve(message);
+            },
+          });
+        });
+        dbg.postMessage("fxdebugger");
+        is(await answered, "read fxdebugger", "the debugger read its message");
+
+        win.fxWorker.postMessage("fxpage");
+        is(await win.fxEcho, "fxpage", "the worker read its message");
+        await new Promise(resolve => setTimeout(resolve, 300));
+
+        let reads = records.filter(r => r.source === "MessageEvent" && r.operation === "data");
+        let files = reads.map(r => r.site.filename);
+        info(`records: ${JSON.stringify(files)}`);
+        is(files.filter(f => f.startsWith("blob:")).length, 1, "the worker's own read is recorded");
+        is(files.filter(f => f.startsWith("chrome:")).length, 0, "the debugger's read is not");
+        win.fxWorker.terminate();
+        frame.remove();
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

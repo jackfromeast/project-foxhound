@@ -1,0 +1,63 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of NavigationHistoryEntry.getState()</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // navigation.currentEntry.getState() is a whole-value read: source
+      // NavigationHistoryEntry, operation getState, key null, present when
+      // the state is not undefined. Its fields are Wave 3.
+
+      add_task(async function test_present_and_absent() {
+        await setInputPrefs();
+        let state = await openInputFrame("?q=fxcanary1&fxdecoy=1");
+        runInFrame(state, `
+          navigation.currentEntry.getState();
+          navigation.updateCurrentEntry({state: {tab2: "fxcanary2"}});
+          navigation.currentEntry.getState();
+          navigation.updateCurrentEntry({state: location.search});
+          navigation.currentEntry.getState();
+        `);
+        await settle();
+        let reads = findRecords(state, {source: "NavigationHistoryEntry"});
+        is(reads.length, 3, "one record per site");
+        is(reads[0]?.operation, "getState", "operation");
+        is(reads[0]?.key, null, "no key");
+        is(reads[0]?.present, false, "no state: absent");
+        is(reads[1]?.present, true, "an object state: present");
+        is(reads[1]?.excerpt, "[object]", "an object state: type tag");
+        is(reads[2]?.excerpt, "?q=fxcanary1&fxdecoy=1", "a string state: excerpt");
+        ok(reads[2]?.taint_sources.includes("location.search"),
+           `a string state keeps its taint: ${reads[2]?.taint_sources}`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, `navigation.updateCurrentEntry({state: {s: 1}});` +
+                          warmReads(`function fxRead() { return navigation.currentEntry.getState(); }`));
+        await settle();
+        checkEveryTier(findRecords(state, {source: "NavigationHistoryEntry"}), "getState()");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?a=1");
+        runInFrame(state, `navigation.currentEntry.getState();`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

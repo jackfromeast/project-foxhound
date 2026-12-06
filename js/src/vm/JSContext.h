@@ -25,6 +25,7 @@
 #include "js/Debug.h"           // JS::CustomObjectSummaryCallback
 #include "js/Exception.h"
 #include "js/friend/MicroTask.h"
+#include "js/friend/TaintInputReport.h"
 #include "js/GCVector.h"
 #include "js/Interrupt.h"
 #include "js/Promise.h"
@@ -1109,6 +1110,11 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
 
  private:
   TaintLocation fallbackTaintLocation;
+
+ public:
+  // Foxhound: see js/friend/TaintInputReport.h.
+  const JS::InputReportCallbacks* inputReportCallbacks = nullptr;
+  uint32_t taintReportDispatchDepth = 0;
 
  public:
   JS::PersistentRooted<js::UniquePtr<js::MicroTaskQueueSet>> microTaskQueues;

@@ -10,6 +10,7 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/HTMLDNSPrefetch.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/SVGAElement.h"
 #include "nsAttrValueInlines.h"
 #include "nsGkAtoms.h"
@@ -258,6 +259,19 @@ void Link::SetHash(const nsACString& aHash) {
   SetHrefAttribute(uri);
 }
 
+namespace {
+
+// Foxhound: a link's URL decomposition is an input when its URL carries an
+// attacker source, as for a link built with a.href = location.href.
+void ReportLinkRead(const char* aOperation, const nsACString& aValue,
+                    nsIURI* aURI) {
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportURLRead("Link", aOperation, aValue, aURI);
+  }
+}
+
+}  // namespace
+
 void Link::GetOrigin(nsACString& aOrigin) {
   aOrigin.Truncate();
 
@@ -267,13 +281,18 @@ void Link::GetOrigin(nsACString& aOrigin) {
   }
 
   nsContentUtils::GetWebExposedOriginSerialization(uri, aOrigin);
+  ReportLinkRead("origin", aOrigin, uri);
 }
 
 void Link::GetProtocol(nsACString& aProtocol) {
-  if (nsIURI* uri = GetURI()) {
+  nsIURI* uri = GetURI();
+  if (uri) {
     (void)uri->GetScheme(aProtocol);
   }
   aProtocol.Append(':');
+  if (uri) {
+    ReportLinkRead("protocol", aProtocol, uri);
+  }
 }
 
 void Link::GetUsername(nsACString& aUsername) {
@@ -285,6 +304,7 @@ void Link::GetUsername(nsACString& aUsername) {
   }
 
   uri->GetUsername(aUsername);
+  ReportLinkRead("username", aUsername, uri);
 }
 
 void Link::GetPassword(nsACString& aPassword) {
@@ -296,6 +316,7 @@ void Link::GetPassword(nsACString& aPassword) {
   }
 
   uri->GetPassword(aPassword);
+  ReportLinkRead("password", aPassword, uri);
 }
 
 void Link::GetHost(nsACString& aHost) {
@@ -308,6 +329,7 @@ void Link::GetHost(nsACString& aHost) {
   }
 
   uri->GetHostPort(aHost);
+  ReportLinkRead("host", aHost, uri);
 }
 
 void Link::GetHostname(nsACString& aHostname) {
@@ -320,6 +342,7 @@ void Link::GetHostname(nsACString& aHostname) {
   }
 
   nsContentUtils::GetHostOrIPv6WithBrackets(uri, aHostname);
+  ReportLinkRead("hostname", aHostname, uri);
 }
 
 void Link::GetPathname(nsACString& aPathname) {
@@ -332,6 +355,7 @@ void Link::GetPathname(nsACString& aPathname) {
   }
 
   uri->GetFilePath(aPathname);
+  ReportLinkRead("pathname", aPathname, uri);
 }
 
 void Link::GetSearch(nsACString& aSearch) {
@@ -348,6 +372,7 @@ void Link::GetSearch(nsACString& aSearch) {
   if (NS_SUCCEEDED(rv) && !aSearch.IsEmpty()) {
     aSearch.Insert('?', 0);
   }
+  ReportLinkRead("search", aSearch, uri);
 }
 
 void Link::GetPort(nsACString& aPort) {
@@ -366,6 +391,7 @@ void Link::GetPort(nsACString& aPort) {
   if (NS_SUCCEEDED(rv) && port != -1) {
     aPort.AppendInt(port, 10);
   }
+  ReportLinkRead("port", aPort, uri);
 }
 
 void Link::GetHash(nsACString& aHash) {
@@ -382,6 +408,7 @@ void Link::GetHash(nsACString& aHash) {
   if (NS_SUCCEEDED(rv) && !aHash.IsEmpty()) {
     aHash.Insert('#', 0);
   }
+  ReportLinkRead("hash", aHash, uri);
 }
 
 void Link::BindToTree(const BindContext& aContext) {

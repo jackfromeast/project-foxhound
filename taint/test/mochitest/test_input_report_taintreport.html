@@ -1,0 +1,173 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the targets, fields and listeners of taint reports with and without input reports</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // With tainting.input_report.enabled off, __taintreport keeps its old
+      // targets: the parent window for about:, data: and javascript:
+      // documents, else the own window. A report that cannot reach its target
+      // must not throw into the page. With the pref on, every report goes to
+      // the frame's own window, and also to the parent for an about:, data: or
+      // javascript: document that the parent covers, and it carries the
+      // document's id and a sequence number. document.open() keeps the
+      // listeners of taint and input reports while tainting is active.
+
+      // Runs a sink in a frame. The frame reports what its own window saw.
+      const FRAME_SCRIPT = `
+        const seen = [];
+        let errors = 0;
+        window.addEventListener("__taintreport", e => {
+          seen.push({sink: e.detail.sink, subframe: e.detail.subframe,
+                     doc: e.detail.doc, seq: e.detail.seq});
+        });
+        window.onerror = () => { errors++; };
+        document.body.innerHTML = String.tainted("<b>frame sink</b>");
+        setTimeout(() => parent.postMessage({frame: true, seen, errors}, "*"), 100);
+      `;
+
+      function frameSource() {
+        return `<body><script>${FRAME_SCRIPT}<\/script></body>`;
+      }
+
+      function runFrame(kind) {
+        let parentSeen = [];
+        function onReport(e) {
+          if (e.detail.sink === "innerHTML" && e.detail.str.includes("frame sink")) {
+            parentSeen.push({subframe: e.detail.subframe, doc: e.detail.doc,
+                             seq: e.detail.seq});
+          }
+        }
+        window.addEventListener("__taintreport", onReport);
+        return new Promise(resolve => {
+          window.addEventListener("message", function onMessage(e) {
+            if (!e.data || !e.data.frame) {
+              return;
+            }
+            window.removeEventListener("message", onMessage);
+            window.removeEventListener("__taintreport", onReport);
+            frame.remove();
+            resolve({frame: e.data, parent: parentSeen});
+          });
+          let frame = document.createElement("iframe");
+          if (kind === "srcdoc") {
+            frame.srcdoc = frameSource();
+          } else {
+            frame.src = "data:text/html," + encodeURIComponent(frameSource());
+          }
+          document.body.appendChild(frame);
+        });
+      }
+
+      add_task(async function test_pref_off_keeps_targets() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+
+        let srcdoc = await runFrame("srcdoc");
+        is(srcdoc.frame.seen.length, 0, "srcdoc, pref off: nothing on the frame's own window");
+        is(srcdoc.parent.length, 1, "srcdoc, pref off: one report on the parent");
+        is(srcdoc.parent[0].subframe, true, "srcdoc, pref off: subframe");
+        is(srcdoc.parent[0].doc, undefined, "srcdoc, pref off: no doc");
+        is(srcdoc.parent[0].seq, undefined, "srcdoc, pref off: no seq");
+        is(srcdoc.frame.errors, 0, "srcdoc, pref off: no error in the frame");
+
+        let data = await runFrame("data");
+        is(data.frame.seen.length, 0, "data:, pref off: nothing on the frame's own window");
+        is(data.parent.length, 0, "data:, pref off: nothing reaches the cross-origin parent");
+        is(data.frame.errors, 0, "data:, pref off: the failed dispatch does not throw into the page");
+
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_on_targets() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+
+        let srcdoc = await runFrame("srcdoc");
+        is(srcdoc.frame.seen.length, 1, "srcdoc, pref on: one report on the frame's own window");
+        is(srcdoc.frame.seen[0].subframe, false, "srcdoc, pref on: own copy is no subframe copy");
+        is(srcdoc.parent.length, 1, "srcdoc, pref on: one copy on the parent");
+        is(srcdoc.parent[0].subframe, true, "srcdoc, pref on: parent copy is a subframe copy");
+        is(typeof srcdoc.frame.seen[0].doc, "string", "srcdoc, pref on: doc");
+        is(typeof srcdoc.frame.seen[0].seq, "number", "srcdoc, pref on: seq");
+        is(srcdoc.parent[0].doc, srcdoc.frame.seen[0].doc, "srcdoc, pref on: same doc on both copies");
+        is(srcdoc.parent[0].seq, srcdoc.frame.seen[0].seq, "srcdoc, pref on: same seq on both copies");
+        is(srcdoc.frame.errors, 0, "srcdoc, pref on: no error in the frame");
+
+        let data = await runFrame("data");
+        is(data.frame.seen.length, 1, "data:, pref on: one report on the frame's own window");
+        is(data.parent.length, 0, "data:, pref on: no copy on the cross-origin parent");
+        is(data.frame.errors, 0, "data:, pref on: no error in the frame");
+
+        let own = [];
+        let onReport = e => own.push(e.detail);
+        window.addEventListener("__taintreport", onReport);
+        document.getElementById("out").innerHTML = String.tainted("<i>top sink</i>");
+        window.removeEventListener("__taintreport", onReport);
+        is(own.length, 1, "top, pref on: one report");
+        is(own[0].subframe, false, "top, pref on: no subframe");
+        ok(own[0].seq > 0, "top, pref on: seq");
+
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_seq_increases() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        let seqs = [];
+        let onReport = e => seqs.push(e.detail.seq);
+        window.addEventListener("__taintreport", onReport);
+        for (let i = 0; i < 3; i++) {
+          document.getElementById("out").innerHTML = String.tainted("<i>" + i + "</i>");
+        }
+        window.removeEventListener("__taintreport", onReport);
+        is(seqs.length, 3, "three reports");
+        ok(seqs[0] < seqs[1] && seqs[1] < seqs[2], `seq increases: ${seqs}`);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_document_open_keeps_report_listeners() {
+        // An http document, whose reports go to its own window.
+        let frame = document.createElement("iframe");
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "frame.html";
+        document.body.appendChild(frame);
+        await loaded;
+        let win = frame.contentWindow;
+        let reports = 0;
+        let others = 0;
+        win.addEventListener("__taintreport", () => reports++);
+        win.addEventListener("__inputreport", () => {});
+        win.addEventListener("fxhother", () => others++);
+
+        let doc = frame.contentDocument;
+        doc.open();
+        doc.write(`<body><script>document.body.innerHTML = String.tainted("<b>after open</b>");<\/script></body>`);
+        doc.close();
+        is(reports, 1, "the __taintreport listener survives document.open()");
+
+        win.dispatchEvent(new win.Event("fxhother"));
+        is(others, 0, "other listeners are removed by document.open()");
+        frame.remove();
+      });
+
+      add_task(async function test_document_open_without_tainting() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.active", false]]});
+        let frame = document.createElement("iframe");
+        document.body.appendChild(frame);
+        let win = frame.contentWindow;
+        let reports = 0;
+        win.addEventListener("__taintreport", () => reports++);
+        let doc = frame.contentDocument;
+        doc.open();
+        doc.close();
+        win.dispatchEvent(new win.CustomEvent("__taintreport"));
+        is(reports, 0, "without tainting, document.open() removes every listener");
+        frame.remove();
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+    <div id="out"></div>
+  </body>
+</html>

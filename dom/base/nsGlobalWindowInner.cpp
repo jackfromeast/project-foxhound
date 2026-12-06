@@ -134,6 +134,7 @@
 #include "mozilla/dom/IdleRequest.h"
 #include "mozilla/dom/ImageBitmap.h"
 #include "mozilla/dom/ImageBitmapSource.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/IntlUtils.h"
 #include "mozilla/dom/JSExecutionUtils.h"  // mozilla::dom::Compile, mozilla::dom::EvaluationExceptionToNSResult
 #include "mozilla/dom/LSObject.h"
@@ -3709,6 +3710,7 @@ void nsGlobalWindowInner::SetStatus(const nsAString& aStatus,
 }
 
 void nsGlobalWindowInner::GetName(nsAString& aName, ErrorResult& aError) {
+  AutoReportValueRead<nsAString> report("window.name", aName, aError);
   FORWARD_TO_OUTER_OR_THROW(GetNameOuter, (aName), aError, );
 }
 
@@ -4768,6 +4770,10 @@ nsresult nsGlobalWindowInner::FireHashchange(const nsAString& aOldURL,
   HashChangeEventInit init;
   init.mNewURL = aNewURL;
   init.mOldURL = aOldURL;
+  // Foxhound: the URLs are a source, marked at creation, because the event's
+  // getters are generated.
+  MarkTaintSource(init.mNewURL, "HashChangeEvent");
+  MarkTaintSource(init.mOldURL, "HashChangeEvent");
 
   RefPtr<HashChangeEvent> event =
       HashChangeEvent::Constructor(this, u"hashchange"_ns, init);

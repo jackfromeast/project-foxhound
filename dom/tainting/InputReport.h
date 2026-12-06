@@ -1,0 +1,137 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/*
+ * Foxhound: input reports, the DOM side of the __inputreport channel. A report
+ * point in a getter or method that page script calls records the read of an
+ * input. Records are kept per global, deduplicated, bounded, and delivered as
+ * trusted __inputreport events once per microtask. See
+ * taint/docs/InputReports.md.
+ */
+
+#ifndef mozilla_dom_InputReport_h
+#define mozilla_dom_InputReport_h
+
+#include "mozilla/ErrorResult.h"
+#include "mozilla/Maybe.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/UniquePtr.h"
+#include "nsISupportsImpl.h"
+#include "nsString.h"
+#include "nsTArray.h"
+
+#include "js/TypeDecls.h"
+
+class nsIGlobalObject;
+class nsIURI;
+class StringTaint;
+
+namespace mozilla::dom {
+
+enum class InputReportKind : uint8_t { Read, Enumerate };
+
+// A read of an input, as its report point describes it. Every pointer is
+// borrowed for the call only.
+struct InputRead {
+  InputReportKind mKind = InputReportKind::Read;
+  // Static strings.
+  const char* mSource = nullptr;
+  const char* mOperation = nullptr;
+  // The key the page asked for, if any.
+  const nsAString* mKey = nullptr;
+  const nsACString* mKeyUTF8 = nullptr;
+  // The listed names of an enumeration.
+  const nsTArray<nsString>* mNames = nullptr;
+  const nsTArray<nsCString>* mNamesUTF8 = nullptr;
+  bool mPresent = false;
+  // The number of values, for reads that return several.
+  Maybe<uint32_t> mCount;
+  Maybe<bool> mValueMatch;
+  // The value read, for the excerpt, or a tag for a value that is no string.
+  const nsAString* mValue = nullptr;
+  const nsACString* mValueUTF8 = nullptr;
+  const char* mValueTag = nullptr;
+  // The attacker sources of the value, or of the object a miss was made on.
+  const nsTArray<nsCString>* mTaintSources = nullptr;
+  // A derived object is an input only when it carries an attacker source.
+  bool mNeedsAttackerSource = false;
+  // MessageEvent only.
+  const char* mChannel = nullptr;
+  const nsAString* mOrigin = nullptr;
+  Maybe<bool> mTrusted;
+};
+
+inline bool InputReportsEnabled() {
+  return StaticPrefs::tainting_input_report_enabled();
+}
+
+// Records a read by the calling script. Call only when InputReportsEnabled().
+void ReportInputRead(const InputRead& aRead);
+
+// A read whose result comes later, as from a promise. Capture() takes the
+// reader and the site from the calling script and returns null when the read
+// is excluded. Complete() records the read with them once the result is known.
+class DeferredInputRead final {
+ public:
+  NS_INLINE_DECL_REFCOUNTING(DeferredInputRead)
+
+  static already_AddRefed<DeferredInputRead> Capture();
+  void Complete(const InputRead& aRead);
+
+ private:
+  struct Data;
+  explicit DeferredInputRead(UniquePtr<Data>&& aData);
+  ~DeferredInputRead();
+  UniquePtr<Data> mData;
+};
+
+// Records a whole-value read of a string input: no key, present when the value
+// is not empty, the value's attacker sources and an excerpt.
+void ReportValueRead(const char* aSource, const nsAString& aValue);
+void ReportValueRead(const char* aSource, const nsACString& aValue);
+
+// Records a whole-value read of a JS value with no key: a string's excerpt and
+// attacker sources, or a type tag such as [object] for other values.
+void ReportJSValueRead(JSContext* aCx, const char* aSource,
+                       const char* aOperation, JS::Handle<JS::Value> aValue,
+                       bool aPresent);
+
+// Records a read of a component of a URL object or a link. Its URI makes it
+// an input only when the value, or else the whole URI, carries an attacker
+// source.
+void ReportURLRead(const char* aSource, const char* aOperation,
+                   const nsACString& aValue, nsIURI* aURI);
+
+// Reports a whole-value read when the getter returns without throwing, on
+// every return path.
+template <typename T>
+class MOZ_RAII AutoReportValueRead final {
+ public:
+  AutoReportValueRead(const char* aSource, const T& aValue,
+                      const ErrorResult& aRv)
+      : mSource(aSource), mValue(aValue), mRv(aRv) {}
+
+  ~AutoReportValueRead() {
+    if (MOZ_UNLIKELY(InputReportsEnabled()) && !mRv.Failed()) {
+      ReportValueRead(mSource, mValue);
+    }
+  }
+
+ private:
+  const char* mSource;
+  const T& mValue;
+  const ErrorResult& mRv;
+};
+
+// Delivers the pending records of aGlobal now, or as soon as script may run.
+MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);
+
+// Installs the engine callbacks (js/friend/TaintInputReport.h) on a context.
+void InstallInputReportCallbacks(JSContext* aCx);
+
+}  // namespace mozilla::dom
+
+#endif  // mozilla_dom_InputReport_h

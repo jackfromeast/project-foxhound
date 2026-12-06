@@ -115,7 +115,9 @@ already_AddRefed<Response> Response::Redirect(const GlobalObject& aGlobal,
     if (aRv.Failed()) {
       return nullptr;
     }
-    url->GetHref(parsedURL);
+    // Foxhound: the spec without the input report of URL::GetHref, which
+    // is for reads by script.
+    (void)url->URI()->GetSpec(parsedURL);
   }
 
   if (aStatus != 301 && aStatus != 302 && aStatus != 303 && aStatus != 307 &&

@@ -8,6 +8,7 @@
 #include "js/TypeDecls.h"
 #include "mozilla/ErrorResult.h"
 #include "mozilla/LinkedList.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/DOMStringList.h"
 #include "mozilla/dom/LocationBase.h"
@@ -50,8 +51,14 @@ class Location final : public nsISupports,
   void Reload(JSContext* aCx, bool aForceget, nsIPrincipal& aSubjectPrincipal,
               ErrorResult& aError);
 
+  // Foxhound: with input reports off, href and toString() cost one load and
+  // one branch more than before.
   void GetHref(nsACString& aHref, nsIPrincipal& aSubjectPrincipal,
                ErrorResult& aError) {
+    if (MOZ_UNLIKELY(StaticPrefs::tainting_input_report_enabled())) {
+      ReportedGetHref(aHref, aSubjectPrincipal, aError);
+      return;
+    }
     if (!CallerSubsumes(&aSubjectPrincipal)) {
       aError.Throw(NS_ERROR_DOM_SECURITY_ERR);
       return;
@@ -120,6 +127,10 @@ class Location final : public nsISupports,
   void ClearCachedValues();
 
  protected:
+  // Foxhound: GetHref with its input report.
+  void ReportedGetHref(nsACString& aHref, nsIPrincipal& aSubjectPrincipal,
+                       ErrorResult& aError);
+
   ~Location();
 
   BrowsingContext* GetBrowsingContext() override;

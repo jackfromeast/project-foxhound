@@ -211,6 +211,7 @@ void LocalStorage::GetSupportedNames(nsTArray<nsString>& aKeys) {
   }
 
   mCache->GetKeys(this, aKeys);
+  ReportNameListing(aKeys);
 }
 
 bool LocalStorage::IsForkOf(const Storage* aOther) const {

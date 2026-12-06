@@ -4,12 +4,15 @@
 
 #include "mozilla/dom/NavigationHistoryEntry.h"
 
+#include "mozilla/ScopeExit.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/NavigationHistoryEntryBinding.h"
 #include "mozilla/dom/NavigationUtils.h"
 #include "mozilla/dom/SessionHistoryEntry.h"
 #include "nsDocShell.h"
 #include "nsGlobalWindowInner.h"
+#include "nsTaintingUtils.h"
 
 #define LOG_FMTD(format, ...) \
   MOZ_LOG_FMT(gNavigationAPILog, LogLevel::Debug, format, ##__VA_ARGS__);
@@ -37,6 +40,15 @@ NavigationHistoryEntry::~NavigationHistoryEntry() = default;
 
 // https://html.spec.whatwg.org/#dom-navigationhistoryentry-url
 void NavigationHistoryEntry::GetUrl(nsAString& aResult) const {
+  // Foxhound: the URL is a source and an input, marked and reported on every
+  // return.
+  auto source = MakeScopeExit([&] {
+    MarkTaintSource(aResult, "NavigationHistoryEntry.url");
+    if (MOZ_UNLIKELY(InputReportsEnabled())) {
+      ReportValueRead("NavigationHistoryEntry.url", aResult);
+    }
+  });
+
   if (!HasActiveDocument()) {
     return;
   }
@@ -111,6 +123,15 @@ bool NavigationHistoryEntry::SameDocument() const {
 void NavigationHistoryEntry::GetState(JSContext* aCx,
                                       JS::MutableHandle<JS::Value> aResult,
                                       ErrorResult& aRv) const {
+  // Foxhound: the state is an input. The read is reported on every return
+  // that does not throw, also when there is no state.
+  auto report = MakeScopeExit([&] {
+    if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+      ReportJSValueRead(aCx, "NavigationHistoryEntry", "getState", aResult,
+                        !aResult.isUndefined());
+    }
+  });
+
   // Step 1
   aResult.setUndefined();
   if (!HasActiveDocument()) {

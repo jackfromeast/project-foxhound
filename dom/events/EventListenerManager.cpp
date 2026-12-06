@@ -2316,6 +2316,35 @@ void EventListenerManager::RemoveAllListeners() {
   }
 }
 
+void EventListenerManager::RemoveAllListenersExcept(nsAtom* aKept1,
+                                                    nsAtom* aKept2) {
+  size_t remaining = mListenerMap.mEntries.Length();
+  while (remaining > 0) {
+    remaining = std::min(remaining, mListenerMap.mEntries.Length());
+    if (remaining == 0) {
+      break;
+    }
+    size_t entryIndex = remaining - 1;
+    EventListenerMapEntry& entry = mListenerMap.mEntries[entryIndex];
+    RefPtr<nsAtom> type = entry.mTypeAtom;
+    if (type && (type == aKept1 || type == aKept2)) {
+      remaining--;
+      continue;
+    }
+    MOZ_ASSERT(!entry.mListeners->IsEmpty());
+    size_t idx = entry.mListeners->Length() - 1;
+    entry.mListeners->RemoveElementAt(idx);
+    if (entry.mListeners->IsEmpty()) {
+      mListenerMap.mEntries.RemoveElementAt(entryIndex);
+      remaining--;
+    }
+    NotifyEventListenerRemoved(type);
+    if (IsDeviceType(type)) {
+      DisableDevice(type);
+    }
+  }
+}
+
 already_AddRefed<nsIScriptGlobalObject>
 EventListenerManager::GetScriptGlobalAndDocument(Document** aDoc) {
   nsCOMPtr<Document> doc;

@@ -1,0 +1,78 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the Navigation API URL sources and their input reports</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // navigation.currentEntry.url and a navigate event's destination.url are
+      // taint sources, NavigationHistoryEntry.url and NavigationDestination.url,
+      // each behind its own source pref, and whole-value input reads.
+
+      SimpleTest.requestFlakyTimeout("navigate events are asynchronous");
+
+      add_task(async function test_sources_and_reads() {
+        await setInputPrefs();
+        let state = await openInputFrame("?nu=fxcanary1&fxdecoy=1");
+        runInFrame(state, `
+          window.fxEntryUrl = navigation.currentEntry.url;
+          navigation.addEventListener("navigate", e => { window.fxDestination = e.destination.url; });
+          location.hash = "#fxnav";
+        `);
+        await settle(100);
+        let entry = findRecords(state, {source: "NavigationHistoryEntry.url"});
+        is(entry.length, 1, "currentEntry.url: one record");
+        is(entry[0]?.key, null, "currentEntry.url: no key");
+        is(entry[0]?.present, true, "currentEntry.url: present");
+        ok(entry[0]?.taint_sources.includes("NavigationHistoryEntry.url"), "currentEntry.url: an attacker source");
+        ok(taintOperationsOf(state.win.fxEntryUrl).has("NavigationHistoryEntry.url"), "currentEntry.url: tainted");
+        let destination = findRecords(state, {source: "NavigationDestination.url"});
+        is(destination.length, 1, "destination.url: one record");
+        ok(destination[0]?.excerpt.endsWith("#fxnav"), "destination.url: excerpt");
+        ok(taintOperationsOf(state.win.fxDestination).has("NavigationDestination.url"), "destination.url: tainted");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_source_prefs_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.NavigationHistoryEntry.url", false],
+                                               ["tainting.source.NavigationDestination.url", false]]});
+        let state = await openInputFrame("?nu=1");
+        runInFrame(state, `
+          window.fxEntryUrl = navigation.currentEntry.url;
+          navigation.addEventListener("navigate", e => { window.fxDestination = e.destination.url; });
+          location.hash = "#off";
+        `);
+        await settle(100);
+        is(state.win.fxEntryUrl.taint.length, 0, "currentEntry.url is untainted with its pref off");
+        is(state.win.fxDestination.taint.length, 0, "destination.url is untainted with its pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        runInFrame(state, warmReads(`function fxRead() { return navigation.currentEntry.url; }`));
+        await settle();
+        checkEveryTier(findRecords(state, {source: "NavigationHistoryEntry.url"}), "currentEntry.url");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?a=1");
+        runInFrame(state, `navigation.currentEntry.url;`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

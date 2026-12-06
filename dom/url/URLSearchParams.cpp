@@ -7,6 +7,9 @@
 
 #include "mozilla/dom/URLSearchParams.h"
 
+#include "mozilla/dom/InputReport.h"
+#include "nsTaintingUtils.h"
+
 // clang-format off
 #include "mozilla/Encoding.h"
 #include "encoding_rs.h"
@@ -101,18 +104,44 @@ void URLSearchParams::ParseInput(const nsACString& aInput) {
   mParams->ParseInput(aInput);
 }
 
-uint32_t URLSearchParams::Size() const { return mParams->Length(); }
+uint32_t URLSearchParams::Size() const {
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportRead("size", nullptr, mParams->Length() > 0);
+  }
+  return mParams->Length();
+}
 
 void URLSearchParams::Get(const nsACString& aName, nsACString& aRetval) {
-  return mParams->Get(aName, aRetval);
+  // Foxhound: the check first, so that the read stays a tail call with input
+  // reports off.
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportedGet(aName, aRetval);
+    return;
+  }
+  mParams->Get(aName, aRetval);
+}
+
+void URLSearchParams::ReportedGet(const nsACString& aName,
+                                  nsACString& aRetval) {
+  mParams->Get(aName, aRetval);
+  bool present = !aRetval.IsVoid();
+  ReportRead("get", &aName, present, present ? &aRetval : nullptr);
 }
 
 void URLSearchParams::GetAll(const nsACString& aName,
                              nsTArray<nsCString>& aRetval) {
-  return mParams->GetAll(aName, aRetval);
+  mParams->GetAll(aName, aRetval);
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    bool present = !aRetval.IsEmpty();
+    ReportRead("getAll", &aName, present, present ? &aRetval[0] : nullptr,
+               Nothing(), Some(uint32_t(aRetval.Length())));
+  }
 }
 
 void URLSearchParams::Set(const nsACString& aName, const nsACString& aValue) {
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportRead("set", &aName, mParams->Has(aName));
+  }
   mParams->Set(aName, aValue);
   NotifyObserver();
 }
@@ -126,13 +155,25 @@ void URLSearchParams::Append(const nsACString& aName,
 bool URLSearchParams::Has(const nsACString& aName,
                           const Optional<nsACString>& aValue) {
   if (!aValue.WasPassed()) {
-    return mParams->Has(aName);
+    bool present = mParams->Has(aName);
+    if (MOZ_UNLIKELY(InputReportsEnabled())) {
+      ReportRead("has", &aName, present);
+    }
+    return present;
   }
-  return mParams->Has(aName, aValue.Value());
+  bool match = mParams->Has(aName, aValue.Value());
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    // Present by the key, as with has(name). The value match is separate.
+    ReportRead("has", &aName, mParams->Has(aName), nullptr, Some(match));
+  }
+  return match;
 }
 
 void URLSearchParams::Delete(const nsACString& aName,
                              const Optional<nsACString>& aValue) {
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportRead("delete", &aName, mParams->Has(aName));
+  }
   if (!aValue.WasPassed()) {
     mParams->Delete(aName);
     NotifyObserver();
@@ -152,6 +193,9 @@ void URLSearchParams::Serialize(nsACString& aValue) const {
 void URLSearchParams::Stringify(nsAString& aValue) const {
   nsAutoCString serialized;
   mParams->Serialize(serialized, true);
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportRead("toString", nullptr, mParams->Length() > 0, &serialized);
+  }
   SafeStringTaint taint(serialized.Taint());
   CopyUTF8toUTF16(serialized, aValue);
   aValue.AssignTaint(taint);
@@ -164,7 +208,63 @@ void URLSearchParams::NotifyObserver() {
 }
 
 uint32_t URLSearchParams::GetIterableLength() const {
+  // Every step of an iteration asks for the length, at the same site, so
+  // dedup folds the steps into one record.
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    nsTArray<nsCString> sources;
+    CollectInputSources(sources);
+    nsTArray<nsCString> names;
+    for (uint32_t i = 0; i < mParams->Length(); i++) {
+      names.AppendElement(mParams->GetKeyAtIndex(i));
+    }
+    InputRead read;
+    read.mKind = InputReportKind::Enumerate;
+    read.mSource = "URLSearchParams";
+    read.mOperation = "iterate";
+    read.mNamesUTF8 = &names;
+    read.mPresent = !names.IsEmpty();
+    read.mTaintSources = &sources;
+    read.mNeedsAttackerSource = true;
+    ReportInputRead(read);
+  }
   return mParams->Length();
+}
+
+void URLSearchParams::CollectInputSources(nsTArray<nsCString>& aSources) const {
+  for (uint32_t i = 0; i < mParams->Length(); i++) {
+    CollectAttackerSources(mParams->GetKeyAtIndex(i).Taint(), aSources);
+    CollectAttackerSources(mParams->GetValueAtIndex(i).Taint(), aSources);
+  }
+  // A URL's params are empty when its query is, but its spec still carries
+  // the input.
+  if (aSources.IsEmpty() && mObserver) {
+    mObserver->CollectInputSources(aSources);
+  }
+}
+
+void URLSearchParams::ReportRead(const char* aOperation,
+                                 const nsACString* aKey, bool aPresent,
+                                 const nsACString* aValue,
+                                 Maybe<bool> aValueMatch,
+                                 Maybe<uint32_t> aCount) const {
+  nsTArray<nsCString> sources;
+  if (aValue) {
+    CollectAttackerSources(aValue->Taint(), sources);
+  }
+  if (sources.IsEmpty()) {
+    CollectInputSources(sources);
+  }
+  InputRead read;
+  read.mSource = "URLSearchParams";
+  read.mOperation = aOperation;
+  read.mKeyUTF8 = aKey;
+  read.mPresent = aPresent;
+  read.mValueUTF8 = aValue;
+  read.mValueMatch = aValueMatch;
+  read.mCount = aCount;
+  read.mTaintSources = &sources;
+  read.mNeedsAttackerSource = true;
+  ReportInputRead(read);
 }
 
 const nsACString& URLSearchParams::GetKeyAtIndex(uint32_t aIndex) const {

@@ -13,6 +13,7 @@
 #include "mozilla/RefPtr.h"
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReport.h"
 #include "nsASCIIMask.h"
 #include "nsContentUtils.h"
 #include "nsIURIMutator.h"
@@ -176,6 +177,13 @@ void URL::SetSearch(const nsACString& aSearch) {
   UpdateURLSearchParams();
 }
 
+void URL::CollectInputSources(nsTArray<nsCString>& aSources) {
+  nsAutoCString spec;
+  if (mURI && NS_SUCCEEDED(mURI->GetSpec(spec))) {
+    CollectAttackerSources(spec.Taint(), aSources);
+  }
+}
+
 void URL::URLSearchParamsUpdated(URLSearchParams* aSearchParams) {
   MOZ_ASSERT(mSearchParams);
   MOZ_ASSERT(mSearchParams == aSearchParams);
@@ -189,7 +197,16 @@ void URL::URLSearchParamsUpdated(URLSearchParams* aSearchParams) {
   MOZ_ASSERT(mURI);             \
   mURI->func(value);
 
-void URL::GetHref(nsACString& aHref) const { URL_GETTER(aHref, GetSpec); }
+void URL::GetHref(nsACString& aHref) const {
+  URL_GETTER(aHref, GetSpec);
+  ReportRead("href", aHref);
+}
+
+void URL::ReportRead(const char* aOperation, const nsACString& aValue) const {
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportURLRead("URL", aOperation, aValue, mURI);
+  }
+}
 
 void URL::SetHref(const nsACString& aHref, ErrorResult& aRv) {
   nsCOMPtr<nsIURI> uri;
@@ -209,11 +226,13 @@ void URL::GetOrigin(nsACString& aOrigin) const {
   if (NS_WARN_IF(NS_FAILED(rv))) {
     aOrigin.Truncate();
   }
+  ReportRead("origin", aOrigin);
 }
 
 void URL::GetProtocol(nsACString& aProtocol) const {
   URL_GETTER(aProtocol, GetScheme);
   aProtocol.Append(char16_t(':'));
+  ReportRead("protocol", aProtocol);
 }
 
 void URL::SetProtocol(const nsACString& aProtocol) {
@@ -230,6 +249,7 @@ void URL::SetProtocol(const nsACString& aProtocol) {
 
 void URL::GetUsername(nsACString& aUsername) const {
   URL_GETTER(aUsername, GetUsername);
+  ReportRead("username", aUsername);
 }
 
 void URL::SetUsername(const nsACString& aUsername) {
@@ -239,6 +259,7 @@ void URL::SetUsername(const nsACString& aUsername) {
 
 void URL::GetPassword(nsACString& aPassword) const {
   URL_GETTER(aPassword, GetPassword);
+  ReportRead("password", aPassword);
 }
 
 void URL::SetPassword(const nsACString& aPassword) {
@@ -247,7 +268,10 @@ void URL::SetPassword(const nsACString& aPassword) {
   (void)NS_MutateURI(mURI).SetPassword(aPassword).Finalize(mURI);
 }
 
-void URL::GetHost(nsACString& aHost) const { URL_GETTER(aHost, GetHostPort); }
+void URL::GetHost(nsACString& aHost) const {
+  URL_GETTER(aHost, GetHostPort);
+  ReportRead("host", aHost);
+}
 
 void URL::SetHost(const nsACString& aHost) {
   MOZ_ASSERT(mURI);
@@ -258,6 +282,7 @@ void URL::GetHostname(nsACString& aHostname) const {
   MOZ_ASSERT(mURI);
   aHostname.Truncate();
   nsContentUtils::GetHostOrIPv6WithBrackets(mURI, aHostname);
+  ReportRead("hostname", aHostname);
 }
 
 void URL::SetHostname(const nsACString& aHostname) {
@@ -277,6 +302,7 @@ void URL::GetPort(nsACString& aPort) const {
   if (NS_SUCCEEDED(rv) && port != -1) {
     aPort.AppendInt(port, 10);
   }
+  ReportRead("port", aPort);
 }
 
 void URL::SetPort(const nsACString& aPort) {
@@ -307,6 +333,7 @@ void URL::GetPathname(nsACString& aPathname) const {
   // string.
   mURI->GetFilePath(aPathname);
   MarkTaintOperation(aPathname, "URL.pathname");
+  ReportRead("pathname", aPathname);
 }
 
 void URL::SetPathname(const nsACString& aPathname) {
@@ -330,6 +357,7 @@ void URL::GetSearch(nsACString& aSearch) const {
     aSearch.Insert('?', 0);
     MarkTaintOperation(aSearch, "URL.search");
   }
+  ReportRead("search", aSearch);
 }
 
 void URL::GetHash(nsACString& aHash) const {
@@ -340,6 +368,7 @@ void URL::GetHash(nsACString& aHash) const {
     aHash.Insert('#', 0);
     MarkTaintOperation(aHash, "URL.hash");
   }
+  ReportRead("hash", aHash);
 }
 
 void URL::SetHash(const nsACString& aHash) {

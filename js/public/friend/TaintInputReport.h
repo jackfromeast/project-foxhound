@@ -1,0 +1,121 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
+ * vim: set ts=8 sts=2 et sw=2 tw=80:
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/*
+ * Foxhound: the engine side of input reports. An input report records a read
+ * of an attacker-controllable input by page script: the input, the key the
+ * page asked for, whether it was present, and the page frame that read it.
+ * Gecko keeps the records per global and delivers them as __inputreport
+ * events (dom/tainting/InputReport.h). See taint/docs/InputReports.md.
+ */
+
+#ifndef js_friend_TaintInputReport_h
+#define js_friend_TaintInputReport_h
+
+#include "mozilla/Attributes.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "jstypes.h"
+
+#include "js/TypeDecls.h"
+
+namespace JS {
+
+// The tier of the frame that read an input.
+enum class InputReadTier : uint8_t {
+  Interpreter,
+  BaselineInterpreter,
+  Baseline,
+  Ion,
+  Wasm,
+};
+
+// The page frame that read an input: the innermost frame whose script is not
+// self-hosted, the frame whose location a taint operation records.
+struct InputReadSite {
+  // The site key. For a script frame: the id of its ScriptSource, the source
+  // offset of its script and the offset of its pc. For a wasm frame, whose
+  // sourceId is 0: the line and column of the frame in sourceStart and
+  // pcOffset.
+  uint32_t sourceId = 0;
+  uint32_t sourceStart = 0;
+  uint32_t pcOffset = 0;
+  InputReadTier tier = InputReadTier::Interpreter;
+  // The realm of the frame, which is the reader's realm even when the input
+  // was read through a cross-compartment wrapper.
+  JS::Realm* realm = nullptr;
+  // Whether the debugger introduced the frame's script, directly or through an
+  // eval or Function in debugger code. Playwright runs its init scripts and
+  // page.evaluate this way, and DevTools its console input.
+  bool introducedByDebugger = false;
+  // The file name of the frame's script. Valid until the next GC.
+  const char* filename = nullptr;
+};
+
+// Finds the reading frame. Returns false when there is no frame with a script
+// that is not self-hosted. Never GCs.
+extern JS_PUBLIC_API bool GetInputReadSite(JSContext* cx, InputReadSite* site);
+
+// A record made inside the engine. Gecko's own sources build their records
+// directly. The strings are static, the key is copied by the callback.
+struct InputRecord {
+  const char* kind = nullptr;
+  const char* source = nullptr;
+  const char* operation = nullptr;
+  const char16_t* key = nullptr;
+  size_t keyLength = 0;
+  bool hasKey = false;
+  bool present = false;
+};
+
+// What a taint report needs to know from the embedder while input reports are
+// on: the document id and the next sequence number of the global the sink runs
+// in, and whether its report also goes to the parent window.
+struct TaintReportTargets {
+  // A taint report carries it as a decimal string.
+  double doc = 0;
+  double seq = 0;
+  bool toParent = false;
+};
+
+struct InputReportCallbacks {
+  // Takes a record made inside the engine.
+  void (*report)(JSContext* cx, const InputRecord& record);
+  // Called by JS_ReportTaintSink. Returns false while input reports are off,
+  // and the report keeps its old targets and fields.
+  bool (*taintReportTargets)(JSContext* cx, JS::Handle<JSObject*> global,
+                             TaintReportTargets* targets);
+};
+
+// Installs the callbacks of the context. They must outlive it.
+extern JS_PUBLIC_API void SetInputReportCallbacks(
+    JSContext* cx, const InputReportCallbacks* callbacks);
+
+extern JS_PUBLIC_API const InputReportCallbacks* GetInputReportCallbacks(
+    JSContext* cx);
+
+// Hands a record to the context's callbacks, if any.
+extern JS_PUBLIC_API void ReportInputRecord(JSContext* cx,
+                                            const InputRecord& record);
+
+// Whether a taint or input report is being dispatched on this context. Reads
+// made meanwhile, by the dispatching code or by a listener, are not recorded,
+// so that a report never feeds itself.
+extern JS_PUBLIC_API bool IsInTaintReportDispatch(JSContext* cx);
+
+class MOZ_RAII JS_PUBLIC_API AutoTaintReportDispatch {
+  JSContext* cx_;
+
+ public:
+  explicit AutoTaintReportDispatch(JSContext* cx);
+  ~AutoTaintReportDispatch();
+};
+
+}  // namespace JS
+
+#endif  // js_friend_TaintInputReport_h

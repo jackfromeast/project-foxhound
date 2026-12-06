@@ -1,0 +1,56 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that hashchange URLs are a taint source</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A hashchange event's newURL and oldURL are marked as the source
+      // HashChangeEvent when the event is created, behind their own pref.
+      // Their reads are not reported, because the event's getters are
+      // generated (a known gap).
+
+      SimpleTest.requestFlakyTimeout("hashchange is asynchronous");
+
+      async function hashchangeIn(state) {
+        runInFrame(state, `
+          window.fxHashchange = new Promise(resolve => {
+            window.addEventListener("hashchange", e => {
+              document.body.innerHTML = e.newURL;
+              resolve({newURL: e.newURL, oldURL: e.oldURL});
+            });
+          });
+          location.hash = "#fxcanary1";
+        `);
+        return state.win.fxHashchange;
+      }
+
+      add_task(async function test_source() {
+        let state = await openInputFrame("?fxdecoy=1");
+        let sinks = [];
+        state.win.addEventListener("__taintreport", e => sinks.push(e.detail), true);
+        let values = await hashchangeIn(state);
+        ok(taintOperationsOf(values.newURL).has("HashChangeEvent"), "newURL is tainted");
+        ok(taintOperationsOf(values.oldURL).has("HashChangeEvent"), "oldURL is tainted");
+        let report = sinks.find(d => d.sink === "innerHTML");
+        ok(report, "the newURL reaches innerHTML");
+        ok(report && taintOperationsOf(report.str).has("HashChangeEvent"),
+           "the sink report carries HashChangeEvent");
+        closeInputFrame(state);
+      });
+
+      add_task(async function test_source_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.HashChangeEvent", false]]});
+        let state = await openInputFrame("?fxdecoy=1");
+        let values = await hashchangeIn(state);
+        is(values.newURL.taint.length, 0, "newURL is untainted with its pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

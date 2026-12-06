@@ -6,6 +6,7 @@
 #define mozilla_dom_Storage_h
 
 #include "mozilla/ErrorResult.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "nsCOMPtr.h"
 #include "nsCycleCollectionParticipant.h"
 #include "nsISupports.h"
@@ -67,10 +68,40 @@ class Storage : public nsISupports, public nsWrapperCache {
 
   virtual void GetSupportedNames(nsTArray<nsString>& aKeys) = 0;
 
+  // Foxhound: reports a listing of the names, for Object.keys and for...in.
+  void ReportNameListing(const nsTArray<nsString>& aKeys);
+  // Foxhound: the named getter and getItem() with their input report.
+  void ReportedNamedGetter(const nsAString& aKey, bool& aFound,
+                           nsAString& aResult, nsIPrincipal& aSubjectPrincipal,
+                           ErrorResult& aRv);
+  void ReportedGetItem(const nsAString& aKey, nsAString& aResult,
+                       nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
+
+  // Foxhound: with input reports off, the named getter and getItem() cost one
+  // load and one branch more than the virtual call.
   void NamedGetter(const nsAString& aKey, bool& aFound, nsAString& aResult,
                    nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv) {
+    if (MOZ_UNLIKELY(StaticPrefs::tainting_input_report_enabled())) {
+      ReportedNamedGetter(aKey, aFound, aResult, aSubjectPrincipal, aRv);
+      return;
+    }
     GetItem(aKey, aResult, aSubjectPrincipal, aRv);
     aFound = !aResult.IsVoid();
+  }
+
+  // Foxhound: the WebIDL entries of length, key() and getItem(), which report
+  // the read and then call the virtual methods (dom/tainting/InputReport.h).
+  // NamedGetter reports the named reads.
+  uint32_t GetLengthFromJS(nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
+  void KeyFromJS(uint32_t aIndex, nsAString& aResult,
+                 nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv);
+  void GetItemFromJS(const nsAString& aKey, nsAString& aResult,
+                     nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv) {
+    if (MOZ_UNLIKELY(StaticPrefs::tainting_input_report_enabled())) {
+      ReportedGetItem(aKey, aResult, aSubjectPrincipal, aRv);
+      return;
+    }
+    GetItem(aKey, aResult, aSubjectPrincipal, aRv);
   }
 
   virtual void SetItem(const nsAString& aKey, const nsAString& aValue,

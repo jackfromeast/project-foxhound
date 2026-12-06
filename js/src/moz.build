@@ -250,6 +250,7 @@ EXPORTS.js.friend += [
     "../public/friend/MicroTask.h",
     "../public/friend/PerformanceHint.h",
     "../public/friend/StackLimits.h",
+    "../public/friend/TaintInputReport.h",
     "../public/friend/UsageStatistics.h",
     "../public/friend/WindowProxy.h",
     "../public/friend/Wrapper.h",

@@ -1,0 +1,78 @@
+# Input reports
+
+An input report records a read of an attacker-controllable input by page script: the input, the key the page asked for, whether it was present, and the page frame that read it. Taint reports (`__taintreport`) show where tainted data ends up. Input reports show which inputs a page reads, including the names it asks for and does not find.
+
+## Prefs
+
+| Pref | Default | Effect |
+|---|---|---|
+| `tainting.input_report.enabled` | `false` | Turns input reports on. Off, each report point costs one load and one branch |
+| `tainting.input_report.tier_in_key` | `false` | For tests only. Adds the tier of the reading frame to the dedup key |
+
+Both need `tainting.active`.
+
+## The event
+
+Records are kept per global and delivered once per microtask as a trusted `CustomEvent` named `__inputreport`, dispatched from C++ on the reading document's window. An `about:`, `data:` or `javascript:` document (`srcdoc` is `about:srcdoc`) whose parent's principal covers its own also gets a copy dispatched on the parent window, with `subframe` true. A consumer that runs in every frame dedupes the copies on `doc` and `seq`.
+
+Records still pending when a document is hidden, as when its frame is removed, are delivered before its `pagehide` event, and the records of `pagehide` and `unload` handlers after the `unload` event. A flush never runs listeners inside a navigation: a `location` setter returns before any listener runs, and the records arrive at the next microtask checkpoint.
+
+`detail`, its records and every object in them have a null prototype, so values or setters a page puts on `Object.prototype` never show through as fields. `detail` holds:
+
+| Field | Meaning |
+|---|---|
+| `records` | the new records, in `seq` order |
+| `counts` | `[seq, n]` for records whose repeat count grew since the last event |
+| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
+| `doc` | a random id of the reading document, as a decimal string |
+| `frame_url` | the reading document's URL |
+| `page_url` | the top document's URL when its principal covers the reader's, else null |
+| `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
+| `subframe` | true on the copy dispatched on the parent |
+
+A record holds `kind` (`read` or `enumerate`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`.
+
+`site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
+
+## Sources
+
+Each read is reported by the C++ method the WebIDL binding calls, so every JIT tier reports it.
+
+| Source | Operations | `present` |
+|---|---|---|
+| `URLSearchParams` (also through `URL.searchParams`) | `get`, `getAll`, `has`, `delete`, `set` with the key, `size`, `toString`, and `iterate` (an enumeration of the keys, for every iteration and `forEach`) | the key exists. `getAll`: at least one value. `size`, `toString`, `iterate`: at least one entry |
+| `location.href`, `location.origin`, `location.protocol`, `location.host`, `location.hostname`, `location.port`, `location.pathname`, `location.search`, `location.hash` | `get` with no key. `toString()` and `String(location)` report as `location.href` | the value is not empty |
+| `document.URL`, `document.documentURI`, `document.baseURI` (also `node.baseURI`), `document.referrer`, `document.cookie` | `get` with no key. `document.URL` has its own entry, though its value's taint source is `document.documentURI`. A `data:` document's empty cookie string is reported, a sandboxed document's `document.cookie` throws and is not | the value is not empty |
+| `window.name` | `get` with no key. A read of another window's name goes to the reader, with `input_url` | the name is not empty |
+| `URL`, and `Link` for `<a>` and `<area>` | the member as the operation (`href`, `origin`, `protocol`, `username`, `password`, `host`, `hostname`, `port`, `pathname`, `search`, `hash`), no key. `toString()` and `toJSON()` report as `href`. An input only when the value, or else the whole URL, carries an attacker source | the value is not empty |
+| `MessageEvent` | `data`, `origin` and `lastEventId`, no key. A string gets an excerpt, other data a type tag such as `[object]`. Each record also holds `channel` (the interface of the object the message arrived on, such as `Window`, `MessagePort`, `BroadcastChannel`, `Worker`, `WebSocket`, `EventSource` or `DedicatedWorkerGlobalScope`, or `unknown` before dispatch), `origin` (the event's origin) and `trusted` | `data`: not null or undefined. `origin`, `lastEventId`: not empty |
+| `history.state` | `state`, no key. A string state gets an excerpt and its attacker sources, other states a type tag. popstate's `e.state`, the same object, is not reported | the state is not null |
+| `NavigationHistoryEntry` | `getState`, no key, as for `history.state` | the state is not undefined |
+| `IndexedDB` | a read of `request.result` with the request's method as the operation (`get`, `getKey`, `getAll`, `getAllKeys`, `getAllRecords`, `count`), on object stores and indexes, with the key when the request asked for one key. `cursor.key` and `cursor.value` carry the cursor's key. Strings and numbers become keys in decimal, array and binary keys give none | `get`, `getKey`, `cursor.*`: not undefined. `getAll*`: at least one value, with `count`. `count`: greater than 0 |
+| `NavigationHistoryEntry.url`, `NavigationDestination.url` | `get`, no key, for `navigation.currentEntry.url` (any history entry's `url`) and a navigate event's `destination.url`. Both are also taint sources | the URL is not empty |
+| `WorkerLocation.href`, `.origin`, `.protocol`, `.host`, `.hostname`, `.port`, `.pathname`, `.search`, `.hash` | `get`, no key, for `self.location` in a worker. `String(self.location)` reports as `WorkerLocation.href`. All are also taint sources | the value is not empty |
+| `StorageEvent` | `key`, `newValue`, `oldValue` and `url`, no key. All four are also the taint source `StorageEvent`, marked when read | the field is not null or empty |
+| `cookieStore` | `get` and `getAll` with the name as the key, at the calling script's site, recorded when the promise resolves. The values are also the taint source `cookieStore.get` | a cookie was found. `getAll` adds `count` |
+| `localStorage`, `sessionStorage` | `getItem`, `named` (a property get, `in`, a property descriptor, `Object.entries`, `Object.values`, spread and `JSON.stringify`) with the key, `key` (the returned name is the key), `length`, and `keys` (an enumeration of the names, for `Object.keys` and `for...in`) | the key exists. `key`: a name was returned. `length`, `keys`: at least one item |
+
+A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.
+
+A hashchange event's `newURL` and `oldURL` are the taint source `HashChangeEvent`, marked when the event is created, but their reads are not reported, because the event's getters are generated.
+
+The `tainting.source.*` prefs gate the taint of a source, not its reports: with `tainting.source.location.search` off, reads of `location.search` are still reported, with empty `taint_sources`, but a `URLSearchParams` built from it carries no attacker source, so its misses are not reported.
+
+## What is not recorded
+
+A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, when it runs in a worker debugger's global (Playwright's worker code), while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.
+
+## Budgets
+
+Records are deduplicated on kind, source, operation, key and call site, with a repeat count. The first record of each distinct (kind, source, key) is kept until a document holds 4096 of them per kind. A known key at another site or operation has a budget of 4096 records. A keyless source keeps the first record of up to 256 sites. Enumerations have 1024 records. A document holds at most 4 MiB. Under pressure excerpts go first, then repeats, then keyless sites, and a distinct key last.
+
+## Taint reports while input reports are on
+
+`__taintreport` then carries `doc` and `seq` from the same counter, and goes to the own window and the parent by the rule above. With input reports off it keeps its old targets. In either case a report that cannot be delivered never throws into the page. In either case the report and its parent copy are objects with a null prototype whose fields are defined, not assigned, so setters or values a page puts on `Object.prototype` can neither change nor drop a field. While `tainting.active` is set, `document.open()` keeps the window's listeners of `__taintreport` and `__inputreport`.
+
+## Workers
+
+A dedicated worker, nested or not, sends its records to its owner window on the main thread from its microtask checkpoint, which delivers them with the window's next event. The relay goes by the owner window's id, so it also arrives after the owner terminates the worker. Shared and service workers have no owner window: their records are dropped, and the first drop of each worker logs one console warning with its count.

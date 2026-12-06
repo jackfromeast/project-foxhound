@@ -47,12 +47,26 @@ struct TaintPref {
 };
 
 constexpr TaintPref kSourcePrefs[] = {
+    {"HashChangeEvent", StaticPrefs::tainting_source_HashChangeEvent},
     {"MessageEvent", StaticPrefs::tainting_source_MessageEvent},
+    {"NavigationDestination.url", StaticPrefs::tainting_source_NavigationDestination_url},
+    {"NavigationHistoryEntry.url", StaticPrefs::tainting_source_NavigationHistoryEntry_url},
     {"PushMessageData", StaticPrefs::tainting_source_PushMessageData},
     {"PushSubscription.endpoint", StaticPrefs::tainting_source_PushSubscription_endpoint},
+    {"StorageEvent", StaticPrefs::tainting_source_StorageEvent},
     {"WebSocket.MessageEvent.data", StaticPrefs::tainting_source_WebSocket_MessageEvent_data},
+    {"WorkerLocation.hash", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.host", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.hostname", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.href", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.origin", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.pathname", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.port", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.protocol", StaticPrefs::tainting_source_WorkerLocation},
+    {"WorkerLocation.search", StaticPrefs::tainting_source_WorkerLocation},
     {"XMLHttpRequest.response", StaticPrefs::tainting_source_XMLHttpRequest_response},
     {"XMLHttpRequest.response(json)", StaticPrefs::tainting_source_XMLHttpRequest_response_json},
+    {"cookieStore.get", StaticPrefs::tainting_source_cookieStore},
     {"document.baseURI", StaticPrefs::tainting_source_document_baseURI},
     {"document.cookie", StaticPrefs::tainting_source_document_cookie},
     {"document.documentURI", StaticPrefs::tainting_source_document_documentURI},
@@ -167,6 +181,46 @@ static_assert(std::is_sorted(std::begin(kSourcePrefs), std::end(kSourcePrefs),
                              TaintPrefLess));
 static_assert(std::is_sorted(std::begin(kSinkPrefs), std::end(kSinkPrefs),
                              TaintPrefLess));
+
+// Foxhound: the sources an attacker fills directly, or through a write gadget
+// in storage or cookies. A derived object such as URLSearchParams is an input
+// only when it carries one of them. Must be sorted.
+constexpr std::string_view kAttackerSources[] = {
+    "HashChangeEvent",
+    "MessageEvent",
+    "NavigationDestination.url",
+    "NavigationHistoryEntry.url",
+    "StorageEvent",
+    "WebSocket.MessageEvent.data",
+    "WorkerLocation.hash",
+    "WorkerLocation.href",
+    "WorkerLocation.pathname",
+    "WorkerLocation.search",
+    "cookieStore.get",
+    "document.baseURI",
+    "document.cookie",
+    "document.documentURI",
+    "document.referrer",
+    "localStorage.getItem",
+    "location.hash",
+    "location.href",
+    "location.pathname",
+    "location.search",
+    "sessionStorage.getItem",
+    "window.name",
+};
+
+static_assert(std::is_sorted(std::begin(kAttackerSources),
+                             std::end(kAttackerSources)));
+
+constexpr bool IsSourceName(std::string_view aName) {
+  return std::binary_search(std::begin(kSourcePrefs), std::end(kSourcePrefs),
+                            TaintPref{aName, nullptr}, TaintPrefLess);
+}
+
+static_assert(std::all_of(std::begin(kAttackerSources),
+                          std::end(kAttackerSources), IsSourceName),
+              "every attacker source must be a source with a pref");
 
 // Names without a pref are always enabled.
 template <size_t N>
@@ -893,6 +947,28 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 }
 
 bool IsTaintSourceActive(const char* aName) { return isSourceActive(aName); }
+
+bool IsAttackerTaintSource(const char* aName) {
+  return std::binary_search(std::begin(kAttackerSources),
+                            std::end(kAttackerSources),
+                            std::string_view(aName));
+}
+
+void CollectAttackerSources(const StringTaint& aTaint,
+                            nsTArray<nsCString>& aSources) {
+  for (const TaintRange& range : aTaint) {
+    for (TaintNode& node : range.flow()) {
+      const TaintOperation& op = node.operation();
+      if (!op.isSource() || !IsAttackerTaintSource(op.name())) {
+        continue;
+      }
+      nsDependentCString name(op.name());
+      if (!aSources.Contains(name)) {
+        aSources.AppendElement(name);
+      }
+    }
+  }
+}
 
 bool IsTaintSinkActive(const char* aName) { return isSinkActive(aName); }
 

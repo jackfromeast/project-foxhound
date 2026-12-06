@@ -1,0 +1,177 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of URLSearchParams and URL.searchParams</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Every keyed read of a URLSearchParams that carries an attacker source
+      // is reported with the key and whether it was present, hit or miss.
+      // Whole-object reads and iteration are reported without a key. A
+      // URLSearchParams owned by a URL is attributed through the URL even
+      // when the query is empty. One built from an empty string carries no
+      // taint and cannot be attributed.
+
+      add_task(async function test_keyed_reads() {
+        await setInputPrefs();
+        let state = await openInputFrame("?next=fxcanary1&tag=a&tag=b&mode=fxcanary2&code=c&fxdecoy=1");
+        runInFrame(state, `
+          const p = new URLSearchParams(location.search);
+          window.hitNext = p.get("next");
+          p.get("absentName");
+          p.getAll("tag");
+          p.getAll("noTag");
+          p.has("mode");
+          p.has("noMode");
+          p.has("mode", "dark");
+          p.size;
+          p.toString();
+          p.delete("code");
+          p.set("added", "1");
+        `);
+        await settle();
+
+        let get = findRecords(state, {operation: "get", key: "next"});
+        is(get.length, 1, "get hit: one record");
+        is(get[0].present, true, "get hit: present");
+        is(get[0].source, "URLSearchParams", "get hit: source");
+        is(get[0].kind, "read", "get hit: kind");
+        is(get[0].excerpt, "fxcanary1", "get hit: excerpt");
+        ok(get[0].taint_sources.includes("location.search"), `get hit: taint_sources ${get[0].taint_sources}`);
+        ok(get[0].site.filename.includes("frame.html"), "get hit: site in the frame");
+        ok(get[0].site.line > 0 && get[0].site.pos > 0, "get hit: line and column");
+        is(get[0].site.scripthash.length, 32, "get hit: script hash");
+
+        let miss = findRecords(state, {operation: "get", key: "absentName"});
+        is(miss.length, 1, "get miss: one record");
+        is(miss[0].present, false, "get miss: absent");
+        is(miss[0].excerpt, null, "get miss: no excerpt");
+        ok(miss[0].taint_sources.includes("location.search"), "get miss: attributed through the object");
+
+        let getAll = findRecords(state, {operation: "getAll", key: "tag"})[0];
+        is(getAll?.present, true, "getAll hit: present means at least one value");
+        is(getAll?.count, 2, "getAll hit: count");
+        let noGetAll = findRecords(state, {operation: "getAll", key: "noTag"})[0];
+        is(noGetAll?.present, false, "getAll miss: no value");
+        is(noGetAll?.count, 0, "getAll miss: count 0");
+        is(findRecords(state, {operation: "has", key: "mode"})[0]?.present, true, "has hit");
+        is(findRecords(state, {operation: "has", key: "noMode"})[0]?.present, false, "has miss");
+
+        let hasValue = findRecords(state, {operation: "has", key: "mode"}).find(r => "value_match" in r);
+        is(hasValue?.present, true, "has(name, value): present by the key");
+        is(hasValue?.value_match, false, "has(name, value): the value does not match");
+
+        let size = findRecords(state, {operation: "size"});
+        is(size.length, 1, "size: one record");
+        is(size[0].key, null, "size: keyless");
+        is(size[0].present, true, "size: present");
+        is(findRecords(state, {operation: "toString"}).length, 1, "toString: one record");
+        is(findRecords(state, {operation: "delete", key: "code"})[0]?.present, true, "delete: present");
+        is(findRecords(state, {operation: "set", key: "added"})[0]?.present, false, "set: absent before");
+
+        let event = state.events[0];
+        ok(event.frame_url.includes("frame.html?next="), "detail.frame_url");
+        is(event.page_url, window.top.location.href, "detail.page_url is the same-origin top");
+        is(typeof event.doc, "string", "detail.doc");
+        is(event.subframe, false, "detail.subframe");
+        is(state.untrusted, 0, "no untrusted events");
+        is(state.win.hitNext, "fxcanary1", "the page still gets the value");
+
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_iteration() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&b=2&fxdecoy=1");
+        runInFrame(state, `
+          const p = new URLSearchParams(location.search);
+          for (const [k, v] of p) {}
+          [...p.keys()];
+          p.forEach(() => {});
+          Object.fromEntries(p);
+        `);
+        await settle();
+        let iterations = findRecords(state, {operation: "iterate"});
+        is(iterations.length, 4, "one record per iterating site, folded over the steps");
+        for (let r of iterations) {
+          is(r.kind, "enumerate", "iterate: kind");
+          is(JSON.stringify(r.names), JSON.stringify(["a", "b", "fxdecoy"]), "iterate: the listed names");
+          is(r.present, true, "iterate: present");
+        }
+        let lines = new Set(iterations.map(r => r.site.line));
+        is(lines.size, 4, "Object.fromEntries reports its page caller, not the self-hosted frame");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_url_search_params() {
+        await setInputPrefs();
+        // No query at all: the URL's spec still carries location.href.
+        let state = await openInputFrame("");
+        runInFrame(state, `
+          const u = new URL(location.href);
+          u.searchParams.get("returnTo");
+          u.searchParams.has("lang");
+          new URLSearchParams(location.search).get("lostName");
+          new URLSearchParams("a=1").get("constant");
+        `);
+        await settle();
+        let returnTo = findRecords(state, {operation: "get", key: "returnTo"});
+        is(returnTo.length, 1, "URL.searchParams miss without a query: reported");
+        is(returnTo[0]?.present, false, "URL.searchParams miss: absent");
+        ok(returnTo[0]?.taint_sources.includes("location.href"), "attributed through the URL's spec");
+        is(findRecords(state, {key: "lang"})[0]?.present, false, "URL.searchParams has miss");
+        is(findRecords(state, {key: "lostName"}).length, 0,
+           "a URLSearchParams of an empty location.search carries no taint and is not reported");
+        is(findRecords(state, {key: "constant"}).length, 0, "a page's constant is no input");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Claim 3 of the design: Next.js's useSearchParams() copies the params
+      // of new URL(canonicalUrl, location.href) into a URLSearchParams
+      // subclass. Its keys keep the URL's taint, so a miss is attributable
+      // with a decoy, and lost without one.
+      add_task(async function test_use_search_params_shape() {
+        await setInputPrefs();
+        const code = `
+          class ReadonlyURLSearchParams extends URLSearchParams {}
+          const canonicalUrl = location.pathname + location.search + location.hash;
+          const searchParams = new URL(canonicalUrl, location.href).searchParams;
+          const readonly = new ReadonlyURLSearchParams(searchParams);
+          readonly.get("callbackUrl");
+        `;
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, code);
+        await settle();
+        let miss = findRecords(state, {key: "callbackUrl"});
+        is(miss.length, 1, "useSearchParams shape with a decoy: reported");
+        is(miss[0]?.present, false, "useSearchParams shape: absent");
+        ok(miss[0]?.taint_sources.includes("location.search"), "useSearchParams shape: location.search");
+        closeInputFrame(state);
+
+        let bare = await openInputFrame("");
+        runInFrame(bare, code);
+        await settle();
+        is(findRecords(bare, {key: "callbackUrl"}).length, 0, "useSearchParams shape without a query: lost");
+        closeInputFrame(bare);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openInputFrame("?next=1");
+        runInFrame(state, `new URLSearchParams(location.search).get("next");`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

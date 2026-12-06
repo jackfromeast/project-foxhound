@@ -120,6 +120,7 @@ void SessionStorage::GetSupportedNames(nsTArray<nsString>& aKeys) {
   }
 
   mCache->GetKeys(aKeys);
+  ReportNameListing(aKeys);
 }
 
 void SessionStorage::SetItem(const nsAString& aKey, const nsAString& aValue,

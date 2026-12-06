@@ -53,16 +53,31 @@ class WorkerLocation final : public nsWrapperCache {
 
   nsISupports* GetParentObject() const { return nullptr; }
 
-  void Stringify(nsString& aHref) const { aHref = mHref; }
-  void GetHref(nsString& aHref) const { aHref = mHref; }
-  void GetProtocol(nsString& aProtocol) const { aProtocol = mProtocol; }
-  void GetHost(nsString& aHost) const { aHost = mHost; }
-  void GetHostname(nsString& aHostname) const { aHostname = mHostname; }
-  void GetPort(nsString& aPort) const { aPort = mPort; }
-  void GetPathname(nsString& aPathname) const { aPathname = mPathname; }
-  void GetSearch(nsString& aSearch) const { aSearch = mSearch; }
-  void GetHash(nsString& aHash) const { aHash = mHash; }
-  void GetOrigin(nsString& aOrigin) const { aOrigin = mOrigin; }
+  // Foxhound: each getter is a source and an input.
+  void Stringify(nsString& aHref) const { Read(mHref, aHref, "WorkerLocation.href"); }
+  void GetHref(nsString& aHref) const { Read(mHref, aHref, "WorkerLocation.href"); }
+  void GetProtocol(nsString& aProtocol) const {
+    Read(mProtocol, aProtocol, "WorkerLocation.protocol");
+  }
+  void GetHost(nsString& aHost) const { Read(mHost, aHost, "WorkerLocation.host"); }
+  void GetHostname(nsString& aHostname) const {
+    Read(mHostname, aHostname, "WorkerLocation.hostname");
+  }
+  void GetPort(nsString& aPort) const { Read(mPort, aPort, "WorkerLocation.port"); }
+  void GetPathname(nsString& aPathname) const {
+    Read(mPathname, aPathname, "WorkerLocation.pathname");
+  }
+  void GetSearch(nsString& aSearch) const {
+    Read(mSearch, aSearch, "WorkerLocation.search");
+  }
+  void GetHash(nsString& aHash) const { Read(mHash, aHash, "WorkerLocation.hash"); }
+  void GetOrigin(nsString& aOrigin) const {
+    Read(mOrigin, aOrigin, "WorkerLocation.origin");
+  }
+
+ private:
+  static void Read(const nsString& aStored, nsString& aValue,
+                   const char* aSource);
 };
 
 }  // namespace mozilla::dom

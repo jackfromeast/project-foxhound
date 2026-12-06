@@ -14,6 +14,8 @@
 #include "mozilla/dom/StorageBinding.h"
 #include "mozilla/dom/StorageEvent.h"
 #include "mozilla/dom/StorageEventBinding.h"
+#include "mozilla/dom/InputReport.h"
+#include "nsTaintingUtils.h"
 #include "nsIObserverService.h"
 #include "nsPIDOMWindow.h"
 
@@ -112,6 +114,83 @@ class StorageNotifierRunnable : public Runnable {
 }  // namespace
 
 /* static */
+namespace {
+
+// Foxhound: the input report of a read of local or session storage.
+void ReportStorageRead(Storage* aStorage, InputReportKind aKind,
+                       const char* aOperation, const nsAString* aKey,
+                       bool aPresent, const nsAString* aValue,
+                       const nsTArray<nsString>* aNames = nullptr) {
+  nsTArray<nsCString> sources;
+  if (aValue) {
+    CollectAttackerSources(aValue->Taint(), sources);
+  }
+  InputRead read;
+  read.mKind = aKind;
+  read.mSource = aStorage->Type() == Storage::eSessionStorage
+                     ? "sessionStorage"
+                     : "localStorage";
+  read.mOperation = aOperation;
+  read.mKey = aKey;
+  read.mNames = aNames;
+  read.mPresent = aPresent;
+  read.mValue = aPresent ? aValue : nullptr;
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
+}
+
+}  // namespace
+
+void Storage::ReportedNamedGetter(const nsAString& aKey, bool& aFound,
+                                  nsAString& aResult,
+                                  nsIPrincipal& aSubjectPrincipal,
+                                  ErrorResult& aRv) {
+  GetItem(aKey, aResult, aSubjectPrincipal, aRv);
+  aFound = !aResult.IsVoid();
+  if (!aRv.Failed()) {
+    ReportStorageRead(this, InputReportKind::Read, "named", &aKey, aFound,
+                      &aResult);
+  }
+}
+
+uint32_t Storage::GetLengthFromJS(nsIPrincipal& aSubjectPrincipal,
+                                  ErrorResult& aRv) {
+  uint32_t length = GetLength(aSubjectPrincipal, aRv);
+  if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+    ReportStorageRead(this, InputReportKind::Read, "length", nullptr,
+                      length > 0, nullptr);
+  }
+  return length;
+}
+
+void Storage::KeyFromJS(uint32_t aIndex, nsAString& aResult,
+                        nsIPrincipal& aSubjectPrincipal, ErrorResult& aRv) {
+  Key(aIndex, aResult, aSubjectPrincipal, aRv);
+  // The name the page learns is the record's key.
+  if (MOZ_UNLIKELY(InputReportsEnabled()) && !aRv.Failed()) {
+    bool present = !aResult.IsVoid();
+    ReportStorageRead(this, InputReportKind::Read, "key",
+                      present ? &aResult : nullptr, present, nullptr);
+  }
+}
+
+void Storage::ReportedGetItem(const nsAString& aKey, nsAString& aResult,
+                              nsIPrincipal& aSubjectPrincipal,
+                              ErrorResult& aRv) {
+  GetItem(aKey, aResult, aSubjectPrincipal, aRv);
+  if (!aRv.Failed()) {
+    ReportStorageRead(this, InputReportKind::Read, "getItem", &aKey,
+                      !aResult.IsVoid(), &aResult);
+  }
+}
+
+void Storage::ReportNameListing(const nsTArray<nsString>& aKeys) {
+  if (MOZ_UNLIKELY(InputReportsEnabled())) {
+    ReportStorageRead(this, InputReportKind::Enumerate, "keys", nullptr,
+                      !aKeys.IsEmpty(), nullptr, &aKeys);
+  }
+}
+
 void Storage::NotifyChange(Storage* aStorage, nsIPrincipal* aPrincipal,
                            const nsAString& aKey, const nsAString& aOldValue,
                            const nsAString& aNewValue,

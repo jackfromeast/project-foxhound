@@ -50,6 +50,7 @@
 #include "mozilla/StaticPrefs_fission.h"
 #include "mozilla/StaticPrefs_javascript.h"
 #include "mozilla/StaticPrefs_print.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/StyleSheet.h"
 #include "mozilla/StyleSheetInlines.h"
 #include "mozilla/ThrottledEventQueue.h"
@@ -1297,6 +1298,13 @@ nsDocumentViewer::PageHide(bool aIsUnload) {
     // MOZ_KnownLive due to bug 1506441
     EventDispatcher::Dispatch(MOZ_KnownLive(nsGlobalWindowOuter::Cast(window)),
                               presContext, &event, nullptr, &status);
+
+    // Foxhound: deliver the input reports that the unload handlers made.
+    if (InputReportsEnabled()) {
+      if (nsPIDOMWindowInner* inner = window->GetCurrentInnerWindow()) {
+        FlushInputReports(nsGlobalWindowInner::Cast(inner));
+      }
+    }
   }
 
   // look for open menupopups and close them after the unload event, in case

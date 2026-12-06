@@ -17,6 +17,7 @@
 #include "IndexedDatabaseManager.h"
 #include "ReportInternalError.h"
 #include "ThreadLocal.h"
+#include "js/Array.h"
 #include "mozilla/ContentEvents.h"
 #include "mozilla/ErrorResult.h"
 #include "mozilla/EventDispatcher.h"
@@ -24,15 +25,18 @@
 #include "mozilla/dom/DOMException.h"
 #include "mozilla/dom/ErrorEventBinding.h"
 #include "mozilla/dom/IDBOpenDBRequestBinding.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/WorkerPrivate.h"
 #include "mozilla/dom/WorkerRef.h"
+#include "mozilla/dom/indexedDB/PBackgroundIDBSharedTypes.h"
 #include "nsCOMPtr.h"
 #include "nsContentUtils.h"
 #include "nsIGlobalObject.h"
 #include "nsIScriptContext.h"
 #include "nsJSUtils.h"
 #include "nsString.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -227,6 +231,91 @@ void IDBRequest::GetResult(JS::MutableHandle<JS::Value> aResult,
   }
 
   aResult.set(mResultVal);
+}
+
+void IDBRequest::GetResult(JSContext* aCx,
+                           JS::MutableHandle<JS::Value> aResult,
+                           ErrorResult& aRv) const {
+  GetResult(aResult, aRv);
+  if (MOZ_UNLIKELY(InputReportsEnabled()) && mInputOperation &&
+      !aRv.Failed()) {
+    ReportResultRead(aCx, aResult);
+  }
+}
+
+void IDBRequest::SetInputRead(const char* aOperation,
+                              const indexedDB::SerializedKeyRange* aRange) {
+  mInputOperation = aOperation;
+  mHasInputKey = aRange && aRange->isOnly() &&
+                 KeyToInputKey(aRange->lower(), mInputKey);
+}
+
+/* static */
+bool IDBRequest::KeyToInputKey(const indexedDB::Key& aKey, nsAString& aOut) {
+  aOut.Truncate();
+  if (aKey.IsString()) {
+    aOut = aKey.ToString();
+    return true;
+  }
+  if (aKey.IsFloat()) {
+    aOut.AppendFloat(aKey.ToFloat());
+    return true;
+  }
+  if (aKey.IsDate()) {
+    aOut.AppendFloat(aKey.ToDateMsec());
+    return true;
+  }
+  return false;
+}
+
+void IDBRequest::ReportResultRead(JSContext* aCx,
+                                  JS::Handle<JS::Value> aResult) const {
+  JS::Rooted<JS::Value> result(aCx, aResult);
+  if (!JS_WrapValue(aCx, &result)) {
+    JS_ClearPendingException(aCx);
+    return;
+  }
+  bool present = !result.isUndefined();
+  Maybe<uint32_t> count;
+  if (StringBeginsWith(nsDependentCString(mInputOperation), "getAll"_ns)) {
+    uint32_t length = 0;
+    bool isArray = false;
+    if (result.isObject()) {
+      JS::Rooted<JSObject*> array(aCx, &result.toObject());
+      if (!JS::IsArrayObject(aCx, array, &isArray) ||
+          (isArray && !JS::GetArrayLength(aCx, array, &length))) {
+        JS_ClearPendingException(aCx);
+      }
+    }
+    count = Some(length);
+    present = length > 0;
+  } else if (!strcmp(mInputOperation, "count")) {
+    double number = result.isNumber() ? result.toNumber() : 0;
+    count = Some(uint32_t(number));
+    present = number > 0;
+  }
+  nsTArray<nsCString> sources;
+  nsAutoJSString string;
+  bool isString = result.isString();
+  if (isString) {
+    if (!string.init(aCx, result)) {
+      JS_ClearPendingException(aCx);
+      return;
+    }
+    CollectAttackerSources(string.Taint(), sources);
+  }
+  InputRead read;
+  read.mSource = "IndexedDB";
+  read.mOperation = mInputOperation;
+  read.mKey = mHasInputKey ? &mInputKey : nullptr;
+  read.mPresent = present;
+  read.mCount = count;
+  read.mValue = isString ? &string : nullptr;
+  read.mValueTag = isString || !present ? nullptr
+                   : result.isObject() ? "[object]"
+                                       : "[number]";
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
 }
 
 DOMException* IDBRequest::GetError(ErrorResult& aRv) {

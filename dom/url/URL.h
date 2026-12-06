@@ -73,6 +73,8 @@ class URL final : public URLSearchParamsObserver, public nsWrapperCache {
   static bool CanParse(const GlobalObject& aGlobal, const nsACString& aURL,
                        const Optional<nsACString>& aBase);
 
+  // Foxhound: the script entry of href and its stringifier, which reports the
+  // read. C++ callers read URI() instead.
   void GetHref(nsACString& aHref) const;
   void SetHref(const nsACString& aHref, ErrorResult& aRv);
 
@@ -112,6 +114,8 @@ class URL final : public URLSearchParamsObserver, public nsWrapperCache {
   // URLSearchParamsObserver
   void URLSearchParamsUpdated(URLSearchParams* aSearchParams) override;
 
+  void CollectInputSources(nsTArray<nsCString>& aSources) override;
+
   nsIURI* URI() const;
   static already_AddRefed<URL> FromURI(GlobalObject&, nsIURI*);
 
@@ -122,6 +126,9 @@ class URL final : public URLSearchParamsObserver, public nsWrapperCache {
                                            const Optional<nsACString>& aBase);
 
   void UpdateURLSearchParams();
+
+  // Foxhound: records the read of a component.
+  void ReportRead(const char* aOperation, const nsACString& aValue) const;
 
  private:
   void SetSearchInternal(const nsACString& aSearch);

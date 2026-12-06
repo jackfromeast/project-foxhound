@@ -1,0 +1,89 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the input reports of window.name</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // window.name is a whole-value read: key null, present when the name is
+      // not empty. A read of another window's name goes to the reader.
+
+      async function openNamedFrame(name) {
+        let frame = document.createElement("iframe");
+        if (name) {
+          frame.name = name;
+        }
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "frame.html?fxdecoy=1";
+        document.body.appendChild(frame);
+        await loaded;
+        let state = listenForInputReports(frame.contentWindow);
+        state.frame = frame;
+        return state;
+      }
+
+      add_task(async function test_present_and_absent() {
+        await setInputPrefs();
+        let named = await openNamedFrame("fxcanary4");
+        runInFrame(named, `window.name; self.name;`);
+        let unnamed = await openNamedFrame("");
+        runInFrame(unnamed, `window.name;`);
+        await settle();
+        let present = findRecords(named, {source: "window.name"});
+        is(present.length, 2, "one record per site");
+        is(present[0]?.kind, "read", "kind");
+        is(present[0]?.operation, "get", "operation");
+        is(present[0]?.key, null, "no key");
+        is(present[0]?.present, true, "a named window: present");
+        is(present[0]?.excerpt, "fxcanary4", "excerpt");
+        ok(present[0]?.taint_sources.includes("window.name"), "taint source");
+        let absent = findRecords(unnamed, {source: "window.name"});
+        is(absent.length, 1, "an unnamed window: reported");
+        is(absent[0]?.present, false, "an unnamed window: absent");
+        closeInputFrame(named);
+        closeInputFrame(unnamed);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_read_through_a_frame_wrapper() {
+        await setInputPrefs();
+        let state = await openNamedFrame("fxcanary5");
+        let own = listenForInputReports(window);
+        let name = state.win.name;
+        await settle();
+        own.stop();
+        let records = recordsOf(own).filter(r => r.source === "window.name");
+        is(records.length, 1, "the reader's window gets the record");
+        is(records[0]?.excerpt, name, "the frame's name");
+        ok(records[0]?.input_url?.includes("frame.html"), "input_url names the frame");
+        is(findRecords(state, {source: "window.name"}).length, 0, "the frame's window gets nothing");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openNamedFrame("fxcanary6");
+        runInFrame(state, warmReads(`function fxRead() { return window.name; }`));
+        await settle();
+        checkEveryTier(findRecords(state, {source: "window.name"}), "window.name");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_pref_off() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        let state = await openNamedFrame("fxcanary7");
+        runInFrame(state, `window.name;`);
+        await settle();
+        is(state.events.length, 0, "nothing is sent with the pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

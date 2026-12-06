@@ -344,10 +344,17 @@ TaintFlow& TaintFlow::operator=(const TaintFlow& other) {
   return *this;
 }
 
-TaintFlow TaintFlow::empty_flow_ = TaintFlow();
-
 const TaintFlow& TaintFlow::getEmptyTaintFlow() {
-  return TaintFlow::empty_flow_;
+  // Immortal singleton: avoids MOZ_COUNT_CTOR/DTOR and static destruction so
+  // teardown after NS_ShutdownXPCOM cannot lock nsTraceRefcnt's destroyed mutex
+  // or skew XPCOM_MEM_BLOAT_LOG leak counts.
+  union ImmortalEmptyFlow {
+    TaintFlow flow;
+    constexpr ImmortalEmptyFlow() noexcept : flow(UntrackedEmptyTag{}) {}
+    ~ImmortalEmptyFlow() {}
+  };
+  static const ImmortalEmptyFlow empty;
+  return empty.flow;
 }
 
 const TaintOperation& TaintFlow::source() const {

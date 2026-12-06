@@ -428,10 +428,11 @@ class TaintFlow {
   static const TaintFlow& getEmptyTaintFlow();
 
  private:
+  struct UntrackedEmptyTag {};
+  constexpr explicit TaintFlow(UntrackedEmptyTag) noexcept : head_(nullptr) {}
+
   // Last (newest) node of this flow.
   TaintNode* head_;
-
-  static TaintFlow empty_flow_;
 };
 
 /*

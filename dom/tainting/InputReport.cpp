@@ -84,6 +84,12 @@ void CopyUntaintedUTF8(const nsACString& aFrom, nsString& aTo) {
   aTo.Taint().clear();
 }
 
+// Every object of an event's detail has a null prototype, so that values or
+// setters a page puts on Object.prototype never show through as fields.
+JSObject* NewNullProtoObject(JSContext* aCx) {
+  return JS_NewObjectWithGivenProto(aCx, nullptr, nullptr);
+}
+
 bool DefineBool(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
                 bool aValue) {
   JS::Rooted<JS::Value> value(aCx, JS::BooleanValue(aValue));
@@ -369,7 +375,7 @@ bool DefineAsciiStrings(JSContext* aCx, JS::Handle<JSObject*> aObj,
 
 bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
                 int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
-  JS::Rooted<JSObject*> obj(aCx, JS_NewPlainObject(aCx));
+  JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
   if (!obj || !DefineAscii(aCx, obj, "kind", KindName(aRecord.mKind)) ||
       !DefineAscii(aCx, obj, "source", aRecord.mSource) ||
       !DefineAscii(aCx, obj, "operation", aRecord.mOperation)) {
@@ -406,7 +412,7 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
                           : !DefineNull(aCx, obj, "excerpt")) {
     return false;
   }
-  JS::Rooted<JSObject*> site(aCx, JS_NewPlainObject(aCx));
+  JS::Rooted<JSObject*> site(aCx, NewNullProtoObject(aCx));
   if (!site || !DefineString(aCx, site, "filename", aRecord.mFilename) ||
       !JS_DefineProperty(aCx, site, "line", aRecord.mLine, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, site, "pos", aRecord.mPos, JSPROP_ENUMERATE) ||
@@ -444,7 +450,7 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
 
 bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                  JS::MutableHandle<JSObject*> aOut) {
-  JS::Rooted<JSObject*> obj(aCx, JS_NewPlainObject(aCx));
+  JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
   if (!obj ||
       !JS_DefineProperty(aCx, obj, "excerpt", aDropped.mExcerpt,
                          JSPROP_ENUMERATE) ||
@@ -871,7 +877,7 @@ void InputReportBuffer::Dispatch(
       return;
     }
     JSContext* cx = jsapi.cx();
-    JS::Rooted<JSObject*> detail(cx, JS_NewPlainObject(cx));
+    JS::Rooted<JSObject*> detail(cx, NewNullProtoObject(cx));
     JS::Rooted<JSObject*> records(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> counts(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
@@ -914,7 +920,7 @@ void InputReportBuffer::Dispatch(
       }
     }
     for (uint32_t i = 0; i < workerUrls.Length(); i++) {
-      JS::Rooted<JSObject*> worker(cx, JS_NewPlainObject(cx));
+      JS::Rooted<JSObject*> worker(cx, NewNullProtoObject(cx));
       if (!worker || !DefineString(cx, worker, "worker_url", workerUrls[i]) ||
           !JS_DefineElement(cx, workers, i, worker, JSPROP_ENUMERATE)) {
         JS_ClearPendingException(cx);

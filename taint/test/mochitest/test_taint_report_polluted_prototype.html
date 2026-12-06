@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Check that a polluted Object.prototype cannot change or drop the fields of a taint report</title>
+    <title>Check that a polluted Object.prototype cannot change, drop or add fields of taint and input reports</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <script src="input_report_utils.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
@@ -55,6 +55,40 @@
         is(String(own(detail, "str")), "<b>fxsink</b>", `${what}: str`);
         ok(own(detail, "str")?.taint.length > 0, `${what}: str keeps its taint`);
       }
+
+      // __inputreport's detail, records, sites and dropped counts have a null
+      // prototype too, so a field a record lacks does not show through.
+      add_task(async function test_input_report_objects() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=1&fxdecoy=1");
+        let inPage = [];
+        runInFrame(state, `
+          for (const name of ["input_url", "worker", "count", "value_match", "names", "key_cut",
+                              "channel", "origin", "trusted", "excerpt", "workers", "subframe"]) {
+            Object.prototype[name] = "polluted";
+          }
+          window.addEventListener("__inputreport", e => {
+            window.fxInPage = e.detail.records.map(r => ({input_url: r.input_url, worker: r.worker,
+                                                          count: r.count, channel: r.channel}));
+          }, true);
+          new URLSearchParams(location.search).get("a");
+        `);
+        await settle();
+        let detail = state.events[0];
+        let record = detail?.records.find(r => r.key === "a");
+        is(Object.getPrototypeOf(detail), null, "detail has a null prototype");
+        is(Object.getPrototypeOf(record), null, "a record has a null prototype");
+        is(Object.getPrototypeOf(record.site), null, "a site has a null prototype");
+        is(Object.getPrototypeOf(detail.dropped), null, "dropped has a null prototype");
+        for (let name of ["input_url", "worker", "count", "value_match", "names", "key_cut", "channel", "origin", "trusted"]) {
+          is(record[name], undefined, `a record lacks ${name}, and nothing shows through`);
+        }
+        let seen = state.win.fxInPage?.[0];
+        is(seen?.input_url, undefined, "an in-page listener sees no input_url");
+        is(seen?.worker, undefined, "an in-page listener sees no worker");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
 
       add_task(async function test_pref_off() {
         let {reports, href, setterCalls} = await reportOnPollutedPage(false);

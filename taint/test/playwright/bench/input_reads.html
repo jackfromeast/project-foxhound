@@ -4,12 +4,15 @@
 <body>
 <script>
 // 10^6 reads of each input from one site. The page is loaded with
-// ?q=1&fxdecoy=1, and a message is posted to itself first.
+// ?q=1&fxdecoy=1, and a message is posted to itself first. The reads marked
+// "no report" have no input report point. They are the control: a difference
+// there is a cost of the whole build, not of the report paths.
 const N = 1000000;
 
 localStorage.setItem("fxbench", "1");
 const params = new URLSearchParams(location.search);
 let lastMessage = null;
+const element = document.body;
 
 const cases = {
   "location.search": () => {
@@ -45,6 +48,26 @@ const cases = {
   "MessageEvent.data": () => {
     let n = 0;
     for (let i = 0; i < N; i++) n += lastMessage.data.length;
+    return n;
+  },
+  "document.title (no report)": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += document.title.length;
+    return n;
+  },
+  "navigator.userAgent (no report)": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += navigator.userAgent.length;
+    return n;
+  },
+  "history.length (no report)": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += history.length;
+    return n;
+  },
+  "element.tagName (no report)": () => {
+    let n = 0;
+    for (let i = 0; i < N; i++) n += element.tagName.length;
     return n;
   },
 };

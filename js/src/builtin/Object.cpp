@@ -1203,13 +1203,14 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
 JS_PUBLIC_API bool JS_AssignObject(JSContext* cx, JS::HandleObject target,
                                    JS::HandleObject src) {
   bool optimized = false;
+  const bool targetWasMarked = target->hasFlag(ObjectFlag::IsInputObject);
 
   if (!TryAssignPlain(cx, target, src, &optimized)) {
     return false;
   }
   if (optimized) {
     return PropagateInputObjectMark(cx, target, src,
-                                    InputMarkVia::ObjectAssign);
+                                    InputMarkVia::ObjectAssign, !targetWasMarked);
   }
 
   if (!TryAssignNative(cx, target, src, &optimized)) {
@@ -1217,11 +1218,12 @@ JS_PUBLIC_API bool JS_AssignObject(JSContext* cx, JS::HandleObject target,
   }
   if (optimized) {
     return PropagateInputObjectMark(cx, target, src,
-                                    InputMarkVia::ObjectAssign);
+                                    InputMarkVia::ObjectAssign, !targetWasMarked);
   }
 
   return AssignSlow(cx, target, src) &&
-         PropagateInputObjectMark(cx, target, src, InputMarkVia::ObjectAssign);
+         PropagateInputObjectMark(cx, target, src, InputMarkVia::ObjectAssign,
+                                  !targetWasMarked);
 }
 
 // ES2018 draft rev 48ad2688d8f964da3ea8c11163ef20eb126fb8a4
@@ -1313,6 +1315,7 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
   if (!props) {
     return false;
   }
+  const bool targetWasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
 
   // Step 3.
   RootedIdVector keys(cx);
@@ -1372,7 +1375,8 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
     }
   }
 
-  return PropagateInputObjectMark(cx, obj, props, InputMarkVia::Key);
+  return PropagateInputObjectMark(cx, obj, props, InputMarkVia::Key,
+                                  !targetWasMarked);
 }
 
 // ES6 draft rev34 (2015/02/20) 19.1.2.2 Object.create(O [, Properties])

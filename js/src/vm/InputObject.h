@@ -192,7 +192,8 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
 }
 
 bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
-                              InputMarkVia via);
+                              InputMarkVia via,
+                              bool adoptSourceIdentity = false);
 
 bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,
                                   MutableHandleId id, uint32_t* outMask,

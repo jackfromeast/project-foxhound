@@ -240,7 +240,8 @@ bool js::MaybeMarkInputObjectFromObjectValue(JSContext* cx, HandleObject obj,
 }
 
 bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
-                                  HandleObject src, InputMarkVia via) {
+                                  HandleObject src, InputMarkVia via,
+                                  bool adoptSourceIdentity) {
   if (MOZ_LIKELY(!InputObjectsEnabled()) || !dst || !src) {
     return true;
   }
@@ -256,7 +257,18 @@ bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
   uint32_t mask = srcMeta->taintSourceMask;
   uint64_t markId = srcMeta->markId;
   TaintFlow flow = srcMeta->representativeFlow;
-  return MaybeMarkInputObject(cx, dst, mask, flow, via, markId);
+  const bool sameObject = unwrapped == dst.get();
+  if (!MaybeMarkInputObject(cx, dst, mask, flow, via, markId)) {
+    return false;
+  }
+  if (adoptSourceIdentity && !sameObject) {
+    if (InputObjectMetadata* dstMeta =
+            dst->zone()->inputObjectMetadata().lookup(dst)) {
+      dstMeta->markId = markId;
+      dstMeta->via = via;
+    }
+  }
+  return true;
 }
 
 uint32_t JS::TakeDroppedZoneMarkCount(JS::Zone* zone) {

@@ -1570,6 +1570,7 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
   RootedObject target(cx, &args[0].toObject());
   RootedObject from(cx, &args[1].toObject());
   RootedObject excludedItems(cx, args[2].toObjectOrNull());
+  const bool targetWasMarked = target->hasFlag(ObjectFlag::IsInputObject);
 
   if (from->is<NativeObject>() && target->is<PlainObject>() &&
       (!excludedItems || excludedItems->is<PlainObject>())) {
@@ -1582,7 +1583,8 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
     }
 
     if (optimized) {
-      if (!PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread)) {
+      if (!PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread,
+                                    !targetWasMarked)) {
         return false;
       }
       args.rval().setNull();
@@ -1595,7 +1597,8 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
                           args.rval())) {
     return false;
   }
-  return PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread);
+  return PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread,
+                                  !targetWasMarked);
 }
 
 static bool intrinsic_GetPropertySuppressed(JSContext* cx, unsigned argc,

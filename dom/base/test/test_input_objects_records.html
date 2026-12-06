@@ -185,6 +185,131 @@ add_task(async function test_marked_nested_object_value() {
   }
 });
 
+add_task(async function test_copy_mark_identity() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", false],
+  ]});
+
+  let prefLevels = 1;
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=copyIdentity");
+    const value = location.search;
+    const self = {value};
+    const proxySelf = {value};
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", true],
+    ]});
+    prefLevels++;
+
+    const source = {value};
+    const assigned = Object.assign({}, source);
+    const spread = {...source};
+    const accessorSource = {value};
+    Object.defineProperty(accessorSource, "computed", {
+      enumerable: true,
+      get() { return 1; },
+    });
+    const nativeAssigned = Object.assign({}, accessorSource);
+    const slowAssigned = Object.assign({}, new Proxy(source, {}));
+    const indexedSource = {0: value, fxdecoy: "1"};
+    const fallbackSpread = {...indexedSource};
+    const descriptors = {entry: {value, enumerable: true}};
+    const defined = Object.defineProperties({}, descriptors);
+    const premarked = {prior: value};
+    const child = {value};
+    const nestedSource = {child};
+    const nestedAssigned = Object.assign({}, nestedSource);
+    const nestedSpread = {...nestedSource};
+
+    const readMissing = (object, key) =>
+      is(object[key], undefined, key + " stays absent");
+    readMissing(source, "sourceLineageMissing");
+    readMissing(assigned, "assignedLineageMissing");
+    readMissing(spread, "spreadLineageMissing");
+    readMissing(accessorSource, "accessorLineageMissing");
+    readMissing(nativeAssigned, "nativeAssignedLineageMissing");
+    readMissing(slowAssigned, "slowAssignedLineageMissing");
+    readMissing(indexedSource, "indexedLineageMissing");
+    readMissing(fallbackSpread, "fallbackSpreadLineageMissing");
+    readMissing(descriptors, "descriptorLineageMissing");
+    readMissing(defined, "definedLineageMissing");
+    readMissing(premarked, "premarkedBeforeMissing");
+    Object.assign(premarked, source);
+    readMissing(premarked, "premarkedAfterMissing");
+    Object.assign(self, self);
+    readMissing(self, "selfLineageMissing");
+    Object.assign(proxySelf, new Proxy(proxySelf, {}));
+    readMissing(proxySelf, "proxySelfLineageMissing");
+    readMissing(nestedSource, "nestedSourceLineageMissing");
+    readMissing(nestedAssigned, "nestedAssignedLineageMissing");
+    readMissing(nestedSpread, "nestedSpreadLineageMissing");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const byKey = new Map(records.filter(record =>
+      record.kind === "property").map(record => [record.key, record]));
+    const keys = ["sourceLineageMissing", "assignedLineageMissing",
+      "spreadLineageMissing", "accessorLineageMissing",
+      "nativeAssignedLineageMissing", "slowAssignedLineageMissing",
+      "indexedLineageMissing", "fallbackSpreadLineageMissing",
+      "descriptorLineageMissing", "definedLineageMissing",
+      "premarkedBeforeMissing", "premarkedAfterMissing",
+      "selfLineageMissing", "proxySelfLineageMissing",
+      "nestedSourceLineageMissing", "nestedAssignedLineageMissing",
+      "nestedSpreadLineageMissing"];
+    for (const key of keys) {
+      ok(byKey.has(key), key + " has a property record");
+    }
+    if (keys.every(key => byKey.has(key))) {
+      const assertInherited = (copyKey, sourceKey, via, name) => {
+        is(byKey.get(copyKey).mark, byKey.get(sourceKey).mark,
+           name + " inherits the source mark");
+        is(byKey.get(copyKey).via, via,
+           name + " identifies its copy path");
+      };
+      assertInherited("assignedLineageMissing", "sourceLineageMissing",
+                      "assign", "Object.assign plain");
+      assertInherited("nativeAssignedLineageMissing", "accessorLineageMissing",
+                      "assign", "Object.assign native");
+      assertInherited("slowAssignedLineageMissing", "sourceLineageMissing",
+                      "assign", "Object.assign proxy");
+      assertInherited("spreadLineageMissing", "sourceLineageMissing",
+                      "spread", "spread native");
+      assertInherited("fallbackSpreadLineageMissing", "indexedLineageMissing",
+                      "spread", "spread fallback");
+      assertInherited("definedLineageMissing", "descriptorLineageMissing",
+                      "key", "Object.defineProperties");
+      is(byKey.get("premarkedAfterMissing").mark,
+         byKey.get("premarkedBeforeMissing").mark,
+         "copying into a marked target keeps its mark");
+      is(byKey.get("premarkedAfterMissing").via, "value",
+         "copying into a marked target keeps its marking path");
+      is(byKey.get("selfLineageMissing").via, "value",
+         "self assignment keeps the value marking path");
+      is(byKey.get("proxySelfLineageMissing").via, "value",
+         "proxy self assignment keeps the value marking path");
+      assertInherited("nestedAssignedLineageMissing",
+                      "nestedSourceLineageMissing", "assign",
+                      "Object.assign marked child");
+      assertInherited("nestedSpreadLineageMissing",
+                      "nestedSourceLineageMissing", "spread",
+                      "spread marked child");
+    }
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    while (prefLevels-- > 0) {
+      await SpecialPowers.popPrefEnv();
+    }
+  }
+});
+
 add_task(async function test_warmed_assign_and_disabled_reports() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

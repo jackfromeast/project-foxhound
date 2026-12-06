@@ -489,6 +489,8 @@ skip-if = [
 
 ["test_input_objects_budgets.html"]
 
+["test_input_objects_collections.html"]
+
 ["test_input_objects_cookie.html"]
 scheme = "https"
 

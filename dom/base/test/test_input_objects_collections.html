@@ -1,0 +1,225 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input object collections, enumeration, and structured clone</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+function flushMicrotasks() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function idbRoundTrip(dbName, key, value) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(dbName, 1);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore("store");
+    };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("store", "readwrite");
+      tx.objectStore("store").put(value, key);
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+      tx.oncomplete = () => {
+        const readTx = db.transaction("store", "readonly");
+        const req = readTx.objectStore("store").get(key);
+        req.onerror = () => {
+          db.close();
+          reject(req.error);
+        };
+        req.onsuccess = () => {
+          const out = req.result;
+          db.close();
+          resolve(out);
+        };
+      };
+    };
+  });
+}
+
+function deleteDb(dbName) {
+  return new Promise(resolve => {
+    const req = indexedDB.deleteDatabase(dbName);
+    req.onsuccess = req.onerror = req.onblocked = () => resolve();
+  });
+}
+
+add_task(async function test_collections_enum_and_clone() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const dbName = "foxtrot_input_objects_collections_" + Date.now();
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(
+      null, "", "?fxdecoy=1&mx=presentVal&e=%7B%7D&n=%7B%22count%22%3A1%7D");
+
+    // 1. F30 idioms: URLSearchParams -> Map/Set, Object.entries(parsed) -> Map.
+    const params = new URLSearchParams(location.search);
+    const paramMap = new Map(params);
+    is(paramMap.get("mx"), "presentVal", "Map.get hit returns value");
+    is(paramMap.get("missingMapKey"), undefined, "Map.get miss returns undefined");
+    is(paramMap.has("mx"), true, "Map.has hit returns true");
+    is(paramMap.has("my"), false, "Map.has miss returns false");
+
+    const keySet = new Set(params.keys());
+    is(keySet.has("fxdecoy"), true, "Set.has hit returns true");
+    is(keySet.has("sx"), false, "Set.has miss returns false");
+
+    const parsed = Object.fromEntries(params);
+    const entriesMap = new Map(Object.entries(parsed));
+    is(entriesMap.get("mz"), undefined, "Object.entries Map.get miss returns undefined");
+
+    // 2. Enumeration tainted non-atom keys (F31/F32 handoff) + atom isolation.
+    const enumKeys = Object.keys(parsed);
+    ok(enumKeys.includes("fxdecoy"), "Object.keys includes fxdecoy");
+    for (const k of enumKeys) {
+      ok(k.taint && k.taint.length > 0, "Object.keys key is tainted: " + k);
+    }
+    const forInKeys = [];
+    for (const k in parsed) {
+      forInKeys.push(k);
+      ok(k.taint && k.taint.length > 0, "for...in key is tainted: " + k);
+    }
+    is(forInKeys.length, enumKeys.length, "for...in matches Object.keys count");
+    is("fxdecoy".taint.length, 0, "literal atom remains untainted");
+    is("mx".taint.length, 0, "literal mx remains untainted");
+
+    // 3. structuredClone and postMessage with Map, Set, and empty/number-only marked objects.
+    const emptyMarked = JSON.parse(params.get("e"));
+    const numOnly = JSON.parse(params.get("n"));
+    const scEmpty = structuredClone(emptyMarked);
+    is(scEmpty.scEmptyMiss, undefined, "structuredClone empty object miss");
+    const scNum = structuredClone(numOnly);
+    is(scNum.count, 1, "structuredClone numeric field preserved");
+    is(scNum.scNumMiss, undefined, "structuredClone numeric object miss");
+
+    const msgPromise = new Promise(resolve => {
+      window.addEventListener("message", ev => resolve(ev.data), {once: true});
+    });
+    window.postMessage({
+      empty: emptyMarked,
+      num: numOnly,
+      map: new Map([["k", 1]]),
+      set: new Set([1]),
+    }, "*");
+    const msgData = await msgPromise;
+    is(msgData.empty.pmEmptyMiss, undefined, "postMessage empty object miss");
+    is(msgData.num.pmNumMiss, undefined, "postMessage number-only object miss");
+    is(msgData.map.get("pmMapMiss"), undefined, "postMessage Map miss");
+    is(msgData.set.has("pmSetMiss"), false, "postMessage Set miss");
+
+    // 4. history.replaceState and navigation.updateCurrentEntry (DifferentProcess).
+    history.replaceState(numOnly, "", "?fxdecoy=1&mx=presentVal");
+    is(history.state.count, 1, "history.state preserves numeric field");
+    is(history.state.histStateMiss, undefined, "history.state miss");
+
+    let testedNavigation = false;
+    if (typeof navigation !== "undefined" && navigation.updateCurrentEntry) {
+      testedNavigation = true;
+      navigation.updateCurrentEntry({state: numOnly});
+      const navState = navigation.currentEntry.getState();
+      is(navState.count, 1, "navigation state preserves numeric field");
+      is(navState.navStateMiss, undefined, "navigation state miss");
+    }
+
+    // 5. IndexedDB round-trip for Map (value + key-only tainted) and Set.
+    const idbPayload = await idbRoundTrip(dbName, "entry", {
+      valMap: new Map([["a", params.get("mx")]]),
+      keyMap: new Map([[new URLSearchParams(location.search).keys().next().value, 9]]),
+      set: new Set(new URLSearchParams(location.search).keys()),
+    });
+    is(idbPayload.valMap.get("idbValMapMiss"), undefined, "IDB value-tainted Map miss");
+    is(idbPayload.keyMap.get("idbKeyMapMiss"), undefined, "IDB key-tainted Map miss");
+    is(idbPayload.set.has("idbSetMiss"), false, "IDB tainted Set miss");
+
+    // 6. Cookie redaction on Map.get.
+    document.cookie = "foxtrot_map_cookie=secret_tok; path=/tests/dom/base/test";
+    const cookieMap = new Map([["q", location.search]]);
+    cookieMap.set("tok", document.cookie);
+    ok(cookieMap.get("tok").includes("secret_tok"), "cookie Map.get returns cookie");
+    is(cookieMap.get("q"), location.search, "cookie Map.get returns sibling");
+
+    await flushMicrotasks();
+
+    const hasRec = (source, op, key, present) =>
+      records.some(r => r.kind === "property" && r.source === source &&
+                        r.operation === op && r.key === key &&
+                        r.present === present);
+
+    ok(hasRec("Map", "MapGet", "mx", true), "recorded MapGet hit");
+    ok(hasRec("Map", "MapGet", "missingMapKey", false), "recorded MapGet miss");
+    ok(hasRec("Map", "MapHas", "mx", true), "recorded MapHas hit");
+    ok(hasRec("Map", "MapHas", "my", false), "recorded MapHas miss");
+    ok(hasRec("Set", "SetHas", "fxdecoy", true), "recorded SetHas hit");
+    ok(hasRec("Set", "SetHas", "sx", false), "recorded SetHas miss");
+    ok(hasRec("Map", "MapGet", "mz", false), "recorded Object.entries MapGet miss");
+
+    ok(hasRec("object", "GetProp", "scEmptyMiss", false), "recorded structuredClone empty {} miss");
+    ok(hasRec("object", "GetProp", "scNumMiss", false), "recorded structuredClone numeric {} miss");
+    const pmEmptyRec = records.find(r => r.kind === "property" && r.key === "pmEmptyMiss");
+    ok(pmEmptyRec && pmEmptyRec.taint_sources.includes("location.search") &&
+       pmEmptyRec.taint_sources.includes("MessageEvent"),
+       "postMessage empty {} preserves location.search via SCTAG_INPUT_OBJECT_MARK and adds MessageEvent");
+    ok(hasRec("object", "GetProp", "pmNumMiss", false), "recorded postMessage numeric {} miss");
+    const pmMapRec = records.find(r => r.kind === "property" && r.key === "pmMapMiss");
+    ok(pmMapRec && pmMapRec.source === "Map" && pmMapRec.operation === "MapGet" &&
+       pmMapRec.taint_sources.includes("MessageEvent"),
+       "recorded postMessage Map miss");
+    const pmSetRec = records.find(r => r.kind === "property" && r.key === "pmSetMiss");
+    ok(pmSetRec && pmSetRec.source === "Set" && pmSetRec.operation === "SetHas" &&
+       pmSetRec.taint_sources.includes("MessageEvent"),
+       "recorded postMessage Set miss");
+
+    ok(hasRec("object", "GetProp", "histStateMiss", false), "recorded history.state miss");
+    if (testedNavigation) {
+      ok(hasRec("object", "GetProp", "navStateMiss", false), "recorded navigation state miss");
+    }
+
+    ok(hasRec("Map", "MapGet", "idbValMapMiss", false), "recorded IDB value-tainted Map miss");
+    ok(hasRec("Map", "MapGet", "idbKeyMapMiss", false), "recorded IDB key-tainted Map miss");
+    ok(hasRec("Set", "SetHas", "idbSetMiss", false), "recorded IDB tainted Set miss");
+
+    const cookieRecs = records.filter(
+      r => r.kind === "property" && r.source === "Map" &&
+           (r.key === "tok" || r.key === "q"));
+    is(cookieRecs.length, 2, "both cookie Map entries recorded");
+    for (const r of cookieRecs) {
+      is(r.excerpt, null, "cookie Map excerpt is redacted: " + r.key);
+      ok(r.taint_sources.includes("document.cookie"),
+         "cookie Map retains document.cookie source: " + r.key);
+    }
+
+    // 7. Pref off produces zero property records and untainted Object.keys.
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", false],
+    ]});
+    const beforeOff = records.length;
+    void paramMap.get("afterPrefOffMap");
+    void keySet.has("afterPrefOffSet");
+    for (const k of Object.keys(parsed)) {
+      is(k.taint.length, 0, "Object.keys untainted with pref off: " + k);
+    }
+    await flushMicrotasks();
+    const offPropertyRecs = records.slice(beforeOff).filter(r => r.kind === "property");
+    is(offPropertyRecs.length, 0, "zero property records with pref off");
+    await SpecialPowers.popPrefEnv();
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    document.cookie =
+      "foxtrot_map_cookie=; path=/tests/dom/base/test; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    await deleteDb(dbName);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+</script>

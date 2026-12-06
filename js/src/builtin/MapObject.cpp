@@ -972,9 +972,10 @@ bool MapObject::getOrInsert_impl(JSContext* cx, const CallArgs& args) {
   RootedValue key(cx, args.get(0));
   RootedValue val(cx, args.get(1));
   bool existed = false;
+  const bool inputObjectsEnabled = InputObjectsEnabled();
   const bool wasMarked =
-      InputObjectsEnabled() && mapObj->hasFlag(ObjectFlag::IsInputObject);
-  const bool checkTaint = InputObjectsEnabled() &&
+      inputObjectsEnabled && mapObj->hasFlag(ObjectFlag::IsInputObject);
+  const bool checkTaint = inputObjectsEnabled &&
                           ((key.isString() && key.toString()->isTainted()) ||
                            (val.isString() && val.toString()->isTainted()));
   if ((wasMarked || checkTaint) && !mapObj->has(cx, key, &existed)) {

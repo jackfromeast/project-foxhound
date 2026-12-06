@@ -620,9 +620,8 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
     flags_ |= JSITER_OWNONLY;
   }
 
-  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
-                   (forObjectKeys_ ? obj_->hasFlag(ObjectFlag::IsInputObject)
-                                   : HasInputObjectOnProtoChain(obj_)))) {
+  if (MOZ_UNLIKELY(forObjectKeys_ ? obj_->hasFlag(ObjectFlag::IsInputObject)
+                                  : HasInputObjectOnProtoChain(obj_))) {
     markIndicesUnsupported();
   }
 

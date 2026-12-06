@@ -10520,7 +10520,8 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
     return AttachDecision::NoAction;
   }
 
-  if (InputObjectsEnabled() &&
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled &&
       thisval_.toObject().hasFlag(ObjectFlag::IsInputObject)) {
     return AttachDecision::NoAction;
   }
@@ -10540,7 +10541,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
   ValOperandId thisValId = loadThis(calleeId);
   ObjOperandId objId = writer.guardToObject(thisValId);
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Set);
-  if (!isFirstStub() && InputObjectsEnabled()) {
+  if (!isFirstStub() && inputObjectsEnabled) {
     writer.guardNoObjectFlag(
         objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
   }
@@ -10696,7 +10697,8 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
     return AttachDecision::NoAction;
   }
 
-  if (InputObjectsEnabled() &&
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled &&
       thisval_.toObject().hasFlag(ObjectFlag::IsInputObject)) {
     return AttachDecision::NoAction;
   }
@@ -10716,7 +10718,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
   ValOperandId thisValId = loadThis(calleeId);
   ObjOperandId objId = writer.guardToObject(thisValId);
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
-  if (!isFirstStub() && InputObjectsEnabled()) {
+  if (!isFirstStub() && inputObjectsEnabled) {
     writer.guardNoObjectFlag(
         objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
   }
@@ -10786,7 +10788,8 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
     return AttachDecision::NoAction;
   }
 
-  if (InputObjectsEnabled() &&
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled &&
       thisval_.toObject().hasFlag(ObjectFlag::IsInputObject)) {
     return AttachDecision::NoAction;
   }
@@ -10806,7 +10809,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
   ValOperandId thisValId = loadThis(calleeId);
   ObjOperandId objId = writer.guardToObject(thisValId);
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
-  if (!isFirstStub() && InputObjectsEnabled()) {
+  if (!isFirstStub() && inputObjectsEnabled) {
     writer.guardNoObjectFlag(
         objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
   }
@@ -12021,7 +12024,8 @@ InlinableNativeIRGenerator::tryAttachGetNextMapSetEntryForIterator(bool isMap) {
   }
   MOZ_ASSERT(arg(1).toObject().is<ArrayObject>());
 
-  if (InputObjectsEnabled()) {
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled) {
     JSObject* iterObj = &arg(0).toObject();
     const bool active = isMap ? iterObj->as<MapIteratorObject>().isActive()
                               : iterObj->as<SetIteratorObject>().isActive();
@@ -12044,7 +12048,7 @@ InlinableNativeIRGenerator::tryAttachGetNextMapSetEntryForIterator(bool isMap) {
   ValOperandId iterId = loadArgumentIntrinsic(ArgumentKind::Arg0);
   ObjOperandId objIterId = writer.guardToObject(iterId);
 
-  if (InputObjectsEnabled()) {
+  if (inputObjectsEnabled) {
     ValOperandId targetValId =
         writer.loadFixedSlot(objIterId, TableIteratorObject::offsetOfTarget());
     ObjOperandId targetObjId = writer.guardToObject(targetValId);

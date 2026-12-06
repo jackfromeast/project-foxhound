@@ -15,6 +15,7 @@
 
 #include "jstaint.h"
 #include "Taint.h"
+#include "gc/AllocKind.h"
 #include "gc/Barrier.h"
 #include "gc/Policy.h"
 #include "js/AllocPolicy.h"
@@ -195,6 +196,14 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
 bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
                               InputMarkVia via,
                               bool adoptSourceIdentity = false);
+
+TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
+
+bool LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow);
+
+JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
+                                 const TaintFlow& flow, const char* opName,
+                                 gc::Heap heap = gc::Heap::Default);
 
 bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,
                                   MutableHandleId id, uint32_t* outMask,

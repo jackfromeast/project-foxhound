@@ -52,7 +52,11 @@ const char* js::InputMarkViaName(InputMarkVia via) {
 
 size_t InputObjectMetadataMap::SweptMap::traceWeak(JSTracer* trc,
                                                    NeedsLock needsLock) {
-  MOZ_ASSERT_IF(trc->runtime()->gc.nursery().isEmpty(), nurseryKeys_.empty());
+  // ImmediateSweepWeakCache runs on GCParallelTask helper threads where
+  // TlsContext is null and MainThreadData<Nursery>::ref() would dereference it.
+  MOZ_ASSERT_IF(CurrentThreadCanAccessRuntime(trc->runtime()) &&
+                    trc->runtime()->gc.nursery().isEmpty(),
+                nurseryKeys_.empty());
   return JS::WeakCache<Map>::traceWeak(trc, needsLock);
 }
 

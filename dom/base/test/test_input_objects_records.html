@@ -99,6 +99,44 @@ add_task(async function test_property_records_and_pref_toggle() {
   }
 });
 
+add_task(async function test_url_pathname_preserves_query_taint() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxhoundPathQuery=tracked&fxdecoy=1");
+    const url = new URL(location.pathname + location.search, location.origin);
+    url.pathname = url.pathname;
+    const parsed = {};
+    for (const [key, value] of url.searchParams) {
+      parsed[key] = value;
+    }
+    is(parsed.foxhoundPathQuery, "tracked", "URL pathname update keeps the query value");
+    is(parsed.foxhoundPathMissing, undefined, "URL pathname update keeps the absent key absent");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const present = records.find(record => record.kind === "property" &&
+      record.key === "foxhoundPathQuery");
+    const absent = records.find(record => record.kind === "property" &&
+      record.key === "foxhoundPathMissing");
+    ok(present && present.present && present.taint_sources.includes("location.search"),
+       "query value remains marked after a URL pathname update");
+    ok(absent && !absent.present && absent.taint_sources.includes("location.search"),
+       "absent query read remains marked after a URL pathname update");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_warmed_assign_and_disabled_reports() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

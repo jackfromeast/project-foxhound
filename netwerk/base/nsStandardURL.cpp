@@ -2809,7 +2809,7 @@ nsresult nsStandardURL::SetFilePath(const nsACString& input) {
     }
 
     // build up new candidate spec
-    spec.Assign(mSpec.get(), mPath.mPos);
+    spec.Assign(Substring(mSpec, 0, mPath.mPos));
 
     // ensure leading '/'
     if (filepath[dirPos] != '/') {
@@ -2842,7 +2842,7 @@ nsresult nsStandardURL::SetFilePath(const nsACString& input) {
     if (mFilepath.mLen >= 0) {
       uint32_t end = mFilepath.mPos + mFilepath.mLen;
       if (mSpec.Length() > end) {
-        spec.Append(mSpec.get() + end, mSpec.Length() - end);
+        spec.Append(Substring(mSpec, end));
       }
     }
 

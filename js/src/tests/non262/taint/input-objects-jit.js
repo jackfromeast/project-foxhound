@@ -276,6 +276,95 @@ function testObjectCreateGuard() {
   assertRecordCount(records, "GetProp", "inherited", readCount);
 }
 
+function configureIteratorIndexJit() {
+  setJitCompilerOption("baseline.warmup.trigger", 10);
+  setJitCompilerOption("ion.warmup.trigger", 100);
+  setJitCompilerOption("offthread-compilation.enable", 0);
+}
+
+function testIteratorIndexReadGuard() {
+  function scan(object) {
+    const keys = Object.keys(object);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const child = object[key];
+      if (typeof child === "object" && child !== null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  let cleanResults = 0;
+  for (let i = 0; i < warmupCount; i++) {
+    cleanResults += scan({fxdecoy: "1"});
+  }
+  assertEq(cleanResults, 0);
+
+  const marked = {fxdecoy: attackerString("1")};
+  assertEq(isInputObject(marked), true);
+  const readCount = 200;
+  setInputRecording(true);
+  let markedResults = 0;
+  for (let i = 0; i < readCount; i++) {
+    markedResults += scan(marked);
+  }
+  assertEq(markedResults, 0);
+  const records = drainInputRecords().filter(record => record.kind === "property");
+  setInputRecording(false);
+  assertRecordCount(records, "GetElem", "fxdecoy", readCount);
+}
+
+function testIteratorIndexHasOwnGuard() {
+  function scan(object) {
+    const keys = Object.keys(object);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (Object.hasOwn(object, key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  for (let i = 0; i < warmupCount; i++) {
+    scan({fxdecoy: "1"});
+  }
+
+  const marked = {fxdecoy: attackerString("1")};
+  assertEq(isInputObject(marked), true);
+  const readCount = 200;
+  setInputRecording(true);
+  for (let i = 0; i < readCount; i++) {
+    assertEq(scan(marked), true);
+  }
+  const records = drainInputRecords().filter(record => record.kind === "property");
+  setInputRecording(false);
+  assertRecordCount(records, "HasOwn", "fxdecoy", readCount);
+}
+
+function testIteratorIndexWriteGuard() {
+  function write(object, value) {
+    const keys = Object.keys(object);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      object[key] = value;
+    }
+  }
+
+  for (let i = 0; i < warmupCount; i++) {
+    write({fxdecoy: "clean"}, "clean");
+  }
+
+  const value = attackerString("value");
+  for (let i = 0; i < 200; i++) {
+    const target = {fxdecoy: "clean"};
+    write(target, value);
+    assertEq(target.fxdecoy, "value");
+    assertEq(isInputObject(target), true);
+  }
+}
+
 if (typeof setInputObjectsEnabled === "function") {
   setInputObjectsEnabled(true);
   try {
@@ -285,6 +374,10 @@ if (typeof setInputObjectsEnabled === "function") {
     testMegamorphicReadGuards();
     testCrossCompartmentReadGuard();
     testObjectCreateGuard();
+    configureIteratorIndexJit();
+    testIteratorIndexReadGuard();
+    testIteratorIndexHasOwnGuard();
+    testIteratorIndexWriteGuard();
   } finally {
     setInputRecording(false);
     setInputObjectsEnabled(false);

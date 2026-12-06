@@ -21,6 +21,7 @@
 #include "builtin/Number.h"
 #include "builtin/ParseRecordObject.h"
 #include "builtin/RawJSONObject.h"
+#include "gc/Zone.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"    // js::AutoCheckRecursionLimit
 #include "js/Object.h"                // JS::GetBuiltinClass
@@ -33,6 +34,7 @@
 #include "util/StringBuilder.h"
 #include "vm/BooleanObject.h"       // js::BooleanObject
 #include "vm/EqualityOperations.h"  // js::SameValue
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
 #include "vm/JSAtomUtils.h"  // ToAtom
@@ -359,8 +361,11 @@ static bool PreprocessValue(JSContext* cx, HandleObject holder, KeyType key,
       return false;
     }
 
-    if (!GetProperty(cx, obj, vp, cx->names().toJSON, &toJSON)) {
-      return false;
+    {
+      AutoSuppressInputObjectRecord suppress(cx);
+      if (!GetProperty(cx, obj, vp, cx->names().toJSON, &toJSON)) {
+        return false;
+      }
     }
 
     if (IsCallable(toJSON)) {
@@ -503,7 +508,18 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
     return false;
   }
 
-  if (!scx->sb.append('{')) {
+  if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
+    const InputObjectMetadata* metadata =
+        obj->zone()->inputObjectMetadata().lookup(obj);
+    if (metadata) {
+      TaintFlow flow = metadata->representativeFlow;
+      if (!scx->sb.append(u'{', flow)) {
+        return false;
+      }
+    } else if (!scx->sb.append('{')) {
+      return false;
+    }
+  } else if (!scx->sb.append('{')) {
     return false;
   }
 
@@ -560,8 +576,11 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
     }
 #endif  // DEBUG
     objValue = ObjectValue(*obj);
-    if (!GetProperty(cx, obj, objValue, id, &outputValue)) {
-      return false;
+    {
+      AutoSuppressInputObjectRecord suppress(cx);
+      if (!GetProperty(cx, obj, objValue, id, &outputValue)) {
+        return false;
+      }
     }
 
     if (!PreprocessValue(cx, obj, HandleId(id), &outputValue, scx)) {
@@ -828,6 +847,9 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
 }
 
 static bool CanFastStringifyObject(NativeObject* obj) {
+  if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
+    return false;
+  }
   if (ClassCanHaveExtraEnumeratedProperties(obj->getClass())) {
     return false;
   }

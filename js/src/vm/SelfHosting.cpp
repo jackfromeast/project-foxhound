@@ -70,6 +70,7 @@
 #include "vm/Float16.h"
 #include "vm/FrameIter.h"  // js::ScriptFrameIter
 #include "vm/GeneratorObject.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
 #include "vm/JSAtomUtils.h"  // Atomize
@@ -475,7 +476,9 @@ static bool intrinsic_DefineDataProperty(JSContext* cx, unsigned argc,
 
   RootedObject obj(cx, &args[0].toObject());
   RootedId id(cx);
-  if (!ToPropertyKey(cx, args[1], &id)) {
+  uint32_t keyMask;
+  TaintFlow keyFlow;
+  if (!ToPropertyKeyAndExtractTaint(cx, args[1], &id, &keyMask, &keyFlow)) {
     return false;
   }
   RootedValue value(cx, args[2]);
@@ -509,6 +512,9 @@ static bool intrinsic_DefineDataProperty(JSContext* cx, unsigned argc,
 
   Rooted<PropertyDescriptor> desc(cx, PropertyDescriptor::Data(value, attrs));
   if (!DefineProperty(cx, obj, id, desc)) {
+    return false;
+  }
+  if (!MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key)) {
     return false;
   }
 
@@ -592,7 +598,25 @@ static bool intrinsic_DefineProperty(JSContext* cx, unsigned argc, Value* vp) {
     return result.reportError(cx, obj, id);
   }
 
+  if (result.ok() &&
+      !MaybeMarkInputObjectFromValue(cx, obj, args[1], InputMarkVia::Key)) {
+    return false;
+  }
   args.rval().setBoolean(result.ok());
+  return true;
+}
+
+static bool intrinsic_MaybeMarkInputObjectFromKey(JSContext* cx, unsigned argc,
+                                                  Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args[0].isObject());
+
+  RootedObject obj(cx, &args[0].toObject());
+  if (!MaybeMarkInputObjectFromValue(cx, obj, args[1], InputMarkVia::Key)) {
+    return false;
+  }
+  args.rval().setUndefined();
   return true;
 }
 
@@ -1558,13 +1582,43 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
     }
 
     if (optimized) {
+      if (!PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread)) {
+        return false;
+      }
       args.rval().setNull();
       return true;
     }
   }
 
-  return GetOwnPropertyKeys(
-      cx, from, JSITER_OWNONLY | JSITER_HIDDEN | JSITER_SYMBOLS, args.rval());
+  if (!GetOwnPropertyKeys(cx, from,
+                          JSITER_OWNONLY | JSITER_HIDDEN | JSITER_SYMBOLS,
+                          args.rval())) {
+    return false;
+  }
+  return PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread);
+}
+
+static bool intrinsic_GetPropertySuppressed(JSContext* cx, unsigned argc,
+                                            Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args[0].isObject());
+
+  RootedObject obj(cx, &args[0].toObject());
+  RootedId id(cx);
+  if (!ToPropertyKey(cx, args[1], &id)) {
+    return false;
+  }
+
+  RootedValue value(cx);
+  {
+    AutoSuppressInputObjectRecord suppress(cx);
+    if (!GetProperty(cx, obj, obj, id, &value)) {
+      return false;
+    }
+  }
+  args.rval().set(value);
+  return true;
 }
 
 static bool intrinsic_NewWrapForValidIterator(JSContext* cx, unsigned argc,
@@ -1801,6 +1855,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     IntrinsicGetNextSetEntryForIterator),
     JS_FN("GetOwnPropertyDescriptorToArray", GetOwnPropertyDescriptorToArray, 2,
           0),
+    JS_FN("GetPropertySuppressed", intrinsic_GetPropertySuppressed, 2, 0),
     JS_FN("GetStringDataProperty", intrinsic_GetStringDataProperty, 2, 0),
     JS_INLINABLE_FN("GuardToArrayBuffer",
                     intrinsic_GuardToBuiltin<ArrayBufferObject>, 1, 0,
@@ -1898,6 +1953,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("IsTypedArrayConstructor",
                     intrinsic_IsTypedArrayConstructor, 1, 0,
                     IntrinsicIsTypedArrayConstructor),
+    JS_FN("MaybeMarkInputObjectFromKey", intrinsic_MaybeMarkInputObjectFromKey,
+          2, 0),
     JS_INLINABLE_FN("NewArrayIterator", intrinsic_NewArrayIterator, 0, 0,
                     IntrinsicNewArrayIterator),
     JS_FN("NewAsyncIteratorHelper", intrinsic_NewAsyncIteratorHelper, 0, 0),

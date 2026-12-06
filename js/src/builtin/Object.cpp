@@ -29,6 +29,7 @@
 #include "vm/DateObject.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/ErrorObject.h"
+#include "vm/InputObject.h"
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
 #include "vm/NumberObject.h"
@@ -891,7 +892,11 @@ void PlainObjectAssignCache::assertValid() const {
   }
 
   const bool toWasEmpty = toPlain->empty();
-  if (toWasEmpty) {
+  const bool cacheable = !InputObjectsEnabled() ||
+                         (!fromPlain->hasFlag(ObjectFlag::IsInputObject) &&
+                          !toPlain->hasFlag(ObjectFlag::IsInputObject));
+  const bool selfAssign = to.get() == from.get();
+  if (toWasEmpty && cacheable) {
     const PlainObjectAssignCache& cache = cx->realm()->plainObjectAssignCache;
     SharedShape* newShape = cache.lookup(toPlain->shape(), fromPlain->shape());
     if (newShape) {
@@ -902,8 +907,14 @@ void PlainObjectAssignCache::assertValid() const {
         return false;
       }
       MOZ_ASSERT(fromPlain->slotSpan() == newSpan);
+      RootedValue copiedValue(cx);
       for (size_t i = 0; i < newSpan; i++) {
-        toPlain->initSlot(i, fromPlain->getSlot(i));
+        copiedValue = fromPlain->getSlot(i);
+        toPlain->initSlot(i, copiedValue);
+        if (!MaybeMarkInputObjectFromValue(cx, HandleObject(toPlain),
+                                           copiedValue, InputMarkVia::Value)) {
+          return false;
+        }
       }
       return true;
     }
@@ -955,7 +966,7 @@ void PlainObjectAssignCache::assertValid() const {
   // If the |to| object has no properties and the |from| object only has plain
   // enumerable/writable/configurable data properties, try to use its shape or
   // property map.
-  if (toWasEmpty && !hasPropsWithNonDefaultAttrs) {
+  if (toWasEmpty && cacheable && !hasPropsWithNonDefaultAttrs) {
     CanReuseShape canReuse =
         toPlain->canReuseShapeForNewProperties(fromPlain->shape());
     if (canReuse != CanReuseShape::NoReuse) {
@@ -985,11 +996,21 @@ void PlainObjectAssignCache::assertValid() const {
       }
       MOZ_ASSERT(fromPlain->slotSpan() == newSpan);
       MOZ_ASSERT(toPlain->slotSpan() == newSpan);
+      RootedValue copiedValue(cx);
       for (size_t i = 0; i < newSpan; i++) {
-        toPlain->initSlot(i, fromPlain->getSlot(i));
+        copiedValue = fromPlain->getSlot(i);
+        toPlain->initSlot(i, copiedValue);
+        if (!MaybeMarkInputObjectFromValue(cx, HandleObject(toPlain),
+                                           copiedValue, InputMarkVia::Value)) {
+          return false;
+        }
       }
-      PlainObjectAssignCache& cache = cx->realm()->plainObjectAssignCache;
-      cache.fill(&origToShape->asShared(), fromPlain->sharedShape(), newShape);
+      if (!InputObjectsEnabled() ||
+          !toPlain->hasFlag(ObjectFlag::IsInputObject)) {
+        PlainObjectAssignCache& cache = cx->realm()->plainObjectAssignCache;
+        cache.fill(&origToShape->asShared(), fromPlain->sharedShape(),
+                   newShape);
+      }
       return true;
     }
   }
@@ -1013,6 +1034,11 @@ void PlainObjectAssignCache::assertValid() const {
         MOZ_ASSERT(toProp->isDataProperty());
         MOZ_ASSERT(toProp->writable());
         toPlain->setSlot(toProp->slot(), propValue);
+        if (!selfAssign &&
+            !MaybeMarkInputObjectFromValue(cx, HandleObject(toPlain), propValue,
+                                           InputMarkVia::Value)) {
+          return false;
+        }
         continue;
       }
     }
@@ -1025,11 +1051,24 @@ void PlainObjectAssignCache::assertValid() const {
     }
   }
 
+  if (selfAssign && InputObjectsEnabled()) {
+    for (size_t i = props.length(); i > 0; i--) {
+      PropertyInfoWithKey prop = props[i - 1];
+      propValue = fromPlain->getSlot(prop.slot());
+      if (!MaybeMarkInputObjectFromValue(cx, HandleObject(toPlain), propValue,
+                                         InputMarkVia::Value)) {
+        return false;
+      }
+    }
+  }
+
   // Note: dictionary shapes are not supported by the cache because they have a
   // more complicated slot layout (the slot numbers may not match the property
   // definition order and the slots may contain holes).
-  if (toWasEmpty && hasOnlyEnumerableProps && !fromPlain->inDictionaryMode() &&
-      !toPlain->inDictionaryMode()) {
+  if (toWasEmpty && cacheable && hasOnlyEnumerableProps &&
+      !fromPlain->inDictionaryMode() && !toPlain->inDictionaryMode() &&
+      (!InputObjectsEnabled() ||
+       !toPlain->hasFlag(ObjectFlag::IsInputObject))) {
     PlainObjectAssignCache& cache = cx->realm()->plainObjectAssignCache;
     cache.fill(&origToShape->asShared(), fromPlain->sharedShape(),
                toPlain->sharedShape());
@@ -1100,8 +1139,11 @@ static bool TryAssignNative(JSContext* cx, HandleObject to, HandleObject from,
       if (!enumerable) {
         continue;
       }
-      if (!GetProperty(cx, from, from, nextKey, &propValue)) {
-        return false;
+      {
+        AutoSuppressInputObjectRecord suppress(cx);
+        if (!GetProperty(cx, from, from, nextKey, &propValue)) {
+          return false;
+        }
       }
     }
 
@@ -1142,8 +1184,11 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
     }
 
     // Step 4.c.ii.1.
-    if (MOZ_UNLIKELY(!GetProperty(cx, from, from, nextKey, &propValue))) {
-      return false;
+    {
+      AutoSuppressInputObjectRecord suppress(cx);
+      if (MOZ_UNLIKELY(!GetProperty(cx, from, from, nextKey, &propValue))) {
+        return false;
+      }
     }
 
     // Step 4.c.ii.2.
@@ -1163,17 +1208,20 @@ JS_PUBLIC_API bool JS_AssignObject(JSContext* cx, JS::HandleObject target,
     return false;
   }
   if (optimized) {
-    return true;
+    return PropagateInputObjectMark(cx, target, src,
+                                    InputMarkVia::ObjectAssign);
   }
 
   if (!TryAssignNative(cx, target, src, &optimized)) {
     return false;
   }
   if (optimized) {
-    return true;
+    return PropagateInputObjectMark(cx, target, src,
+                                    InputMarkVia::ObjectAssign);
   }
 
-  return AssignSlow(cx, target, src);
+  return AssignSlow(cx, target, src) &&
+         PropagateInputObjectMark(cx, target, src, InputMarkVia::ObjectAssign);
 }
 
 // ES2018 draft rev 48ad2688d8f964da3ea8c11163ef20eb126fb8a4
@@ -1294,8 +1342,13 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
 
     // Step 5.b.
     if (keyDesc.isSome() && keyDesc->enumerable()) {
-      if (!GetProperty(cx, props, props, nextKey, &descObj) ||
-          !ToPropertyDescriptor(cx, descObj, true, &desc) ||
+      {
+        AutoSuppressInputObjectRecord suppress(cx);
+        if (!GetProperty(cx, props, props, nextKey, &descObj)) {
+          return false;
+        }
+      }
+      if (!ToPropertyDescriptor(cx, descObj, true, &desc) ||
           !descriptors.append(desc) || !descriptorKeys.append(nextKey)) {
         return false;
       }
@@ -1319,7 +1372,7 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
     }
   }
 
-  return true;
+  return PropagateInputObjectMark(cx, obj, props, InputMarkVia::Key);
 }
 
 // ES6 draft rev34 (2015/02/20) 19.1.2.2 Object.create(O [, Properties])
@@ -1864,8 +1917,11 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
         }
         if (prop->isDataProperty()) {
           value = nobj->getSlot(prop->slot());
-        } else if (!GetProperty(cx, obj, obj, id, &value)) {
-          return false;
+        } else {
+          AutoSuppressInputObjectRecord suppress(cx);
+          if (!GetProperty(cx, obj, obj, id, &value)) {
+            return false;
+          }
         }
       }
     } else {
@@ -1882,8 +1938,11 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
       // (Omitted because Object.keys doesn't use this implementation.)
 
       // Step 4.a.ii.2.a.
-      if (!GetProperty(cx, obj, obj, id, &value)) {
-        return false;
+      {
+        AutoSuppressInputObjectRecord suppress(cx);
+        if (!GetProperty(cx, obj, obj, id, &value)) {
+          return false;
+        }
       }
     }
 

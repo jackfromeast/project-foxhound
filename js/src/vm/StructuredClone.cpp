@@ -61,6 +61,7 @@
 #include "util/DifferentialTesting.h"
 #include "vm/BigIntType.h"
 #include "vm/ErrorObject.h"
+#include "vm/InputObject.h"
 #include "vm/JSContext.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/RegExpObject.h"
@@ -4503,6 +4504,12 @@ bool JSStructuredCloneReader::readObjectField(HandleObject obj,
     return false;
   }
 
+  uint32_t keyMask = 0;
+  TaintFlow keyFlow;
+  if (InputObjectsEnabled() && key.isString() && key.toString()->isTainted()) {
+    keyMask = CollectAttackerSourceMask(key.toString()->taint(), &keyFlow);
+  }
+
   RootedId id(context());
   if (!PrimitiveValueToId<CanGC>(context(), key, &id)) {
     return false;
@@ -4513,27 +4520,38 @@ bool JSStructuredCloneReader::readObjectField(HandleObject obj,
   // corrupt or malicious data.
   if (id.isString() && obj->is<PlainObject>() &&
       MOZ_LIKELY(!obj->as<PlainObject>().contains(context(), id))) {
-    return AddDataPropertyToNativeObjectNoHooks(context(),
-                                                obj.as<PlainObject>(), id, val);
-  }
+    if (!AddDataPropertyToNativeObjectNoHooks(context(), obj.as<PlainObject>(),
+                                              id, val)) {
+      return false;
+    }
+  } else {
+    // Fast path for adding an array element. The index shouldn't exceed the
+    // array's length, but we check for this in `addDenseElementNoLengthChange`
+    // to guard against corrupt or malicious data.
+    if (id.isInt() && obj->is<ArrayObject>()) {
+      ArrayObject* arr = &obj->as<ArrayObject>();
+      switch (arr->addDenseElementNoLengthChange(context(), id.toInt(), val)) {
+        case DenseElementResult::Failure:
+          return false;
+        case DenseElementResult::Success:
+          return true;
+        case DenseElementResult::Incomplete:
+          // Fall-through to slow path.
+          break;
+      }
+    }
 
-  // Fast path for adding an array element. The index shouldn't exceed the
-  // array's length, but we check for this in `addDenseElementNoLengthChange` to
-  // guard against corrupt or malicious data.
-  if (id.isInt() && obj->is<ArrayObject>()) {
-    ArrayObject* arr = &obj->as<ArrayObject>();
-    switch (arr->addDenseElementNoLengthChange(context(), id.toInt(), val)) {
-      case DenseElementResult::Failure:
-        return false;
-      case DenseElementResult::Success:
-        return true;
-      case DenseElementResult::Incomplete:
-        // Fall-through to slow path.
-        break;
+    if (!DefineDataProperty(context(), obj, id, val)) {
+      return false;
     }
   }
 
-  return DefineDataProperty(context(), obj, id, val);
+  if (keyMask != 0 && !MaybeMarkInputObject(context(), obj, keyMask, keyFlow,
+                                            InputMarkVia::Clone)) {
+    return false;
+  }
+  return MaybeMarkInputObjectFromValue(context(), obj, val,
+                                       InputMarkVia::Clone);
 }
 
 // Perform the whole recursive reading procedure.

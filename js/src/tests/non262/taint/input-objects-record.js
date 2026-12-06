@@ -142,14 +142,25 @@ function objectCreatePropagationTest() {
 }
 
 function groupByAndDefinePropertyKeyConversionTest() {
+  let groupCalls = 0;
   const grouped = Object.groupBy([1, 2], (_, index) =>
-    index === 0 ? "g" : {toString() { return attacker("g"); }});
+    index === 0 ? "g" : {toString() { groupCalls++; return attacker("g"); }});
+  assertEq(groupCalls, 1);
   assertEq(grouped.g.length, 2);
   assertEq(isInputObject(grouped), true);
 
+  let cleanCalls = 0;
+  const cleanGrouped = Object.groupBy([1, 2], (_, index) =>
+    index === 0 ? "g" : {toString() { cleanCalls++; return "g"; }});
+  assertEq(cleanCalls, 1);
+  assertEq(isInputObject(cleanGrouped), false);
+
+  let defineCalls = 0;
   const defined = {};
-  Object.defineProperty(defined, {toString() { return attacker("k"); }},
+  Object.defineProperty(defined,
+                        {toString() { defineCalls++; return attacker("k"); }},
                         {configurable: true});
+  assertEq(defineCalls, 1);
   assertEq(isInputObject(defined), true);
 }
 

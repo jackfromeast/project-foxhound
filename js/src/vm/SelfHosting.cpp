@@ -89,6 +89,7 @@
 
 #include "gc/WeakMap-inl.h"
 #include "vm/Compartment-inl.h"
+#include "vm/Interpreter-inl.h"
 #include "vm/JSAtomUtils-inl.h"  // PrimitiveValueToId
 #include "vm/JSFunction-inl.h"
 #include "vm/JSObject-inl.h"
@@ -191,13 +192,7 @@ static bool intrinsic_ToSource(JSContext* cx, unsigned argc, Value* vp) {
 
 static bool intrinsic_ToPropertyKey(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  RootedId id(cx);
-  if (!ToPropertyKey(cx, args[0], &id)) {
-    return false;
-  }
-
-  args.rval().set(IdToValue(id));
-  return true;
+  return ToPropertyKeyOperation(cx, args[0], args.rval());
 }
 
 static bool intrinsic_IsCallable(JSContext* cx, unsigned argc, Value* vp) {

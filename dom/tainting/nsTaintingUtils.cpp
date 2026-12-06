@@ -336,13 +336,19 @@ static void DescribeElementWithoutParent(const mozilla::dom::Element* aElement,
 static void DescribeElement(const nsINode* node, nsAString& aInput)
 {
   aInput.Truncate();
-  if (node) {
-    // Disable any taint sources for elements to prevent recursion
-    XPathGenerator::Generate(node, aInput, false);
-    if (aInput.IsEmpty()) {
-      if (node->IsElement()) {
-        DescribeElementWithoutParent(node->AsElement(), aInput);
-      }
+  // Past XPCOMShutdownFinal, ClearOnShutdown singletons such as
+  // nsNameSpaceManager are cleared and final CC unlink has already cleared
+  // document properties; off-main-thread callers (e.g. Stylo) also cannot
+  // call PastShutdownPhase or mutate node properties.
+  if (!node || !NS_IsMainThread() ||
+      PastShutdownPhase(ShutdownPhase::XPCOMShutdownFinal)) {
+    return;
+  }
+  // Disable any taint sources for elements to prevent recursion
+  XPathGenerator::Generate(node, aInput, false);
+  if (aInput.IsEmpty()) {
+    if (node->IsElement()) {
+      DescribeElementWithoutParent(node->AsElement(), aInput);
     }
   }
 }

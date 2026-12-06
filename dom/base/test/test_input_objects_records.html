@@ -137,6 +137,54 @@ add_task(async function test_url_pathname_preserves_query_taint() {
   }
 });
 
+add_task(async function test_marked_nested_object_value() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?filter[fxdecoy]=1");
+    const child = {fxdecoy: location.search};
+    const root = {filter: child};
+    const clean = {filter: {fxdecoy: "1"}};
+    is(root.redirect, undefined, "nested input root keeps absent keys absent");
+    is(root.filter, child, "nested input root keeps the child object");
+    is(child.fxdecoy, location.search, "nested input child keeps its value");
+    is(clean.foxhoundCleanAbsent, undefined, "clean nested object stays unchanged");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const absent = records.find(record => record.kind === "property" &&
+      record.key === "redirect" && !record.present);
+    const present = records.find(record => record.kind === "property" &&
+      record.key === "filter" && record.present);
+    const childRead = records.find(record => record.kind === "property" &&
+      record.key === "fxdecoy" && record.present);
+    ok(absent, "nested input root reports an absent property");
+    ok(present, "nested input root reports a present property");
+    ok(childRead, "nested input child reports its own property");
+    if (absent && present && childRead) {
+      is(absent.mark, present.mark, "root reads share one mark");
+      isnot(absent.mark, childRead.mark, "containment creates a new root mark");
+      is(absent.via, "value", "root mark identifies its object value");
+      ok(absent.taint_sources.includes("location.search"),
+         "root mark retains the child's attacker source");
+    }
+    ok(!records.some(record => record.kind === "property" &&
+      record.key === "foxhoundCleanAbsent"),
+       "clean nested object has no property record");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_warmed_assign_and_disabled_reports() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

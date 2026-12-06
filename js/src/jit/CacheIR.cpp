@@ -4549,6 +4549,7 @@ AttachDecision SetPropIRGenerator::tryAttachNativeSetSlot(HandleObject obj,
   }
   if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
     writer.guardNotTaintedString(rhsId);
+    writer.guardIsNotObject(rhsId);
   }
   EmitStoreSlotAndReturn(writer, objId, nobj, *prop, rhsId);
 
@@ -4855,6 +4856,7 @@ AttachDecision SetPropIRGenerator::tryAttachSetDenseElement(
 
   if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
     writer.guardNotTaintedString(rhsId);
+    writer.guardIsNotObject(rhsId);
   }
 
   bool expectPackedElements = nobj->denseElementsArePacked();
@@ -4994,6 +4996,7 @@ AttachDecision SetPropIRGenerator::tryAttachSetDenseElementHole(
 
   if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
     writer.guardNotTaintedString(rhsId);
+    writer.guardIsNotObject(rhsId);
   }
 
   writer.storeDenseElementHole(objId, indexId, rhsId, isAdd);
@@ -5064,6 +5067,7 @@ AttachDecision SetPropIRGenerator::tryAttachAddOrUpdateSparseElement(
 
   if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
     writer.guardNotTaintedString(rhsId);
+    writer.guardIsNotObject(rhsId);
   }
 
   // The helper we are going to call only applies to non-dense elements.
@@ -5679,6 +5683,7 @@ AttachDecision SetPropIRGenerator::tryAttachAddSlotStub(
 
   if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
     writer.guardNotTaintedString(rhsValId);
+    writer.guardIsNotObject(rhsValId);
   }
 
   // If this is the special function.prototype case, we need to guard the

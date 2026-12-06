@@ -59,7 +59,7 @@ WebIDL reads are reported by the C++ method the binding calls. Plain-object prop
 
 A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.
 
-A plain object is marked when an attacker-tainted string supplies a property key or value, or when `JSON.parse` reads attacker-tainted JSON. `Object.assign`, object spread and rest, and structured cloning preserve marks. `MessageEvent.data` can mark plain-object data. `Object.fromEntries`, `Object.groupBy` and `Object.defineProperty` also recognize tainted keys. Reads through a marked prototype are reported. Arrays, maps, sets, DOM objects and proxies are not marked as input objects.
+A plain object is marked when an attacker-tainted string supplies a property key or value, when a marked plain object is stored as a property value, or when `JSON.parse` reads attacker-tainted JSON. Containing a marked object gives the destination a new mark with the child's attacker sources and `via: "value"`. `Object.assign`, object spread and rest, and structured cloning preserve marks. `MessageEvent.data` can mark plain-object data. `Object.fromEntries`, `Object.groupBy` and `Object.defineProperty` also recognize tainted keys. Reads through a marked prototype are reported. Arrays, maps, sets, DOM objects and proxies are not marked as input objects.
 
 A hashchange event's `newURL` and `oldURL` are the taint source `HashChangeEvent`, marked when the event is created, but their reads are not reported, because the event's getters are generated.
 

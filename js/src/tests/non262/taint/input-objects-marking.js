@@ -56,6 +56,36 @@ function testKeyAndValueWrites() {
   assertEq(isInputObject(unrelatedSource), false);
 }
 
+function testMarkedObjectValues() {
+  const child = {fxdecoy: attackerString("1")};
+  assertEq(isInputObject(child), true);
+
+  const root = {filter: child};
+  assertEq(isInputObject(root), true);
+  setInputRecording(true);
+  assertEq(root.redirect, undefined);
+  assertEq(root.filter, child);
+  const records = drainInputRecords().filter(record =>
+    record.kind === "property");
+  setInputRecording(false);
+  assertEq(records.some(record => record.operation === "GetProp" &&
+                                  record.key === "redirect" &&
+                                  !record.present), true);
+  assertEq(records.some(record => record.operation === "GetProp" &&
+                                  record.key === "filter" &&
+                                  record.present), true);
+
+  const defined = {};
+  Object.defineProperty(defined, "filter", {value: child});
+  assertEq(isInputObject(defined), true);
+  assertEq(isInputObject({filter: new Proxy(child, {})}), true);
+  assertEq(isInputObject({filter: {fxdecoy: "1"}}), false);
+
+  setInputObjectsEnabled(false);
+  assertEq(isInputObject({filter: child}), false);
+  setInputObjectsEnabled(true);
+}
+
 function testJsonParse() {
   let parsed = JSON.parse(attackerString('{"nested":{},"array":[{}]}'));
   assertEq(isInputObject(parsed), true);
@@ -84,6 +114,7 @@ if (typeof setInputObjectsEnabled === "function") {
   setInputObjectsEnabled(true);
   try {
     testKeyAndValueWrites();
+    testMarkedObjectValues();
     testJsonParse();
     testStringBearingClone();
   } finally {

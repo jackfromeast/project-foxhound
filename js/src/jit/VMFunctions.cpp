@@ -2300,8 +2300,10 @@ static bool TryAddOrSetNativeObjectProperty(JSContext* cx,
                                             bool* optimized) {
   MOZ_ASSERT(!*optimized);
 
-  if (InputObjectsEnabled() && value.isString() &&
-      value.toString()->isTainted() && IsMarkableInputObject(obj)) {
+  if (InputObjectsEnabled() &&
+      (value.isObject() ||
+       (value.isString() && value.toString()->isTainted())) &&
+      IsMarkableInputObject(obj)) {
     return true;
   }
 

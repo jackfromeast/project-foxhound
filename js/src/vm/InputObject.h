@@ -166,6 +166,9 @@ bool MaybeMarkInputObject(JSContext* cx, HandleObject obj,
 bool MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
                                         JSString* str, InputMarkVia via);
 
+bool MaybeMarkInputObjectFromObjectValue(JSContext* cx, HandleObject obj,
+                                         JSObject* valueObj, InputMarkVia via);
+
 inline bool MaybeMarkInputObjectFromString(JSContext* cx, HandleObject obj,
                                            JSString* str, InputMarkVia via) {
   if (MOZ_LIKELY(!InputObjectsEnabled() || !str || !str->isTainted())) {
@@ -176,10 +179,16 @@ inline bool MaybeMarkInputObjectFromString(JSContext* cx, HandleObject obj,
 
 inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
                                           const Value& v, InputMarkVia via) {
-  if (MOZ_LIKELY(!InputObjectsEnabled() || !v.isString())) {
+  if (MOZ_LIKELY(!InputObjectsEnabled())) {
     return true;
   }
-  return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via);
+  if (v.isString()) {
+    return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via);
+  }
+  if (v.isObject()) {
+    return MaybeMarkInputObjectFromObjectValue(cx, obj, &v.toObject(), via);
+  }
+  return true;
 }
 
 bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,

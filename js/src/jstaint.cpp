@@ -32,6 +32,7 @@
 #include "vm/JSFunction.h"
 #include "vm/JSONPrinter.h"
 #include "vm/Opcodes.h"
+#include "vm/PlainObject.h"
 #include "vm/Realm.h"
 #include "vm/Runtime.h"
 #include "vm/StringType.h"
@@ -813,7 +814,7 @@ const char* InputValueTag(const Value& value) {
 void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
                                bool present, const Value* value,
                                const char* operation) {
-  if (!InputObjectsEnabled() || !marked ||
+  if (!InputObjectsEnabled() || !marked || !marked->is<PlainObject>() ||
       !marked->hasFlag(ObjectFlag::IsInputObject) ||
       !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
       cx->taintReportDispatchDepth > 0 || (!id.isString() && !id.isInt()) ||

@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "builtin/MapObject.h"
 #include "gc/Zone.h"
 #include "js/friend/TaintInputReport.h"
 #include "js/StableStringChars.h"
@@ -116,14 +117,19 @@ void InputObjectMetadataMap::sweepAfterMinorGC(JSTracer* trc) {
 }
 
 bool js::IsMarkableInputObject(const JSObject* obj) {
-  if (!obj || !obj->is<PlainObject>()) {
+  if (!obj) {
+    return false;
+  }
+  if (!obj->is<PlainObject>() && !obj->is<MapObject>() &&
+      !obj->is<SetObject>()) {
     return false;
   }
   if (obj->hasFlag(ObjectFlag::IsUsedAsPrototype) &&
       !obj->hasFlag(ObjectFlag::IsInputObject)) {
     return false;
   }
-  if (obj->nonCCWGlobal().maybeGetPrototype(JSProto_Object) == obj) {
+  if (obj->is<PlainObject>() &&
+      obj->nonCCWGlobal().maybeGetPrototype(JSProto_Object) == obj) {
     return false;
   }
   return true;

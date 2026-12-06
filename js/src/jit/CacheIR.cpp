@@ -4422,7 +4422,12 @@ AttachDecision SetPropIRGenerator::tryAttachStub() {
 
     uint32_t index;
     Int32OperandId indexId;
-    if (InputObjectsEnabled() && obj->is<PlainObject>() && idVal_.isString()) {
+    // Use class check rather than IsMarkableInputObject so a prototype-warmed
+    // shape-free PlainObject sparse stub still guards numeric string keys.
+    if (InputObjectsEnabled() &&
+        (obj->is<PlainObject>() || obj->is<MapObject>() ||
+         obj->is<SetObject>()) &&
+        idVal_.isString()) {
       writer.guardNotTaintedString(setElemKeyValueId());
     }
     if (maybeGuardInt32Index(idVal_, setElemKeyValueId(), &index, &indexId)) {

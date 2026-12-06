@@ -3385,7 +3385,10 @@ bool SetObjectDelete(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
 }
 
 bool SetObjectAdd(JSContext* cx, Handle<SetObject*> obj, HandleValue key) {
-  return obj->add(cx, key);
+  if (!obj->add(cx, key)) {
+    return false;
+  }
+  return MaybeMarkInputObjectFromValue(cx, obj, key, InputMarkVia::SetValue);
 }
 
 bool SetObjectAddFromIC(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
@@ -3414,7 +3417,11 @@ bool MapObjectDelete(JSContext* cx, Handle<MapObject*> obj, HandleValue key,
 
 bool MapObjectSet(JSContext* cx, Handle<MapObject*> obj, HandleValue key,
                   HandleValue val) {
-  return obj->set(cx, key, val);
+  if (!obj->set(cx, key, val)) {
+    return false;
+  }
+  return MaybeMarkInputObjectFromValue(cx, obj, key, InputMarkVia::MapKey) &&
+         MaybeMarkInputObjectFromValue(cx, obj, val, InputMarkVia::MapValue);
 }
 
 bool MapObjectSetFromIC(JSContext* cx, Handle<MapObject*> obj, HandleValue key,

@@ -11,7 +11,11 @@
 #include "vm/JSObject.h"
 #include "vm/NativeObject.h"
 
+class TaintFlow;
+
 namespace js {
+
+enum class InputMarkVia : uint8_t;
 
 /*
  * Comparing two ropes for equality can fail. The js::HashTable template
@@ -149,7 +153,7 @@ class MapObject : public OrderedHashMapObject {
   // interfaces, etc.)
   uint32_t size();
   [[nodiscard]] bool get(JSContext* cx, const Value& key,
-                         MutableHandleValue rval);
+                         MutableHandleValue rval, bool* found = nullptr);
   [[nodiscard]] bool has(JSContext* cx, const Value& key, bool* rval);
   [[nodiscard]] bool getOrInsert(JSContext* cx, const Value& key,
                                  const Value& val, MutableHandleValue rval);
@@ -195,7 +199,10 @@ class MapObject : public OrderedHashMapObject {
 
   [[nodiscard]] bool tryOptimizeCtorWithIterable(JSContext* cx,
                                                  const Value& iterableVal,
-                                                 bool* optimized);
+                                                 bool* optimized,
+                                                 uint32_t* outMask,
+                                                 TaintFlow* outFlow,
+                                                 InputMarkVia* outVia);
 
   static bool finishInit(JSContext* cx, HandleObject ctor, HandleObject proto);
 
@@ -321,7 +328,9 @@ class SetObject : public OrderedHashSetObject {
 
   [[nodiscard]] bool tryOptimizeCtorWithIterable(JSContext* cx,
                                                  const Value& iterableVal,
-                                                 bool* optimized);
+                                                 bool* optimized,
+                                                 uint32_t* outMask,
+                                                 TaintFlow* outFlow);
 
   static bool finishInit(JSContext* cx, HandleObject ctor, HandleObject proto);
 

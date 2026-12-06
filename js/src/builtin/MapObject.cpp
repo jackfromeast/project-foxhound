@@ -17,6 +17,7 @@
 #include "vm/BigIntType.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/GlobalObject.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
@@ -700,7 +701,9 @@ MapObject* MapObject::sweepAfterMinorGC(JS::GCContext* gcx, MapObject* mapobj) {
 
 bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
                                             const Value& iterableVal,
-                                            bool* optimized) {
+                                            bool* optimized, uint32_t* outMask,
+                                            TaintFlow* outFlow,
+                                            InputMarkVia* outVia) {
   MOZ_ASSERT(!iterableVal.isNullOrUndefined());
   MOZ_ASSERT(!*optimized);
 
@@ -718,6 +721,9 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
   if (IsOptimizableArrayForMapOrSetCtor<MapOrSet::Map>(iterable, cx)) {
     ArrayObject* array = &iterable->as<ArrayObject>();
     uint32_t len = array->getDenseInitializedLength();
+    const bool trackTaint = InputObjectsEnabled();
+    uint32_t keyMask = 0u;
+    uint32_t valMask = 0u;
 
     for (uint32_t index = 0; index < len; index++) {
       Value element = array->getDenseElement(index);
@@ -730,11 +736,18 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
       MOZ_ASSERT(!key.isMagic(JS_ELEMENTS_HOLE));
       MOZ_ASSERT(!value.isMagic(JS_ELEMENTS_HOLE));
 
+      if (MOZ_UNLIKELY(trackTaint)) {
+        AccumulateInputObjectTaint(key, &keyMask, outFlow);
+        AccumulateInputObjectTaint(value, &valMask, outFlow);
+      }
+
       if (!set(cx, key, value)) {
         return false;
       }
     }
 
+    *outMask = keyMask | valMask;
+    *outVia = keyMask != 0u ? InputMarkVia::MapKey : InputMarkVia::MapValue;
     *optimized = true;
     return true;
   }
@@ -773,10 +786,19 @@ MapObject* MapObject::createFromIterable(JSContext* cx, Handle<JSObject*> proto,
 
   if (!iterable.isNullOrUndefined()) {
     bool optimized = false;
-    if (!obj->tryOptimizeCtorWithIterable(cx, iterable, &optimized)) {
+    uint32_t markMask = 0u;
+    TaintFlow markFlow;
+    InputMarkVia markVia = InputMarkVia::MapKey;
+    if (!obj->tryOptimizeCtorWithIterable(cx, iterable, &optimized, &markMask,
+                                          &markFlow, &markVia)) {
       return nullptr;
     }
-    if (!optimized) {
+    if (optimized) {
+      if (MOZ_UNLIKELY(markMask != 0u) &&
+          !MaybeMarkInputObject(cx, obj, markMask, markFlow, markVia)) {
+        return nullptr;
+      }
+    } else {
       FixedInvokeArgs<1> args(cx);
       args[0].set(iterable);
 
@@ -784,6 +806,18 @@ MapObject* MapObject::createFromIterable(JSContext* cx, Handle<JSObject*> proto,
       if (!CallSelfHostedFunction(cx, cx->names().MapConstructorInit, thisv,
                                   args, args.rval())) {
         return nullptr;
+      }
+    }
+    if (MOZ_UNLIKELY(InputObjectsEnabled()) && iterable.isObject()) {
+      JSObject* unwrapped = UnwrapInputObjectSource(&iterable.toObject());
+      if (unwrapped && unwrapped->is<MapObject>() &&
+          unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+        RootedObject src(cx, &iterable.toObject());
+        const bool objWasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
+        if (!PropagateInputObjectMark(cx, obj, src, InputMarkVia::MapKey,
+                                      !objWasMarked)) {
+          return nullptr;
+        }
       }
     }
   }
@@ -837,7 +871,8 @@ bool MapObject::size(JSContext* cx, unsigned argc, Value* vp) {
   return CallNonGenericMethod<MapObject::is, MapObject::size_impl>(cx, args);
 }
 
-bool MapObject::get(JSContext* cx, const Value& key, MutableHandleValue rval) {
+bool MapObject::get(JSContext* cx, const Value& key, MutableHandleValue rval,
+                    bool* found) {
   HashableValue k;
   if (!k.setValue(cx, key)) {
     return false;
@@ -845,8 +880,14 @@ bool MapObject::get(JSContext* cx, const Value& key, MutableHandleValue rval) {
 
   if (const Table::Entry* p = Table(this).get(k)) {
     rval.set(p->value);
+    if (found) {
+      *found = true;
+    }
   } else {
     rval.setUndefined();
+    if (found) {
+      *found = false;
+    }
   }
 
   return true;
@@ -890,11 +931,17 @@ bool MapObject::has(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 bool MapObject::set_impl(JSContext* cx, const CallArgs& args) {
-  auto* mapObj = &args.thisv().toObject().as<MapObject>();
-  if (!mapObj->set(cx, args.get(0), args.get(1))) {
+  Rooted<MapObject*> mapObj(cx, &args.thisv().toObject().as<MapObject>());
+  RootedValue key(cx, args.get(0));
+  RootedValue val(cx, args.get(1));
+  if (!mapObj->set(cx, key, val)) {
     return false;
   }
-  args.rval().set(args.thisv());
+  if (!MaybeMarkInputObjectFromValue(cx, mapObj, key, InputMarkVia::MapKey) ||
+      !MaybeMarkInputObjectFromValue(cx, mapObj, val, InputMarkVia::MapValue)) {
+    return false;
+  }
+  args.rval().setObject(*mapObj);
   return true;
 }
 
@@ -905,8 +952,27 @@ bool MapObject::set(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 bool MapObject::getOrInsert_impl(JSContext* cx, const CallArgs& args) {
-  auto* mapObj = &args.thisv().toObject().as<MapObject>();
-  return mapObj->getOrInsert(cx, args.get(0), args.get(1), args.rval());
+  Rooted<MapObject*> mapObj(cx, &args.thisv().toObject().as<MapObject>());
+  RootedValue key(cx, args.get(0));
+  RootedValue val(cx, args.get(1));
+  bool existed = false;
+  const bool checkTaint = InputObjectsEnabled() &&
+                          ((key.isString() && key.toString()->isTainted()) ||
+                           (val.isString() && val.toString()->isTainted()));
+  if (checkTaint && !mapObj->has(cx, key, &existed)) {
+    return false;
+  }
+  if (!mapObj->getOrInsert(cx, key, val, args.rval())) {
+    return false;
+  }
+  if (checkTaint && !existed) {
+    if (!MaybeMarkInputObjectFromValue(cx, mapObj, key, InputMarkVia::MapKey) ||
+        !MaybeMarkInputObjectFromValue(cx, mapObj, val,
+                                       InputMarkVia::MapValue)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool MapObject::getOrInsert(JSContext* cx, unsigned argc, Value* vp) {
@@ -1414,7 +1480,8 @@ SetObject* SetObject::sweepAfterMinorGC(JS::GCContext* gcx, SetObject* setobj) {
 
 bool SetObject::tryOptimizeCtorWithIterable(JSContext* cx,
                                             const Value& iterableVal,
-                                            bool* optimized) {
+                                            bool* optimized, uint32_t* outMask,
+                                            TaintFlow* outFlow) {
   MOZ_ASSERT(!iterableVal.isNullOrUndefined());
   MOZ_ASSERT(!*optimized);
 
@@ -1432,10 +1499,14 @@ bool SetObject::tryOptimizeCtorWithIterable(JSContext* cx,
   if (IsOptimizableArrayForMapOrSetCtor<MapOrSet::Set>(iterable, cx)) {
     ArrayObject* array = &iterable->as<ArrayObject>();
     uint32_t len = array->getDenseInitializedLength();
+    const bool trackTaint = InputObjectsEnabled();
 
     for (uint32_t index = 0; index < len; index++) {
       Value keyVal = array->getDenseElement(index);
       MOZ_ASSERT(!keyVal.isMagic(JS_ELEMENTS_HOLE));
+      if (MOZ_UNLIKELY(trackTaint)) {
+        AccumulateInputObjectTaint(keyVal, outMask, outFlow);
+      }
       if (!add(cx, keyVal)) {
         return false;
       }
@@ -1479,10 +1550,19 @@ SetObject* SetObject::createFromIterable(JSContext* cx, Handle<JSObject*> proto,
 
   if (!iterable.isNullOrUndefined()) {
     bool optimized = false;
-    if (!obj->tryOptimizeCtorWithIterable(cx, iterable, &optimized)) {
+    uint32_t markMask = 0u;
+    TaintFlow markFlow;
+    if (!obj->tryOptimizeCtorWithIterable(cx, iterable, &optimized, &markMask,
+                                          &markFlow)) {
       return nullptr;
     }
-    if (!optimized) {
+    if (optimized) {
+      if (MOZ_UNLIKELY(markMask != 0u) &&
+          !MaybeMarkInputObject(cx, obj, markMask, markFlow,
+                                InputMarkVia::SetValue)) {
+        return nullptr;
+      }
+    } else {
       FixedInvokeArgs<1> args(cx);
       args[0].set(iterable);
 
@@ -1490,6 +1570,18 @@ SetObject* SetObject::createFromIterable(JSContext* cx, Handle<JSObject*> proto,
       if (!CallSelfHostedFunction(cx, cx->names().SetConstructorInit, thisv,
                                   args, args.rval())) {
         return nullptr;
+      }
+    }
+    if (MOZ_UNLIKELY(InputObjectsEnabled()) && iterable.isObject()) {
+      JSObject* unwrapped = UnwrapInputObjectSource(&iterable.toObject());
+      if (unwrapped && unwrapped->is<SetObject>() &&
+          unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+        RootedObject src(cx, &iterable.toObject());
+        const bool objWasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
+        if (!PropagateInputObjectMark(cx, obj, src, InputMarkVia::SetCopy,
+                                      !objWasMarked)) {
+          return nullptr;
+        }
       }
     }
   }
@@ -1570,11 +1662,15 @@ bool SetObject::has(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 bool SetObject::add_impl(JSContext* cx, const CallArgs& args) {
-  auto* setObj = &args.thisv().toObject().as<SetObject>();
-  if (!setObj->add(cx, args.get(0))) {
+  Rooted<SetObject*> setObj(cx, &args.thisv().toObject().as<SetObject>());
+  RootedValue key(cx, args.get(0));
+  if (!setObj->add(cx, key)) {
     return false;
   }
-  args.rval().set(args.thisv());
+  if (!MaybeMarkInputObjectFromValue(cx, setObj, key, InputMarkVia::SetValue)) {
+    return false;
+  }
+  args.rval().setObject(*setObj);
   return true;
 }
 
@@ -1666,17 +1762,22 @@ bool SetObject::copy(JSContext* cx, unsigned argc, Value* vp) {
   MOZ_ASSERT(args.length() == 1);
   MOZ_ASSERT(SetObject::is(args[0]));
 
-  auto* result = SetObject::create(cx);
+  Rooted<SetObject*> result(cx, SetObject::create(cx));
   if (!result) {
     return false;
   }
 
-  auto* from = &args[0].toObject().as<SetObject>();
+  Rooted<SetObject*> from(cx, &args[0].toObject().as<SetObject>());
 
-  auto addToResult = [cx, result](auto& entry) {
+  auto addToResult = [cx, &result](auto& entry) {
     return result->addHashableValue(cx, entry);
   };
   if (!Table(from).forEachEntry(addToResult)) {
+    return false;
+  }
+
+  if (!PropagateInputObjectMark(cx, result, from, InputMarkVia::SetCopy,
+                                /* adoptSourceIdentity = */ true)) {
     return false;
   }
 
@@ -1765,7 +1866,11 @@ JS_PUBLIC_API bool JS::MapSet(JSContext* cx, HandleObject obj, HandleValue key,
   cx->check(obj, key, val);
 
   if (obj->is<MapObject>()) {
-    return obj.as<MapObject>()->set(cx, key, val);
+    if (!obj.as<MapObject>()->set(cx, key, val)) {
+      return false;
+    }
+    return MaybeMarkInputObjectFromValue(cx, obj, key, InputMarkVia::MapKey) &&
+           MaybeMarkInputObjectFromValue(cx, obj, val, InputMarkVia::MapValue);
   }
 
   AutoEnterTableRealm<MapObject> enter(cx, obj);
@@ -1774,7 +1879,13 @@ JS_PUBLIC_API bool JS::MapSet(JSContext* cx, HandleObject obj, HandleValue key,
   if (!JS_WrapValue(cx, &wrappedKey) || !JS_WrapValue(cx, &wrappedValue)) {
     return false;
   }
-  return enter.unwrapped()->set(cx, wrappedKey, wrappedValue);
+  if (!enter.unwrapped()->set(cx, wrappedKey, wrappedValue)) {
+    return false;
+  }
+  return MaybeMarkInputObjectFromValue(cx, enter.unwrapped(), wrappedKey,
+                                       InputMarkVia::MapKey) &&
+         MaybeMarkInputObjectFromValue(cx, enter.unwrapped(), wrappedValue,
+                                       InputMarkVia::MapValue);
 }
 
 JS_PUBLIC_API bool JS::MapHas(JSContext* cx, HandleObject obj, HandleValue key,
@@ -1800,8 +1911,29 @@ JS_PUBLIC_API bool JS::MapGetOrInsert(JSContext* cx, HandleObject obj,
   CHECK_THREAD(cx);
   cx->check(obj, key, val);
 
+  auto insertAndMark = [cx](Handle<MapObject*> mapObj, HandleValue k,
+                            HandleValue v, MutableHandleValue out) {
+    bool existed = false;
+    const bool checkTaint = InputObjectsEnabled() &&
+                            ((k.isString() && k.toString()->isTainted()) ||
+                             (v.isString() && v.toString()->isTainted()));
+    if (checkTaint && !mapObj->has(cx, k, &existed)) {
+      return false;
+    }
+    if (!mapObj->getOrInsert(cx, k, v, out)) {
+      return false;
+    }
+    if (checkTaint && !existed) {
+      return MaybeMarkInputObjectFromValue(cx, mapObj, k,
+                                           InputMarkVia::MapKey) &&
+             MaybeMarkInputObjectFromValue(cx, mapObj, v,
+                                           InputMarkVia::MapValue);
+    }
+    return true;
+  };
+
   if (obj->is<MapObject>()) {
-    return obj.as<MapObject>()->getOrInsert(cx, key, val, rval);
+    return insertAndMark(obj.as<MapObject>(), key, val, rval);
   }
   {
     AutoEnterTableRealm<MapObject> enter(cx, obj);
@@ -1810,7 +1942,7 @@ JS_PUBLIC_API bool JS::MapGetOrInsert(JSContext* cx, HandleObject obj,
     if (!JS_WrapValue(cx, &wrappedKey) || !JS_WrapValue(cx, &wrappedValue)) {
       return false;
     }
-    if (!enter.unwrapped()->getOrInsert(cx, wrappedKey, wrappedValue, rval)) {
+    if (!insertAndMark(enter.unwrapped(), wrappedKey, wrappedValue, rval)) {
       return false;
     }
   }
@@ -1913,7 +2045,10 @@ JS_PUBLIC_API bool JS::SetAdd(JSContext* cx, HandleObject obj,
   cx->check(obj, key);
 
   if (obj->is<SetObject>()) {
-    return obj.as<SetObject>()->add(cx, key);
+    if (!obj.as<SetObject>()->add(cx, key)) {
+      return false;
+    }
+    return MaybeMarkInputObjectFromValue(cx, obj, key, InputMarkVia::SetValue);
   }
 
   AutoEnterTableRealm<SetObject> enter(cx, obj);
@@ -1921,7 +2056,11 @@ JS_PUBLIC_API bool JS::SetAdd(JSContext* cx, HandleObject obj,
   if (!JS_WrapValue(cx, &wrappedKey)) {
     return false;
   }
-  return enter.unwrapped()->add(cx, wrappedKey);
+  if (!enter.unwrapped()->add(cx, wrappedKey)) {
+    return false;
+  }
+  return MaybeMarkInputObjectFromValue(cx, enter.unwrapped(), wrappedKey,
+                                       InputMarkVia::SetValue);
 }
 
 JS_PUBLIC_API bool JS::SetHas(JSContext* cx, HandleObject obj, HandleValue key,

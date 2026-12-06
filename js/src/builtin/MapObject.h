@@ -252,7 +252,8 @@ class MapIteratorObject : public TableIteratorObject {
 
   static JSObject* createResultPair(JSContext* cx);
 
- private:
+  using TableIteratorObject::isActive;
+  using TableIteratorObject::kind;
   MapObject* target() const;
 };
 
@@ -371,7 +372,8 @@ class SetIteratorObject : public TableIteratorObject {
 
   static JSObject* createResult(JSContext* cx);
 
- private:
+  using TableIteratorObject::isActive;
+  using TableIteratorObject::kind;
   SetObject* target() const;
 };
 

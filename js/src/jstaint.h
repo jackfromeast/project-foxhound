@@ -177,6 +177,10 @@ void RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
                            bool present, const Value* value,
                            const char* operation);
 
+void RecordInputCollectionRead(JSContext* cx, JSObject* marked, HandleValue key,
+                               bool present, const Value* value,
+                               const char* source, const char* operation);
+
 }  // namespace js
 
 #endif

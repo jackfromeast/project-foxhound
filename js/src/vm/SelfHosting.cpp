@@ -787,10 +787,33 @@ static bool intrinsic_GetNextMapEntryForIterator(JSContext* cx, unsigned argc,
   MOZ_ASSERT(args[0].toObject().is<MapIteratorObject>());
   MOZ_ASSERT(args[1].isObject());
 
-  MapIteratorObject* mapIterator = &args[0].toObject().as<MapIteratorObject>();
-  ArrayObject* result = &args[1].toObject().as<ArrayObject>();
+  Rooted<MapIteratorObject*> mapIterator(
+      cx, &args[0].toObject().as<MapIteratorObject>());
+  Rooted<ArrayObject*> result(cx, &args[1].toObject().as<ArrayObject>());
 
-  args.rval().setBoolean(MapIteratorObject::next(mapIterator, result));
+  bool done = MapIteratorObject::next(mapIterator, result);
+  if (!done && MOZ_UNLIKELY(InputObjectsEnabled()) &&
+      mapIterator->kind() != MapIteratorObject::Kind::Values) {
+    MapObject* target = mapIterator->target();
+    TaintFlow flow;
+    if (target->hasFlag(ObjectFlag::IsInputObject) &&
+        LookupInputObjectFlow(target, &flow)) {
+      Value keyVal = result->getDenseElement(0);
+      if (keyVal.isString() && keyVal.toString()->length() > 0) {
+        Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
+        if (!key) {
+          return false;
+        }
+        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Map.entries");
+        if (!copy) {
+          return false;
+        }
+        result->setDenseElement(0, StringValue(copy));
+      }
+    }
+  }
+
+  args.rval().setBoolean(done);
   return true;
 }
 
@@ -815,10 +838,32 @@ static bool intrinsic_GetNextSetEntryForIterator(JSContext* cx, unsigned argc,
   MOZ_ASSERT(args[0].toObject().is<SetIteratorObject>());
   MOZ_ASSERT(args[1].isObject());
 
-  SetIteratorObject* setIterator = &args[0].toObject().as<SetIteratorObject>();
-  ArrayObject* result = &args[1].toObject().as<ArrayObject>();
+  Rooted<SetIteratorObject*> setIterator(
+      cx, &args[0].toObject().as<SetIteratorObject>());
+  Rooted<ArrayObject*> result(cx, &args[1].toObject().as<ArrayObject>());
 
-  args.rval().setBoolean(SetIteratorObject::next(setIterator, result));
+  bool done = SetIteratorObject::next(setIterator, result);
+  if (!done && MOZ_UNLIKELY(InputObjectsEnabled())) {
+    SetObject* target = setIterator->target();
+    TaintFlow flow;
+    if (target->hasFlag(ObjectFlag::IsInputObject) &&
+        LookupInputObjectFlow(target, &flow)) {
+      Value keyVal = result->getDenseElement(0);
+      if (keyVal.isString() && keyVal.toString()->length() > 0) {
+        Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
+        if (!key) {
+          return false;
+        }
+        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Set.values");
+        if (!copy) {
+          return false;
+        }
+        result->setDenseElement(0, StringValue(copy));
+      }
+    }
+  }
+
+  args.rval().setBoolean(done);
   return true;
 }
 

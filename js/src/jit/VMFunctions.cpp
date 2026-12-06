@@ -3376,7 +3376,14 @@ JSAtom* AtomizeStringNoGC(JSContext* cx, JSString* str) {
 
 bool SetObjectHas(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
                   bool* rval) {
-  return obj->has(cx, key, rval);
+  if (!obj->has(cx, key, rval)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   obj->hasFlag(ObjectFlag::IsInputObject))) {
+    RecordInputCollectionRead(cx, obj, key, *rval, nullptr, "Set", "SetHas");
+  }
+  return true;
 }
 
 bool SetObjectDelete(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
@@ -3402,12 +3409,28 @@ bool SetObjectAddFromIC(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
 
 bool MapObjectHas(JSContext* cx, Handle<MapObject*> obj, HandleValue key,
                   bool* rval) {
-  return obj->has(cx, key, rval);
+  if (!obj->has(cx, key, rval)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   obj->hasFlag(ObjectFlag::IsInputObject))) {
+    RecordInputCollectionRead(cx, obj, key, *rval, nullptr, "Map", "MapHas");
+  }
+  return true;
 }
 
 bool MapObjectGet(JSContext* cx, Handle<MapObject*> obj, HandleValue key,
                   MutableHandleValue rval) {
-  return obj->get(cx, key, rval);
+  bool found = false;
+  if (!obj->get(cx, key, rval, &found)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   obj->hasFlag(ObjectFlag::IsInputObject))) {
+    RecordInputCollectionRead(cx, obj, key, found,
+                              found ? &rval.get() : nullptr, "Map", "MapGet");
+  }
+  return true;
 }
 
 bool MapObjectDelete(JSContext* cx, Handle<MapObject*> obj, HandleValue key,

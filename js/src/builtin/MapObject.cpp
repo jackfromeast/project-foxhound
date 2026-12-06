@@ -894,8 +894,19 @@ bool MapObject::get(JSContext* cx, const Value& key, MutableHandleValue rval,
 }
 
 bool MapObject::get_impl(JSContext* cx, const CallArgs& args) {
-  auto* mapObj = &args.thisv().toObject().as<MapObject>();
-  return mapObj->get(cx, args.get(0), args.rval());
+  Rooted<MapObject*> mapObj(cx, &args.thisv().toObject().as<MapObject>());
+  RootedValue key(cx, args.get(0));
+  bool found = false;
+  if (!mapObj->get(cx, key, args.rval(), &found)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   mapObj->hasFlag(ObjectFlag::IsInputObject))) {
+    RecordInputCollectionRead(cx, mapObj, key, found,
+                              found ? &args.rval().get() : nullptr, "Map",
+                              "MapGet");
+  }
+  return true;
 }
 
 bool MapObject::get(JSContext* cx, unsigned argc, Value* vp) {
@@ -915,10 +926,15 @@ bool MapObject::has(JSContext* cx, const Value& key, bool* rval) {
 }
 
 bool MapObject::has_impl(JSContext* cx, const CallArgs& args) {
-  auto* mapObj = &args.thisv().toObject().as<MapObject>();
-  bool found;
-  if (!mapObj->has(cx, args.get(0), &found)) {
+  Rooted<MapObject*> mapObj(cx, &args.thisv().toObject().as<MapObject>());
+  RootedValue key(cx, args.get(0));
+  bool found = false;
+  if (!mapObj->has(cx, key, &found)) {
     return false;
+  }
+  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   mapObj->hasFlag(ObjectFlag::IsInputObject))) {
+    RecordInputCollectionRead(cx, mapObj, key, found, nullptr, "Map", "MapHas");
   }
   args.rval().setBoolean(found);
   return true;
@@ -956,14 +972,21 @@ bool MapObject::getOrInsert_impl(JSContext* cx, const CallArgs& args) {
   RootedValue key(cx, args.get(0));
   RootedValue val(cx, args.get(1));
   bool existed = false;
+  const bool wasMarked =
+      InputObjectsEnabled() && mapObj->hasFlag(ObjectFlag::IsInputObject);
   const bool checkTaint = InputObjectsEnabled() &&
                           ((key.isString() && key.toString()->isTainted()) ||
                            (val.isString() && val.toString()->isTainted()));
-  if (checkTaint && !mapObj->has(cx, key, &existed)) {
+  if ((wasMarked || checkTaint) && !mapObj->has(cx, key, &existed)) {
     return false;
   }
   if (!mapObj->getOrInsert(cx, key, val, args.rval())) {
     return false;
+  }
+  if (MOZ_UNLIKELY(wasMarked)) {
+    RecordInputCollectionRead(cx, mapObj, key, existed,
+                              existed ? &args.rval().get() : nullptr, "Map",
+                              "MapGet");
   }
   if (checkTaint && !existed) {
     if (!MaybeMarkInputObjectFromValue(cx, mapObj, key, InputMarkVia::MapKey) ||
@@ -1636,10 +1659,15 @@ bool SetObject::size(JSContext* cx, unsigned argc, Value* vp) {
 }
 
 bool SetObject::has_impl(JSContext* cx, const CallArgs& args) {
-  auto* setObj = &args.thisv().toObject().as<SetObject>();
-  bool found;
-  if (!setObj->has(cx, args.get(0), &found)) {
+  Rooted<SetObject*> setObj(cx, &args.thisv().toObject().as<SetObject>());
+  RootedValue key(cx, args.get(0));
+  bool found = false;
+  if (!setObj->has(cx, key, &found)) {
     return false;
+  }
+  if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   setObj->hasFlag(ObjectFlag::IsInputObject))) {
+    RecordInputCollectionRead(cx, setObj, key, found, nullptr, "Set", "SetHas");
   }
   args.rval().setBoolean(found);
   return true;

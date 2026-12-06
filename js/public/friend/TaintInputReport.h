@@ -71,6 +71,12 @@ struct InputRecord {
   size_t keyLength = 0;
   bool hasKey = false;
   bool present = false;
+  uint32_t taintSourceMask = 0;
+  const char16_t* value = nullptr;
+  size_t valueLength = 0;
+  const char* valueTag = nullptr;
+  uint64_t markId = 0;
+  const char* via = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are

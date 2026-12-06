@@ -26,13 +26,17 @@
 #include "js/UniquePtr.h"
 #include "util/GetPidProvider.h"  // getpid()
 #include "vm/FrameIter.h"
+#include "vm/InputObject.h"
 #include "vm/JSAtomUtils.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/JSONPrinter.h"
+#include "vm/Opcodes.h"
 #include "vm/Realm.h"
 #include "vm/Runtime.h"
 #include "vm/StringType.h"
+
+#include "vm/JSAtomUtils-inl.h"
 
 using namespace JS;
 
@@ -723,6 +727,154 @@ void JS::ReportInputRecord(JSContext* cx, const InputRecord& record) {
   if (cx->inputReportCallbacks && cx->inputReportCallbacks->report) {
     cx->inputReportCallbacks->report(cx, record);
   }
+}
+
+namespace {
+
+bool IsIgnoredInputMiss(jsid id) {
+  if (!id.isString()) {
+    return false;
+  }
+  JSLinearString* key = id.toAtom();
+  return js::StringEqualsLiteral(key, "__v_isRef") ||
+         js::StringEqualsLiteral(key, "__v_isReactive") ||
+         js::StringEqualsLiteral(key, "__v_isReadonly") ||
+         js::StringEqualsLiteral(key, "__v_isShallow") ||
+         js::StringEqualsLiteral(key, "__v_raw") ||
+         js::StringEqualsLiteral(key, "__v_skip") ||
+         js::StringEqualsLiteral(key, "$$typeof") ||
+         js::StringEqualsLiteral(key, "toJSON") ||
+         js::StringEqualsLiteral(key, "then") ||
+         js::StringEqualsLiteral(key, "valueOf") ||
+         js::StringEqualsLiteral(key, "toString") ||
+         js::StringEqualsLiteral(key, "__proto__") ||
+         js::StringEqualsLiteral(key, "constructor");
+}
+
+const char* InputGetOperation(JSContext* cx) {
+  for (js::AllFramesIter i(cx); !i.done(); ++i) {
+    const char* filename =
+        i.hasScript() ? JS_GetScriptFilename(i.script()) : i.filename();
+    if (!filename || strcmp(filename, "self-hosted") == 0) {
+      continue;
+    }
+    if (i.hasScript() && i.pc()) {
+      JSOp op = JSOp(*i.pc());
+      if (op == JSOp::GetElem || op == JSOp::GetElemSuper) {
+        return "GetElem";
+      }
+    }
+    return "GetProp";
+  }
+  return "GetProp";
+}
+
+bool CopyInputString(JSContext* cx, JSLinearString* string, size_t limit,
+                     js::UniquePtr<char16_t, JS::FreePolicy>* out,
+                     size_t* length) {
+  *length = std::min(string->length(), limit);
+  js::UniquePtr<char16_t, JS::FreePolicy> chars(
+      cx->pod_malloc<char16_t>(std::max(*length, size_t{1})));
+  if (!chars) {
+    JS_ClearPendingException(cx);
+    return false;
+  }
+  JS::AutoCheckCannotGC nogc;
+  if (string->hasLatin1Chars()) {
+    const JS::Latin1Char* source = string->latin1Chars(nogc);
+    for (size_t i = 0; i < *length; ++i) {
+      chars.get()[i] = source[i];
+    }
+  } else {
+    std::copy_n(string->twoByteChars(nogc), *length, chars.get());
+  }
+  *out = std::move(chars);
+  return true;
+}
+
+const char* InputValueTag(const Value& value) {
+  if (value.isNumber()) {
+    return "[number]";
+  }
+  if (value.isBoolean()) {
+    return "[boolean]";
+  }
+  if (value.isBigInt()) {
+    return "[bigint]";
+  }
+  if (value.isSymbol()) {
+    return "[symbol]";
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
+                               bool present, const Value* value,
+                               const char* operation) {
+  if (!InputObjectsEnabled() || !marked ||
+      !marked->hasFlag(ObjectFlag::IsInputObject) ||
+      !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
+      cx->taintReportDispatchDepth > 0 || (!id.isString() && !id.isInt()) ||
+      (!present && IsIgnoredInputMiss(id))) {
+    return;
+  }
+  const InputObjectMetadata* meta =
+      marked->zone()->inputObjectMetadata().lookup(marked);
+  if (!meta || meta->taintSourceMask == 0u) {
+    return;
+  }
+  uint32_t sourceMask = meta->taintSourceMask;
+  uint64_t markId = meta->markId;
+  const char* via = InputMarkViaName(meta->via);
+  const char* actualOperation = operation ? operation : InputGetOperation(cx);
+
+  Rooted<JSLinearString*> key(cx, IdToString(cx, id));
+  if (!key) {
+    JS_ClearPendingException(cx);
+    return;
+  }
+  js::UniquePtr<char16_t, JS::FreePolicy> keyChars;
+  size_t keyLength = 0;
+  // Gecko cuts keys at 256 UTF-16 units; keep one more to preserve key_cut.
+  if (!CopyInputString(cx, key, 257, &keyChars, &keyLength)) {
+    return;
+  }
+
+  js::UniquePtr<char16_t, JS::FreePolicy> valueChars;
+  size_t valueLength = 0;
+  const char* valueTag = nullptr;
+  if (present && value) {
+    if (value->isString()) {
+      Rooted<JSLinearString*> linear(cx, value->toString()->ensureLinear(cx));
+      if (!linear) {
+        JS_ClearPendingException(cx);
+        return;
+      }
+      if (!CopyInputString(cx, linear, 128, &valueChars, &valueLength)) {
+        return;
+      }
+    } else {
+      valueTag = InputValueTag(*value);
+    }
+  }
+
+  JS::InputRecord record;
+  record.kind = "property";
+  record.source = "object";
+  record.operation = actualOperation;
+  record.key = keyChars.get();
+  record.keyLength = keyLength;
+  record.hasKey = true;
+  record.present = present;
+  record.taintSourceMask = sourceMask;
+  record.value = valueChars.get();
+  record.valueLength = valueLength;
+  record.valueTag = valueTag;
+  record.markId = markId;
+  record.via = via;
+  JS::ReportInputRecord(cx, record);
 }
 
 bool JS::IsInTaintReportDispatch(JSContext* cx) {

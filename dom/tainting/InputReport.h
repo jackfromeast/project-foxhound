@@ -15,6 +15,7 @@
 #ifndef mozilla_dom_InputReport_h
 #define mozilla_dom_InputReport_h
 
+#include "js/TypeDecls.h"
 #include "mozilla/ErrorResult.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/StaticPrefs_tainting.h"
@@ -23,15 +24,13 @@
 #include "nsString.h"
 #include "nsTArray.h"
 
-#include "js/TypeDecls.h"
-
 class nsIGlobalObject;
 class nsIURI;
 class StringTaint;
 
 namespace mozilla::dom {
 
-enum class InputReportKind : uint8_t { Read, Enumerate };
+enum class InputReportKind : uint8_t { Read, Enumerate, Property };
 
 // A read of an input, as its report point describes it. Every pointer is
 // borrowed for the call only.
@@ -47,6 +46,8 @@ struct InputRead {
   const nsTArray<nsString>* mNames = nullptr;
   const nsTArray<nsCString>* mNamesUTF8 = nullptr;
   bool mPresent = false;
+  uint64_t mMarkId = 0;
+  const char* mVia = nullptr;
   // The number of values, for reads that return several.
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;

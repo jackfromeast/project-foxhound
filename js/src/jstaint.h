@@ -173,6 +173,10 @@ extern mozilla::Atomic<bool, mozilla::Relaxed> gInputObjectsEnabled;
 
 inline bool InputObjectsEnabled() { return gInputObjectsEnabled; }
 
+void RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
+                           bool present, const Value* value,
+                           const char* operation);
+
 }  // namespace js
 
 #endif

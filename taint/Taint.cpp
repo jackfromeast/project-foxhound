@@ -740,6 +740,11 @@ void StringTaint::insert(uint32_t index, const StringTaint& taint) {
   CHECK_RANGES(ranges_);
 }
 
+const StringTaint& EmptyTaintRef() {
+  static const StringTaint sEmptyTaint;
+  return sEmptyTaint;
+}
+
 const TaintFlow* StringTaint::at(uint32_t index) const {
   if (!ranges_) {
     return nullptr;

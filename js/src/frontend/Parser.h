@@ -931,7 +931,7 @@ class MOZ_STACK_CLASS GeneralParser : public PerHandlerParser<ParseHandler> {
   GeneralParser(FrontendContext* fc, const JS::ReadOnlyCompileOptions& options,
                 const Unit* units, size_t length,
                 CompilationState& compilationState, SyntaxParser* syntaxParser) :
-   GeneralParser(fc, options, units, length, EmptyTaint,
+   GeneralParser(fc, options, units, length, EmptyTaintRef(),
                  compilationState, syntaxParser) {}
   
   inline void setAwaitHandling(AwaitHandling awaitHandling);

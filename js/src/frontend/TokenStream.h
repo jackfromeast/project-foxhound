@@ -2977,7 +2977,7 @@ class MOZ_STACK_CLASS DummyTokenStream final : public TokenStream {
  public:
   DummyTokenStream(FrontendContext* fc,
                    const JS::ReadOnlyCompileOptions& options)
-      : TokenStream(fc, nullptr, options, nullptr, 0, EmptyTaint, nullptr) {}
+      : TokenStream(fc, nullptr, options, nullptr, 0, EmptyTaintRef(), nullptr) {}
 };
 
 template <class TokenStreamSpecific>

@@ -173,6 +173,7 @@ inline bool HasOwnProperty(JSContext* cx, HandleValue val, HandleValue idValue,
     JSObject* obj = &val.toObject();
     PropertyResult prop;
     if (obj->is<NativeObject>() &&
+        (!InputObjectsEnabled() || !obj->hasFlag(ObjectFlag::IsInputObject)) &&
         NativeLookupOwnProperty<NoGC>(cx, &obj->as<NativeObject>(), id,
                                       &prop)) {
       *result = prop.isFound();
@@ -280,7 +281,8 @@ inline bool InitPropertyOperation(JSContext* cx, jsbytecode* pc,
                                   HandleObject obj, Handle<PropertyName*> name,
                                   HandleValue rhs) {
   unsigned propAttrs = GetInitDataPropAttrs(JSOp(*pc));
-  return DefineDataProperty(cx, obj, name, rhs, propAttrs);
+  return DefineDataProperty(cx, obj, name, rhs, propAttrs) &&
+         MaybeMarkInputObjectFromValue(cx, obj, rhs, InputMarkVia::Value);
 }
 
 static MOZ_ALWAYS_INLINE bool NegOperation(JSContext* cx,
@@ -351,8 +353,20 @@ static MOZ_ALWAYS_INLINE bool ToPropertyKeyOperation(JSContext* cx,
     return true;
   }
 
+  RootedValue primitive(cx, idval);
+  if (MOZ_UNLIKELY(InputObjectsEnabled())) {
+    if (primitive.isObject() &&
+        !ToPrimitiveSlow(cx, JSTYPE_STRING, &primitive)) {
+      return false;
+    }
+    if (primitive.isString() && primitive.toString()->isTainted()) {
+      res.set(primitive);
+      return true;
+    }
+  }
+
   RootedId id(cx);
-  if (!ToPropertyKey(cx, idval, &id)) {
+  if (!ToPropertyKey(cx, primitive, &id)) {
     return false;
   }
 
@@ -509,12 +523,20 @@ static MOZ_ALWAYS_INLINE bool InitElemOperation(JSContext* cx, jsbytecode* pc,
   MOZ_ASSERT(!val.isMagic(JS_ELEMENTS_HOLE));
 
   RootedId id(cx);
-  if (!ToPropertyKey(cx, idval, &id)) {
+  uint32_t keyMask = 0u;
+  TaintFlow keyFlow;
+  if (!ToPropertyKeyAndExtractTaint(cx, idval, &id, &keyMask, &keyFlow)) {
     return false;
   }
 
   unsigned flags = GetInitDataPropAttrs(JSOp(*pc));
-  return DefineDataProperty(cx, obj, id, val, flags);
+  if (!DefineDataProperty(cx, obj, id, val, flags)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(keyMask != 0u)) {
+    return MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key);
+  }
+  return true;
 }
 
 static MOZ_ALWAYS_INLINE bool CheckPrivateFieldOperation(JSContext* cx,

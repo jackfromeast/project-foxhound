@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <utility>
 
+#include "jstaint.h"
 #include "Taint.h"
 #include "gc/Barrier.h"
 #include "gc/Policy.h"
@@ -22,7 +23,6 @@
 #include "js/GCVector.h"
 #include "js/RootingAPI.h"
 #include "js/SweepingAPI.h"
-#include "jstaint.h"
 #include "vm/JSObject.h"
 #include "vm/ObjectFlags.h"
 #include "vm/StringType.h"
@@ -129,6 +129,10 @@ class InputObjectMetadataMap {
     return map_.get().add(p, UnsafeBarePtr<JSObject*>(obj), std::move(meta));
   }
 
+  void remove(JSObject* obj) {
+    map_.get().remove(UnsafeBarePtr<JSObject*>(obj));
+  }
+
   void sweepAfterMinorGC(JSTracer* trc);
 };
 
@@ -180,6 +184,20 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
 
 bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
                               InputMarkVia via);
+
+bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,
+                                  MutableHandleId id, uint32_t* outMask,
+                                  TaintFlow* outFlow);
+
+inline bool MaybeMarkInputObjectOnReceiver(JSContext* cx, HandleValue receiver,
+                                           uint32_t mask, const TaintFlow& flow,
+                                           InputMarkVia via) {
+  if (MOZ_LIKELY(mask == 0u) || !receiver.isObject()) {
+    return true;
+  }
+  RootedObject recvObj(cx, &receiver.toObject());
+  return MaybeMarkInputObject(cx, recvObj, mask, flow, via);
+}
 
 }  // namespace js
 

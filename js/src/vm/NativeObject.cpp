@@ -17,9 +17,10 @@
 #include "js/Value.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/GetterSetter.h"        // js::GetterSetter
-#include "vm/Interpreter.h"         // js::CallGetter, js::CallSetter
-#include "vm/JSONPrinter.h"         // js::JSONPrinter
-#include "vm/PlainObject.h"         // js::PlainObject
+#include "vm/InputObject.h"
+#include "vm/Interpreter.h"  // js::CallGetter, js::CallSetter
+#include "vm/JSONPrinter.h"  // js::JSONPrinter
+#include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/TypedArrayObject.h"
 #include "vm/Watchtower.h"
 #include "gc/Nursery-inl.h"
@@ -1622,9 +1623,10 @@ static bool DefinePropertyIsRedundant(JSContext* cx, Handle<NativeObject*> obj,
   return true;
 }
 
-bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
-                              HandleId id, Handle<PropertyDescriptor> desc_,
-                              ObjectOpResult& result) {
+static bool NativeDefinePropertyInternal(JSContext* cx,
+                                         Handle<NativeObject*> obj, HandleId id,
+                                         Handle<PropertyDescriptor> desc_,
+                                         ObjectOpResult& result) {
   desc_.assertValid();
 
   // Section numbers and step numbers below refer to ES2025, draft rev
@@ -1883,6 +1885,20 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
   return result.succeed();
 }
 
+bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
+                              HandleId id, Handle<PropertyDescriptor> desc,
+                              ObjectOpResult& result) {
+  if (!NativeDefinePropertyInternal(cx, obj, id, desc, result)) {
+    return false;
+  }
+  if (result.ok() && desc.hasValue() &&
+      !MaybeMarkInputObjectFromValue(cx, HandleObject(obj), desc.value(),
+                                     InputMarkVia::Value)) {
+    return false;
+  }
+  return true;
+}
+
 bool js::NativeDefineDataProperty(JSContext* cx, Handle<NativeObject*> obj,
                                   HandleId id, HandleValue value,
                                   unsigned attrs, ObjectOpResult& result) {
@@ -2006,6 +2022,10 @@ static bool DefineNonexistentProperty(JSContext* cx, Handle<NativeObject*> obj,
     }
   }
 
+  if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                     InputMarkVia::Value)) {
+    return false;
+  }
   return result.succeed();
 }
 
@@ -2037,7 +2057,9 @@ bool js::AddOrUpdateSparseElementHelper(JSContext* cx,
         cx, PropertyDescriptor::Data(v, {JS::PropertyAttribute::Configurable,
                                          JS::PropertyAttribute::Enumerable,
                                          JS::PropertyAttribute::Writable}));
-    return AddOrChangeProperty<IsAddOrChange::Add>(cx, obj, id, desc);
+    return AddOrChangeProperty<IsAddOrChange::Add>(cx, obj, id, desc) &&
+           MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                         InputMarkVia::Value);
   }
 
   // At this point we're updating a property: See SetExistingProperty.
@@ -2045,7 +2067,8 @@ bool js::AddOrUpdateSparseElementHelper(JSContext* cx,
   if (prop.isDataProperty() && prop.writable()) {
     Watchtower::watchPropertyValueChange<AllowGC::CanGC>(cx, obj, id, v, prop);
     obj->setSlot(prop.slot(), v);
-    return true;
+    return MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                         InputMarkVia::Value);
   }
 
   // We don't know exactly what this object looks like, hit the slowpath.
@@ -2485,13 +2508,24 @@ static bool NativeSetExistingDataProperty(JSContext* cx,
   if (prop.isDataProperty()) {
     // The common path. Standard data property.
     obj->setSlot(prop.slot(), v);
+    if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                       InputMarkVia::Value)) {
+      return false;
+    }
     return result.succeed();
   }
 
   MOZ_ASSERT(prop.isCustomDataProperty());
   MOZ_ASSERT(!obj->is<WithEnvironmentObject>());  // See bug 1128681.
 
-  return SetCustomDataProperty(cx, obj, id, v, result);
+  if (!SetCustomDataProperty(cx, obj, id, v, result)) {
+    return false;
+  }
+  if (result.ok() && !MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                                    InputMarkVia::Value)) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -2648,6 +2682,10 @@ static bool SetDenseElement(JSContext* cx, Handle<NativeObject*> obj,
   MOZ_ASSERT(obj->containsDenseElement(index));
 
   obj->setDenseElement(index, v);
+  if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                     InputMarkVia::Value)) {
+    return false;
+  }
   return result.succeed();
 }
 

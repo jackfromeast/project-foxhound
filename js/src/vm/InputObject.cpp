@@ -6,10 +6,9 @@
 
 #include "vm/InputObject.h"
 
-#include "gc/Marking-inl.h"
 #include "gc/Zone.h"
-#include "js/Wrapper.h"
 #include "js/friend/TaintInputReport.h"
+#include "js/Wrapper.h"
 #include "proxy/ScriptedProxyHandler.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
@@ -18,6 +17,7 @@
 #include "vm/Realm.h"
 #include "vm/Runtime.h"
 
+#include "gc/Marking-inl.h"
 #include "vm/JSObject-inl.h"
 
 using namespace js;
@@ -176,7 +176,10 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
     meta.taintSourceMask = attackerSourceMask;
     meta.via = via;
     meta.representativeFlow = flow;
-    (void)table.put(obj, std::move(meta));
+    if (!table.put(obj, std::move(meta))) {
+      ReportOutOfMemory(cx);
+      return false;
+    }
     return true;
   }
 
@@ -185,17 +188,20 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
     return true;
   }
 
-  if (!JSObject::setFlag(cx, obj, ObjectFlag::IsInputObject)) {
-    return false;
-  }
-
   InputObjectMetadata meta;
   meta.markId = inheritedMarkId ? inheritedMarkId
                                 : cx->runtime()->nextInputObjectMarkId();
   meta.taintSourceMask = attackerSourceMask;
   meta.via = via;
   meta.representativeFlow = flow;
-  (void)table.put(obj, std::move(meta));
+  if (!table.put(obj, std::move(meta))) {
+    ReportOutOfMemory(cx);
+    return false;
+  }
+  if (!JSObject::setFlag(cx, obj, ObjectFlag::IsInputObject)) {
+    table.remove(obj);
+    return false;
+  }
   return true;
 }
 
@@ -237,4 +243,28 @@ uint32_t JS::TakeDroppedZoneMarkCount(JS::Zone* zone) {
     return 0;
   }
   return zone->takeDroppedZoneMarkCount();
+}
+
+bool js::ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,
+                                      MutableHandleId id, uint32_t* outMask,
+                                      TaintFlow* outFlow) {
+  *outMask = 0u;
+  if (MOZ_LIKELY(!InputObjectsEnabled())) {
+    return ToPropertyKey(cx, argument, id);
+  }
+  if (argument.isPrimitive()) {
+    if (argument.isString() && argument.toString()->isTainted()) {
+      *outMask =
+          CollectAttackerSourceMask(argument.toString()->taint(), outFlow);
+    }
+    return PrimitiveValueToId<CanGC>(cx, argument, id);
+  }
+  RootedValue prim(cx, argument);
+  if (!ToPrimitiveSlow(cx, JSTYPE_STRING, &prim)) {
+    return false;
+  }
+  if (prim.isString() && prim.toString()->isTainted()) {
+    *outMask = CollectAttackerSourceMask(prim.toString()->taint(), outFlow);
+  }
+  return PrimitiveValueToId<CanGC>(cx, prim, id);
 }

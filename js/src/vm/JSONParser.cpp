@@ -41,6 +41,7 @@
 #include "util/StringBuilder.h"  // JSStringBuilder
 #include "vm/ArrayObject.h"      // ArrayObject
 #include "vm/ErrorReporting.h"   // ReportCompileErrorLatin1, ErrorMetadata
+#include "vm/InputObject.h"
 #include "vm/JSAtomUtils.h"      // AtomizeChars
 #include "vm/JSContext.h"        // JSContext
 #include "vm/PlainObject.h"  // NewPlainObjectWithMaybeDuplicateKeys, NewPlainObjectWithProto
@@ -651,6 +652,8 @@ JSONFullParseHandlerAnyChar::JSONFullParseHandlerAnyChar(
     : cx(other.cx),
       v(other.v),
       parseType(other.parseType),
+      jsonAttackerMask(other.jsonAttackerMask),
+      jsonRepresentativeFlow(other.jsonRepresentativeFlow),
       gcHeap(cx, 1),
       freeElements(std::move(other.freeElements)),
       freeProperties(std::move(other.freeProperties)) {}
@@ -726,9 +729,17 @@ inline bool JSONFullParseHandlerAnyChar::finishObject(
     newKind = TenuredObject;
   }
   // properties is traced in the parser; see JSONParser<CharT>::trace()
-  JSObject* obj = NewPlainObjectWithMaybeDuplicateKeys(
-      cx, Handle<IdValueVector>::fromMarkedLocation(properties), newKind);
+  RootedObject obj(
+      cx,
+      NewPlainObjectWithMaybeDuplicateKeys(
+          cx, Handle<IdValueVector>::fromMarkedLocation(properties), newKind));
   if (!obj) {
+    return false;
+  }
+
+  if (jsonAttackerMask != 0 &&
+      !MaybeMarkInputObject(cx, obj, jsonAttackerMask, jsonRepresentativeFlow,
+                            InputMarkVia::JsonParse)) {
     return false;
   }
 
@@ -874,7 +885,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
     RootedString jsonPath(cx, path);
     op = TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath);
   }
-  
+
   JSString* str;
   if constexpr (ST == JSONStringType::PropertyName) {
     str = AtomizeChars(cx, start.get(), length);

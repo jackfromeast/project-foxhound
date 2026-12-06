@@ -16,6 +16,7 @@
 #include "gc/MaybeRooted.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "vm/Compartment.h"
+#include "vm/InputObject.h"
 #include "vm/Iteration.h"
 #include "vm/PlainObject.h"
 #include "vm/PropertyResult.h"
@@ -917,6 +918,11 @@ MOZ_ALWAYS_INLINE bool AddDataPropertyToNativeObjectNoHooks(
   }
 
   obj->initSlot(*resultSlot, v);
+
+  if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                     InputMarkVia::Value)) {
+    return false;
+  }
 
   MOZ_ASSERT(obj->canDoSetPropertyFastpath());
   return true;

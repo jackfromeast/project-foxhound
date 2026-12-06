@@ -5044,7 +5044,6 @@ void CodeGenerator::visitMegamorphicStoreSlot(LMegamorphicStoreSlot* lir) {
 
   Label cacheHit, cacheMiss, done;
   if (InputObjectsEnabled()) {
-    masm.branchTestObject(Assembler::Equal, value, &cacheMiss);
     Label untainted;
     masm.branchTestString(Assembler::NotEqual, value, &untainted);
     masm.unboxString(value, temp0);
@@ -17656,7 +17655,6 @@ void CodeGenerator::visitMegamorphicSetElement(LMegamorphicSetElement* lir) {
                    Address(temp0, JSString::offsetOfTaint()), ImmPtr(nullptr),
                    &cacheMiss);
     masm.bind(&checkValue);
-    masm.branchTestObject(Assembler::Equal, value, &cacheMiss);
     masm.branchTestString(Assembler::NotEqual, value, &useCache);
     masm.unboxString(value, temp0);
     masm.branchPtr(Assembler::NotEqual,

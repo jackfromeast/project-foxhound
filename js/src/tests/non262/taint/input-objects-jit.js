@@ -10,13 +10,11 @@ function attackerString(text) {
 
 function testWriteGuards() {
   function setSlot(object, value) { object.slot = value; }
-  function addSlot(object, value) { object.added = value; }
   function setKey(object, key) { object[key] = 1; }
   function setIndex(object, key, value) { object[key] = value; }
   function setDense(object, value) { object[0] = value; }
   function setHole(object, value) { object[1] = value; }
   function setSparse(object, value) { object[10000] = value; }
-  function makeLiteral(value) { return {filter: value}; }
   function makeHoleTarget() {
     let object = {0: "head", 1: "removed", 2: "tail"};
     delete object[1];
@@ -25,7 +23,6 @@ function testWriteGuards() {
 
   for (let i = 0; i < warmupCount; i++) {
     setSlot({slot: "clean"}, "clean");
-    addSlot({}, "clean");
     setKey({}, "dynamic");
     setIndex({0: "clean"}, "0", 1);
     setDense({0: "clean"}, "clean");
@@ -33,25 +30,11 @@ function testWriteGuards() {
     let sparse = {};
     sparse[10000] = "clean";
     setSparse(sparse, "clean");
-    makeLiteral("clean");
   }
 
   let valueTarget = {slot: "clean"};
   setSlot(valueTarget, attackerString("value"));
   assertEq(isInputObject(valueTarget), true);
-
-  const child = {fxdecoy: attackerString("1")};
-  assertEq(isInputObject(child), true);
-  let nestedTarget = {slot: "clean"};
-  setSlot(nestedTarget, child);
-  assertEq(isInputObject(nestedTarget), true);
-  let addedTarget = {};
-  addSlot(addedTarget, child);
-  assertEq(isInputObject(addedTarget), true);
-  assertEq(isInputObject(makeLiteral(child)), true);
-  let cleanChildTarget = {slot: "clean"};
-  setSlot(cleanChildTarget, {fxdecoy: "1"});
-  assertEq(isInputObject(cleanChildTarget), false);
 
   let key = attackerString("dynamic");
   let firstKeyTarget = {};
@@ -68,25 +51,15 @@ function testWriteGuards() {
   let denseTarget = {0: "clean"};
   setDense(denseTarget, attackerString("dense"));
   assertEq(isInputObject(denseTarget), true);
-  let denseNestedTarget = {0: "clean"};
-  setDense(denseNestedTarget, child);
-  assertEq(isInputObject(denseNestedTarget), true);
 
   let holeTarget = makeHoleTarget();
   setHole(holeTarget, attackerString("hole"));
   assertEq(isInputObject(holeTarget), true);
-  let holeNestedTarget = makeHoleTarget();
-  setHole(holeNestedTarget, child);
-  assertEq(isInputObject(holeNestedTarget), true);
 
   let sparseTarget = {};
   sparseTarget[10000] = "clean";
   setSparse(sparseTarget, attackerString("sparse"));
   assertEq(isInputObject(sparseTarget), true);
-  let sparseNestedTarget = {};
-  sparseNestedTarget[10000] = "clean";
-  setSparse(sparseNestedTarget, child);
-  assertEq(isInputObject(sparseNestedTarget), true);
 }
 
 function testReadGuards() {
@@ -155,17 +128,6 @@ function testMegamorphicWriteGuards() {
   let elementValueTarget = makeDifferentShape(1);
   setElement(elementValueTarget, "slot", attackerString("element value"));
   assertEq(isInputObject(elementValueTarget), true);
-
-  const child = {fxdecoy: attackerString("1")};
-  let nestedTarget = makeDifferentShape(4);
-  setSlot(nestedTarget, child);
-  assertEq(isInputObject(nestedTarget), true);
-  let nestedElementTarget = makeDifferentShape(5);
-  setElement(nestedElementTarget, "slot", child);
-  assertEq(isInputObject(nestedElementTarget), true);
-  let cleanChildTarget = makeDifferentShape(6);
-  setSlot(cleanChildTarget, {fxdecoy: "1"});
-  assertEq(isInputObject(cleanChildTarget), false);
 
   let key = attackerString("slot");
   let keyTarget = makeDifferentShape(2);

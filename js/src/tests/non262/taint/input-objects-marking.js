@@ -56,34 +56,31 @@ function testKeyAndValueWrites() {
   assertEq(isInputObject(unrelatedSource), false);
 }
 
-function testMarkedObjectValues() {
-  const child = {fxdecoy: attackerString("1")};
-  assertEq(isInputObject(child), true);
+function testContainedObjectDoesNotMark() {
+  const markedChild = {value: attackerString("child")};
+  assertEq(isInputObject(markedChild), true);
+  assertEq(isInputObject({a: markedChild}), false);
 
-  const root = {filter: child};
-  assertEq(isInputObject(root), true);
-  setInputRecording(true);
-  assertEq(root.redirect, undefined);
-  assertEq(root.filter, child);
-  const records = drainInputRecords().filter(record =>
-    record.kind === "property");
-  setInputRecording(false);
-  assertEq(records.some(record => record.operation === "GetProp" &&
-                                  record.key === "redirect" &&
-                                  !record.present), true);
-  assertEq(records.some(record => record.operation === "GetProp" &&
-                                  record.key === "filter" &&
-                                  record.present), true);
+  const assigned = {};
+  assigned.a = markedChild;
+  assertEq(isInputObject(assigned), false);
 
-  const defined = {};
-  Object.defineProperty(defined, "filter", {value: child});
-  assertEq(isInputObject(defined), true);
-  assertEq(isInputObject({filter: new Proxy(child, {})}), true);
-  assertEq(isInputObject({filter: {fxdecoy: "1"}}), false);
+  const definedValue = {};
+  Object.defineProperty(definedValue, "a", {value: markedChild});
+  assertEq(isInputObject(definedValue), false);
 
-  setInputObjectsEnabled(false);
-  assertEq(isInputObject({filter: child}), false);
-  setInputObjectsEnabled(true);
+  const markedWithCleanToString = {
+    value: attackerString("hidden"),
+    toString() { return "clean"; },
+  };
+  assertEq(isInputObject(markedWithCleanToString), true);
+
+  const definedKey = {};
+  Object.defineProperty(definedKey, markedWithCleanToString, {value: 1});
+  assertEq(isInputObject(definedKey), false);
+
+  const grouped = Object.groupBy([1], () => markedWithCleanToString);
+  assertEq(isInputObject(grouped), false);
 }
 
 function testJsonParse() {
@@ -114,7 +111,7 @@ if (typeof setInputObjectsEnabled === "function") {
   setInputObjectsEnabled(true);
   try {
     testKeyAndValueWrites();
-    testMarkedObjectValues();
+    testContainedObjectDoesNotMark();
     testJsonParse();
     testStringBearingClone();
   } finally {

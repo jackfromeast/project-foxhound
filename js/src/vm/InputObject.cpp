@@ -218,27 +218,6 @@ bool js::MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
   return MaybeMarkInputObject(cx, obj, mask, flow, via);
 }
 
-bool js::MaybeMarkInputObjectFromObjectValue(JSContext* cx, HandleObject obj,
-                                             JSObject* valueObj,
-                                             InputMarkVia via) {
-  if (!IsMarkableInputObject(obj)) {
-    return true;
-  }
-  RootedObject source(cx, valueObj);
-  JSObject* unwrapped = UnwrapInputObjectSource(source);
-  if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-    return true;
-  }
-  const InputObjectMetadata* srcMeta =
-      unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
-  if (!srcMeta || srcMeta->taintSourceMask == 0u) {
-    return true;
-  }
-  uint32_t mask = srcMeta->taintSourceMask;
-  TaintFlow flow = srcMeta->representativeFlow;
-  return MaybeMarkInputObject(cx, obj, mask, flow, via);
-}
-
 bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
                                   HandleObject src, InputMarkVia via,
                                   bool adoptSourceIdentity) {

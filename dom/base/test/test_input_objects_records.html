@@ -137,54 +137,6 @@ add_task(async function test_url_pathname_preserves_query_taint() {
   }
 });
 
-add_task(async function test_marked_nested_object_value() {
-  await SpecialPowers.pushPrefEnv({set: [
-    ["tainting.active", true],
-    ["tainting.input_report.enabled", true],
-    ["tainting.input_objects.enabled", true],
-  ]});
-
-  const originalURL = location.href;
-  const records = [];
-  const onReport = event => records.push(...event.detail.records);
-  window.addEventListener("__inputreport", onReport);
-  try {
-    history.replaceState(null, "", "?filter[fxdecoy]=1");
-    const child = {fxdecoy: location.search};
-    const root = {filter: child};
-    const clean = {filter: {fxdecoy: "1"}};
-    is(root.redirect, undefined, "nested input root keeps absent keys absent");
-    is(root.filter, child, "nested input root keeps the child object");
-    is(child.fxdecoy, location.search, "nested input child keeps its value");
-    is(clean.foxhoundCleanAbsent, undefined, "clean nested object stays unchanged");
-    await new Promise(resolve => setTimeout(resolve, 0));
-
-    const absent = records.find(record => record.kind === "property" &&
-      record.key === "redirect" && !record.present);
-    const present = records.find(record => record.kind === "property" &&
-      record.key === "filter" && record.present);
-    const childRead = records.find(record => record.kind === "property" &&
-      record.key === "fxdecoy" && record.present);
-    ok(absent, "nested input root reports an absent property");
-    ok(present, "nested input root reports a present property");
-    ok(childRead, "nested input child reports its own property");
-    if (absent && present && childRead) {
-      is(absent.mark, present.mark, "root reads share one mark");
-      isnot(absent.mark, childRead.mark, "containment creates a new root mark");
-      is(absent.via, "value", "root mark identifies its object value");
-      ok(absent.taint_sources.includes("location.search"),
-         "root mark retains the child's attacker source");
-    }
-    ok(!records.some(record => record.kind === "property" &&
-      record.key === "foxhoundCleanAbsent"),
-       "clean nested object has no property record");
-  } finally {
-    window.removeEventListener("__inputreport", onReport);
-    history.replaceState(null, "", originalURL);
-    await SpecialPowers.popPrefEnv();
-  }
-});
-
 add_task(async function test_copy_mark_identity() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],
@@ -220,13 +172,9 @@ add_task(async function test_copy_mark_identity() {
     const slowAssigned = Object.assign({}, new Proxy(source, {}));
     const indexedSource = {0: value, fxdecoy: "1"};
     const fallbackSpread = {...indexedSource};
-    const descriptors = {entry: {value, enumerable: true}};
+    const descriptors = {[value]: {value: 1, enumerable: true}};
     const defined = Object.defineProperties({}, descriptors);
     const premarked = {prior: value};
-    const child = {value};
-    const nestedSource = {child};
-    const nestedAssigned = Object.assign({}, nestedSource);
-    const nestedSpread = {...nestedSource};
 
     const readMissing = (object, key) =>
       is(object[key], undefined, key + " stays absent");
@@ -247,9 +195,6 @@ add_task(async function test_copy_mark_identity() {
     readMissing(self, "selfLineageMissing");
     Object.assign(proxySelf, new Proxy(proxySelf, {}));
     readMissing(proxySelf, "proxySelfLineageMissing");
-    readMissing(nestedSource, "nestedSourceLineageMissing");
-    readMissing(nestedAssigned, "nestedAssignedLineageMissing");
-    readMissing(nestedSpread, "nestedSpreadLineageMissing");
     await new Promise(resolve => setTimeout(resolve, 0));
 
     const byKey = new Map(records.filter(record =>
@@ -260,9 +205,7 @@ add_task(async function test_copy_mark_identity() {
       "indexedLineageMissing", "fallbackSpreadLineageMissing",
       "descriptorLineageMissing", "definedLineageMissing",
       "premarkedBeforeMissing", "premarkedAfterMissing",
-      "selfLineageMissing", "proxySelfLineageMissing",
-      "nestedSourceLineageMissing", "nestedAssignedLineageMissing",
-      "nestedSpreadLineageMissing"];
+      "selfLineageMissing", "proxySelfLineageMissing"];
     for (const key of keys) {
       ok(byKey.has(key), key + " has a property record");
     }
@@ -294,12 +237,6 @@ add_task(async function test_copy_mark_identity() {
          "self assignment keeps the value marking path");
       is(byKey.get("proxySelfLineageMissing").via, "value",
          "proxy self assignment keeps the value marking path");
-      assertInherited("nestedAssignedLineageMissing",
-                      "nestedSourceLineageMissing", "assign",
-                      "Object.assign marked child");
-      assertInherited("nestedSpreadLineageMissing",
-                      "nestedSourceLineageMissing", "spread",
-                      "spread marked child");
     }
   } finally {
     window.removeEventListener("__inputreport", onReport);
@@ -309,7 +246,6 @@ add_task(async function test_copy_mark_identity() {
     }
   }
 });
-
 add_task(async function test_warmed_assign_and_disabled_reports() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

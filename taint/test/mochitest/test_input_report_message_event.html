@@ -81,6 +81,20 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // The source pref gates the source name of object data too.
+      add_task(async function test_object_data_with_the_source_off() {
+        await setInputPrefs([["tainting.source.MessageEvent", false]]);
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `window.addEventListener("message", e => { e.data; });`);
+        state.win.postMessage({fxdecoy: 1}, "*");
+        await settle(100);
+        let data = findRecords(state, {source: "MessageEvent", operation: "data"});
+        is(data[0]?.present, true, "object data: reported");
+        is(data[0]?.taint_sources.length, 0, "object data: no source with the source pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_channels() {
         await setInputPrefs();
         let state = await openInputFrame("?fxdecoy=1");

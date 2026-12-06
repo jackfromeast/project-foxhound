@@ -67,7 +67,7 @@ void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
       return;
     }
     CollectAttackerSources(data.Taint(), sources);
-  } else if (present) {
+  } else if (present && IsTaintSourceActive("MessageEvent")) {
     // Message data is an attacker source as a whole, whether or not this
     // read was the one that marked its strings.
     sources.AppendElement("MessageEvent"_ns);

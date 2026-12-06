@@ -138,6 +138,19 @@ class InputObjectMetadataMap {
 // GlobalObject, ArrayObject, ProxyObject, DOM objects, and Map/Set).
 bool IsMarkableInputObject(const JSObject* obj);
 
+inline JSObject* FindInputObjectOnProtoChain(JSObject* obj) {
+  for (JSObject* cur = obj; cur;) {
+    if (MOZ_UNLIKELY(cur->hasFlag(ObjectFlag::IsInputObject))) {
+      return cur;
+    }
+    if (cur->hasDynamicPrototype()) {
+      return nullptr;
+    }
+    cur = cur->staticPrototype();
+  }
+  return nullptr;
+}
+
 inline bool HasInputObjectOnProtoChain(const JSObject* obj) {
   for (const JSObject* cur = obj; cur;) {
     if (MOZ_UNLIKELY(cur->hasFlag(ObjectFlag::IsInputObject))) {

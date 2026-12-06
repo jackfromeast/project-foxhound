@@ -1624,6 +1624,29 @@ static bool intrinsic_GetPropertySuppressed(JSContext* cx, unsigned argc,
   return true;
 }
 
+static bool intrinsic_HasOwnSuppressed(JSContext* cx, unsigned argc,
+                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args[0].isObject());
+
+  RootedObject obj(cx, &args[0].toObject());
+  RootedId id(cx);
+  if (!ToPropertyKey(cx, args[1], &id)) {
+    return false;
+  }
+
+  bool found = false;
+  {
+    AutoSuppressInputObjectRecord suppress(cx);
+    if (!HasOwnProperty(cx, obj, id, &found)) {
+      return false;
+    }
+  }
+  args.rval().setBoolean(found);
+  return true;
+}
+
 static bool intrinsic_NewWrapForValidIterator(JSContext* cx, unsigned argc,
                                               Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -1911,6 +1934,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("GuardToWrapForValidIterator",
                     intrinsic_GuardToBuiltin<WrapForValidIteratorObject>, 1, 0,
                     IntrinsicGuardToWrapForValidIterator),
+    JS_FN("HasOwnSuppressed", intrinsic_HasOwnSuppressed, 2, 0),
     JS_FN("IntrinsicAsyncGeneratorNext", AsyncGeneratorNext, 1, 0),
     JS_FN("IntrinsicAsyncGeneratorReturn", AsyncGeneratorReturn, 1, 0),
     JS_FN("IntrinsicAsyncGeneratorThrow", AsyncGeneratorThrow, 1, 0),

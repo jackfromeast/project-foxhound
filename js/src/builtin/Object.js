@@ -235,7 +235,6 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
   }
 
   // Step 2.
-  var rawKey = propertyKey;
   propertyKey = TO_PROPERTY_KEY(propertyKey);
 
   // Step 3 (Call to 6.2.4.5 ToPropertyDescriptor).
@@ -325,7 +324,7 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
   }
 
   if (result) {
-    MaybeMarkInputObjectFromKey(obj, rawKey);
+    MaybeMarkInputObjectFromKey(obj, propertyKey);
   }
   return result;
 }
@@ -415,7 +414,6 @@ function ObjectGroupBy(items, callbackfn) {
     // GroupBy, step 6.f. (Implicit through for-of loop.)
 
     // GroupBy, step 6.g.i.
-    var rawKey = key;
     key = TO_PROPERTY_KEY(key);
 
     // GroupBy, step 6.g.ii. (Implicit through for-of loop.)
@@ -429,7 +427,7 @@ function ObjectGroupBy(items, callbackfn) {
     } else {
       DefineDataProperty(elements, elements.length, value);
     }
-    MaybeMarkInputObjectFromKey(obj, rawKey);
+    MaybeMarkInputObjectFromKey(obj, key);
 
     // GroupBy, step 6.j.
     k += 1;

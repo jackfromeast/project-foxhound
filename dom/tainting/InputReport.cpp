@@ -260,6 +260,7 @@ class InputReportBuffer final {
            const TaintLocation* aLocation = nullptr);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
+  void AddZoneMarkDrops(uint32_t aCount);
   void NoteZoneMarkDrops(JS::Zone* aZone);
   MOZ_CAN_RUN_SCRIPT void Flush();
 
@@ -862,12 +863,15 @@ void InputReportBuffer::CountLostBatch(size_t aCount, bool aSubframe) {
   mDroppedChanged = true;
 }
 
-void InputReportBuffer::NoteZoneMarkDrops(JS::Zone* aZone) {
-  uint32_t count = JS::TakeDroppedZoneMarkCount(aZone);
-  if (count != 0) {
-    mDropped.mZoneMarkCap += count;
+void InputReportBuffer::AddZoneMarkDrops(uint32_t aCount) {
+  if (aCount != 0) {
+    mDropped.mZoneMarkCap += aCount;
     mDroppedChanged = true;
   }
+}
+
+void InputReportBuffer::NoteZoneMarkDrops(JS::Zone* aZone) {
+  AddZoneMarkDrops(JS::TakeDroppedZoneMarkCount(aZone));
 }
 
 void InputReportBuffer::Flush() {
@@ -1228,7 +1232,33 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
   }
   if (InputReportBuffer* buffer = aGlobal->GetInputReports()) {
     buffer->Flush();
+    return;
   }
+  if (!InputReportsEnabled()) {
+    return;
+  }
+  JSObject* global = aGlobal->GetGlobalJSObjectPreserveColor();
+  if (!global) {
+    return;
+  }
+  if (NS_IsMainThread()) {
+    nsPIDOMWindowInner* inner = aGlobal->GetAsInnerWindow();
+    nsIPrincipal* principal = aGlobal->PrincipalOrNull();
+    if (!inner || !inner->GetExtantDoc() || !inner->IsCurrentInnerWindow() ||
+        !principal || principal->IsSystemPrincipal() ||
+        principal->GetIsExpandedPrincipal()) {
+      return;
+    }
+  } else if (!IsWorkerGlobal(global)) {
+    return;
+  }
+  uint32_t dropped = JS::TakeDroppedZoneMarkCount(JS::GetObjectZone(global));
+  if (dropped == 0) {
+    return;
+  }
+  InputReportBuffer& buffer = aGlobal->EnsureInputReports();
+  buffer.AddZoneMarkDrops(dropped);
+  buffer.Flush();
 }
 
 namespace {

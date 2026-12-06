@@ -2785,8 +2785,11 @@ bool JSStructuredCloneWriter::write(HandleValue v) {
           continue;
         }
 
-        if (!HasOwnProperty(context(), obj, id, &found)) {
-          return false;
+        {
+          AutoSuppressInputObjectRecord suppress(context());
+          if (!HasOwnProperty(context(), obj, id, &found)) {
+            return false;
+          }
         }
 
         if (found) {
@@ -2798,8 +2801,16 @@ bool JSStructuredCloneWriter::write(HandleValue v) {
           }
 #endif
 
-          if (!writePrimitive(key) ||
-              !GetProperty(context(), obj, obj, id, &val) || !startWrite(val)) {
+          if (!writePrimitive(key)) {
+            return false;
+          }
+          {
+            AutoSuppressInputObjectRecord suppress(context());
+            if (!GetProperty(context(), obj, obj, id, &val)) {
+              return false;
+            }
+          }
+          if (!startWrite(val)) {
             return false;
           }
         }

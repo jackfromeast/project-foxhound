@@ -1296,7 +1296,20 @@ PlainObject* js::ObjectCreateImpl(JSContext* cx, HandleObject proto,
   // Give the new object a small number of fixed slots, like we do for empty
   // object literals ({}).
   gc::AllocKind allocKind = NewObjectGCKind();
-  return NewPlainObjectWithProtoAndAllocKind(cx, proto, allocKind, newKind);
+  Rooted<PlainObject*> obj(
+      cx, NewPlainObjectWithProtoAndAllocKind(cx, proto, allocKind, newKind));
+  if (!obj) {
+    return nullptr;
+  }
+  if (proto && MOZ_UNLIKELY(InputObjectsEnabled())) {
+    if (JSObject* markedProto = FindInputObjectOnProtoChain(proto)) {
+      RootedObject src(cx, markedProto);
+      if (!PropagateInputObjectMark(cx, obj, src, InputMarkVia::Proto)) {
+        return nullptr;
+      }
+    }
+  }
+  return obj;
 }
 
 PlainObject* js::ObjectCreateWithTemplate(JSContext* cx,
@@ -1823,8 +1836,11 @@ static bool TryEnumerableOwnPropertiesNative(JSContext* cx, HandleObject obj,
         if (!enumerable) {
           continue;
         }
-        if (!GetProperty(cx, obj, obj, id, &value)) {
-          return false;
+        {
+          AutoSuppressInputObjectRecord suppress(cx);
+          if (!GetProperty(cx, obj, obj, id, &value)) {
+            return false;
+          }
         }
       }
 

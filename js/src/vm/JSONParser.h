@@ -26,6 +26,7 @@
 #include "js/Value.h"            // JS::Value, JS::BooleanValue, JS::NullValue
 #include "js/Vector.h"           // Vector
 #include "util/StringBuilder.h"  // JSStringBuilder
+#include "vm/InputObject.h"
 #include "vm/StringType.h"       // JSString, JSAtom
 
 struct JSContext;
@@ -232,6 +233,9 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
   JS::Value v;
 
   ParseType parseType = ParseType::JSONParse;
+
+  uint32_t jsonAttackerMask = 0;
+  TaintFlow jsonRepresentativeFlow;
 
   AutoSelectGCHeap gcHeap;
 
@@ -610,6 +614,10 @@ class MOZ_STACK_CLASS JSONParser
              const StringTaint& taint, ParseType parseType)
       : Base(cx, data, taint) {
     this->handler.parseType = parseType;
+    if (InputObjectsEnabled() && parseType == ParseType::JSONParse) {
+      this->handler.jsonAttackerMask = CollectAttackerSourceMask(
+          taint, &this->handler.jsonRepresentativeFlow);
+    }
   }
 
   /* Allow move construction for use with Rooted. */
@@ -660,8 +668,14 @@ class MOZ_STACK_CLASS JSONReviveParser
       : Base(cx, data, EmptyTaint) {}
 
   /* Create a parser for the provided JSON data. */
-  JSONReviveParser(JSContext* cx, mozilla::Range<const CharT> data, const StringTaint& taint)
-      : Base(cx, data, taint) {}
+  JSONReviveParser(JSContext* cx, mozilla::Range<const CharT> data,
+                   const StringTaint& taint)
+      : Base(cx, data, taint) {
+    if (InputObjectsEnabled()) {
+      this->handler.jsonAttackerMask = CollectAttackerSourceMask(
+          taint, &this->handler.jsonRepresentativeFlow);
+    }
+  }
 
   /* Allow move construction for use with Rooted. */
   JSONReviveParser(JSONReviveParser&& other) noexcept

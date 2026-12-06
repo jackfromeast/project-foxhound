@@ -26,6 +26,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "jstaint.h"
+
 #include "builtin/MapObject.h"
 #include "builtin/Math.h"
 #include "builtin/Number.h"
@@ -5040,7 +5042,16 @@ void CodeGenerator::visitMegamorphicStoreSlot(LMegamorphicStoreSlot* lir) {
   liveRegs.addUnchecked(temp2);
 #endif
 
-  Label cacheHit, done;
+  Label cacheHit, cacheMiss, done;
+  if (InputObjectsEnabled()) {
+    Label untainted;
+    masm.branchTestString(Assembler::NotEqual, value, &untainted);
+    masm.unboxString(value, temp0);
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(temp0, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   &cacheMiss);
+    masm.bind(&untainted);
+  }
 #ifdef JS_CODEGEN_X86
   masm.emitMegamorphicCachedSetSlot(
       lir->mir()->name(), obj, temp0, value, liveRegs, &cacheHit,
@@ -5055,6 +5066,7 @@ void CodeGenerator::visitMegamorphicStoreSlot(LMegamorphicStoreSlot* lir) {
       });
 #endif
 
+  masm.bind(&cacheMiss);
   pushArg(Imm32(lir->mir()->strict()));
   pushArg(value);
   pushArg(lir->mir()->name(), temp0);
@@ -5250,6 +5262,46 @@ void CodeGenerator::visitGuardSpecificAtom(LGuardSpecificAtom* guard) {
   Label bail;
   masm.guardSpecificAtom(str, guard->mir()->atom(), scratch, volatileRegs,
                          &bail);
+  bailoutFrom(&bail, guard->snapshot());
+}
+
+void CodeGenerator::visitGuardSpecificUntaintedAtom(
+    LGuardSpecificUntaintedAtom* guard) {
+  Register str = ToRegister(guard->str());
+  Register scratch = ToRegister(guard->temp0());
+
+  LiveRegisterSet volatileRegs = liveVolatileRegs(guard);
+  volatileRegs.takeUnchecked(scratch);
+
+  Label bail;
+  masm.guardSpecificAtom(str, guard->mir()->atom(), scratch, volatileRegs,
+                         &bail, true);
+  bailoutFrom(&bail, guard->snapshot());
+}
+
+void CodeGenerator::visitGuardNotTaintedString(LGuardNotTaintedString* guard) {
+  ValueOperand value = ToValue(guard->value());
+  Register scratch = ToRegister(guard->temp0());
+
+  Label done, bail;
+  masm.branchTestString(Assembler::NotEqual, value, &done);
+  masm.unboxString(value, scratch);
+  masm.branchPtr(Assembler::NotEqual,
+                 Address(scratch, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                 &bail);
+  masm.bind(&done);
+  bailoutFrom(&bail, guard->snapshot());
+}
+
+void CodeGenerator::visitGuardNoObjectFlag(LGuardNoObjectFlag* guard) {
+  Register obj = ToRegister(guard->object());
+  Register scratch = ToRegister(guard->temp0());
+
+  Label bail;
+  masm.loadObjShapeUnsafe(obj, scratch);
+  masm.branchTest32(Assembler::NonZero,
+                    Address(scratch, Shape::offsetOfObjectFlags()),
+                    Imm32(guard->mir()->flag()), &bail);
   bailoutFrom(&bail, guard->snapshot());
 }
 
@@ -17594,7 +17646,22 @@ void CodeGenerator::visitMegamorphicSetElement(LMegamorphicSetElement* lir) {
   liveRegs.addUnchecked(temp2);
 #endif
 
-  Label cacheHit, done;
+  Label cacheHit, cacheMiss, done;
+  if (InputObjectsEnabled()) {
+    Label checkValue, useCache;
+    masm.branchTestString(Assembler::NotEqual, idVal, &checkValue);
+    masm.unboxString(idVal, temp0);
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(temp0, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   &cacheMiss);
+    masm.bind(&checkValue);
+    masm.branchTestString(Assembler::NotEqual, value, &useCache);
+    masm.unboxString(value, temp0);
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(temp0, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   &cacheMiss);
+    masm.bind(&useCache);
+  }
 #ifdef JS_CODEGEN_X86
   masm.emitMegamorphicCachedSetSlot(
       idVal, obj, temp0, value, liveRegs, &cacheHit,
@@ -17609,6 +17676,7 @@ void CodeGenerator::visitMegamorphicSetElement(LMegamorphicSetElement* lir) {
       });
 #endif
 
+  masm.bind(&cacheMiss);
   pushArg(Imm32(lir->mir()->strict()));
   pushArg(ToValue(lir->value()));
   pushArg(ToValue(lir->index()));

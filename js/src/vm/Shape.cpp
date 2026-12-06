@@ -1072,7 +1072,7 @@ bool NativeObject::generateNewDictionaryShape(JSContext* cx,
 }
 
 static bool ShouldUseObjectFuseForPrototype(JSObject* obj) {
-  if (!obj->is<NativeObject>()) {
+  if (!obj->is<NativeObject>() || obj->hasFlag(ObjectFlag::IsInputObject)) {
     return false;
   }
   return ShouldUseObjectFuses() && JS::Prefs::objectfuse_for_all_protos();
@@ -1369,6 +1369,9 @@ void ForEachObjectFlag(ObjectFlags flags, KnownF known, UnknownF unknown) {
         break;
       case ObjectFlag::LegacyFeaturesDisabled:
         known("LegacyFeaturesDisabled");
+        break;
+      case ObjectFlag::IsInputObject:
+        known("IsInputObject");
         break;
       default:
         unknown(i);

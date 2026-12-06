@@ -51,6 +51,7 @@
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
 #include "vm/ErrorObject.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
 #include "vm/JSAtomUtils.h"  // Atomize
@@ -1331,6 +1332,9 @@ bool js::HasOwnProperty(JSContext* cx, HandleObject obj, HandleId id,
     return false;
   }
   *result = prop.isFound();
+  if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
+    RecordInputObjectRead(cx, obj, id, *result, nullptr, "HasOwn");
+  }
   return true;
 }
 

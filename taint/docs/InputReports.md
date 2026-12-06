@@ -7,9 +7,10 @@ An input report records a read of an attacker-controllable input by page script:
 | Pref | Default | Effect |
 |---|---|---|
 | `tainting.input_report.enabled` | `false` | Turns input reports on. Off, each report point costs one load and one branch |
+| `tainting.input_objects.enabled` | `true` | Marks attacker-derived plain objects and reports their property lookups when input reports are on |
 | `tainting.input_report.tier_in_key` | `false` | For tests only. Adds the tier of the reading frame to the dedup key |
 
-Both need `tainting.active`.
+Input reports need `tainting.active`. Object marking and property records need all three of `tainting.active`, `tainting.input_report.enabled` and `tainting.input_objects.enabled`. Changes to these prefs take effect at runtime. Enabling object marking flushes JIT code and caches on the main thread and in dedicated workers so warmed paths use the recording hooks. Disabling it stops subsequent object marking and property records.
 
 ## The event
 
@@ -23,20 +24,20 @@ Records still pending when a document is hidden, as when its frame is removed, a
 |---|---|
 | `records` | the new records, in `seq` order |
 | `counts` | `[seq, n]` for records whose repeat count grew since the last event |
-| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
+| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
 | `frame_url` | the reading document's URL |
 | `page_url` | the top document's URL when its principal covers the reader's, else null |
 | `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
 | `subframe` | true on the copy dispatched on the parent |
 
-A record holds `kind` (`read` or `enumerate`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`.
+A record holds `kind` (`read`, `enumerate` or `property`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources.
 
 `site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
 
 ## Sources
 
-Each read is reported by the C++ method the WebIDL binding calls, so every JIT tier reports it.
+WebIDL reads are reported by the C++ method the binding calls. Plain-object property lookups are reported by the JS engine. Every JIT tier reports both.
 
 | Source | Operations | `present` |
 |---|---|---|
@@ -54,8 +55,11 @@ Each read is reported by the C++ method the WebIDL binding calls, so every JIT t
 | `StorageEvent` | `key`, `newValue`, `oldValue` and `url`, no key. All four are also the taint source `StorageEvent`, marked when read | the field is not null or empty |
 | `cookieStore` | `get` and `getAll` with the name as the key, at the calling script's site, recorded when the promise resolves. The values are also the taint source `cookieStore.get` | a cookie was found. `getAll` adds `count` |
 | `localStorage`, `sessionStorage` | `getItem`, `named` (a property get, `in`, a property descriptor, `Object.entries`, `Object.values`, spread and `JSON.stringify`) with the key, `key` (the returned name is the key), `length`, and `keys` (an enumeration of the names, for `Object.keys` and `for...in`) | the key exists. `key`: a name was returned. `length`, `keys`: at least one item |
+| `object` | `GetProp`, `GetElem`, `In`, `HasOwn` on a marked plain object, with the queried property name as `key` | the property exists. `HasOwn` requires an own property |
 
 A `URLSearchParams` is an input only when its keys or values, or the URL that owns it, carry an attacker source.
+
+A plain object is marked when an attacker-tainted string supplies a property key or value, or when `JSON.parse` reads attacker-tainted JSON. `Object.assign` and object spread or rest share the source's mark ID with a newly marked destination and set `via` to `assign` or `spread`. `Object.defineProperties` does the same with `via: "key"`. Copying into a previously marked destination preserves its mark ID and `via`. Copying an object onto itself does not replace its own mark ID or `via`. Structured cloning preserves marks on string-bearing plain objects. `MessageEvent.data` can mark plain-object data. `Object.fromEntries`, `Object.groupBy` and `Object.defineProperty` also recognize tainted keys. Reads through a marked prototype are reported, and `Object.create` with a marked prototype shares the prototype's mark ID with `via: "proto"`. Arrays, maps, sets, DOM objects and proxies are not marked as input objects.
 
 A hashchange event's `newURL` and `oldURL` are the taint source `HashChangeEvent`, marked when the event is created, but their reads are not reported, because the event's getters are generated.
 
@@ -67,7 +71,7 @@ A read is not recorded when there is no script frame, when the reading frame's r
 
 ## Budgets
 
-Records are deduplicated on kind, source, operation, key and call site, with a repeat count. The first record of each distinct (kind, source, key) is kept until a document holds 4096 of them per kind. A known key at another site or operation has a budget of 4096 records. A keyless source keeps the first record of up to 256 sites. Enumerations have 1024 records. A document holds at most 4 MiB. Under pressure excerpts go first, then repeats, then keyless sites, and a distinct key last.
+Records are deduplicated on kind, source, operation, key and call site, with a repeat count. The first record of each distinct (kind, source, key) is kept until a document holds 4096 of them per kind. `property` records also distinguish present from absent, including in this distinct-key budget. A known key at another site or operation has a budget of 4096 records. A `mark` ID gets up to 256 non-distinct property records, shared across copies that inherit that ID, before excess records count as `object_repeat`; this limit does not apply with the test-only `tier_in_key` pref. A zone holds at most 4096 marked objects; excess marking attempts count as `zone_mark_cap`. A keyless source keeps the first record of up to 256 sites. Enumerations have 1024 records. A document holds at most 4 MiB. Under pressure excerpts go first, then repeats, then keyless sites, and a distinct key last.
 
 ## Taint reports while input reports are on
 

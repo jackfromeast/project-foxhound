@@ -416,6 +416,15 @@ bool WarpCacheIRTranspiler::emitGuardClass(ObjOperandId objId,
   return true;
 }
 
+bool WarpCacheIRTranspiler::emitGuardNoObjectFlag(ObjOperandId objId,
+                                                  uint32_t flag) {
+  MDefinition* obj = getOperand(objId);
+  auto* guard = MGuardNoObjectFlag::New(alloc(), obj, flag);
+  add(guard);
+  setOperand(objId, guard);
+  return true;
+}
+
 const JSClass* WarpCacheIRTranspiler::classForGuardClassKind(
     GuardClassKind kind) {
   switch (kind) {
@@ -1130,6 +1139,27 @@ bool WarpCacheIRTranspiler::emitGuardSpecificAtom(StringOperandId strId,
   add(ins);
 
   setOperand(strId, ins);
+  return true;
+}
+
+bool WarpCacheIRTranspiler::emitGuardSpecificUntaintedAtom(
+    StringOperandId strId, uint32_t expectedOffset) {
+  MDefinition* str = getOperand(strId);
+  JSString* expected = stringStubField(expectedOffset);
+  auto* guard = MGuardSpecificUntaintedAtom::New(alloc(), str,
+                                                 &expected->asOffThreadAtom());
+  add(guard);
+  setOperand(strId, guard);
+  return true;
+}
+
+bool WarpCacheIRTranspiler::emitGuardNotTaintedString(ValOperandId valueId) {
+  MDefinition* value = getOperand(valueId);
+  if (value->type() != MIRType::Value && value->type() != MIRType::String) {
+    return true;
+  }
+  auto* guard = MGuardNotTaintedString::New(alloc(), value);
+  add(guard);
   return true;
 }
 

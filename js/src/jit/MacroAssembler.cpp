@@ -3931,7 +3931,7 @@ void MacroAssembler::loadBaselineCompileQueue(Register dest) {
 void MacroAssembler::guardSpecificAtom(Register str, JSOffThreadAtom* atom,
                                        Register scratch,
                                        const LiveRegisterSet& volatileRegs,
-                                       Label* fail) {
+                                       Label* fail, bool requireUntainted) {
   Label done, notCachedAtom;
   branchPtr(Assembler::Equal, str, ImmGCPtr(atom), &done);
 
@@ -3939,6 +3939,11 @@ void MacroAssembler::guardSpecificAtom(Register str, JSOffThreadAtom* atom,
   // must be a different string.
   branchTest32(Assembler::NonZero, Address(str, JSString::offsetOfFlags()),
                Imm32(StringFlags::ATOM_BIT), fail);
+
+  if (requireUntainted) {
+    branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+              ImmPtr(nullptr), fail);
+  }
 
   // Try to do a cheap atomize on the string and repeat the above test
   tryFastAtomize(str, scratch, scratch, &notCachedAtom);

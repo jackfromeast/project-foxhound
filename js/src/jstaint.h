@@ -11,6 +11,8 @@
 #ifndef jstaint_h
 #define jstaint_h
 
+#include "mozilla/Atomics.h"
+
 #include "md5_utils.h"
 #include "NamespaceImports.h"
 #include "Taint.h"
@@ -164,5 +166,17 @@ void MaybeSpewMessage(JSContext* cx, JSString* str);
 void TaintFoxReport(JSContext* cx, const char* msg);
 
 }  // namespace JS
+
+namespace js {
+
+extern mozilla::Atomic<bool, mozilla::Relaxed> gInputObjectsEnabled;
+
+inline bool InputObjectsEnabled() { return gInputObjectsEnabled; }
+
+void RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
+                           bool present, const Value* value,
+                           const char* operation);
+
+}  // namespace js
 
 #endif

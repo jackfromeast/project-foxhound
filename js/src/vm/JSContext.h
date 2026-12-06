@@ -1115,6 +1115,7 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   // Foxhound: see js/friend/TaintInputReport.h.
   const JS::InputReportCallbacks* inputReportCallbacks = nullptr;
   uint32_t taintReportDispatchDepth = 0;
+  uint32_t suppressInputObjectRecordDepth_ = 0;
 
  public:
   JS::PersistentRooted<js::UniquePtr<js::MicroTaskQueueSet>> microTaskQueues;
@@ -1126,6 +1127,36 @@ inline JSContext* JSRuntime::mainContextFromOwnThread() {
 }
 
 namespace js {
+
+class MOZ_RAII AutoSuppressInputObjectRecord {
+  JSContext* cx_;
+
+ public:
+  explicit AutoSuppressInputObjectRecord(JSContext* cx) : cx_(cx) {
+    cx_->suppressInputObjectRecordDepth_++;
+  }
+
+  ~AutoSuppressInputObjectRecord() {
+    MOZ_ASSERT(cx_->suppressInputObjectRecordDepth_ > 0);
+    cx_->suppressInputObjectRecordDepth_--;
+  }
+};
+
+class MOZ_RAII AutoUnsuppressInputObjectRecord {
+  JSContext* cx_;
+  uint32_t priorDepth_;
+
+ public:
+  explicit AutoUnsuppressInputObjectRecord(JSContext* cx)
+      : cx_(cx), priorDepth_(cx->suppressInputObjectRecordDepth_) {
+    cx_->suppressInputObjectRecordDepth_ = 0;
+  }
+
+  ~AutoUnsuppressInputObjectRecord() {
+    MOZ_ASSERT(cx_->suppressInputObjectRecordDepth_ == 0);
+    cx_->suppressInputObjectRecordDepth_ = priorDepth_;
+  }
+};
 
 struct MOZ_RAII AutoResolving {
  public:

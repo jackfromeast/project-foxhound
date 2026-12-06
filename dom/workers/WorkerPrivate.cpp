@@ -27,6 +27,7 @@
 #include "js/SourceText.h"
 #include "js/friend/ErrorMessages.h"  // JSMSG_OUT_OF_MEMORY
 #include "js/friend/MicroTask.h"
+#include "js/friend/TaintInputReport.h"
 #include "mozilla/AntiTrackingUtils.h"
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/CycleCollectedJSContext.h"
@@ -740,6 +741,20 @@ class UpdateContextOptionsRunnable final : public WorkerControlRunnable {
   virtual bool WorkerRun(JSContext* aCx,
                          WorkerPrivate* aWorkerPrivate) override {
     aWorkerPrivate->UpdateContextOptionsInternal(aCx, mContextOptions);
+    return true;
+  }
+};
+
+class FlushJITAndCachesForInputObjectsRunnable final
+    : public WorkerControlRunnable {
+ public:
+  FlushJITAndCachesForInputObjectsRunnable()
+      : WorkerControlRunnable("FlushJITAndCachesForInputObjectsRunnable") {}
+
+ private:
+  virtual bool WorkerRun(JSContext* aCx,
+                         WorkerPrivate* aWorkerPrivate) override {
+    aWorkerPrivate->FlushJITAndCachesForInputObjectsInternal(aCx);
     return true;
   }
 };
@@ -2375,6 +2390,16 @@ void WorkerPrivate::UpdateContextOptions(
       new UpdateContextOptionsRunnable(this, aContextOptions);
   if (!runnable->Dispatch(this)) {
     NS_WARNING("Failed to update worker context options!");
+  }
+}
+
+void WorkerPrivate::FlushJITAndCachesForInputObjects() {
+  AssertIsOnParentThread();
+
+  RefPtr<FlushJITAndCachesForInputObjectsRunnable> runnable =
+      new FlushJITAndCachesForInputObjectsRunnable();
+  if (!runnable->Dispatch(this)) {
+    NS_WARNING("Failed to flush worker JIT caches for input objects!");
   }
 }
 
@@ -6153,6 +6178,16 @@ void WorkerPrivate::UpdateContextOptionsInternal(
 
   for (uint32_t index = 0; index < data->mChildWorkers.Length(); index++) {
     data->mChildWorkers[index]->UpdateContextOptions(aContextOptions);
+  }
+}
+
+void WorkerPrivate::FlushJITAndCachesForInputObjectsInternal(JSContext* aCx) {
+  auto data = mWorkerThreadAccessible.Access();
+
+  JS::FlushJITAndCachesForInputObjects(aCx);
+
+  for (uint32_t index = 0; index < data->mChildWorkers.Length(); index++) {
+    data->mChildWorkers[index]->FlushJITAndCachesForInputObjects();
   }
 }
 

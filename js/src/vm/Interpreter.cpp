@@ -1585,10 +1585,16 @@ static MOZ_ALWAYS_INLINE bool GreaterThanOrEqualOperation(
 
 static MOZ_ALWAYS_INLINE bool SetObjectElementOperation(
     JSContext* cx, HandleObject obj, HandleId id, HandleValue value,
-    HandleValue receiver, bool strict) {
+    HandleValue receiver, bool strict, bool* succeeded = nullptr) {
   ObjectOpResult result;
-  return SetProperty(cx, obj, id, value, receiver, result) &&
-         result.checkStrictModeError(cx, obj, id, strict);
+  if (!SetProperty(cx, obj, id, value, receiver, result) ||
+      !result.checkStrictModeError(cx, obj, id, strict)) {
+    return false;
+  }
+  if (succeeded) {
+    *succeeded = result.ok();
+  }
+  return true;
 }
 
 void js::ReportInNotObjectError(JSContext* cx, HandleValue lref,
@@ -3121,11 +3127,28 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       }
 
       ReservedRooted<jsid> id(&rootId0);
-      FETCH_ELEMENT_ID(-2, id);
+      uint32_t keyMask = 0u;
+      TaintFlow keyFlow;
+      if (MOZ_UNLIKELY(InputObjectsEnabled())) {
+        if (!ToPropertyKeyAndExtractTaint(cx, REGS.stackHandleAt(-2), &id,
+                                          &keyMask, &keyFlow)) {
+          goto error;
+        }
+      } else {
+        FETCH_ELEMENT_ID(-2, id);
+      }
 
+      bool succeeded = false;
       if (!SetObjectElementOperation(cx, obj, id, value, receiver,
-                                     JSOp(*REGS.pc) == JSOp::StrictSetElem)) {
+                                     JSOp(*REGS.pc) == JSOp::StrictSetElem,
+                                     &succeeded)) {
         goto error;
+      }
+      if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
+        if (!MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
+                                            InputMarkVia::Key)) {
+          goto error;
+        }
       }
       REGS.sp[-3] = value;
       REGS.sp -= 2;
@@ -3151,11 +3174,28 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       }
 
       ReservedRooted<jsid> id(&rootId0);
-      FETCH_ELEMENT_ID(-3, id);
+      uint32_t keyMask = 0u;
+      TaintFlow keyFlow;
+      if (MOZ_UNLIKELY(InputObjectsEnabled())) {
+        if (!ToPropertyKeyAndExtractTaint(cx, REGS.stackHandleAt(-3), &id,
+                                          &keyMask, &keyFlow)) {
+          goto error;
+        }
+      } else {
+        FETCH_ELEMENT_ID(-3, id);
+      }
 
       bool strict = JSOp(*REGS.pc) == JSOp::StrictSetElemSuper;
-      if (!SetObjectElementOperation(cx, obj, id, value, receiver, strict)) {
+      bool succeeded = false;
+      if (!SetObjectElementOperation(cx, obj, id, value, receiver, strict,
+                                     &succeeded)) {
         goto error;
+      }
+      if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
+        if (!MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
+                                            InputMarkVia::Key)) {
+          goto error;
+        }
       }
       REGS.sp[-4] = value;
       REGS.sp -= 3;
@@ -4787,21 +4827,42 @@ template bool js::DelElemOperation<false>(JSContext*, HandleValue, HandleValue,
 bool js::SetObjectElement(JSContext* cx, HandleObject obj, HandleValue index,
                           HandleValue value, bool strict) {
   RootedId id(cx);
-  if (!ToPropertyKey(cx, index, &id)) {
+  uint32_t keyMask = 0u;
+  TaintFlow keyFlow;
+  if (!ToPropertyKeyAndExtractTaint(cx, index, &id, &keyMask, &keyFlow)) {
     return false;
   }
   RootedValue receiver(cx, ObjectValue(*obj));
-  return SetObjectElementOperation(cx, obj, id, value, receiver, strict);
+  bool succeeded = false;
+  if (!SetObjectElementOperation(cx, obj, id, value, receiver, strict,
+                                 &succeeded)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
+    return MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key);
+  }
+  return true;
 }
 
 bool js::SetObjectElementWithReceiver(JSContext* cx, HandleObject obj,
                                       HandleValue index, HandleValue value,
                                       HandleValue receiver, bool strict) {
   RootedId id(cx);
-  if (!ToPropertyKey(cx, index, &id)) {
+  uint32_t keyMask = 0u;
+  TaintFlow keyFlow;
+  if (!ToPropertyKeyAndExtractTaint(cx, index, &id, &keyMask, &keyFlow)) {
     return false;
   }
-  return SetObjectElementOperation(cx, obj, id, value, receiver, strict);
+  bool succeeded = false;
+  if (!SetObjectElementOperation(cx, obj, id, value, receiver, strict,
+                                 &succeeded)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
+    return MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
+                                          InputMarkVia::Key);
+  }
+  return true;
 }
 
 bool js::AddValues(JSContext* cx, MutableHandleValue lhs,
@@ -4973,11 +5034,19 @@ bool js::InitElemGetterSetterOperation(JSContext* cx, jsbytecode* pc,
                                        HandleObject obj, HandleValue idval,
                                        HandleObject val) {
   RootedId id(cx);
-  if (!ToPropertyKey(cx, idval, &id)) {
+  uint32_t keyMask = 0u;
+  TaintFlow keyFlow;
+  if (!ToPropertyKeyAndExtractTaint(cx, idval, &id, &keyMask, &keyFlow)) {
     return false;
   }
 
-  return InitGetterSetterOperation(cx, pc, obj, id, val);
+  if (!InitGetterSetterOperation(cx, pc, obj, id, val)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(keyMask != 0u)) {
+    return MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key);
+  }
+  return true;
 }
 
 bool js::SpreadCallOperation(JSContext* cx, HandleScript script, jsbytecode* pc,

@@ -17,9 +17,10 @@
 #include "js/Value.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/GetterSetter.h"        // js::GetterSetter
-#include "vm/Interpreter.h"         // js::CallGetter, js::CallSetter
-#include "vm/JSONPrinter.h"         // js::JSONPrinter
-#include "vm/PlainObject.h"         // js::PlainObject
+#include "vm/InputObject.h"
+#include "vm/Interpreter.h"  // js::CallGetter, js::CallSetter
+#include "vm/JSONPrinter.h"  // js::JSONPrinter
+#include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/TypedArrayObject.h"
 #include "vm/Watchtower.h"
 #include "gc/Nursery-inl.h"
@@ -1622,9 +1623,10 @@ static bool DefinePropertyIsRedundant(JSContext* cx, Handle<NativeObject*> obj,
   return true;
 }
 
-bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
-                              HandleId id, Handle<PropertyDescriptor> desc_,
-                              ObjectOpResult& result) {
+static bool NativeDefinePropertyInternal(JSContext* cx,
+                                         Handle<NativeObject*> obj, HandleId id,
+                                         Handle<PropertyDescriptor> desc_,
+                                         ObjectOpResult& result) {
   desc_.assertValid();
 
   // Section numbers and step numbers below refer to ES2025, draft rev
@@ -1883,6 +1885,20 @@ bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
   return result.succeed();
 }
 
+bool js::NativeDefineProperty(JSContext* cx, Handle<NativeObject*> obj,
+                              HandleId id, Handle<PropertyDescriptor> desc,
+                              ObjectOpResult& result) {
+  if (!NativeDefinePropertyInternal(cx, obj, id, desc, result)) {
+    return false;
+  }
+  if (result.ok() && desc.hasValue() &&
+      !MaybeMarkInputObjectFromValue(cx, HandleObject(obj), desc.value(),
+                                     InputMarkVia::Value)) {
+    return false;
+  }
+  return true;
+}
+
 bool js::NativeDefineDataProperty(JSContext* cx, Handle<NativeObject*> obj,
                                   HandleId id, HandleValue value,
                                   unsigned attrs, ObjectOpResult& result) {
@@ -2006,6 +2022,10 @@ static bool DefineNonexistentProperty(JSContext* cx, Handle<NativeObject*> obj,
     }
   }
 
+  if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                     InputMarkVia::Value)) {
+    return false;
+  }
   return result.succeed();
 }
 
@@ -2037,7 +2057,9 @@ bool js::AddOrUpdateSparseElementHelper(JSContext* cx,
         cx, PropertyDescriptor::Data(v, {JS::PropertyAttribute::Configurable,
                                          JS::PropertyAttribute::Enumerable,
                                          JS::PropertyAttribute::Writable}));
-    return AddOrChangeProperty<IsAddOrChange::Add>(cx, obj, id, desc);
+    return AddOrChangeProperty<IsAddOrChange::Add>(cx, obj, id, desc) &&
+           MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                         InputMarkVia::Value);
   }
 
   // At this point we're updating a property: See SetExistingProperty.
@@ -2045,7 +2067,8 @@ bool js::AddOrUpdateSparseElementHelper(JSContext* cx,
   if (prop.isDataProperty() && prop.writable()) {
     Watchtower::watchPropertyValueChange<AllowGC::CanGC>(cx, obj, id, v, prop);
     obj->setSlot(prop.slot(), v);
-    return true;
+    return MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                         InputMarkVia::Value);
   }
 
   // We don't know exactly what this object looks like, hit the slowpath.
@@ -2065,6 +2088,7 @@ bool js::AddOrUpdateSparseElementHelper(JSContext* cx,
 bool js::NativeHasProperty(JSContext* cx, Handle<NativeObject*> obj,
                            HandleId id, bool* foundp) {
   Rooted<NativeObject*> pobj(cx, obj);
+  RootedObject firstMarked(cx);
   PropertyResult prop;
 
   // This loop isn't explicit in the spec algorithm. See the comment on step
@@ -2075,9 +2099,18 @@ bool js::NativeHasProperty(JSContext* cx, Handle<NativeObject*> obj,
       return false;
     }
 
+    if (!firstMarked && InputObjectsEnabled() &&
+        pobj->hasFlag(ObjectFlag::IsInputObject)) {
+      firstMarked = pobj;
+    }
+
     // Step 2.
     if (prop.isFound()) {
       *foundp = true;
+      if (firstMarked &&
+          (pobj == obj || pobj->hasFlag(ObjectFlag::IsInputObject))) {
+        RecordInputObjectRead(cx, firstMarked, id, true, nullptr, "In");
+      }
       return true;
     }
 
@@ -2093,6 +2126,9 @@ bool js::NativeHasProperty(JSContext* cx, Handle<NativeObject*> obj,
     //    property being resolved).
     if (!proto || prop.shouldIgnoreProtoChain()) {
       *foundp = false;
+      if (firstMarked) {
+        RecordInputObjectRead(cx, firstMarked, id, false, nullptr, "In");
+      }
       return true;
     }
 
@@ -2102,7 +2138,13 @@ bool js::NativeHasProperty(JSContext* cx, Handle<NativeObject*> obj,
     // is non-native, that optimization would be incorrect.
     if (!proto->is<NativeObject>()) {
       RootedObject protoRoot(cx, proto);
-      return HasProperty(cx, protoRoot, id, foundp);
+      if (!HasProperty(cx, protoRoot, id, foundp)) {
+        return false;
+      }
+      if (firstMarked) {
+        RecordInputObjectRead(cx, firstMarked, id, *foundp, nullptr, "In");
+      }
+      return true;
     }
 
     pobj = &proto->as<NativeObject>();
@@ -2174,6 +2216,7 @@ static inline bool CallGetter(JSContext* cx, Handle<NativeObject*> obj,
 
   if (prop.isAccessorProperty()) {
     RootedValue getter(cx, obj->getGetterValue(prop));
+    AutoUnsuppressInputObjectRecord unsuppress(cx);
     return js::CallGetter(cx, receiver, getter, vp);
   }
 
@@ -2310,6 +2353,16 @@ bool js::GetSparseElementHelper(JSContext* cx, Handle<NativeObject*> obj,
   return GetExistingProperty<CanGC>(cx, receiver, obj, id, prop, result);
 }
 
+static void RecordNativeInputObjectGet(JSContext* cx, JSObject* marked,
+                                       JSObject* base, JSObject* owner, jsid id,
+                                       bool present, const Value* value) {
+  if (!marked || (present && owner != base &&
+                  !owner->hasFlag(ObjectFlag::IsInputObject))) {
+    return;
+  }
+  RecordInputObjectRead(cx, marked, id, present, value, nullptr);
+}
+
 /**
  * 10.1.8.1 OrdinaryGet ( O, P, Receiver )
  *
@@ -2322,14 +2375,28 @@ static MOZ_ALWAYS_INLINE bool NativeGetPropertyInline(
     typename MaybeRooted<jsid, allowGC>::HandleType id, IsNameLookup nameLookup,
     typename MaybeRooted<Value, allowGC>::MutableHandleType vp) {
   typename MaybeRooted<NativeObject*, allowGC>::RootType pobj(cx, obj);
+  typename MaybeRooted<JSObject*, allowGC>::RootType firstMarked(cx, nullptr);
   PropertyResult prop;
 
   // This loop isn't explicit in the spec algorithm. See the comment on step
   // 2.c below.
   for (;;) {
+    if constexpr (allowGC == AllowGC::NoGC) {
+      if (MOZ_UNLIKELY(InputObjectsEnabled() &&
+                       pobj->hasFlag(ObjectFlag::IsInputObject))) {
+        return false;
+      }
+    }
     // Step 1.
     if (!NativeLookupOwnPropertyInline<allowGC>(cx, pobj, id, &prop)) {
       return false;
+    }
+
+    if constexpr (allowGC == AllowGC::CanGC) {
+      if (!firstMarked && InputObjectsEnabled() &&
+          pobj->hasFlag(ObjectFlag::IsInputObject)) {
+        firstMarked = pobj;
+      }
     }
 
     if (prop.isFound()) {
@@ -2337,16 +2404,34 @@ static MOZ_ALWAYS_INLINE bool NativeGetPropertyInline(
       // GetExistingProperty doesn't support those.
       if (prop.isDenseElement()) {
         vp.set(pobj->getDenseElement(prop.denseElementIndex()));
+        if constexpr (allowGC == AllowGC::CanGC) {
+          RecordNativeInputObjectGet(cx, firstMarked, obj, pobj, id, true,
+                                     &vp.get());
+        }
         return true;
       }
       if (prop.isTypedArrayElement()) {
         size_t idx = prop.typedArrayElementIndex();
         auto* tarr = &pobj->template as<TypedArrayObject>();
-        return tarr->template getElement<allowGC>(cx, idx, vp);
+        if (!tarr->template getElement<allowGC>(cx, idx, vp)) {
+          return false;
+        }
+        if constexpr (allowGC == AllowGC::CanGC) {
+          RecordNativeInputObjectGet(cx, firstMarked, obj, pobj, id, true,
+                                     &vp.get());
+        }
+        return true;
       }
 
-      return GetExistingProperty<allowGC>(cx, receiver, pobj, id,
-                                          prop.propertyInfo(), vp);
+      if (!GetExistingProperty<allowGC>(cx, receiver, pobj, id,
+                                        prop.propertyInfo(), vp)) {
+        return false;
+      }
+      if constexpr (allowGC == AllowGC::CanGC) {
+        RecordNativeInputObjectGet(cx, firstMarked, obj, pobj, id, true,
+                                   &vp.get());
+      }
+      return true;
     }
 
     // Step 2.a.
@@ -2355,7 +2440,14 @@ static MOZ_ALWAYS_INLINE bool NativeGetPropertyInline(
     // Step 2.b. The spec algorithm simply returns undefined if proto is
     // null, but see the comment on GetNonexistentProperty.
     if (!proto || prop.shouldIgnoreProtoChain()) {
-      return GetNonexistentProperty<allowGC>(cx, id, nameLookup, vp);
+      if (!GetNonexistentProperty<allowGC>(cx, id, nameLookup, vp)) {
+        return false;
+      }
+      if constexpr (allowGC == AllowGC::CanGC) {
+        RecordNativeInputObjectGet(cx, firstMarked, obj, nullptr, id, false,
+                                   nullptr);
+      }
+      return true;
     }
 
     // Step 2. If the prototype is also native, this step is a recursive tail
@@ -2364,6 +2456,10 @@ static MOZ_ALWAYS_INLINE bool NativeGetPropertyInline(
     // is non-native, that optimization would be incorrect.
     if (proto->getOpsGetProperty()) {
       typename MaybeRooted<JSObject*, allowGC>::RootType protoRoot(cx, proto);
+      if constexpr (allowGC == AllowGC::CanGC) {
+        RecordNativeInputObjectGet(cx, firstMarked, obj, nullptr, id, false,
+                                   nullptr);
+      }
       return GeneralizedGetProperty<allowGC>(cx, protoRoot, id, receiver,
                                              nameLookup, vp);
     }
@@ -2485,13 +2581,24 @@ static bool NativeSetExistingDataProperty(JSContext* cx,
   if (prop.isDataProperty()) {
     // The common path. Standard data property.
     obj->setSlot(prop.slot(), v);
+    if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                       InputMarkVia::Value)) {
+      return false;
+    }
     return result.succeed();
   }
 
   MOZ_ASSERT(prop.isCustomDataProperty());
   MOZ_ASSERT(!obj->is<WithEnvironmentObject>());  // See bug 1128681.
 
-  return SetCustomDataProperty(cx, obj, id, v, result);
+  if (!SetCustomDataProperty(cx, obj, id, v, result)) {
+    return false;
+  }
+  if (result.ok() && !MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                                    InputMarkVia::Value)) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -2648,6 +2755,10 @@ static bool SetDenseElement(JSContext* cx, Handle<NativeObject*> obj,
   MOZ_ASSERT(obj->containsDenseElement(index));
 
   obj->setDenseElement(index, v);
+  if (!MaybeMarkInputObjectFromValue(cx, HandleObject(obj), v,
+                                     InputMarkVia::Value)) {
+    return false;
+  }
   return result.succeed();
 }
 

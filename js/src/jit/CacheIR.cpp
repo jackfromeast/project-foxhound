@@ -48,6 +48,7 @@
 #include "vm/BytecodeUtil.h"
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
+#include "vm/InputObject.h"
 #include "vm/Iteration.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/ProxyObject.h"
@@ -463,6 +464,9 @@ AttachDecision GetPropIRGenerator::tryAttachStub() {
 
   if (val_.isObject()) {
     RootedObject obj(cx_, &val_.toObject());
+    if (InputObjectsEnabled() && HasInputObjectOnProtoChain(obj)) {
+      return AttachDecision::NoAction;
+    }
     ObjOperandId objId = writer.guardToObject(valId);
 
     TRY_ATTACH(tryAttachTypedArrayElement(obj, objId));
@@ -1489,6 +1493,10 @@ AttachDecision GetPropIRGenerator::tryAttachCrossCompartmentWrapper(
   {
     AutoRealm ar(cx_, unwrapped);
 
+    if (InputObjectsEnabled() && HasInputObjectOnProtoChain(unwrapped)) {
+      return AttachDecision::NoAction;
+    }
+
     NativeGetPropKind kind =
         CanAttachNativeGetProp(cx_, unwrapped, id, &holder, &prop, pc_);
     if (kind != NativeGetPropKind::Slot && kind != NativeGetPropKind::Missing) {
@@ -1560,6 +1568,9 @@ AttachDecision GetPropIRGenerator::tryAttachXrayCrossCompartmentWrapper(
   }
 
   RootedObject target(cx_, UncheckedUnwrap(obj));
+  if (InputObjectsEnabled() && HasInputObjectOnProtoChain(target)) {
+    return AttachDecision::NoAction;
+  }
 
   RootedObject expandoShapeWrapper(cx_);
   if (!GetXrayExpandoShapeWrapper(cx_, obj, &expandoShapeWrapper)) {
@@ -2976,6 +2987,10 @@ AttachDecision GetPropIRGenerator::tryAttachDenseElement(
 
   if (mode_ == ICState::Mode::Megamorphic) {
     writer.guardIsNativeObject(objId);
+    if (InputObjectsEnabled()) {
+      writer.guardNoObjectFlag(
+          objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+    }
   } else {
     TestMatchingNativeReceiver(writer, nobj, objId);
   }
@@ -3064,6 +3079,10 @@ AttachDecision GetPropIRGenerator::tryAttachSparseElement(
   } else {
     MOZ_ASSERT(nobj->is<PlainObject>());
     writer.guardClass(objId, GuardClassKind::PlainObject);
+    if (InputObjectsEnabled()) {
+      writer.guardNoObjectFlag(
+          objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+    }
   }
 
   // The helper we are going to call only applies to non-dense elements.
@@ -3308,6 +3327,13 @@ void SetPropIRGenerator::maybeEmitIdGuard(jsid id) {
   }
 
   MOZ_ASSERT(cacheKind_ == CacheKind::SetElem);
+  if (InputObjectsEnabled() && lhsVal_.isObject() &&
+      IsMarkableInputObject(&lhsVal_.toObject()) && idVal_.isString() &&
+      id.isString()) {
+    StringOperandId strId = writer.guardToString(setElemKeyValueId());
+    writer.guardSpecificUntaintedAtom(strId, id.toAtom());
+    return;
+  }
   emitIdGuard(setElemKeyValueId(), idVal_, id);
 }
 
@@ -3807,6 +3833,10 @@ AttachDecision HasPropIRGenerator::tryAttachDense(HandleObject obj,
 
   if (mode_ == ICState::Mode::Megamorphic) {
     writer.guardIsNativeObject(objId);
+    if (InputObjectsEnabled()) {
+      writer.guardNoObjectFlag(
+          objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+    }
   } else {
     // Guard shape to ensure object class is NativeObject.
     TestMatchingNativeReceiver(writer, nobj, objId);
@@ -4170,6 +4200,15 @@ AttachDecision HasPropIRGenerator::tryAttachStub() {
     return AttachDecision::NoAction;
   }
   RootedObject obj(cx_, &val_.toObject());
+  if (InputObjectsEnabled()) {
+    if (cacheKind_ == CacheKind::HasOwn) {
+      if (obj->hasFlag(ObjectFlag::IsInputObject)) {
+        return AttachDecision::NoAction;
+      }
+    } else if (HasInputObjectOnProtoChain(obj)) {
+      return AttachDecision::NoAction;
+    }
+  }
   ObjOperandId objId = writer.guardToObject(valId);
 
   // Optimize Proxies
@@ -4383,6 +4422,9 @@ AttachDecision SetPropIRGenerator::tryAttachStub() {
 
     uint32_t index;
     Int32OperandId indexId;
+    if (InputObjectsEnabled() && obj->is<PlainObject>() && idVal_.isString()) {
+      writer.guardNotTaintedString(setElemKeyValueId());
+    }
     if (maybeGuardInt32Index(idVal_, setElemKeyValueId(), &index, &indexId)) {
       TRY_ATTACH(
           tryAttachSetDenseElement(obj, objId, index, indexId, rhsValId));
@@ -4503,6 +4545,9 @@ AttachDecision SetPropIRGenerator::tryAttachNativeSetSlot(HandleObject obj,
       writer.guardSpecificObject(objId, nobj);
     }
     TestMatchingNativeReceiver(writer, nobj, objId);
+  }
+  if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
+    writer.guardNotTaintedString(rhsId);
   }
   EmitStoreSlotAndReturn(writer, objId, nobj, *prop, rhsId);
 
@@ -4807,6 +4852,10 @@ AttachDecision SetPropIRGenerator::tryAttachSetDenseElement(
 
   TestMatchingNativeReceiver(writer, nobj, objId);
 
+  if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
+    writer.guardNotTaintedString(rhsId);
+  }
+
   bool expectPackedElements = nobj->denseElementsArePacked();
   writer.storeDenseElement(objId, indexId, rhsId, expectPackedElements);
 
@@ -4942,6 +4991,10 @@ AttachDecision SetPropIRGenerator::tryAttachSetDenseElementHole(
     ShapeGuardProtoChain(writer, nobj, objId);
   }
 
+  if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
+    writer.guardNotTaintedString(rhsId);
+  }
+
   writer.storeDenseElementHole(objId, indexId, rhsId, isAdd);
 
   trackAttached(isAdd ? "AddDenseElement" : "StoreDenseElementHole");
@@ -5006,6 +5059,10 @@ AttachDecision SetPropIRGenerator::tryAttachAddOrUpdateSparseElement(
   } else {
     MOZ_ASSERT(nobj->is<PlainObject>());
     writer.guardClass(objId, GuardClassKind::PlainObject);
+  }
+
+  if (InputObjectsEnabled() && nobj->is<PlainObject>()) {
+    writer.guardNotTaintedString(rhsId);
   }
 
   // The helper we are going to call only applies to non-dense elements.
@@ -5587,6 +5644,11 @@ AttachDecision SetPropIRGenerator::tryAttachAddSlotStub(
   MOZ_RELEASE_ASSERT(oldShape != newShape);
   MOZ_RELEASE_ASSERT(newShape->lastProperty() == propInfo);
 
+  if (oldShape->hasObjectFlag(ObjectFlag::IsInputObject) !=
+      newShape->hasObjectFlag(ObjectFlag::IsInputObject)) {
+    return AttachDecision::NoAction;
+  }
+
 #ifdef DEBUG
   // Verify exactly one property was added by comparing the property map
   // lengths.
@@ -5613,6 +5675,10 @@ AttachDecision SetPropIRGenerator::tryAttachAddSlotStub(
 
   // Shape guard the object.
   writer.guardShape(objId, oldShape);
+
+  if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
+    writer.guardNotTaintedString(rhsValId);
+  }
 
   // If this is the special function.prototype case, we need to guard the
   // function is a non-builtin constructor. See canAttachAddSlotStub.
@@ -5930,6 +5996,10 @@ AttachDecision GetIteratorIRGenerator::tryAttachStub() {
 
 AttachDecision GetIteratorIRGenerator::tryAttachObject(ValOperandId valId) {
   if (!val_.isObject()) {
+    return AttachDecision::NoAction;
+  }
+
+  if (InputObjectsEnabled() && HasInputObjectOnProtoChain(&val_.toObject())) {
     return AttachDecision::NoAction;
   }
 
@@ -12037,6 +12107,9 @@ AttachDecision InlinableNativeIRGenerator::tryAttachObjectCreate() {
   }
 
   RootedObject proto(cx_, arg(0).toObjectOrNull());
+  if (proto && InputObjectsEnabled() && HasInputObjectOnProtoChain(proto)) {
+    return AttachDecision::NoAction;
+  }
   JSObject* templateObj = ObjectCreateImpl(cx_, proto, TenuredObject);
   if (!templateObj) {
     cx_->recoverFromOutOfMemory();

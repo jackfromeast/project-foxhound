@@ -857,6 +857,60 @@ bool IonCacheIRCompiler::emitGuardSpecificAtom(StringOperandId strId,
   return true;
 }
 
+bool IonCacheIRCompiler::emitGuardSpecificUntaintedAtom(
+    StringOperandId strId, uint32_t expectedOffset) {
+  Register str = allocator.useRegister(masm, strId);
+  AutoScratchRegister scratch(allocator, masm);
+  JSOffThreadAtom* atom = &stringStubField(expectedOffset)->asOffThreadAtom();
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  LiveRegisterSet volatileRegs = liveVolatileRegs();
+  volatileRegs.takeUnchecked(scratch);
+  masm.guardSpecificAtom(str, atom, scratch, volatileRegs, failure->label(),
+                         true);
+  return true;
+}
+
+bool IonCacheIRCompiler::emitGuardNotTaintedString(ValOperandId valueId) {
+  ValueOperand value = allocator.useValueRegister(masm, valueId);
+  AutoScratchRegister scratch(allocator, masm);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  Label done;
+  masm.branchTestString(Assembler::NotEqual, value, &done);
+  masm.unboxString(value, scratch);
+  masm.branchPtr(Assembler::NotEqual,
+                 Address(scratch, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                 failure->label());
+  masm.bind(&done);
+  return true;
+}
+
+bool IonCacheIRCompiler::emitGuardNoObjectFlag(ObjOperandId objId,
+                                               uint32_t flag) {
+  Register obj = allocator.useRegister(masm, objId);
+  AutoScratchRegister scratch(allocator, masm);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  masm.loadObjShapeUnsafe(obj, scratch);
+  masm.branchTest32(Assembler::NonZero,
+                    Address(scratch, Shape::offsetOfObjectFlags()), Imm32(flag),
+                    failure->label());
+  return true;
+}
+
 bool IonCacheIRCompiler::emitGuardSpecificSymbol(SymbolOperandId symId,
                                                  uint32_t expectedOffset) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);

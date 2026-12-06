@@ -100,6 +100,11 @@ enum class ObjectFlag : uint32_t {
   // constructor. This excludes it from IsOptimizableRegExpObject.
   // If we run out of flag bits, this would be a good flag to try aliasing.
   LegacyFeaturesDisabled = 1 << 18,
+
+  // Foxhound: object holds or derives from attacker-controlled taint.
+  // Shapes with this flag never attach property read/has ICs and are never
+  // cached in MegamorphicCache.
+  IsInputObject = 1 << 19,
 };
 
 using ObjectFlags = EnumFlags<ObjectFlag>;

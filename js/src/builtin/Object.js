@@ -295,6 +295,7 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
     }
   }
 
+  var result;
   if (attrs & ACCESSOR_DESCRIPTOR_KIND) {
     // 6.2.4.5 ToPropertyDescriptor, step 15.
     if (attrs & DATA_DESCRIPTOR_KIND) {
@@ -302,28 +303,30 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
     }
 
     // Step 4 (accessor descriptor property).
-    return DefineProperty(obj, propertyKey, attrs, getter, setter, strict);
-  }
-
-  // Step 4 (data property descriptor with value).
-  if (hasValue) {
+    result = DefineProperty(obj, propertyKey, attrs, getter, setter, strict);
+  } else if (hasValue) {
+    // Step 4 (data property descriptor with value).
     // Use the inlinable DefineDataProperty function when possible.
-    if (strict) {
-      if (
-        (attrs & (ATTR_ENUMERABLE | ATTR_CONFIGURABLE | ATTR_WRITABLE)) ===
+    if (
+      strict &&
+      (attrs & (ATTR_ENUMERABLE | ATTR_CONFIGURABLE | ATTR_WRITABLE)) ===
         (ATTR_ENUMERABLE | ATTR_CONFIGURABLE | ATTR_WRITABLE)
-      ) {
-        DefineDataProperty(obj, propertyKey, value);
-        return true;
-      }
+    ) {
+      DefineDataProperty(obj, propertyKey, value);
+      result = true;
+    } else {
+      // The fifth argument is set to |null| to mark that |value| is present.
+      result = DefineProperty(obj, propertyKey, attrs, value, null, strict);
     }
-
-    // The fifth argument is set to |null| to mark that |value| is present.
-    return DefineProperty(obj, propertyKey, attrs, value, null, strict);
+  } else {
+    // Step 4 (generic property descriptor or data property without value).
+    result = DefineProperty(obj, propertyKey, attrs, undefined, undefined, strict);
   }
 
-  // Step 4 (generic property descriptor or data property without value).
-  return DefineProperty(obj, propertyKey, attrs, undefined, undefined, strict);
+  if (result) {
+    MaybeMarkInputObjectFromKey(obj, propertyKey);
+  }
+  return result;
 }
 
 // ES2017 draft rev 6859bb9ccaea9c6ede81d71e5320e3833b92cb3e
@@ -418,12 +421,13 @@ function ObjectGroupBy(items, callbackfn) {
     // GroupBy, step 6.h. (Not applicable)
 
     // GroupBy, step 6.i. (Inlined call to AddValueToKeyedGroup.)
-    var elements = obj[key];
+    var elements = GetPropertySuppressed(obj, key);
     if (elements === undefined) {
       DefineDataProperty(obj, key, [value]);
     } else {
       DefineDataProperty(elements, elements.length, value);
     }
+    MaybeMarkInputObjectFromKey(obj, key);
 
     // GroupBy, step 6.j.
     k += 1;

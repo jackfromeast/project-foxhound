@@ -36,6 +36,7 @@
 #include "js/GCHashTable.h"
 #include "js/Vector.h"
 #include "vm/AtomsTable.h"
+#include "vm/InputObject.h"
 #include "vm/InvalidatingFuse.h"
 #include "vm/JSObject.h"
 #include "vm/JSScript.h"
@@ -1053,7 +1054,24 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   // JSObject* => ObjectFuse* map for objects in this zone.
   js::ObjectFuseMap objectFuses;
 
+  // Foxhound: per-zone weak metadata table for marked input objects.
+  js::InputObjectMetadataMap& inputObjectMetadata() {
+    return inputObjectMetadata_;
+  }
+  const js::InputObjectMetadataMap& inputObjectMetadata() const {
+    return inputObjectMetadata_;
+  }
+  void noteDroppedZoneMark() { droppedZoneMarkCap_++; }
+  uint32_t takeDroppedZoneMarkCount() {
+    uint32_t count = droppedZoneMarkCap_;
+    droppedZoneMarkCap_ = 0;
+    return count;
+  }
+
  private:
+  js::InputObjectMetadataMap inputObjectMetadata_;
+  uint32_t droppedZoneMarkCap_ = 0;
+
   js::jit::JitZone* createJitZone(JSContext* cx);
 
   bool isQueuedForBackgroundSweep() { return isOnList(); }

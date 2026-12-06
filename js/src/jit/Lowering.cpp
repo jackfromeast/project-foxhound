@@ -5722,6 +5722,31 @@ void LIRGenerator::visitGuardSpecificAtom(MGuardSpecificAtom* ins) {
   assignSafepoint(guard, ins);
 }
 
+void LIRGenerator::visitGuardSpecificUntaintedAtom(
+    MGuardSpecificUntaintedAtom* ins) {
+  auto* guard = new (alloc())
+      LGuardSpecificUntaintedAtom(useRegister(ins->str()), temp());
+  assignSnapshot(guard, ins->bailoutKind());
+  add(guard, ins);
+  redefine(ins, ins->str());
+  assignSafepoint(guard, ins);
+}
+
+void LIRGenerator::visitGuardNotTaintedString(MGuardNotTaintedString* ins) {
+  auto* guard =
+      new (alloc()) LGuardNotTaintedString(useBox(ins->value()), temp());
+  assignSnapshot(guard, ins->bailoutKind());
+  add(guard, ins);
+}
+
+void LIRGenerator::visitGuardNoObjectFlag(MGuardNoObjectFlag* ins) {
+  auto* guard =
+      new (alloc()) LGuardNoObjectFlag(useRegister(ins->object()), temp());
+  assignSnapshot(guard, ins->bailoutKind());
+  add(guard, ins);
+  redefine(ins, ins->object());
+}
+
 void LIRGenerator::visitGuardSpecificSymbol(MGuardSpecificSymbol* ins) {
   auto* guard = new (alloc()) LGuardSpecificSymbol(useRegister(ins->symbol()));
   assignSnapshot(guard, ins->bailoutKind());

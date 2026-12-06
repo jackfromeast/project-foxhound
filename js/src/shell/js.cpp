@@ -10068,6 +10068,26 @@ static bool SetInputObjectsEnabled(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+static bool IsInputObject(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  if (args.length() < 1 || !args[0].isObject()) {
+    args.rval().setBoolean(false);
+    return true;
+  }
+  JSObject* obj = js::CheckedUnwrapStatic(&args[0].toObject());
+  bool marked = obj && obj->hasFlag(js::ObjectFlag::IsInputObject) &&
+                obj->zone()->inputObjectMetadata().lookup(obj) != nullptr;
+  args.rval().setBoolean(marked);
+  return true;
+}
+
+static bool TakeDroppedZoneMarkCount(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  uint32_t count = JS::TakeDroppedZoneMarkCount(cx->zone());
+  args.rval().setNumber(count);
+  return true;
+}
+
 static bool DefineStringProperty(JSContext* cx, HandleObject obj,
                                  const char* name, const char* value) {
   RootedString str(cx, JS_NewStringCopyZ(cx, value));
@@ -10142,6 +10162,15 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "setInputObjectsEnabled(on)",
 "  Foxhound: Enable or disable input-object marking and recording, flushing\n"
 "  JIT code and property caches on an off-to-on transition."),
+
+    JS_FN_HELP("isInputObject", IsInputObject, 1, 0,
+"isInputObject(obj)",
+"  Foxhound: Return true when obj carries ObjectFlag::IsInputObject and has\n"
+"  an active entry in its zone InputObjectMetadataMap."),
+
+    JS_FN_HELP("takeDroppedZoneMarkCount", TakeDroppedZoneMarkCount, 0, 0,
+"takeDroppedZoneMarkCount()",
+"  Foxhound: Return and reset the current zone's dropped mark-cap counter."),
 
     JS_FN_HELP("drainInputRecords", DrainInputRecords, 0, 0,
 "drainInputRecords()",

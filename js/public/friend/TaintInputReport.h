@@ -125,6 +125,9 @@ extern JS_PUBLIC_API bool GetInputObjectsEnabled();
 // assign caches after input-object tracking transitions from off to on.
 extern JS_PUBLIC_API void FlushJITAndCachesForInputObjects(JSContext* cx);
 
+// Drains the count of objects skipped in |zone| due to the per-zone mark cap.
+extern JS_PUBLIC_API uint32_t TakeDroppedZoneMarkCount(JS::Zone* zone);
+
 }  // namespace JS
 
 #endif  // js_friend_TaintInputReport_h

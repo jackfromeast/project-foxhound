@@ -87,10 +87,7 @@ class InputObjectMetadataMap {
              const GCVector<JSObject*, 0, SystemAllocPolicy>& nurseryKeys)
         : JS::WeakCache<Map>(zone), nurseryKeys_(nurseryKeys) {}
 
-    size_t traceWeak(JSTracer* trc, NeedsLock needsLock) override {
-      MOZ_ASSERT(nurseryKeys_.empty());
-      return JS::WeakCache<Map>::traceWeak(trc, needsLock);
-    }
+    size_t traceWeak(JSTracer* trc, NeedsLock needsLock) override;
   };
 
   GCVector<JSObject*, 0, SystemAllocPolicy> nurseryKeys_;

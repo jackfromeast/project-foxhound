@@ -4422,8 +4422,7 @@ AttachDecision SetPropIRGenerator::tryAttachStub() {
 
     uint32_t index;
     Int32OperandId indexId;
-    if (InputObjectsEnabled() && IsMarkableInputObject(obj) &&
-        idVal_.isString()) {
+    if (InputObjectsEnabled() && obj->is<PlainObject>() && idVal_.isString()) {
       writer.guardNotTaintedString(setElemKeyValueId());
     }
     if (maybeGuardInt32Index(idVal_, setElemKeyValueId(), &index, &indexId)) {
@@ -5062,7 +5061,7 @@ AttachDecision SetPropIRGenerator::tryAttachAddOrUpdateSparseElement(
     writer.guardClass(objId, GuardClassKind::PlainObject);
   }
 
-  if (InputObjectsEnabled() && IsMarkableInputObject(nobj)) {
+  if (InputObjectsEnabled() && nobj->is<PlainObject>()) {
     writer.guardNotTaintedString(rhsId);
   }
 

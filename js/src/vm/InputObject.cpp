@@ -50,6 +50,12 @@ const char* js::InputMarkViaName(InputMarkVia via) {
   return "key";
 }
 
+size_t InputObjectMetadataMap::SweptMap::traceWeak(JSTracer* trc,
+                                                   NeedsLock needsLock) {
+  MOZ_ASSERT_IF(trc->runtime()->gc.nursery().isEmpty(), nurseryKeys_.empty());
+  return JS::WeakCache<Map>::traceWeak(trc, needsLock);
+}
+
 void InputObjectMetadataMap::sweepAfterMinorGC(JSTracer* trc) {
   if (map_.get().empty()) {
     nurseryKeys_.clear();

@@ -1009,7 +1009,7 @@ void PlainObjectAssignCache::assertValid() const {
           !toPlain->hasFlag(ObjectFlag::IsInputObject)) {
         PlainObjectAssignCache& cache = cx->realm()->plainObjectAssignCache;
         cache.fill(&origToShape->asShared(), fromPlain->sharedShape(),
-                   newShape);
+                   toPlain->sharedShape());
       }
       return true;
     }

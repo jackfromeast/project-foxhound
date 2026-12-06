@@ -1339,8 +1339,8 @@ void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
 
 void InstallInputReportCallbacks(JSContext* aCx) {
   JS::SetInputReportCallbacks(aCx, &kInputReportCallbacks);
-  JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
   if (NS_IsMainThread()) {
+    JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
     for (const char* pref : kInputObjectsPrefs) {
       Preferences::RegisterCallback(OnInputObjectsPrefChanged,
                                     nsDependentCString(pref), aCx);

@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input object report budgets</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+add_task(async function test_input_object_budgets() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const batches = [];
+  const onReport = event => batches.push(event.detail);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=budgets");
+    const input = location.search;
+    const object = {fxRepeat: input};
+    const readSites = Array(300).fill("object.fxRepeat").join(",");
+    const readMany = new Function("object", `return [${readSites}];`);
+    is(readMany(object).length, 300, "each read site executes");
+    is(object.fxDistinct, undefined, "a distinct missing key is read");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    ok(batches.length > 0, "input reports were delivered");
+    const records = batches.flatMap(batch => batch.records);
+    ok(records.some(record => record.kind === "property" &&
+      record.key === "fxDistinct" && !record.present),
+       "a distinct property read survives the repeat cap");
+
+    const dropped = batches.at(-1).dropped;
+    const expectedKeys = ["excerpt", "repeat", "object_repeat", "keyless_site",
+      "kind_budget", "distinct_key", "bytes", "dedup_table",
+      "zone_mark_cap", "oom", "no_window"];
+    SimpleTest.isDeeply(Object.keys(dropped).sort(), expectedKeys.sort(),
+                        "all eleven drop reasons appear on the wire");
+    for (const key of expectedKeys) {
+      is(typeof dropped[key], "number", `${key} is a numeric counter`);
+    }
+    ok(dropped.object_repeat > 0, "per-object repeat cap is reported");
+
+    const objects = [];
+    for (let i = 0; i < 4200; i++) {
+      const item = {};
+      item.fxValue = input;
+      objects.push(item);
+    }
+    is(objects.length, 4200, "marked objects remain live");
+    is(location.search, input, "a source read flushes zone mark drops");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(batches.some(batch => batch.dropped.zone_mark_cap > 0),
+       "per-zone mark cap is reported");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+</script>

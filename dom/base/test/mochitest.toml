@@ -487,6 +487,14 @@ skip-if = [
 
 ["test_innersize_scrollport.html"]
 
+["test_input_objects_budgets.html"]
+
+["test_input_objects_cookie.html"]
+
+["test_input_objects_messages.html"]
+
+["test_input_objects_records.html"]
+
 ["test_input_vsync_alignment_inner_event_loop.html"]
 
 ["test_input_vsync_alignment_input_while_vsync.html"]

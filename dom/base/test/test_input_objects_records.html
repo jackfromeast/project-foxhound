@@ -1,0 +1,171 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input object property reports</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+add_task(async function test_property_records_and_pref_toggle() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=record");
+    const query = location.search;
+    const object = {foxhoundValue: query};
+    is(object.foxhoundValue, query, "present property keeps its value");
+    is(object.foxhoundAbsent, undefined, "absent property stays absent");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const present = records.find(record => record.kind === "property" &&
+      record.key === "foxhoundValue");
+    const absent = records.find(record => record.kind === "property" &&
+      record.key === "foxhoundAbsent");
+    ok(present, "present property has a record");
+    ok(absent, "absent property has a record");
+    if (present && absent) {
+      is(present.source, "object", "record identifies an object read");
+      is(present.operation, "GetProp", "record identifies property access");
+      is(present.present, true, "present property is reported as present");
+      is(present.excerpt, query, "record includes the public value");
+      is(present.via, "value", "record identifies value marking");
+      ok(present.mark > 0, "record includes a mark identifier");
+      ok(present.taint_sources.includes("location.search"),
+         "record includes the attacker source");
+      ok(present.site && typeof present.site.filename === "string",
+         "record includes the read site");
+      is(absent.present, false, "absent property is reported as absent");
+      is(absent.excerpt, null, "absent property has no excerpt");
+      is(absent.mark, present.mark, "reads share their object mark");
+    }
+
+    const clone = structuredClone({foxhoundClone: query});
+    is(clone.foxhoundClone, query, "structured clone keeps its string");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(records.some(record => record.kind === "property" &&
+      record.key === "foxhoundClone" && record.present &&
+      record.taint_sources.includes("location.search")),
+       "string-bearing structured clone is marked");
+
+    const longKey = "k".repeat(255) + String.fromCodePoint(0x1f600) + "tail";
+    object[longKey] = 7;
+    is(object[longKey], 7, "long property key remains readable");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const cutRecord = records.find(record => record.kind === "property" &&
+      record.key === "k".repeat(255));
+    ok(cutRecord, "long property key has a record");
+    if (cutRecord) {
+      is(cutRecord.key_cut, true, "long property key reports truncation");
+      is(cutRecord.key.length, 255, "truncation preserves surrogate pairs");
+    }
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", false],
+    ]});
+    is(object.foxhoundOff, undefined, "pref-off read is unchanged");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!records.some(record => record.key === "foxhoundOff"),
+       "pref-off read produces no property record");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", true],
+    ]});
+    is(object.foxhoundOn, undefined, "pref-on read is unchanged");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(records.some(record => record.kind === "property" &&
+      record.key === "foxhoundOn" && !record.present),
+       "pref-on read produces a property record");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", false],
+    ]});
+    is(object.foxhoundOffAgain, undefined, "second pref-off read is unchanged");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!records.some(record => record.key === "foxhoundOffAgain"),
+       "second pref-off read produces no property record");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+    await SpecialPowers.popPrefEnv();
+    await SpecialPowers.popPrefEnv();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_warmed_assign_and_disabled_reports() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", false],
+  ]});
+
+  let prefLevels = 1;
+  const originalURL = location.href;
+  const records = [];
+  let eventCount = 0;
+  const onReport = event => {
+    eventCount++;
+    records.push(...event.detail.records);
+  };
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=warmedAssign");
+    const query = location.search;
+    const source = {foxhoundWarmAssign: query};
+    function copy() {
+      return Object.assign({}, source);
+    }
+
+    for (let i = 0; i < 3000; i++) {
+      copy();
+    }
+    is(copy().foxhoundWarmAssign, query, "pref-off copy keeps its value");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!records.some(record => record.key === "foxhoundWarmAssign"),
+       "pref-off copy emits no property report");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", true],
+    ]});
+    prefLevels++;
+    const target = copy();
+    is(target.foxhoundWarmAssign, query, "pref-on copy keeps its value");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(records.some(record => record.kind === "property" &&
+      record.key === "foxhoundWarmAssign" && record.present &&
+      record.taint_sources.includes("location.search")),
+       "warmed Object.assign marks its target after enabling");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_objects.enabled", false],
+    ]});
+    prefLevels++;
+    is(target.foxhoundWarmStopped, undefined, "pref-off copy remains readable");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!records.some(record => record.key === "foxhoundWarmStopped"),
+       "pref-off immediately stops reports on the marked target");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_report.enabled", false],
+    ]});
+    prefLevels++;
+    const before = eventCount;
+    is(location.search, query, "source remains readable with reports disabled");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    is(eventCount, before, "disabled input reports emit no event");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    while (prefLevels-- > 0) {
+      await SpecialPowers.popPrefEnv();
+    }
+  }
+});
+</script>

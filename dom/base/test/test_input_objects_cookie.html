@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input object cookie redaction</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+add_task(async function test_cookie_redaction() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=cookie");
+    document.cookie = "foxtrot_input_object=private_value; path=/tests/dom/base/test";
+    const cookie = document.cookie;
+    ok(cookie.includes("foxtrot_input_object=private_value"),
+       "test cookie is available");
+
+    const object = {foxhoundQuery: location.search};
+    object.foxhoundCookie = cookie;
+    is(object.foxhoundQuery, location.search, "query property is present");
+    is(object.foxhoundCookie, cookie, "cookie property is present");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const propertyRecords = records.filter(record =>
+      record.kind === "property" &&
+      ["foxhoundQuery", "foxhoundCookie"].includes(record.key));
+    is(propertyRecords.length, 2, "both properties are reported");
+    for (const record of propertyRecords) {
+      is(record.excerpt, null, "cookie source redacts every object excerpt");
+      ok(record.taint_sources.includes("document.cookie"),
+         "record retains the cookie source name");
+    }
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    document.cookie =
+      "foxtrot_input_object=; path=/tests/dom/base/test; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+</script>

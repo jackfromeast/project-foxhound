@@ -51,6 +51,8 @@ function testMarkedIteratorResultBailout() {
     assertEq(otherDone, otherValue);
     if (reachedIon) {
       assertEq(ionDone || (bailedFromIon && otherDone), true);
+    } else {
+      assertEq(otherDone, true);
     }
   } finally {
     setInputRecording(false);

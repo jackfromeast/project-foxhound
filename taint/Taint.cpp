@@ -158,8 +158,21 @@ void TaintOperation::dump(const TaintOperation& op) {
 void TaintOperation::dump(const TaintOperation& op) {}
 #endif
 
+namespace {
+
+uint32_t ComputeAttackerSourceMask(const TaintNode* parent,
+                                   const TaintOperation& operation) noexcept {
+  return (parent ? parent->attackerSourceMask() : 0u) |
+         (operation.isSource() ? AttackerSourceBit(operation.name()) : 0u);
+}
+
+}  // namespace
+
 TaintNode::TaintNode(TaintNode* parent, const TaintOperation& operation)
-    : parent_(parent), refcount_(1), operation_(operation) {
+    : parent_(parent),
+      refcount_(1),
+      attackerSourceMask_(ComputeAttackerSourceMask(parent, operation)),
+      operation_(operation) {
   MOZ_COUNT_CTOR(TaintNode);
   if (parent_) {
     parent_->addref();
@@ -167,7 +180,10 @@ TaintNode::TaintNode(TaintNode* parent, const TaintOperation& operation)
 }
 
 TaintNode::TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept
-    : parent_(parent), refcount_(1), operation_(std::move(operation)) {
+    : parent_(parent),
+      refcount_(1),
+      attackerSourceMask_(ComputeAttackerSourceMask(parent, operation)),
+      operation_(std::move(operation)) {
   MOZ_COUNT_CTOR(TaintNode);
   if (parent_) {
     parent_->addref();
@@ -175,13 +191,47 @@ TaintNode::TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept
 }
 
 TaintNode::TaintNode(const TaintOperation& operation)
-    : parent_(nullptr), refcount_(1), operation_(operation) {
+    : parent_(nullptr),
+      refcount_(1),
+      attackerSourceMask_(ComputeAttackerSourceMask(nullptr, operation)),
+      operation_(operation) {
   MOZ_COUNT_CTOR(TaintNode);
 }
 
 TaintNode::TaintNode(TaintOperation&& operation) noexcept
-    : parent_(nullptr), refcount_(1), operation_(std::move(operation)) {
+    : parent_(nullptr),
+      refcount_(1),
+      attackerSourceMask_(ComputeAttackerSourceMask(nullptr, operation)),
+      operation_(std::move(operation)) {
   MOZ_COUNT_CTOR(TaintNode);
+}
+
+uint32_t CollectAttackerSourceMask(const StringTaint& taint,
+                                   TaintFlow* outFlow) {
+  if (!taint.hasTaint()) {
+    return 0u;
+  }
+  uint32_t mask = 0u;
+  bool hasSecretFlow = false;
+  for (const TaintRange& range : taint) {
+    TaintNode* head = range.flow().head();
+    if (!head) {
+      continue;
+    }
+    uint32_t rangeMask = head->attackerSourceMask();
+    if (rangeMask == 0u) {
+      continue;
+    }
+    mask |= rangeMask;
+    if (outFlow) {
+      bool rangeIsSecret = (rangeMask & kSecretAttackerSourceMask) != 0u;
+      if (!outFlow->isNotEmpty() || (!hasSecretFlow && rangeIsSecret)) {
+        *outFlow = range.flow();
+        hasSecretFlow = rangeIsSecret;
+      }
+    }
+  }
+  return mask;
 }
 
 void TaintNode::addref() {

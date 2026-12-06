@@ -182,37 +182,6 @@ static_assert(std::is_sorted(std::begin(kSourcePrefs), std::end(kSourcePrefs),
 static_assert(std::is_sorted(std::begin(kSinkPrefs), std::end(kSinkPrefs),
                              TaintPrefLess));
 
-// Foxhound: the sources an attacker fills directly, or through a write gadget
-// in storage or cookies. A derived object such as URLSearchParams is an input
-// only when it carries one of them. Must be sorted.
-constexpr std::string_view kAttackerSources[] = {
-    "HashChangeEvent",
-    "MessageEvent",
-    "NavigationDestination.url",
-    "NavigationHistoryEntry.url",
-    "StorageEvent",
-    "WebSocket.MessageEvent.data",
-    "WorkerLocation.hash",
-    "WorkerLocation.href",
-    "WorkerLocation.pathname",
-    "WorkerLocation.search",
-    "cookieStore.get",
-    "document.baseURI",
-    "document.cookie",
-    "document.documentURI",
-    "document.referrer",
-    "localStorage.getItem",
-    "location.hash",
-    "location.href",
-    "location.pathname",
-    "location.search",
-    "sessionStorage.getItem",
-    "window.name",
-};
-
-static_assert(std::is_sorted(std::begin(kAttackerSources),
-                             std::end(kAttackerSources)));
-
 constexpr bool IsSourceName(std::string_view aName) {
   return std::binary_search(std::begin(kSourcePrefs), std::end(kSourcePrefs),
                             TaintPref{aName, nullptr}, TaintPrefLess);
@@ -949,9 +918,7 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 bool IsTaintSourceActive(const char* aName) { return isSourceActive(aName); }
 
 bool IsAttackerTaintSource(const char* aName) {
-  return std::binary_search(std::begin(kAttackerSources),
-                            std::end(kAttackerSources),
-                            std::string_view(aName));
+  return aName && AttackerSourceBit(std::string_view(aName)) != 0u;
 }
 
 void CollectAttackerSources(const StringTaint& aTaint,

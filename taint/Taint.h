@@ -12,12 +12,15 @@
 #ifndef _Taint_h
 #define _Taint_h
 
-#include <initializer_list>
-#include <string>
-#include <vector>
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdint>
+#include <initializer_list>
+#include <iterator>
+#include <string>
 #include <string_view>
+#include <vector>
 
 // It appears that source_location is not supported as standard and
 // breaks windows builds. Keep it behind a debug macro for now.
@@ -209,6 +212,10 @@ class TaintNode {
   // Returns the operation associated with this taint node.
   const TaintOperation& operation() const { return operation_; }
 
+  // Cached bitmask of kAttackerSources reached through source nodes along this
+  // node's ancestry chain.
+  uint32_t attackerSourceMask() const { return attackerSourceMask_; }
+
  private:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
   // through release().
@@ -220,6 +227,8 @@ class TaintNode {
 
   std::atomic_uint32_t refcount_;
 
+  uint32_t attackerSourceMask_;
+
   // The operation that led to the creation of this node.
   TaintOperation operation_;
 
@@ -228,6 +237,62 @@ class TaintNode {
   TaintNode(const TaintNode& other) = delete;
   TaintNode& operator=(const TaintNode& other) = delete;
 };
+
+static_assert(
+    sizeof(void*) != 8 || alignof(TaintOperation) < 8 ||
+        sizeof(TaintNode) == sizeof(void*) + 8 + sizeof(TaintOperation),
+    "attackerSourceMask_ must fit inside existing TaintNode padding on 64-bit");
+
+// Foxhound: sources an attacker fills directly, or through a write gadget in
+// storage or cookies. Must remain sorted.
+inline constexpr std::string_view kAttackerSources[] = {
+    "HashChangeEvent",
+    "MessageEvent",
+    "NavigationDestination.url",
+    "NavigationHistoryEntry.url",
+    "StorageEvent",
+    "WebSocket.MessageEvent.data",
+    "WorkerLocation.hash",
+    "WorkerLocation.href",
+    "WorkerLocation.pathname",
+    "WorkerLocation.search",
+    "cookieStore.get",
+    "document.baseURI",
+    "document.cookie",
+    "document.documentURI",
+    "document.referrer",
+    "localStorage.getItem",
+    "location.hash",
+    "location.href",
+    "location.pathname",
+    "location.search",
+    "sessionStorage.getItem",
+    "window.name",
+};
+
+static_assert(std::size(kAttackerSources) <= 32,
+              "kAttackerSources must fit in a 32-bit mask");
+static_assert(std::is_sorted(std::begin(kAttackerSources),
+                             std::end(kAttackerSources)),
+              "kAttackerSources must be sorted");
+
+inline constexpr uint32_t kValidAttackerSourceMask =
+    (uint32_t{1} << std::size(kAttackerSources)) - 1u;
+
+constexpr uint32_t AttackerSourceBit(std::string_view name) noexcept {
+  const auto* begin = std::begin(kAttackerSources);
+  const auto* end = std::end(kAttackerSources);
+  const auto* it = std::lower_bound(begin, end, name);
+  if (it == end || *it != name) {
+    return 0u;
+  }
+  return uint32_t{1} << static_cast<uint32_t>(it - begin);
+}
+
+inline constexpr uint32_t kSecretAttackerSourceMask =
+    AttackerSourceBit("document.cookie") | AttackerSourceBit("cookieStore.get");
+static_assert(kSecretAttackerSourceMask != 0u,
+              "cookie attacker sources must be present in kAttackerSources");
 
 /*
  * Taint flows.
@@ -675,6 +740,12 @@ static_assert(sizeof(StringTaint) == sizeof(void*),
 // temporary, which dangles when it is bound to a reference that outlives the
 // expression, as the parser's source units keep their taint.
 const StringTaint& EmptyTaintRef();
+
+// Foxhound: OR attackerSourceMask across all taint ranges of |taint|. If
+// |outFlow| is non-null, stores the first attacker-sourced flow, preferring
+// flows carrying kSecretAttackerSourceMask.
+uint32_t CollectAttackerSourceMask(const StringTaint& taint,
+                                   TaintFlow* outFlow = nullptr);
 
 /*
  * A version of StringTaint which deletes the taint range pointer when

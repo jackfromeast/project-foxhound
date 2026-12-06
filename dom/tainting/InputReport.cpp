@@ -14,6 +14,7 @@
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/CycleCollectedJSContext.h"
 #include "mozilla/EventDispatcher.h"
+#include "mozilla/Preferences.h"
 #include "mozilla/RandomNum.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CustomEvent.h"
@@ -22,6 +23,7 @@
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerPrivate.h"
 #include "mozilla/dom/WorkerScope.h"
+#include "mozilla/dom/workerinternals/RuntimeService.h"
 #include "nsContentUtils.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIGlobalObject.h"
@@ -1215,10 +1217,51 @@ bool GetTaintReportTargets(JSContext* aCx, JS::Handle<JSObject*> aGlobal,
 const JS::InputReportCallbacks kInputReportCallbacks = {ReportEngineRecord,
                                                         GetTaintReportTargets};
 
+constexpr const char* kInputObjectsPrefs[] = {
+    "tainting.active",
+    "tainting.input_report.enabled",
+    "tainting.input_objects.enabled",
+};
+
+bool EffectiveInputObjectsEnabled() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_input_report_enabled() &&
+         StaticPrefs::tainting_input_objects_enabled();
+}
+
+void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
+  MOZ_ASSERT(NS_IsMainThread());
+  bool wasEnabled = JS::GetInputObjectsEnabled();
+  bool nowEnabled = EffectiveInputObjectsEnabled();
+  JS::SetInputObjectsEnabled(nowEnabled);
+  if (!wasEnabled && nowEnabled) {
+    if (auto* cx = static_cast<JSContext*>(aClosure)) {
+      JS::FlushJITAndCachesForInputObjects(cx);
+    }
+    if (auto* rts = workerinternals::RuntimeService::GetService()) {
+      rts->FlushJITAndCachesForInputObjectsAllWorkers();
+    }
+  }
+}
+
 }  // namespace
 
 void InstallInputReportCallbacks(JSContext* aCx) {
   JS::SetInputReportCallbacks(aCx, &kInputReportCallbacks);
+  JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
+  if (NS_IsMainThread()) {
+    for (const char* pref : kInputObjectsPrefs) {
+      Preferences::RegisterCallback(OnInputObjectsPrefChanged, pref, aCx);
+    }
+  }
+}
+
+void UninstallInputReportCallbacks(JSContext* aCx) {
+  if (NS_IsMainThread()) {
+    for (const char* pref : kInputObjectsPrefs) {
+      Preferences::UnregisterCallback(OnInputObjectsPrefChanged, pref, aCx);
+    }
+  }
 }
 
 }  // namespace mozilla::dom

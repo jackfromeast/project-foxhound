@@ -116,6 +116,15 @@ class MOZ_RAII JS_PUBLIC_API AutoTaintReportDispatch {
   ~AutoTaintReportDispatch();
 };
 
+// Mirrors tainting.active && tainting.input_report.enabled &&
+// tainting.input_objects.enabled into SpiderMonkey via a relaxed atomic.
+extern JS_PUBLIC_API void SetInputObjectsEnabled(bool enabled);
+extern JS_PUBLIC_API bool GetInputObjectsEnabled();
+
+// Discards JIT code, megamorphic property caches, and per-realm plain-object
+// assign caches after input-object tracking transitions from off to on.
+extern JS_PUBLIC_API void FlushJITAndCachesForInputObjects(JSContext* cx);
+
 }  // namespace JS
 
 #endif  // js_friend_TaintInputReport_h

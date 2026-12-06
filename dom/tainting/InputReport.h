@@ -132,6 +132,9 @@ MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);
 // Installs the engine callbacks (js/friend/TaintInputReport.h) on a context.
 void InstallInputReportCallbacks(JSContext* aCx);
 
+// Unregisters main-thread pref observers installed with aCx.
+void UninstallInputReportCallbacks(JSContext* aCx);
+
 }  // namespace mozilla::dom
 
 #endif  // mozilla_dom_InputReport_h

@@ -1054,6 +1054,8 @@ XPCJSContext::~XPCJSContext() {
   Preferences::UnregisterCallback(ReloadPrefsCallback, "fuzzing.enabled", this);
 #endif
 
+  mozilla::dom::UninstallInputReportCallbacks(Context());
+
   // Clear any pending exception.  It might be an XPCWrappedJS, and if we try
   // to destroy it later we will crash.
   SetPendingException(nullptr);

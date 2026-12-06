@@ -19107,6 +19107,13 @@
   value: false
   mirror: always
 
+# Foxhound: track attacker-derived objects and record their property lookups
+# as kind "property" in __inputreport when input reports are enabled.
+- name: tainting.input_objects.enabled
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: for tests only. Puts the tier of the reading frame into the dedup
 # key of input reports, so that every tier that reads an input reports it.
 - name: tainting.input_report.tier_in_key

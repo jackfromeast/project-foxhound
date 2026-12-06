@@ -10056,6 +10056,18 @@ static bool SetInputRecording(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+static bool SetInputObjectsEnabled(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  bool wasEnabled = JS::GetInputObjectsEnabled();
+  bool enabled = ToBoolean(args.get(0));
+  JS::SetInputObjectsEnabled(enabled);
+  if (!wasEnabled && enabled) {
+    JS::FlushJITAndCachesForInputObjects(cx);
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
 static bool DefineStringProperty(JSContext* cx, HandleObject obj,
                                  const char* name, const char* value) {
   RootedString str(cx, JS_NewStringCopyZ(cx, value));
@@ -10125,6 +10137,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "setInputRecording(on)",
 "  Foxhound: Turn the recording of input reports on or off, and clear the\n"
 "  records. FakeDOMObject's doFoo and inputRead make records."),
+
+    JS_FN_HELP("setInputObjectsEnabled", SetInputObjectsEnabled, 1, 0,
+"setInputObjectsEnabled(on)",
+"  Foxhound: Enable or disable input-object marking and recording, flushing\n"
+"  JIT code and property caches on an off-to-on transition."),
 
     JS_FN_HELP("drainInputRecords", DrainInputRecords, 0, 0,
 "drainInputRecords()",

@@ -16,6 +16,8 @@
 #include <utility>
 
 #include "jsapi.h"
+#include "gc/GC.h"
+#include "gc/PublicIterators.h"
 #include "jit/BaselineFrame.h"
 #include "js/Array.h"
 #include "js/CharacterEncoding.h"
@@ -28,6 +30,8 @@
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/JSONPrinter.h"
+#include "vm/Realm.h"
+#include "vm/Runtime.h"
 #include "vm/StringType.h"
 
 using namespace JS;
@@ -732,4 +736,24 @@ JS::AutoTaintReportDispatch::AutoTaintReportDispatch(JSContext* cx) : cx_(cx) {
 JS::AutoTaintReportDispatch::~AutoTaintReportDispatch() {
   MOZ_ASSERT(cx_->taintReportDispatchDepth > 0);
   cx_->taintReportDispatchDepth--;
+}
+
+mozilla::Atomic<bool, mozilla::Relaxed> js::gInputObjectsEnabled(false);
+
+void JS::SetInputObjectsEnabled(bool enabled) {
+  js::gInputObjectsEnabled = enabled;
+}
+
+bool JS::GetInputObjectsEnabled() { return js::gInputObjectsEnabled; }
+
+void JS::FlushJITAndCachesForInputObjects(JSContext* cx) {
+  JSRuntime* rt = cx->runtime();
+  js::ReleaseAllJITCode(rt->gcContext());
+  rt->caches().megamorphicCache.bumpGeneration();
+  if (auto& setCache = rt->caches().megamorphicSetPropCache) {
+    setCache->bumpGeneration();
+  }
+  for (js::RealmsIter realm(rt); !realm.done(); realm.next()) {
+    realm->plainObjectAssignCache.purge();
+  }
 }

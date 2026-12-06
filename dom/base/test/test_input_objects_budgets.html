@@ -130,7 +130,10 @@ add_task(async function test_tainting_active_false_and_incremental_gc() {
         typeof testing.startgc === "function" &&
         typeof testing.gcslice === "function" &&
         typeof testing.gcstate === "function") {
-      testing.gczeal(19, 1);
+      if (typeof testing.finishgc === "function") {
+        testing.finishgc();
+      }
+      testing.gczeal(19, 0);
       try {
         if (typeof testing.schedulezone === "function") {
           testing.schedulezone(window);
@@ -146,6 +149,9 @@ add_task(async function test_tainting_active_false_and_incremental_gc() {
         ok(slices > 0, "incremental GC executed sweep slices");
       } finally {
         testing.gczeal(0);
+        if (typeof testing.finishgc === "function") {
+          testing.finishgc();
+        }
       }
       ok(true, "incremental GC sweep with nursery-marked objects succeeded");
     }

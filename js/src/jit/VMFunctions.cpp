@@ -30,6 +30,7 @@
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
 #include "vm/Float16.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSAtomUtils.h"  // AtomizeString
 #include "vm/PlainObject.h"  // js::PlainObject
@@ -1767,6 +1768,9 @@ static MOZ_ALWAYS_INLINE bool MaybeGetNativePropertyAndWriteToCache(
 
   size_t numHops = 0;
   while (true) {
+    if (InputObjectsEnabled() && nobj->hasFlag(ObjectFlag::IsInputObject)) {
+      return false;
+    }
     MOZ_ASSERT(!nobj->getOpsLookupProperty());
 
     uint32_t index;
@@ -2175,6 +2179,10 @@ bool HasNativeDataPropertyPure(JSContext* cx, JSObject* obj,
       return false;
     }
 
+    if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
+      return false;
+    }
+
     MOZ_ASSERT(!obj->getOpsLookupProperty());
 
     NativeObject* nobj = &obj->as<NativeObject>();
@@ -2242,6 +2250,10 @@ bool HasNativeElementPure(JSContext* cx, NativeObject* obj, int32_t index,
                           Value* vp) {
   AutoUnsafeCallWithABI unsafe;
 
+  if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
+    return false;
+  }
+
   MOZ_ASSERT(obj->is<NativeObject>());
   MOZ_ASSERT(!obj->getOpsHasProperty());
   MOZ_ASSERT(!obj->getOpsLookupProperty());
@@ -2287,6 +2299,11 @@ static bool TryAddOrSetNativeObjectProperty(JSContext* cx,
                                             PropertyKey key, HandleValue value,
                                             bool* optimized) {
   MOZ_ASSERT(!*optimized);
+
+  if (InputObjectsEnabled() && value.isString() &&
+      value.toString()->isTainted() && IsMarkableInputObject(obj)) {
+    return true;
+  }
 
   Shape* receiverShape = obj->shape();
   MegamorphicSetPropCache& cache = *cx->caches().megamorphicSetPropCache;
@@ -2419,7 +2436,9 @@ static bool TryAddOrSetNativeObjectProperty(JSContext* cx,
 template <bool Cached>
 bool SetElementMegamorphic(JSContext* cx, HandleObject obj, HandleValue index,
                            HandleValue value, bool strict) {
-  if (obj->is<NativeObject>() &&
+  bool taintedKey = InputObjectsEnabled() && obj->is<PlainObject>() &&
+                    index.isString() && index.toString()->isTainted();
+  if (!taintedKey && obj->is<NativeObject>() &&
       obj.as<NativeObject>()->canDoSetPropertyFastpath()) {
     PropertyKey key;
     if (ValueToAtomOrSymbolPure(cx, index, &key)) {

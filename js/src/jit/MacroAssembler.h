@@ -5145,7 +5145,8 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void loadJitActivation(Register dest);
 
   void guardSpecificAtom(Register str, JSOffThreadAtom* atom, Register scratch,
-                         const LiveRegisterSet& volatileRegs, Label* fail);
+                         const LiveRegisterSet& volatileRegs, Label* fail,
+                         bool requireUntainted = false);
 
   void guardStringToInt32(Register str, Register output, Register scratch,
                           LiveRegisterSet volatileRegs, Label* fail);

@@ -30,6 +30,7 @@
 #include "util/DifferentialTesting.h"
 #include "util/Poison.h"
 #include "vm/GlobalObject.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
@@ -1012,6 +1013,9 @@ static inline bool CanCompareIterableObjectToCache(JSObject* obj) {
 }
 
 static bool CanStoreInIteratorCache(JSObject* obj) {
+  if (InputObjectsEnabled() && HasInputObjectOnProtoChain(obj)) {
+    return false;
+  }
   do {
     MOZ_ASSERT(obj->as<NativeObject>().getDenseInitializedLength() == 0);
 
@@ -1214,8 +1218,12 @@ static PropertyIteratorObject* GetIteratorImpl(JSContext* cx, HandleObject obj,
              "We may end up allocating shapes in the wrong zone!");
 
   uint32_t cacheableProtoChainLength = 0;
-  if (PropertyIteratorObject* iterobj = LookupInIteratorCache(
-          cx, obj, &cacheableProtoChainLength, !forObjectKeys)) {
+  PropertyIteratorObject* cached = nullptr;
+  if (!InputObjectsEnabled() || !HasInputObjectOnProtoChain(obj)) {
+    cached = LookupInIteratorCache(cx, obj, &cacheableProtoChainLength,
+                                   !forObjectKeys);
+  }
+  if (PropertyIteratorObject* iterobj = cached) {
     NativeIterator* ni = iterobj->getNativeIterator();
     bool recreateWithIndices = wantIndices && ni->indicesSupported();
     bool recreateWithProtoProperties =

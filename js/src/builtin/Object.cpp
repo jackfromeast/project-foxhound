@@ -1588,6 +1588,12 @@ static bool TryEnumerableOwnPropertiesNative(JSContext* cx, HandleObject obj,
     return true;
   }
 
+  if (kind != EnumerableOwnPropertiesKind::Values &&
+      MOZ_UNLIKELY(InputObjectsEnabled() &&
+                   obj->hasFlag(ObjectFlag::IsInputObject))) {
+    return true;
+  }
+
   Handle<NativeObject*> nobj = obj.as<NativeObject>();
 
   // Resolve lazy properties on |nobj|.
@@ -1906,6 +1912,11 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
     return false;
   }
 
+  TaintFlow inputKeyFlow;
+  if constexpr (kind == EnumerableOwnPropertiesKind::KeysAndValues) {
+    LookupInputObjectFlow(obj, &inputKeyFlow);
+  }
+
   RootedId id(cx);
   RootedValue key(cx);
   RootedValue value(cx);
@@ -1969,8 +1980,24 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
     // Steps 4.a.ii.2.b-c.
     if (kind == EnumerableOwnPropertiesKind::Values) {
       properties[out++].set(value);
-    } else if (!NewValuePair(cx, key, value, properties[out++])) {
-      return false;
+    } else {
+      if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && key.isString() &&
+          key.toString()->length() > 0) {
+        Rooted<JSLinearString*> linearKey(cx,
+                                          key.toString()->ensureLinear(cx));
+        if (!linearKey) {
+          return false;
+        }
+        JSLinearString* cloned =
+            CloneAndTaintKey(cx, linearKey, inputKeyFlow, "Object.entries");
+        if (!cloned) {
+          return false;
+        }
+        key.setString(cloned);
+      }
+      if (!NewValuePair(cx, key, value, properties[out++])) {
+        return false;
+      }
     }
   }
 
@@ -2085,12 +2112,34 @@ bool js::GetOwnPropertyKeys(JSContext* cx, HandleObject obj, unsigned flags,
 
   array->ensureDenseInitializedLength(0, keys.length());
 
+  TaintFlow inputKeyFlow;
+  const char* inputKeyOp = nullptr;
+  if (!(flags & JSITER_SYMBOLSONLY) &&
+      LookupInputObjectFlow(obj, &inputKeyFlow)) {
+    inputKeyOp = (flags & JSITER_SYMBOLS)  ? "Reflect.ownKeys"
+                 : (flags & JSITER_HIDDEN) ? "Object.getOwnPropertyNames"
+                                           : "Object.keys";
+  }
+
   RootedValue val(cx);
   for (size_t i = 0, len = keys.length(); i < len; i++) {
     MOZ_ASSERT_IF(keys[i].isSymbol(), flags & JSITER_SYMBOLS);
     MOZ_ASSERT_IF(!keys[i].isSymbol(), !(flags & JSITER_SYMBOLSONLY));
     if (!IdToStringOrSymbol(cx, keys[i], &val)) {
       return false;
+    }
+    if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && val.isString() &&
+        val.toString()->length() > 0) {
+      Rooted<JSLinearString*> linearKey(cx, val.toString()->ensureLinear(cx));
+      if (!linearKey) {
+        return false;
+      }
+      JSLinearString* cloned =
+          CloneAndTaintKey(cx, linearKey, inputKeyFlow, inputKeyOp);
+      if (!cloned) {
+        return false;
+      }
+      val.setString(cloned);
     }
     array->initDenseElement(i, val);
   }

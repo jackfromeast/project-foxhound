@@ -608,8 +608,85 @@ static bool intrinsic_MaybeMarkInputObjectFromKey(JSContext* cx, unsigned argc,
   MOZ_ASSERT(args[0].isObject());
 
   RootedObject obj(cx, &args[0].toObject());
-  if (!MaybeMarkInputObjectFromValue(cx, obj, args[1], InputMarkVia::Key)) {
+  InputMarkVia via =
+      obj->is<MapObject>() ? InputMarkVia::MapKey : InputMarkVia::Key;
+  if (!MaybeMarkInputObjectFromValue(cx, obj, args[1], via)) {
     return false;
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
+static bool intrinsic_MapGetSuppressed(JSContext* cx, unsigned argc,
+                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args[0].isObject() && args[0].toObject().is<MapObject>());
+
+  Rooted<MapObject*> mapObj(cx, &args[0].toObject().as<MapObject>());
+  AutoSuppressInputObjectRecord suppress(cx);
+  return mapObj->get(cx, args[1], args.rval());
+}
+
+static bool intrinsic_SetHasSuppressed(JSContext* cx, unsigned argc,
+                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args[0].isObject() && args[0].toObject().is<SetObject>());
+
+  Rooted<SetObject*> setObj(cx, &args[0].toObject().as<SetObject>());
+  bool found = false;
+  {
+    AutoSuppressInputObjectRecord suppress(cx);
+    if (!setObj->has(cx, args[1], &found)) {
+      return false;
+    }
+  }
+  args.rval().setBoolean(found);
+  return true;
+}
+
+static bool intrinsic_CallSetRecordHasSuppressed(JSContext* cx, unsigned argc,
+                                                 Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 3);
+
+  bool suppress = false;
+  if (MOZ_UNLIKELY(InputObjectsEnabled()) && args[0].isObject()) {
+    JSObject* fn = CheckedUnwrapStatic(&args[0].toObject());
+    JSNative setHas = SetObject::has;
+    JSNative mapHas = MapObject::has;
+    suppress =
+        fn && (IsNativeFunction(fn, setHas) || IsNativeFunction(fn, mapHas));
+  }
+  if (suppress) {
+    AutoSuppressInputObjectRecord guard(cx);
+    return Call(cx, args[0], args[1], args[2], args.rval());
+  }
+  return Call(cx, args[0], args[1], args[2], args.rval());
+}
+
+static bool intrinsic_PropagateInputObjectMarkIfMarked(JSContext* cx,
+                                                       unsigned argc,
+                                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args[0].isObject());
+
+  if (MOZ_UNLIKELY(InputObjectsEnabled()) && args[1].isObject()) {
+    JSObject* unwrapped = UnwrapInputObjectSource(&args[1].toObject());
+    if (unwrapped &&
+        (unwrapped->is<SetObject>() || unwrapped->is<MapObject>()) &&
+        unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+      RootedObject dst(cx, &args[0].toObject());
+      RootedObject src(cx, &args[1].toObject());
+      const bool dstWasMarked = dst->hasFlag(ObjectFlag::IsInputObject);
+      InputMarkVia via =
+          dst->is<SetObject>() ? InputMarkVia::SetCopy : InputMarkVia::MapKey;
+      if (!PropagateInputObjectMark(cx, dst, src, via, !dstWasMarked)) {
+        return false;
+      }
+    }
   }
   args.rval().setUndefined();
   return true;
@@ -710,10 +787,33 @@ static bool intrinsic_GetNextMapEntryForIterator(JSContext* cx, unsigned argc,
   MOZ_ASSERT(args[0].toObject().is<MapIteratorObject>());
   MOZ_ASSERT(args[1].isObject());
 
-  MapIteratorObject* mapIterator = &args[0].toObject().as<MapIteratorObject>();
-  ArrayObject* result = &args[1].toObject().as<ArrayObject>();
+  Rooted<MapIteratorObject*> mapIterator(
+      cx, &args[0].toObject().as<MapIteratorObject>());
+  Rooted<ArrayObject*> result(cx, &args[1].toObject().as<ArrayObject>());
 
-  args.rval().setBoolean(MapIteratorObject::next(mapIterator, result));
+  bool done = MapIteratorObject::next(mapIterator, result);
+  if (!done && MOZ_UNLIKELY(InputObjectsEnabled()) &&
+      mapIterator->kind() != MapIteratorObject::Kind::Values) {
+    MapObject* target = mapIterator->target();
+    TaintFlow flow;
+    if (target->hasFlag(ObjectFlag::IsInputObject) &&
+        LookupInputObjectFlow(target, &flow)) {
+      Value keyVal = result->getDenseElement(0);
+      if (keyVal.isString() && keyVal.toString()->length() > 0) {
+        Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
+        if (!key) {
+          return false;
+        }
+        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Map.entries");
+        if (!copy) {
+          return false;
+        }
+        result->setDenseElement(0, StringValue(copy));
+      }
+    }
+  }
+
+  args.rval().setBoolean(done);
   return true;
 }
 
@@ -738,10 +838,32 @@ static bool intrinsic_GetNextSetEntryForIterator(JSContext* cx, unsigned argc,
   MOZ_ASSERT(args[0].toObject().is<SetIteratorObject>());
   MOZ_ASSERT(args[1].isObject());
 
-  SetIteratorObject* setIterator = &args[0].toObject().as<SetIteratorObject>();
-  ArrayObject* result = &args[1].toObject().as<ArrayObject>();
+  Rooted<SetIteratorObject*> setIterator(
+      cx, &args[0].toObject().as<SetIteratorObject>());
+  Rooted<ArrayObject*> result(cx, &args[1].toObject().as<ArrayObject>());
 
-  args.rval().setBoolean(SetIteratorObject::next(setIterator, result));
+  bool done = SetIteratorObject::next(setIterator, result);
+  if (!done && MOZ_UNLIKELY(InputObjectsEnabled())) {
+    SetObject* target = setIterator->target();
+    TaintFlow flow;
+    if (target->hasFlag(ObjectFlag::IsInputObject) &&
+        LookupInputObjectFlow(target, &flow)) {
+      Value keyVal = result->getDenseElement(0);
+      if (keyVal.isString() && keyVal.toString()->length() > 0) {
+        Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
+        if (!key) {
+          return false;
+        }
+        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Set.values");
+        if (!copy) {
+          return false;
+        }
+        result->setDenseElement(0, StringValue(copy));
+      }
+    }
+  }
+
+  args.rval().setBoolean(done);
   return true;
 }
 
@@ -1831,6 +1953,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
           CallNonGenericSelfhostedMethod<Is<SetIteratorObject>>, 2, 0),
     JS_FN("CallSetMethodIfWrapped",
           CallNonGenericSelfhostedMethod<Is<SetObject>>, 2, 0),
+    JS_FN("CallSetRecordHasSuppressed", intrinsic_CallSetRecordHasSuppressed, 3,
+          0),
     JS_FN("CallStringIteratorMethodIfWrapped",
           CallNonGenericSelfhostedMethod<Is<StringIteratorObject>>, 2, 0),
     JS_FN("CallTypedArrayMethodIfWrapped",
@@ -1975,6 +2099,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("IsTypedArrayConstructor",
                     intrinsic_IsTypedArrayConstructor, 1, 0,
                     IntrinsicIsTypedArrayConstructor),
+    JS_FN("MapGetSuppressed", intrinsic_MapGetSuppressed, 2, 0),
     JS_FN("MaybeMarkInputObjectFromKey", intrinsic_MaybeMarkInputObjectFromKey,
           2, 0),
     JS_INLINABLE_FN("NewArrayIterator", intrinsic_NewArrayIterator, 0, 0,
@@ -1999,6 +2124,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     intrinsic_PossiblyWrappedTypedArrayLength, 1, 0,
                     IntrinsicPossiblyWrappedTypedArrayLength),
     JS_FN("PromiseResolve", intrinsic_PromiseResolve, 2, 0),
+    JS_FN("PropagateInputObjectMarkIfMarked",
+          intrinsic_PropagateInputObjectMarkIfMarked, 2, 0),
     JS_INLINABLE_FN("RegExpBuiltinExec", intrinsic_RegExpBuiltinExec<false>, 2,
                     0, IntrinsicRegExpBuiltinExec),
     JS_INLINABLE_FN("RegExpBuiltinExecForTest",
@@ -2019,6 +2146,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     RegExpSearcherLastLimit),
     JS_INLINABLE_FN("SameValue", js::obj_is, 2, 0, ObjectIs),
     JS_FN("SetCopy", SetObject::copy, 1, 0),
+    JS_FN("SetHasSuppressed", intrinsic_SetHasSuppressed, 2, 0),
     JS_FN("SetTaintForSubString", taint_setTaintForSubString, 4, 0),
     JS_FN("StringReplaceAllString", intrinsic_StringReplaceAllString, 3, 0),
     JS_INLINABLE_FN("StringReplaceString", intrinsic_StringReplaceString, 3, 0,

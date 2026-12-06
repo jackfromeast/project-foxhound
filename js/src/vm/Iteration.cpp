@@ -620,6 +620,11 @@ bool PropertyEnumerator::snapshot(JSContext* cx) {
     flags_ |= JSITER_OWNONLY;
   }
 
+  if (MOZ_UNLIKELY(forObjectKeys_ ? obj_->hasFlag(ObjectFlag::IsInputObject)
+                                  : HasInputObjectOnProtoChain(obj_))) {
+    markIndicesUnsupported();
+  }
+
   // If we're only interested in enumerable properties and the proto chain has
   // no enumerable properties (the common case), we can optimize this to ignore
   // the proto chain. This also lets us take advantage of the no-duplicate-check
@@ -947,6 +952,30 @@ NativeIterator::NativeIterator(JSContext* cx,
   // from |propIter| which will be tenured.
   AutoSelectGCHeap gcHeap(cx);
 
+  TaintFlow inputKeyFlow;
+  const char* inputKeyOp = forObjectKeys ? "Object.keys" : "for...in";
+  if (MOZ_UNLIKELY(InputObjectsEnabled()) && objBeingIterated) {
+    JSObject* marked = nullptr;
+    if (forObjectKeys) {
+      marked = UnwrapInputObjectSource(objBeingIterated);
+      if (marked && !marked->hasFlag(ObjectFlag::IsInputObject)) {
+        marked = nullptr;
+      }
+    } else {
+      marked = FindInputObjectOnProtoChain(objBeingIterated);
+      if (!marked) {
+        JSObject* unwrapped = UnwrapInputObjectSource(objBeingIterated);
+        if (unwrapped && unwrapped != objBeingIterated) {
+          marked = FindInputObjectOnProtoChain(unwrapped);
+        }
+      }
+    }
+    if (marked) {
+      LookupInputObjectFlow(marked, &inputKeyFlow);
+    }
+  }
+  MOZ_ASSERT_IF(inputKeyFlow.head() != nullptr, !hasActualIndices);
+
   bool maybeNeedGC = !gc::IsInsideNursery(propIter);
   uint64_t gcNumber = cx->runtime()->gc.gcNumber();
   size_t numProps = props.length();
@@ -955,6 +984,14 @@ NativeIterator::NativeIterator(JSContext* cx,
     if (!str) {
       *hadError = true;
       return;
+    }
+    if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && str->length() > 0) {
+      Rooted<JSLinearString*> keyRoot(cx, str);
+      str = CloneAndTaintKey(cx, keyRoot, inputKeyFlow, inputKeyOp, gcHeap);
+      if (!str) {
+        *hadError = true;
+        return;
+      }
     }
     uint64_t newGcNumber = cx->runtime()->gc.gcNumber();
     if (newGcNumber != gcNumber) {
@@ -1013,7 +1050,9 @@ static inline bool CanCompareIterableObjectToCache(JSObject* obj) {
 }
 
 static bool CanStoreInIteratorCache(JSObject* obj) {
-  if (InputObjectsEnabled() && HasInputObjectOnProtoChain(obj)) {
+  // Never cache iterators for marked shapes so distinct objects with the same
+  // shape cannot share representativeFlow across pref toggles.
+  if (HasInputObjectOnProtoChain(obj)) {
     return false;
   }
   do {
@@ -1219,7 +1258,7 @@ static PropertyIteratorObject* GetIteratorImpl(JSContext* cx, HandleObject obj,
 
   uint32_t cacheableProtoChainLength = 0;
   PropertyIteratorObject* cached = nullptr;
-  if (!InputObjectsEnabled() || !HasInputObjectOnProtoChain(obj)) {
+  if (!HasInputObjectOnProtoChain(obj)) {
     cached = LookupInIteratorCache(cx, obj, &cacheableProtoChainLength,
                                    !forObjectKeys);
   }

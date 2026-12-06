@@ -225,6 +225,8 @@ function SetUnion(other) {
     callFunction(std_Set_add, result, nextValue);
   }
 
+  PropagateInputObjectMarkIfMarked(result, other);
+
   // Step 10.
   return result;
 }
@@ -268,7 +270,7 @@ function SetIntersection(other) {
       // Steps 6.b.i-ii. (Implicit through SetIterator)
 
       // Steps 6.b.iii.1-2.
-      if (callContentFunction(otherRec.has, otherRec.set, value)) {
+      if (CallSetRecordHasSuppressed(otherRec.has, otherRec.set, value)) {
         // Steps 6.b.iii.2.a-b. (Implicit through std_Set_add)
 
         // Step 6.b.iii.2.c.i.
@@ -288,11 +290,14 @@ function SetIntersection(other) {
       // Steps 7.c.ii.2-4. (Implicit through std_Set_add)
 
       // Steps 7.c.ii.5-6.
-      if (callFunction(std_Set_has, O, nextValue)) {
+      if (SetHasSuppressed(O, nextValue)) {
         callFunction(std_Set_add, result, nextValue);
       }
     }
   }
+
+  PropagateInputObjectMarkIfMarked(result, O);
+  PropagateInputObjectMarkIfMarked(result, other);
 
   // Step 10.
   return result;
@@ -336,7 +341,7 @@ function SetDifference(other) {
       // Steps 6.b.i-ii. (Implicit through SetIterator)
 
       // Steps 6.b.iii.1-2.
-      if (callContentFunction(otherRec.has, otherRec.set, value)) {
+      if (CallSetRecordHasSuppressed(otherRec.has, otherRec.set, value)) {
         callFunction(std_Set_delete, result, value);
       }
     }
@@ -391,7 +396,7 @@ function SetSymmetricDifference(other) {
     // Steps 7.b.ii-iii. (Implicit through std_Set_has)
 
     // Steps 7.b.iv-v.
-    if (callFunction(std_Set_has, O, nextValue)) {
+    if (SetHasSuppressed(O, nextValue)) {
       // Step 7.b.iv.1.
       callFunction(std_Set_delete, result, nextValue);
     } else {
@@ -399,6 +404,8 @@ function SetSymmetricDifference(other) {
       callFunction(std_Set_add, result, nextValue);
     }
   }
+
+  PropagateInputObjectMarkIfMarked(result, other);
 
   // Step 10.
   return result;
@@ -442,7 +449,7 @@ function SetIsSubsetOf(other) {
     // Steps 7.a-b. (Implicit through SetIterator)
 
     // Steps 7.c-d.
-    if (!callContentFunction(otherRec.has, otherRec.set, value)) {
+    if (!CallSetRecordHasSuppressed(otherRec.has, otherRec.set, value)) {
       return false;
     }
 
@@ -484,7 +491,7 @@ function SetIsSupersetOf(other) {
     // Step 8.a and 8.b.i. (Implicit through for-of loop)
 
     // Step 8.b.ii.
-    if (!callFunction(std_Set_has, O, nextValue)) {
+    if (!SetHasSuppressed(O, nextValue)) {
       // Step 8.b.ii.1. (Implicit through for-of loop)
 
       // Step 8.b.ii.2.
@@ -536,7 +543,7 @@ function SetIsDisjointFrom(other) {
       // Step 5.b.i-ii. (Implicit through SetIterator)
 
       // Steps 5.b.iii.1-2.
-      if (callContentFunction(otherRec.has, otherRec.set, value)) {
+      if (CallSetRecordHasSuppressed(otherRec.has, otherRec.set, value)) {
         return false;
       }
 
@@ -551,7 +558,7 @@ function SetIsDisjointFrom(other) {
       // Step 6.c.i and 6.c.ii.1. (Implicit through for-of loop)
 
       // Step 6.c.ii.2.
-      if (callFunction(std_Set_has, O, nextValue)) {
+      if (SetHasSuppressed(O, nextValue)) {
         // Step 6.c.ii.2.a. (Implicit through for-of loop)
 
         // Step 6.c.ii.2.b.

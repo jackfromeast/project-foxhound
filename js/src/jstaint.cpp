@@ -3,6 +3,7 @@
  */
 #include "jstaint.h"
 
+#include "mozilla/FloatingPoint.h"
 #include "mozilla/Sprintf.h"
 #include "mozilla/Utf8.h"
 
@@ -16,6 +17,8 @@
 #include <utility>
 
 #include "jsapi.h"
+
+#include "builtin/Number.h"
 #include "gc/GC.h"
 #include "gc/PublicIterators.h"
 #include "jit/BaselineFrame.h"
@@ -32,6 +35,7 @@
 #include "vm/JSFunction.h"
 #include "vm/JSONPrinter.h"
 #include "vm/Opcodes.h"
+#include "vm/PlainObject.h"
 #include "vm/Realm.h"
 #include "vm/Runtime.h"
 #include "vm/StringType.h"
@@ -808,12 +812,59 @@ const char* InputValueTag(const Value& value) {
   return nullptr;
 }
 
+void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
+                             uint64_t markId, const char* via,
+                             const char* source, const char* operation,
+                             Handle<JSLinearString*> key, bool present,
+                             HandleValue value, bool hasValue) {
+  js::UniquePtr<char16_t, JS::FreePolicy> keyChars;
+  size_t keyLength = 0;
+  // Gecko cuts keys at 256 UTF-16 units; keep one more to preserve key_cut.
+  if (!CopyInputString(cx, key, 257, &keyChars, &keyLength)) {
+    return;
+  }
+
+  js::UniquePtr<char16_t, JS::FreePolicy> valueChars;
+  size_t valueLength = 0;
+  const char* valueTag = nullptr;
+  if (present && hasValue) {
+    if (value.isString()) {
+      Rooted<JSLinearString*> linear(cx, value.toString()->ensureLinear(cx));
+      if (!linear) {
+        JS_ClearPendingException(cx);
+        return;
+      }
+      if (!CopyInputString(cx, linear, 128, &valueChars, &valueLength)) {
+        return;
+      }
+    } else {
+      valueTag = InputValueTag(value);
+    }
+  }
+
+  JS::InputRecord record;
+  record.kind = "property";
+  record.source = source;
+  record.operation = operation;
+  record.key = keyChars.get();
+  record.keyLength = keyLength;
+  record.hasKey = true;
+  record.present = present;
+  record.taintSourceMask = sourceMask;
+  record.value = valueChars.get();
+  record.valueLength = valueLength;
+  record.valueTag = valueTag;
+  record.markId = markId;
+  record.via = via;
+  JS::ReportInputRecord(cx, record);
+}
+
 }  // namespace
 
 void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
                                bool present, const Value* value,
                                const char* operation) {
-  if (!InputObjectsEnabled() || !marked ||
+  if (!InputObjectsEnabled() || !marked || !marked->is<PlainObject>() ||
       !marked->hasFlag(ObjectFlag::IsInputObject) ||
       !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
       cx->taintReportDispatchDepth > 0 || (!id.isString() && !id.isInt()) ||
@@ -829,52 +880,58 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
   uint64_t markId = meta->markId;
   const char* via = InputMarkViaName(meta->via);
   const char* actualOperation = operation ? operation : InputGetOperation(cx);
+  const bool hasValue = present && value != nullptr;
+  RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
 
   Rooted<JSLinearString*> key(cx, IdToString(cx, id));
   if (!key) {
     JS_ClearPendingException(cx);
     return;
   }
-  js::UniquePtr<char16_t, JS::FreePolicy> keyChars;
-  size_t keyLength = 0;
-  // Gecko cuts keys at 256 UTF-16 units; keep one more to preserve key_cut.
-  if (!CopyInputString(cx, key, 257, &keyChars, &keyLength)) {
+  EmitInputPropertyRecord(cx, sourceMask, markId, via, "object",
+                          actualOperation, key, present, valueRoot, hasValue);
+}
+
+void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
+                                   HandleValue key, bool present,
+                                   const Value* value, const char* source,
+                                   const char* operation) {
+  if (!InputObjectsEnabled() || !marked ||
+      !marked->hasFlag(ObjectFlag::IsInputObject) ||
+      !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
+      cx->taintReportDispatchDepth > 0) {
     return;
   }
-
-  js::UniquePtr<char16_t, JS::FreePolicy> valueChars;
-  size_t valueLength = 0;
-  const char* valueTag = nullptr;
-  if (present && value) {
-    if (value->isString()) {
-      Rooted<JSLinearString*> linear(cx, value->toString()->ensureLinear(cx));
-      if (!linear) {
-        JS_ClearPendingException(cx);
-        return;
-      }
-      if (!CopyInputString(cx, linear, 128, &valueChars, &valueLength)) {
-        return;
-      }
-    } else {
-      valueTag = InputValueTag(*value);
+  int32_t intKey = 0;
+  const bool isStringKey = key.isString();
+  if (!isStringKey) {
+    if (key.isInt32()) {
+      intKey = key.toInt32();
+    } else if (!(key.isDouble() &&
+                 mozilla::NumberEqualsInt32(key.toDouble(), &intKey))) {
+      return;
     }
   }
+  const InputObjectMetadata* meta =
+      marked->zone()->inputObjectMetadata().lookup(marked);
+  if (!meta || meta->taintSourceMask == 0u) {
+    return;
+  }
+  uint32_t sourceMask = meta->taintSourceMask;
+  uint64_t markId = meta->markId;
+  const char* via = InputMarkViaName(meta->via);
+  const bool hasValue = present && value != nullptr;
+  RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
 
-  JS::InputRecord record;
-  record.kind = "property";
-  record.source = "object";
-  record.operation = actualOperation;
-  record.key = keyChars.get();
-  record.keyLength = keyLength;
-  record.hasKey = true;
-  record.present = present;
-  record.taintSourceMask = sourceMask;
-  record.value = valueChars.get();
-  record.valueLength = valueLength;
-  record.valueTag = valueTag;
-  record.markId = markId;
-  record.via = via;
-  JS::ReportInputRecord(cx, record);
+  Rooted<JSLinearString*> keyStr(
+      cx, isStringKey ? key.toString()->ensureLinear(cx)
+                      : js::Int32ToString<CanGC>(cx, intKey));
+  if (!keyStr) {
+    JS_ClearPendingException(cx);
+    return;
+  }
+  EmitInputPropertyRecord(cx, sourceMask, markId, via, source, operation,
+                          keyStr, present, valueRoot, hasValue);
 }
 
 bool JS::IsInTaintReportDispatch(JSContext* cx) {

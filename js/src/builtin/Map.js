@@ -180,12 +180,13 @@ function MapGroupBy(items, callbackfn) {
     // GroupBy, step 6.h. (Implicit through std_Map_get.)
 
     // GroupBy, step 6.i. (Inlined call to AddValueToKeyedGroup.)
-    var elements = callFunction(std_Map_get, map, key);
+    var elements = MapGetSuppressed(map, key);
     if (elements === undefined) {
       callFunction(std_Map_set, map, key, [value]);
     } else {
       DefineDataProperty(elements, elements.length, value);
     }
+    MaybeMarkInputObjectFromKey(map, key);
 
     // GroupBy, step 6.j.
     k += 1;

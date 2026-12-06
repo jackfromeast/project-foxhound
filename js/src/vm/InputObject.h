@@ -15,6 +15,7 @@
 
 #include "jstaint.h"
 #include "Taint.h"
+#include "gc/AllocKind.h"
 #include "gc/Barrier.h"
 #include "gc/Policy.h"
 #include "js/AllocPolicy.h"
@@ -133,9 +134,9 @@ class InputObjectMetadataMap {
   void sweepAfterMinorGC(JSTracer* trc);
 };
 
-// Returns true for objects eligible to carry ObjectFlag::IsInputObject.
-// Wave 3a restricts this to PlainObject (excluding unmarked prototypes,
-// GlobalObject, ArrayObject, ProxyObject, DOM objects, and Map/Set).
+// Returns true for objects eligible to carry ObjectFlag::IsInputObject:
+// PlainObject, MapObject, and SetObject (excluding unmarked prototypes,
+// GlobalObject, ArrayObject, ProxyObject, DOM objects, and iterators).
 bool IsMarkableInputObject(const JSObject* obj);
 
 inline JSObject* FindInputObjectOnProtoChain(JSObject* obj) {
@@ -192,9 +193,40 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
   return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via);
 }
 
+inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
+                                       TaintFlow* flow) {
+  if (MOZ_LIKELY(!v.isString())) {
+    return;
+  }
+  JSString* str = v.toString();
+  if (MOZ_LIKELY(!str->isTainted())) {
+    return;
+  }
+  TaintFlow candidate;
+  uint32_t found = CollectAttackerSourceMask(str->taint(), &candidate);
+  if (found == 0u) {
+    return;
+  }
+  *mask |= found;
+  if (!flow->head() ||
+      ((found & kSecretAttackerSourceMask) != 0u &&
+       (flow->head()->attackerSourceMask() & kSecretAttackerSourceMask) ==
+           0u)) {
+    *flow = std::move(candidate);
+  }
+}
+
 bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
                               InputMarkVia via,
                               bool adoptSourceIdentity = false);
+
+TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
+
+bool LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow);
+
+JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
+                                 const TaintFlow& flow, const char* opName,
+                                 gc::Heap heap = gc::Heap::Default);
 
 bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,
                                   MutableHandleId id, uint32_t* outMask,

@@ -4422,7 +4422,12 @@ AttachDecision SetPropIRGenerator::tryAttachStub() {
 
     uint32_t index;
     Int32OperandId indexId;
-    if (InputObjectsEnabled() && obj->is<PlainObject>() && idVal_.isString()) {
+    // Use class check rather than IsMarkableInputObject so a prototype-warmed
+    // shape-free PlainObject sparse stub still guards numeric string keys.
+    if (InputObjectsEnabled() &&
+        (obj->is<PlainObject>() || obj->is<MapObject>() ||
+         obj->is<SetObject>()) &&
+        idVal_.isString()) {
       writer.guardNotTaintedString(setElemKeyValueId());
     }
     if (maybeGuardInt32Index(idVal_, setElemKeyValueId(), &index, &indexId)) {
@@ -10515,6 +10520,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
     return AttachDecision::NoAction;
   }
 
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled &&
+      thisval_.toObject().hasFlag(ObjectFlag::IsInputObject)) {
+    return AttachDecision::NoAction;
+  }
+
   // Need a single argument.
   if (argsLength() != 1) {
     return AttachDecision::NoAction;
@@ -10530,6 +10541,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
   ValOperandId thisValId = loadThis(calleeId);
   ObjOperandId objId = writer.guardToObject(thisValId);
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Set);
+  if (!isFirstStub() && inputObjectsEnabled) {
+    writer.guardNoObjectFlag(
+        objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+  }
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
 
@@ -10682,6 +10697,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
     return AttachDecision::NoAction;
   }
 
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled &&
+      thisval_.toObject().hasFlag(ObjectFlag::IsInputObject)) {
+    return AttachDecision::NoAction;
+  }
+
   // Need a single argument.
   if (argsLength() != 1) {
     return AttachDecision::NoAction;
@@ -10697,6 +10718,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
   ValOperandId thisValId = loadThis(calleeId);
   ObjOperandId objId = writer.guardToObject(thisValId);
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
+  if (!isFirstStub() && inputObjectsEnabled) {
+    writer.guardNoObjectFlag(
+        objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+  }
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
 
@@ -10763,6 +10788,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
     return AttachDecision::NoAction;
   }
 
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled &&
+      thisval_.toObject().hasFlag(ObjectFlag::IsInputObject)) {
+    return AttachDecision::NoAction;
+  }
+
   // Need a single argument.
   if (argsLength() != 1) {
     return AttachDecision::NoAction;
@@ -10778,6 +10809,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
   ValOperandId thisValId = loadThis(calleeId);
   ObjOperandId objId = writer.guardToObject(thisValId);
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
+  if (!isFirstStub() && inputObjectsEnabled) {
+    writer.guardNoObjectFlag(
+        objId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+  }
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
 
@@ -11989,6 +12024,22 @@ InlinableNativeIRGenerator::tryAttachGetNextMapSetEntryForIterator(bool isMap) {
   }
   MOZ_ASSERT(arg(1).toObject().is<ArrayObject>());
 
+  const bool inputObjectsEnabled = InputObjectsEnabled();
+  if (inputObjectsEnabled) {
+    JSObject* iterObj = &arg(0).toObject();
+    const bool active = isMap ? iterObj->as<MapIteratorObject>().isActive()
+                              : iterObj->as<SetIteratorObject>().isActive();
+    if (!active) {
+      return AttachDecision::NoAction;
+    }
+    JSObject* target =
+        isMap ? static_cast<JSObject*>(iterObj->as<MapIteratorObject>().target())
+              : static_cast<JSObject*>(iterObj->as<SetIteratorObject>().target());
+    if (target->hasFlag(ObjectFlag::IsInputObject)) {
+      return AttachDecision::NoAction;
+    }
+  }
+
   // Initialize the input operand.
   initializeInputOperand();
 
@@ -11996,6 +12047,14 @@ InlinableNativeIRGenerator::tryAttachGetNextMapSetEntryForIterator(bool isMap) {
 
   ValOperandId iterId = loadArgumentIntrinsic(ArgumentKind::Arg0);
   ObjOperandId objIterId = writer.guardToObject(iterId);
+
+  if (inputObjectsEnabled) {
+    ValOperandId targetValId =
+        writer.loadFixedSlot(objIterId, TableIteratorObject::offsetOfTarget());
+    ObjOperandId targetObjId = writer.guardToObject(targetValId);
+    writer.guardNoObjectFlag(
+        targetObjId, static_cast<uint32_t>(ObjectFlag::IsInputObject));
+  }
 
   ValOperandId resultArrId = loadArgumentIntrinsic(ArgumentKind::Arg1);
   ObjOperandId objResultArrId = writer.guardToObject(resultArrId);

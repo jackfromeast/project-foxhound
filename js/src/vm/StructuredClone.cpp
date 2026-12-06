@@ -183,6 +183,9 @@ enum StructuredDataType : uint32_t {
 // to the engine later never move it, because IndexedDB keeps clone buffers on
 // disk.
 static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
+// Foxhound: precedes a marked PlainObject, Map, or Set in non-IndexedDB
+// structured clone buffers to preserve its attacker-source mask.
+static constexpr uint32_t SCTAG_INPUT_OBJECT_MARK = 0xFFFF7F01;
 
 // Foxhound: limits on the taint records of one clone buffer, so that a hostile
 // buffer fails the read rather than making the reader allocate without bound.
@@ -694,6 +697,7 @@ struct JSStructuredCloneWriter {
   // Foxhound: what the reader will charge for the records written so far.
   uint64_t taintCost = 0;
   bool writeBigInt(uint32_t tag, BigInt* bi);
+  bool writeInputObjectMark(HandleObject obj);
   bool writeArrayBuffer(HandleObject obj);
   bool writeTypedArray(HandleObject obj);
   bool writeDataView(HandleObject obj);
@@ -771,6 +775,8 @@ JS_PUBLIC_API uint64_t js::GetSCOffset(JSStructuredCloneWriter* writer) {
 static_assert(SCTAG_END_OF_BUILTIN_TYPES <= JS_SCTAG_USER_MIN);
 static_assert(SCTAG_END_OF_BUILTIN_TYPES <= SCTAG_STRING_TAINT &&
               SCTAG_STRING_TAINT < JS_SCTAG_USER_MIN);
+static_assert(SCTAG_END_OF_BUILTIN_TYPES <= SCTAG_INPUT_OBJECT_MARK &&
+              SCTAG_INPUT_OBJECT_MARK < JS_SCTAG_USER_MIN);
 static_assert(JS_SCTAG_USER_MIN <= JS_SCTAG_USER_MAX);
 static_assert(Scalar::Int8 == 0);
 
@@ -1945,6 +1951,47 @@ static bool TryAppendNativeProperties(JSContext* cx, HandleObject obj,
 // This nests nicely (ie, an entire recursive value starts with its tag and
 // ends with its end-of-children marker) and so it can be presented indented.
 // But see traverseMap below for how this looks different for Maps.
+bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
+  if (!InputObjectsEnabled() ||
+      output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB) {
+    return true;
+  }
+  JSObject* unwrapped = UnwrapInputObjectSource(obj);
+  if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+    return true;
+  }
+  const InputObjectMetadata* meta =
+      unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
+  uint32_t mask = meta ? (meta->taintSourceMask & kValidAttackerSourceMask) : 0u;
+  if (mask == 0u || kTaintNodeCost > kMaxTaintBytes - taintCost) {
+    return true;
+  }
+  taintCost += kTaintNodeCost;
+  return out.writePair(SCTAG_INPUT_OBJECT_MARK, mask);
+}
+
+static bool TaintIndexedDBCollectionKeys(JSContext* cx,
+                                         MutableHandle<GCVector<Value>> entries,
+                                         size_t stride, const TaintFlow& flow,
+                                         const char* opName) {
+  for (size_t i = 0; i < entries.length(); i += stride) {
+    Value entry = entries[i];
+    if (entry.isString() && entry.toString()->length() > 0 &&
+        !entry.toString()->isTainted()) {
+      Rooted<JSLinearString*> key(cx, entry.toString()->ensureLinear(cx));
+      if (!key) {
+        return false;
+      }
+      JSLinearString* copy = CloneAndTaintKey(cx, key, flow, opName);
+      if (!copy) {
+        return false;
+      }
+      entries[i].setString(copy);
+    }
+  }
+  return true;
+}
+
 bool JSStructuredCloneWriter::traverseObject(HandleObject obj, ESClass cls) {
   size_t count;
   bool optimized = false;
@@ -2001,7 +2048,7 @@ bool JSStructuredCloneWriter::traverseObject(HandleObject obj, ESClass cls) {
                          NativeEndian::swapToLittleEndian(length));
   }
 
-  return out.writePair(SCTAG_OBJECT_OBJECT, 0);
+  return writeInputObjectMark(obj) && out.writePair(SCTAG_OBJECT_OBJECT, 0);
 }
 
 // Use the same basic setup as for traverseObject, but now keys can themselves
@@ -2026,16 +2073,28 @@ bool JSStructuredCloneWriter::traverseObject(HandleObject obj, ESClass cls) {
 // value1 beginning and end.
 bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
   Rooted<GCVector<Value>> newEntries(context(), GCVector<Value>(context()));
+  TaintFlow idbKeyFlow;
+  const bool forIndexedDB =
+      output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB;
   {
     // If there is no wrapper, the compartment munging is a no-op.
     Rooted<MapObject*> unwrapped(context(), obj->maybeUnwrapAs<MapObject>());
     MOZ_ASSERT(unwrapped);
+    if (forIndexedDB && InputObjectsEnabled() &&
+        unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+      LookupInputObjectFlow(unwrapped, &idbKeyFlow);
+    }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->getKeysAndValuesInterleaved(&newEntries)) {
       return false;
     }
   }
   if (!context()->compartment()->wrap(context(), &newEntries)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
+      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow,
+                                    "Map.entries")) {
     return false;
   }
 
@@ -2053,7 +2112,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
   checkStack();
 
   // Write the header for obj.
-  return out.writePair(SCTAG_MAP_OBJECT, 0);
+  return writeInputObjectMark(obj) && out.writePair(SCTAG_MAP_OBJECT, 0);
 }
 
 // Similar to traverseMap, only there is a single value instead of a key and
@@ -2061,16 +2120,28 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
 // before the next value is begun.
 bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
   Rooted<GCVector<Value>> keys(context(), GCVector<Value>(context()));
+  TaintFlow idbKeyFlow;
+  const bool forIndexedDB =
+      output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB;
   {
     // If there is no wrapper, the compartment munging is a no-op.
     Rooted<SetObject*> unwrapped(context(), obj->maybeUnwrapAs<SetObject>());
     MOZ_ASSERT(unwrapped);
+    if (forIndexedDB && InputObjectsEnabled() &&
+        unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+      LookupInputObjectFlow(unwrapped, &idbKeyFlow);
+    }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->keys(&keys)) {
       return false;
     }
   }
   if (!context()->compartment()->wrap(context(), &keys)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
+      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow,
+                                    "Set.values")) {
     return false;
   }
 
@@ -2088,7 +2159,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
   checkStack();
 
   // Write the header for obj.
-  return out.writePair(SCTAG_SET_OBJECT, 0);
+  return writeInputObjectMark(obj) && out.writePair(SCTAG_SET_OBJECT, 0);
 }
 
 bool JSStructuredCloneWriter::traverseSavedFrame(HandleObject obj) {
@@ -3630,6 +3701,53 @@ bool JSStructuredCloneReader::startReadUnchecked(
       }
       break;
 
+    case SCTAG_INPUT_OBJECT_MARK: {
+      if (data == 0u || (data & ~kValidAttackerSourceMask) != 0u) {
+        JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
+                                  JSMSG_SC_BAD_SERIALIZED_DATA,
+                                  "invalid input object mark");
+        return false;
+      }
+      if (!chargeTaint(kTaintNodeCost)) {
+        return false;
+      }
+      uint32_t nextTag = 0;
+      uint32_t nextData = 0;
+      if (!in.readPair(&nextTag, &nextData)) {
+        return false;
+      }
+      RootedObject obj(context());
+      if (nextTag == SCTAG_OBJECT_OBJECT) {
+        NewObjectKind kind =
+            gcHeap == gc::Heap::Tenured ? TenuredObject : GenericObject;
+        obj = NewPlainObject(context(), kind);
+      } else if (nextTag == SCTAG_MAP_OBJECT) {
+        obj = MapObject::create(context());
+      } else if (nextTag == SCTAG_SET_OBJECT) {
+        obj = SetObject::create(context());
+      } else {
+        JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
+                                  JSMSG_SC_BAD_SERIALIZED_DATA,
+                                  "unexpected tag after input object mark");
+        return false;
+      }
+      if (!obj) {
+        return false;
+      }
+      if (InputObjectsEnabled()) {
+        TaintFlow flow = SyntheticFlowForAttackerMask(data);
+        if (!MaybeMarkInputObject(context(), obj, data, flow,
+                                  InputMarkVia::Clone)) {
+          return false;
+        }
+      }
+      if (!objs.append(ObjectValue(*obj))) {
+        return false;
+      }
+      vp.setObject(*obj);
+      break;
+    }
+
     case SCTAG_STRING_TAINT: {
       uint32_t stringTag;
       JSString* str = readTaintedString(data, atomizeStrings, &stringTag);
@@ -4496,7 +4614,13 @@ bool JSStructuredCloneReader::readMapField(Handle<MapObject*> mapObj,
   if (!startRead(&val)) {
     return false;
   }
-  return mapObj->set(context(), key, val);
+  if (!mapObj->set(context(), key, val)) {
+    return false;
+  }
+  return MaybeMarkInputObjectFromValue(context(), mapObj, key,
+                                       InputMarkVia::Clone) &&
+         MaybeMarkInputObjectFromValue(context(), mapObj, val,
+                                       InputMarkVia::Clone);
 }
 
 // Read a value and treat as a key,value pair. Interpret as a plain property
@@ -4655,7 +4779,9 @@ bool JSStructuredCloneReader::read(MutableHandleValue vp, size_t nbytes) {
     if (obj->is<SetObject>()) {
       // Set object: the values between obj header (from startRead()) and
       // SCTAG_END_OF_KEYS are all interpreted as values to add to the set.
-      if (!obj->as<SetObject>().add(context(), key)) {
+      if (!obj->as<SetObject>().add(context(), key) ||
+          !MaybeMarkInputObjectFromValue(context(), obj, key,
+                                         InputMarkVia::Clone)) {
         return false;
       }
     } else if (obj->is<MapObject>()) {

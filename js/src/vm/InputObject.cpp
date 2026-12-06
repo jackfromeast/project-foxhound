@@ -6,8 +6,12 @@
 
 #include "vm/InputObject.h"
 
+#include <string>
+
+#include "builtin/MapObject.h"
 #include "gc/Zone.h"
 #include "js/friend/TaintInputReport.h"
+#include "js/StableStringChars.h"
 #include "js/Wrapper.h"
 #include "proxy/ScriptedProxyHandler.h"
 #include "vm/GlobalObject.h"
@@ -52,7 +56,7 @@ const char* js::InputMarkViaName(InputMarkVia via) {
 
 size_t InputObjectMetadataMap::SweptMap::traceWeak(JSTracer* trc,
                                                    NeedsLock needsLock) {
-  // ImmediateSweepWeakCache runs on GCParallelTask helper threads where
+  // IncrementalSweepWeakCache runs on GCParallelTask helper threads where
   // TlsContext is null and MainThreadData<Nursery>::ref() would dereference it.
   MOZ_ASSERT_IF(CurrentThreadCanAccessRuntime(trc->runtime()) &&
                     trc->runtime()->gc.nursery().isEmpty(),
@@ -113,14 +117,19 @@ void InputObjectMetadataMap::sweepAfterMinorGC(JSTracer* trc) {
 }
 
 bool js::IsMarkableInputObject(const JSObject* obj) {
-  if (!obj || !obj->is<PlainObject>()) {
+  if (!obj) {
+    return false;
+  }
+  if (!obj->is<PlainObject>() && !obj->is<MapObject>() &&
+      !obj->is<SetObject>()) {
     return false;
   }
   if (obj->hasFlag(ObjectFlag::IsUsedAsPrototype) &&
       !obj->hasFlag(ObjectFlag::IsInputObject)) {
     return false;
   }
-  if (obj->nonCCWGlobal().maybeGetPrototype(JSProto_Object) == obj) {
+  if (obj->is<PlainObject>() &&
+      obj->nonCCWGlobal().maybeGetPrototype(JSProto_Object) == obj) {
     return false;
   }
   return true;
@@ -258,6 +267,75 @@ bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
     }
   }
   return true;
+}
+
+TaintFlow js::SyntheticFlowForAttackerMask(uint32_t mask) {
+  uint32_t valid = mask & kValidAttackerSourceMask;
+  if (valid == 0u) {
+    return TaintFlow();
+  }
+  uint32_t preferred = valid & kSecretAttackerSourceMask;
+  uint32_t pick = preferred ? preferred : valid;
+  for (size_t i = 0; i < std::size(kAttackerSources); i++) {
+    if ((pick & (uint32_t{1} << i)) != 0u) {
+      std::string name(kAttackerSources[i]);
+      TaintOperation op(name.c_str());
+      op.setSource();
+      return TaintFlow(op);
+    }
+  }
+  return TaintFlow();
+}
+
+bool js::LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow) {
+  if (MOZ_LIKELY(!InputObjectsEnabled()) || !obj) {
+    return false;
+  }
+  JSObject* unwrapped = UnwrapInputObjectSource(obj);
+  if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+    return false;
+  }
+  const InputObjectMetadata* meta =
+      unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
+  if (!meta || meta->taintSourceMask == 0u) {
+    return false;
+  }
+  if (meta->representativeFlow.head()) {
+    *outFlow = meta->representativeFlow;
+  } else {
+    *outFlow = SyntheticFlowForAttackerMask(meta->taintSourceMask);
+  }
+  return outFlow->head() != nullptr;
+}
+
+JSLinearString* js::CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
+                                     const TaintFlow& flow, const char* opName,
+                                     gc::Heap heap) {
+  // NewStringCopyN(len=0) returns permanent atom cx->emptyString(), and
+  // JSString::setTaint forbids empty strings.
+  if (!InputObjectsEnabled() || !key || key->length() == 0 || !flow.head()) {
+    return key;
+  }
+  JS::AutoStableStringChars stableChars(cx);
+  if (!stableChars.init(cx, key)) {
+    return nullptr;
+  }
+  JSLinearString* copy = nullptr;
+  if (stableChars.isLatin1()) {
+    copy = NewStringCopyN<CanGC>(cx, stableChars.latin1Chars(),
+                                 stableChars.length(), heap);
+  } else {
+    copy = NewStringCopyN<CanGC>(cx, stableChars.twoByteChars(),
+                                 stableChars.length(), heap);
+  }
+  if (!copy) {
+    return nullptr;
+  }
+  MOZ_ASSERT(!copy->isAtom());
+  SafeStringTaint taint(TaintFlow::extend(flow, TaintOperation(opName)),
+                        copy->length());
+  copy->setTaint(cx, taint);
+  return copy;
 }
 
 uint32_t JS::TakeDroppedZoneMarkCount(JS::Zone* zone) {

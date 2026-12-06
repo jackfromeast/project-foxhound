@@ -94,6 +94,31 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // Every decomposition getter of a link reports, as for URL.
+      add_task(async function test_every_link_getter() {
+        await setInputPrefs();
+        let state = await openInputFrame("?a=fxcanary3&fxdecoy=1", "#h3");
+        let getters = MEMBERS.filter(m => m !== "href");
+        runInFrame(state, `
+          const a = document.createElement("a");
+          a.href = location.href;
+          ${getters.map(m => `a.${m};`).join("\n")}
+        `);
+        await settle();
+        let a = state.win.document.createElement("a");
+        a.href = state.win.location.href;
+        for (let m of getters) {
+          let records = findRecords(state, {source: "Link", operation: m});
+          is(records.length, 1, `a.${m}: one record`);
+          is(records[0]?.key, null, `a.${m}: no key`);
+          is(records[0]?.present, a[m] !== "", `a.${m}: present when not empty`);
+          is(records[0]?.excerpt, a[m], `a.${m}: excerpt`);
+          ok(records[0]?.taint_sources.includes("location.href"), `a.${m}: attributed to location.href`);
+        }
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_worker() {
         await setInputPrefs();
         let state = await openInputFrame("?wu=fxcanary3&fxdecoy=1");

@@ -46,6 +46,7 @@
               store.get("draft"), store.get("absentDraft"), store.getKey("draft"),
               store.getAll("drafts"), store.getAll("noDrafts"), store.getAllKeys(),
               store.count("n"), store.count("noN"),
+              store.getAll(IDBKeyRange.bound("a", "z")), store.get(IDBKeyRange.only("n")),
             ].map(fxRequest);
             for (const req of await Promise.all(reads)) {
               req.result;
@@ -79,6 +80,10 @@
         is(rec("getAll", "noDrafts")[0]?.present, false, "getAll miss: absent");
         let allKeys = rec("getAllKeys", null)[0];
         is(allKeys?.count, 3, "getAllKeys without a key: count");
+        let ranged = findRecords(state, {source: "IndexedDB", operation: "getAll"}).filter(r => r.count === 3);
+        is(ranged.length, 1, "getAll over a key range: one record");
+        is(ranged[0]?.key, null, "getAll over a key range of several keys: no key");
+        is(rec("get", "n")[0]?.present, true, "get through a range of one key: the key");
         is(rec("count", "n")[0]?.present, true, "count hit: present");
         is(rec("count", "noN")[0]?.present, false, "count miss: absent");
         let cursorKeys = findRecords(state, {source: "IndexedDB", operation: "cursor.key"});

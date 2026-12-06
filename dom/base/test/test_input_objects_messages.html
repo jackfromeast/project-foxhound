@@ -58,6 +58,83 @@ add_task(async function test_cross_frame_number_only_message() {
   }
 });
 
+add_task(async function test_cross_compartment_message_event_read() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const records = [];
+  const onReport = event => {
+    if (!event.detail.subframe) {
+      records.push(...event.detail.records);
+    }
+  };
+  window.addEventListener("__inputreport", onReport);
+  const frame = document.createElement("iframe");
+  let onMessage;
+  try {
+    let resolveReady;
+    let resolveStashed;
+    const ready = new Promise(resolve => { resolveReady = resolve; });
+    const stashed = new Promise(resolve => { resolveStashed = resolve; });
+    onMessage = event => {
+      if (event.source !== frame.contentWindow) {
+        return;
+      }
+      if (event.data === "fx-frame-ready") {
+        resolveReady();
+      } else if (event.data === "fx-stashed") {
+        resolveStashed();
+      }
+    };
+    window.addEventListener("message", onMessage);
+    frame.srcdoc = '<script>' +
+      'window.addEventListener("message", event => {' +
+      '  window.stashedEvent = event;' +
+      '  parent.postMessage("fx-stashed", "*");' +
+      '});' +
+      'parent.postMessage("fx-frame-ready", "*");' +
+      '</' + 'script>';
+    document.body.appendChild(frame);
+    await ready;
+
+    frame.contentWindow.postMessage({fxCrossRealm: 42}, "*");
+    await stashed;
+
+    const iframeEvent = frame.contentWindow.stashedEvent;
+    ok(iframeEvent, "iframe stashed MessageEvent without reading data");
+    const data = iframeEvent.data;
+    is(data.fxCrossRealm, 42, "parent reads stashed iframe MessageEvent data");
+    is(data.fxCrossRealmMissing, undefined,
+       "missing property on stashed iframe MessageEvent data stays absent");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const present = records.find(record => record.kind === "property" &&
+      record.key === "fxCrossRealm");
+    const absent = records.find(record => record.kind === "property" &&
+      record.key === "fxCrossRealmMissing");
+    ok(present, "cross-realm MessageEvent data reports present property");
+    ok(absent, "cross-realm MessageEvent data reports absent property");
+    if (present && absent) {
+      is(present.present, true, "cross-realm property is present");
+      is(present.excerpt, "[number]", "cross-realm number value is tagged");
+      is(present.via, "message", "cross-realm object is marked via message");
+      ok(present.taint_sources.includes("MessageEvent"),
+         "cross-realm record includes MessageEvent source");
+      is(absent.present, false, "cross-realm missing property is absent");
+      is(absent.excerpt, null, "cross-realm missing property has no excerpt");
+      is(absent.mark, present.mark, "cross-realm reads share one mark");
+    }
+  } finally {
+    frame.remove();
+    window.removeEventListener("message", onMessage);
+    window.removeEventListener("__inputreport", onReport);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_worker_pref_enable_after_warmup() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

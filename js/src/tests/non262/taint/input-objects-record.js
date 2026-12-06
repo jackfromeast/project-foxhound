@@ -47,6 +47,25 @@ function internalReadSuppressionTest() {
                         "Object.defineProperties");
   assertNoInternalReads(() => Object.groupBy([1, 2], () => attacker("group")),
                         "Object.groupBy");
+
+  const accessorPlain = {[attacker("marker")]: 2};
+  Object.defineProperty(accessorPlain, "computed", {
+    enumerable: true,
+    get() { return 1; },
+  });
+  assertNoInternalReads(() => Object.values(accessorPlain),
+                        "Object.values native accessor");
+  assertNoInternalReads(() => Object.entries(accessorPlain),
+                        "Object.entries native accessor");
+  assertNoInternalReads(() => serialize(accessorPlain),
+                        "structuredClone accessor");
+
+  const restSource = {0: 1, foo: 2};
+  assertNoInternalReads(() => {
+    const {[attacker("skip")]: skipped, ...rest} = restSource;
+    assertEq(skipped, undefined);
+    assertEq(rest.foo, 2);
+  }, "object rest fallback excludedItems");
 }
 
 function getterTransparencyTest() {
@@ -58,6 +77,9 @@ function getterTransparencyTest() {
   });
   assertGetterRead(() => Object.assign({}, source), "Object.assign getter");
   assertGetterRead(() => ({...source}), "spread getter");
+  assertGetterRead(() => Object.values(source), "Object.values getter");
+  assertGetterRead(() => Object.entries(source), "Object.entries getter");
+  assertGetterRead(() => serialize(source), "structuredClone getter");
   assertGetterRead(() => JSON.stringify(source), "JSON.stringify getter");
 
   const setterTarget = {
@@ -88,11 +110,56 @@ function getterTransparencyTest() {
                    "Object.defineProperties getter");
 }
 
+function objectCreatePropagationTest() {
+  const proto = marked('{"inherited":1}');
+  const child = Object.create(proto);
+  assertEq(isInputObject(child), true);
+  child.own = 2;
+
+  const records = propertyRecords(() => {
+    assertEq(child.own, 2);
+    assertEq(Object.hasOwn(child, "missing"), false);
+    assertEq(child.inherited, 1);
+    assertEq(child.hasOwnProperty("own"), true);
+  });
+  assertEq(records.some(r => r.operation === "GetProp" && r.key === "own" &&
+                             r.present), true);
+  assertEq(records.some(r => r.operation === "HasOwn" && r.key === "missing" &&
+                             !r.present), true);
+  assertEq(records.some(r => r.operation === "GetProp" &&
+                             r.key === "inherited" && r.present), true);
+  assertEq(records.some(r => r.key === "hasOwnProperty"), false);
+
+  assertEq(isInputObject({...child}), true);
+  assertEq(isInputObject(Object.assign({}, child)), true);
+
+  setInputObjectsEnabled(false);
+  const mid = Object.create(proto);
+  assertEq(isInputObject(mid), false);
+  setInputObjectsEnabled(true);
+  const grand = Object.create(mid);
+  assertEq(isInputObject(grand), true);
+}
+
+function groupByAndDefinePropertyKeyConversionTest() {
+  const grouped = Object.groupBy([1, 2], (_, index) =>
+    index === 0 ? "g" : {toString() { return attacker("g"); }});
+  assertEq(grouped.g.length, 2);
+  assertEq(isInputObject(grouped), true);
+
+  const defined = {};
+  Object.defineProperty(defined, {toString() { return attacker("k"); }},
+                        {configurable: true});
+  assertEq(isInputObject(defined), true);
+}
+
 if (typeof setInputObjectsEnabled === "function") {
   setInputObjectsEnabled(true);
   try {
     internalReadSuppressionTest();
     getterTransparencyTest();
+    objectCreatePropagationTest();
+    groupByAndDefinePropertyKeyConversionTest();
   } finally {
     setInputRecording(false);
     setInputObjectsEnabled(false);

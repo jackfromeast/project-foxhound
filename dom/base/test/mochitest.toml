@@ -490,6 +490,7 @@ skip-if = [
 ["test_input_objects_budgets.html"]
 
 ["test_input_objects_cookie.html"]
+scheme = "https"
 
 ["test_input_objects_messages.html"]
 

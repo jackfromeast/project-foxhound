@@ -34,15 +34,43 @@ function checkMarkedSurvivors() {
   assertEq(records.some(record => record.key === "value"), true);
 }
 
+function checkIncrementalSweepNurseryMark() {
+  const input = String.tainted("x", "location.search");
+  if (typeof startgc === "function" && typeof gcslice === "function" &&
+      typeof gcstate === "function") {
+    gc();
+    startgc(1);
+    while (gcstate() !== "NotActive") {
+      const nurseryMarked = {a: input};
+      assertEq(isInputObject(nurseryMarked), true);
+      gcslice(500);
+    }
+  }
+  for (let i = 0; i < 40; i++) {
+    const nurseryMarked = {a: input};
+    assertEq(isInputObject(nurseryMarked), true);
+  }
+  gc();
+}
+
 if (typeof setInputObjectsEnabled === "function") {
   setInputObjectsEnabled(true);
   try {
     checkMarkedSurvivors();
+    checkIncrementalSweepNurseryMark();
     if (typeof gczeal === "function") {
       for (let mode of [2, 14]) {
         gczeal(mode, 1);
         try {
           checkMarkedSurvivors();
+        } finally {
+          gczeal(0);
+        }
+      }
+      for (let mode of [10, 19]) {
+        gczeal(mode, 1);
+        try {
+          checkIncrementalSweepNurseryMark();
         } finally {
           gczeal(0);
         }

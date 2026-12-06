@@ -62,6 +62,23 @@ function testWriteGuards() {
   assertEq(isInputObject(sparseTarget), true);
 }
 
+function testSparsePrototypeWarmedKeyGuard() {
+  function setSparse(object, key, value) { object[key] = value; }
+  const proto = {};
+  Object.create(proto);
+  for (let i = 0; i < warmupCount; i++) {
+    setSparse(proto, "10000", "clean");
+  }
+
+  const keyTarget = {};
+  setSparse(keyTarget, attackerString("10000"), "clean");
+  assertEq(isInputObject(keyTarget), true);
+
+  const valueTarget = {};
+  setSparse(valueTarget, "10000", attackerString("sparse value"));
+  assertEq(isInputObject(valueTarget), true);
+}
+
 function testReadGuards() {
   function readSlot(object) { return object.slot; }
   function readDense(object) { return object[0]; }
@@ -228,6 +245,7 @@ function testObjectCreateGuard() {
   let markedPrototype = {inherited: attackerString("value")};
   assertEq(isInputObject(markedPrototype), true);
   let child = createChild(markedPrototype);
+  assertEq(isInputObject(child), true);
   const readCount = 40;
   setInputRecording(true);
   for (let i = 0; i < readCount; i++) {
@@ -331,6 +349,7 @@ if (typeof setInputObjectsEnabled === "function") {
   setInputObjectsEnabled(true);
   try {
     testWriteGuards();
+    testSparsePrototypeWarmedKeyGuard();
     testReadGuards();
     testMegamorphicWriteGuards();
     testMegamorphicReadGuards();

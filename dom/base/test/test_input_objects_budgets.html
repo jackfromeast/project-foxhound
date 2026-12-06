@@ -57,6 +57,126 @@ add_task(async function test_input_object_budgets() {
     window.removeEventListener("__inputreport", onReport);
     history.replaceState(null, "", originalURL);
     await SpecialPowers.popPrefEnv();
+    SpecialPowers.Cu.forceGC();
+  }
+});
+
+add_task(async function test_zero_subsequent_read_zone_cap_flush() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  const originalURL = location.href;
+  const frameBatches = [];
+  const frame = document.createElement("iframe");
+  try {
+    history.replaceState(null, "", "?foxtrotInput=zeroReadCap");
+    const input = location.search;
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    frame.srcdoc = "<!doctype html>";
+    await new Promise(resolve => {
+      frame.addEventListener("load", resolve, {once: true});
+      document.body.appendChild(frame);
+    });
+    frame.contentWindow.addEventListener("__inputreport", event => {
+      frameBatches.push(event.detail);
+    });
+
+    const held = [];
+    for (let i = 0; i < 4200; i++) {
+      const item = new frame.contentWindow.Object();
+      item.fxZeroReadCap = input;
+      held.push(item);
+    }
+    is(held.length, 4200, "iframe-zone objects stay live across cap overflow");
+    frame.remove();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    ok(frameBatches.some(batch => batch.records.length === 0 &&
+      batch.dropped.zone_mark_cap > 0),
+       "removing an iframe with no buffer still flushes zone_mark_cap drops");
+  } finally {
+    if (frame.isConnected) {
+      frame.remove();
+    }
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+    SpecialPowers.Cu.forceGC();
+  }
+});
+
+add_task(async function test_tainting_active_false_and_incremental_gc() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+
+  let prefLevels = 1;
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=activeOff");
+    const input = location.search;
+    const premarked = {fxActive: input};
+
+    const testing = SpecialPowers.Cu.getJSTestingFunctions();
+    if (typeof testing.gczeal === "function" &&
+        typeof testing.startgc === "function" &&
+        typeof testing.gcslice === "function" &&
+        typeof testing.gcstate === "function") {
+      testing.gczeal(19, 1);
+      try {
+        if (typeof testing.schedulezone === "function") {
+          testing.schedulezone(window);
+        }
+        testing.startgc(1);
+        let slices = 0;
+        while (testing.gcstate() !== "NotActive") {
+          const nurseryMarked = {fxSweep: input};
+          void nurseryMarked;
+          slices++;
+          testing.gcslice(100000);
+        }
+        ok(slices > 0, "incremental GC executed sweep slices");
+      } finally {
+        testing.gczeal(0);
+      }
+      ok(true, "incremental GC sweep with nursery-marked objects succeeded");
+    }
+
+    await SpecialPowers.pushPrefEnv({set: [["tainting.active", false]]});
+    prefLevels++;
+    is(premarked.fxActiveOffRead, undefined,
+       "read with tainting.active false keeps absent key absent");
+    const createdWhileOff = {fxCreatedOff: input};
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!records.some(record => record.key === "fxActiveOffRead"),
+       "tainting.active false suppresses property records");
+
+    await SpecialPowers.pushPrefEnv({set: [["tainting.active", true]]});
+    prefLevels++;
+    is(createdWhileOff.fxCreatedOffMissing, undefined,
+       "object created with tainting.active false stays unmarked");
+    is(premarked.fxActiveOnAgain, undefined,
+       "previously marked object resumes reporting when tainting.active is true");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    ok(!records.some(record => record.key === "fxCreatedOffMissing"),
+       "object created while tainting.active was false was not marked");
+    ok(records.some(record => record.kind === "property" &&
+      record.key === "fxActiveOnAgain" && !record.present),
+       "premarked object reports again after re-enabling tainting.active");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    while (prefLevels-- > 0) {
+      await SpecialPowers.popPrefEnv();
+    }
   }
 });
 </script>

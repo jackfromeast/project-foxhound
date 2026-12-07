@@ -72,6 +72,9 @@ struct InputRecord {
   bool hasKey = false;
   bool present = false;
   uint32_t taintSourceMask = 0;
+  // kCompareOnlySourceMask when the input carries a compare-only source, such
+  // as MessageEvent.origin.
+  uint32_t compareOnlySourceMask = 0;
   const char16_t* value = nullptr;
   size_t valueLength = 0;
   const char* valueTag = nullptr;

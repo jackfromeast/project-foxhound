@@ -159,6 +159,12 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
 
 void MessageEvent::GetOrigin(nsAString& aOrigin) const {
   aOrigin = mOrigin;
+  // Foxhound: a compare-only source, so that the page's origin checks make
+  // compare records while sinks ignore the origin. The taint is on this copy,
+  // so every read gets a fresh string.
+  if (!mOrigin.IsEmpty()) {
+    MarkTaintSource(aOrigin, "MessageEvent.origin", mOrigin);
+  }
   // Foxhound: the origin check that gates a handler.
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
     nsTArray<nsCString> sources;

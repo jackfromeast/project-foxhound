@@ -1,0 +1,327 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Foxhound: MessageEvent.origin is a compare-only source. A string carrying
+// it is an input of compare records, which list it in their sources, and a
+// needle carries no source at all. Sink reports leave its ranges out. Run this
+// under every tier configuration: jstests.py --jitflags=all non262/taint
+
+const WARMUP = 3000;
+const TOKEN = "fxk2c9q4m7w1z8a3b6d0e5g2h4j7n9p1";
+
+function origin(value = "https://evil.example") {
+  return String.tainted(value, "MessageEvent.origin");
+}
+
+function compareRecords(run) {
+  setInputRecording(true);
+  try {
+    run();
+    return drainInputRecords().filter(r => r.kind === "compare");
+  } finally {
+    setInputRecording(false);
+  }
+}
+
+function warm(fn, ...args) {
+  return compareRecords(() => {
+    for (let i = 0; i < WARMUP; i++) {
+      fn(...args);
+    }
+  });
+}
+
+function assertRecords(records, expected, name) {
+  assertEq(records.length, WARMUP * expected.length,
+           name + ": " + JSON.stringify(records.slice(0, 2)));
+  for (let i = 0; i < expected.length; i++) {
+    const r = records[i];
+    assertEq(r.source, expected[i].source, name);
+    assertEq(r.operation, expected[i].operation, name);
+    assertEq(r.key, expected[i].key, name);
+    assertEq(r.present, expected[i].present, name);
+    assertEq(r.value, expected[i].value ?? "https://evil.example", name);
+    assertEq(JSON.stringify(r.taintSources),
+             JSON.stringify(expected[i].sources ?? ["MessageEvent.origin"]),
+             name + " sources");
+  }
+}
+
+function assertSilent(records, name) {
+  assertEq(records.length, 0, name + ": " + JSON.stringify(records.slice(0, 2)));
+}
+
+function isTrusted(o) { return o === "https://trusted.example"; }
+function isNotTrusted(o) { return o !== "https://trusted.example"; }
+function looseTrusted(o) { return o == "https://trusted.example"; }
+function isNull(o) { return o === "null"; }
+function allowed(o) { return ["https://a.example", "https://b.example"].includes(o); }
+function allowedIndex(o) { return ["https://a.example"].indexOf(o) !== -1; }
+function suffix(o) { return o.endsWith(".trusted.example"); }
+function pattern(o) { return /^https:\/\/(.+\.)?trusted\.example$/.test(o); }
+function lowered(o) { return o.toLowerCase() === "https://trusted.example"; }
+function host(o) { return o.slice(8) === "trusted.example"; }
+function split(o) { return o.split("//")[1] === "trusted.example"; }
+function equal(a, b) { return a === b; }
+
+function originChecks() {
+  assertRecords(warm(isTrusted, origin()),
+                [{source: "string", operation: "StrictEq",
+                  key: "https://trusted.example", present: false}], "===");
+  assertRecords(warm(isNotTrusted, origin()),
+                [{source: "string", operation: "StrictNe",
+                  key: "https://trusted.example", present: false}], "!==");
+  assertRecords(warm(looseTrusted, origin()),
+                [{source: "string", operation: "Eq",
+                  key: "https://trusted.example", present: false}], "==");
+  assertRecords(warm(isNull, origin("null")),
+                [{source: "string", operation: "StrictEq", key: "null",
+                  present: true, value: "null"}], "\"null\"");
+  assertRecords(warm(allowed, origin()),
+                [{source: "Array", operation: "includes",
+                  key: "https://a.example", present: false},
+                 {source: "Array", operation: "includes",
+                  key: "https://b.example", present: false}], "includes");
+  assertRecords(warm(allowedIndex, origin()),
+                [{source: "Array", operation: "indexOf",
+                  key: "https://a.example", present: false}], "indexOf");
+  assertRecords(warm(suffix, origin()),
+                [{source: "string", operation: "endsWith",
+                  key: ".trusted.example", present: false}], "endsWith");
+  assertRecords(warm(pattern, origin()),
+                [{source: "RegExp", operation: "test",
+                  key: "^https:\\/\\/(.+\\.)?trusted\\.example$",
+                  present: false}], "RegExp");
+}
+
+// The compare-only bit survives every operation that extends the flow.
+function derivedOrigins() {
+  assertRecords(warm(lowered, origin()),
+                [{source: "string", operation: "StrictEq",
+                  key: "https://trusted.example", present: false}],
+                "toLowerCase");
+  assertRecords(warm(host, origin()),
+                [{source: "string", operation: "StrictEq",
+                  key: "trusted.example", present: false,
+                  value: "evil.example"}], "slice");
+  const records = warm(split, origin());
+  assertEq(records.filter(r => r.key === "trusted.example").length, WARMUP,
+           "split element: " + JSON.stringify(records.slice(0, 2)));
+}
+
+function cookie(value = "https://evil.example") {
+  return String.tainted(value, "document.cookie");
+}
+
+function parentCheck(o, parent) { return o !== parent; }
+function dataOrigin(data, o) { return data === o; }
+function hrefOrigin(href, o) { return href.split("/").slice(0, 3).join("/") === o; }
+function searchFor(haystack, needle) { return haystack.includes(needle); }
+function arrayHas(array, element) { return array.includes(element); }
+function arrayIndex(array, element) { return array.indexOf(element); }
+
+// A needle carries no source at all, cookie and storage included, and two
+// inputs make no record.
+function silentPairs() {
+  assertSilent(warm(equal, origin(), cookie()), "origin and cookie");
+  assertSilent(warm(equal, origin(), String.tainted("https://evil.example",
+                                                    "localStorage.getItem")),
+               "origin and storage");
+  assertSilent(warm(equal, origin(), origin()), "two origins");
+  assertSilent(warm(equal, String.tainted("x", "location.search"), cookie("x")),
+               "an attacker input and a cookie needle");
+  assertSilent(warm(searchFor, origin(), cookie(".example")), "origin.includes(cookie)");
+  assertSilent(warm(searchFor, cookie(), origin()), "cookie.includes(origin)");
+  assertSilent(warm(arrayHas, [cookie()], origin()), "[cookie].includes(origin)");
+  assertSilent(warm(arrayHas, [origin()], cookie()), "[origin].includes(cookie)");
+  assertSilent(warm(searchFor, origin(), origin(".example")),
+               "origin.includes(origin)");
+}
+
+// The origin is the needle of an attacker input, as it was before it carried
+// a source, so these Wave 2 records stay.
+function originAsNeedle() {
+  const parent = String.tainted("https://parent.example", "location.search");
+  assertRecords(warm(parentCheck, origin(), parent),
+                [{source: "string", operation: "StrictNe",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}], "params.get(parentOrigin)");
+
+  const data = String.tainted("https://evil.example", "MessageEvent");
+  assertRecords(warm(dataOrigin, data, origin()),
+                [{source: "string", operation: "StrictEq",
+                  key: "https://evil.example", present: true,
+                  sources: ["MessageEvent"]}], "e.data.origin === e.origin");
+
+  const href = String.tainted("https://site.example/a/b", "location.href");
+  const hrefRecords = warm(hrefOrigin, href, origin());
+  const keyed = hrefRecords.filter(r => r.key === "https://evil.example");
+  assertEq(keyed.length, WARMUP, "location.href origin: " +
+           JSON.stringify(hrefRecords.slice(0, 3)));
+  assertEq(keyed[0].value, "https://site.example");
+  assertEq(JSON.stringify(keyed[0].taintSources), '["location.href"]');
+
+  assertRecords(warm(searchFor, parent, origin()),
+                [{source: "string", operation: "includes",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}], "params.includes(origin)");
+  assertRecords(warm(arrayHas, [parent], origin()),
+                [{source: "Array", operation: "includes",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}], "[param].includes(origin)");
+
+  // One miss tells as much as many when the origin is the needle.
+  const other = String.tainted("https://other.example", "location.search");
+  assertRecords(warm(arrayHas, [parent, other], origin()),
+                [{source: "Array", operation: "includes",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}], "[params].includes(origin)");
+
+  // A miss with the origin as the input does not hide a later pair whose
+  // needle is the origin.
+  assertRecords(warm(arrayHas, ["https://a.example", parent], origin()),
+                [{source: "Array", operation: "includes",
+                  key: "https://a.example", present: false},
+                 {source: "Array", operation: "includes",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}],
+                "[literal, param].includes(origin)");
+}
+
+// Array searches for a literal over origins take the element pre-scan.
+function arrayOfOrigins() {
+  assertRecords(warm(arrayHas, [origin(), "x"], "https://trusted.example"),
+                [{source: "Array", operation: "includes",
+                  key: "https://trusted.example", present: false}],
+                "[origin].includes(literal)");
+  assertRecords(warm(arrayIndex, [origin(), "x"], "https://trusted.example"),
+                [{source: "Array", operation: "indexOf",
+                  key: "https://trusted.example", present: false}],
+                "[origin].indexOf(literal)");
+}
+
+// A range with both a compare-only and an attacker source is an input as an
+// attacker string, with both sources.
+function bothSources() {
+  const both = String.tainted(origin(), "MessageEvent");
+  const records = warm(isTrusted, both);
+  assertEq(records.length, WARMUP);
+  assertEq(JSON.stringify(records[0].taintSources),
+           '["MessageEvent","MessageEvent.origin"]');
+}
+
+// String's lazy initialization defines foxhound_sink on a new global.
+const STUBS = `
+  void String.prototype;
+  var captured = [];
+  var window = globalThis;
+  var parent = globalThis;
+  var location = {protocol: "http:", href: "http://test/"};
+  var document = {
+    referrer: "",
+    createEvent() {
+      return {initCustomEvent(type, bubbles, cancelable, info) { this.info = info; }};
+    },
+  };
+  globalThis.dispatchEvent = e => captured.push(e.info);
+`;
+eval(STUBS);
+
+function reportOf(str, sink = "innerHTML") {
+  captured.length = 0;
+  foxhound_sink(str, sink);
+  assertEq(captured.length <= 1, true, "at most one report");
+  return captured[0];
+}
+
+function sourcesOf(info) {
+  return info.str.taint.map(range => range.flow[range.flow.length - 1].operation);
+}
+
+function noSinkNoise() {
+  const o = origin();
+  assertEq(reportOf(o), undefined, "an origin alone reports nothing");
+  assertEq(reportOf(o + "/x", "iframe.src"), undefined, "nor an origin URL");
+  assertEq(reportOf(o.toLowerCase()), undefined, "nor a derived origin");
+  assertEq(o.taint.length, 1, "the page's string keeps its taint");
+  assertEq(o.taint[0].flow.some(op => op.operation === "innerHTML"), false,
+           "and gets no sink step");
+  assertRecords(warm(isTrusted, o),
+                [{source: "string", operation: "StrictEq",
+                  key: "https://trusted.example", present: false}],
+                "a reported origin still records");
+
+  const data = String.tainted("<b>data</b>", "MessageEvent");
+  const info = reportOf(o + data);
+  assertEq(JSON.stringify(sourcesOf(info)), '["MessageEvent"]',
+           "only the data ranges are reported");
+  assertEq(info.str.taint[0].begin, o.length);
+
+  const both = String.tainted(origin(), "MessageEvent");
+  assertEq(JSON.stringify(sourcesOf(reportOf(both))),
+           '["MessageEvent.origin"]',
+           "a range that also carries an attacker source stays");
+
+  if (typeof oomTest === "function") {
+    oomTest(() => {
+      captured.length = 0;
+      foxhound_sink(o + data, "innerHTML");
+    });
+  }
+
+  setTaintCanaryFallback(true);
+  const withToken = reportOf(o + "#" + TOKEN, "location.href");
+  setTaintCanaryFallback(false);
+  assertEq(withToken.str.taint.length, 1, "only the canary range is left");
+  const canary = withToken.str.taint[0].flow.find(op => op.operation === "canary");
+  assertEq(canary.arguments[0], TOKEN);
+  assertEq(canary.arguments[1], "untainted");
+}
+
+// The origin keeps its sink step when an attacker range is reported with it,
+// as eval and Function compile the page's own string.
+function evalStepOnThePageString() {
+  captured.length = 0;
+  const code = origin("/*o*/") + String.tainted("var fxOriginEval = 1;", "MessageEvent");
+  eval(code);
+  assertEq(captured.length, 1);
+  assertEq(JSON.stringify(sourcesOf(captured[0])), '["MessageEvent"]');
+  assertEq(code.taint.every(range => range.flow.some(op => op.operation === "eval")),
+           true, "every range of the page string gets the eval step");
+}
+
+function sourceOff() {
+  // The source pref lives in the browser. The shell marks whatever name a
+  // test gives, so only the table lookup is checked here: a name that only
+  // shares a prefix is no compare-only source.
+  const prefix = String.tainted("https://evil.example", "MessageEvent.origin2");
+  assertSilent(warm(isTrusted, prefix), "a longer name");
+}
+
+if (typeof setInputComparisonsEnabled === "function") {
+  setInputComparisonsEnabled(true);
+  try {
+    originChecks();
+    derivedOrigins();
+    silentPairs();
+    originAsNeedle();
+    arrayOfOrigins();
+    bothSources();
+    noSinkNoise();
+    evalStepOnThePageString();
+    sourceOff();
+  } finally {
+    setInputRecording(false);
+    setInputComparisonsEnabled(false);
+  }
+}
+
+if (typeof reportCompare === "function") {
+  reportCompare(true, true);
+}

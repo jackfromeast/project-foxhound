@@ -63,6 +63,72 @@ using Ranges = std::vector<std::pair<uint32_t, uint32_t>>;
 
 }  // namespace
 
+TEST(TaintNode, CompareOnlySourceSetsOnlyBit31)
+{
+  TaintFlow origin(Source("MessageEvent.origin"));
+  EXPECT_EQ(kCompareOnlySourceMask, origin.head()->compareOnlySourceMask());
+  EXPECT_EQ(0u, origin.head()->attackerSourceMask());
+
+  TaintFlow data(Source("MessageEvent"));
+  EXPECT_EQ(0u, data.head()->compareOnlySourceMask());
+  EXPECT_EQ(AttackerSourceBit("MessageEvent"), data.head()->attackerSourceMask());
+
+  // A name that only shares a prefix is no compare-only source.
+  TaintFlow longer(Source("MessageEvent.origin2"));
+  EXPECT_EQ(0u, longer.head()->sourceMask());
+}
+
+TEST(TaintNode, CompareOnlyBitSurvivesDerivedNodes)
+{
+  TaintFlow flow(Source("MessageEvent.origin"));
+  flow.extend(TaintOperation("toLowerCase"));
+  flow.extend(TaintOperation("slice"));
+  EXPECT_EQ(kCompareOnlySourceMask, flow.head()->compareOnlySourceMask());
+  EXPECT_EQ(0u, flow.head()->attackerSourceMask());
+
+  // A string forwarded to another frame gets the attacker source on top.
+  flow.extend(Source("MessageEvent"));
+  EXPECT_EQ(kCompareOnlySourceMask, flow.head()->compareOnlySourceMask());
+  EXPECT_EQ(AttackerSourceBit("MessageEvent"), flow.head()->attackerSourceMask());
+}
+
+TEST(TaintNode, CollectMasksKeepAttackerAndCompareOnlyApart)
+{
+  SafeStringTaint taint;
+  taint.append(TaintRange(0, 4, TaintFlow(Source("MessageEvent.origin"))));
+  taint.append(TaintRange(4, 8, TaintFlow(Source("location.hash"))));
+  EXPECT_EQ(kCompareOnlySourceMask, CollectCompareOnlySourceMask(taint));
+  EXPECT_EQ(AttackerSourceBit("location.hash"), CollectAttackerSourceMask(taint));
+
+  SafeStringTaint attackerOnly = Tainted("location.hash", 0, 4);
+  EXPECT_EQ(0u, CollectCompareOnlySourceMask(attackerOnly));
+  EXPECT_EQ(0u, CollectCompareOnlySourceMask(SafeStringTaint()));
+}
+
+TEST(TaintNode, SinkTaintLeavesOutOnlyCompareOnlyRanges)
+{
+  TaintFlow forwarded(Source("MessageEvent.origin"));
+  forwarded.extend(Source("MessageEvent"));
+  SafeStringTaint taint;
+  taint.append(TaintRange(0, 4, TaintFlow(Source("MessageEvent.origin"))));
+  taint.append(TaintRange(4, 8, forwarded));
+  EXPECT_TRUE(IsCompareOnlyRange(*taint.begin()));
+  EXPECT_FALSE(IsCompareOnlyRange(*(taint.begin() + 1)));
+  EXPECT_TRUE(HasCompareOnlyRange(taint));
+  EXPECT_TRUE(HasSinkTaint(taint));
+  EXPECT_EQ(kCompareOnlySourceMask | AttackerSourceBit("MessageEvent"),
+            CollectSourceMask(taint));
+
+  SafeStringTaint originOnly = Tainted("MessageEvent.origin", 0, 4);
+  EXPECT_TRUE(HasCompareOnlyRange(originOnly));
+  EXPECT_FALSE(HasSinkTaint(originOnly));
+
+  SafeStringTaint attacker = Tainted("location.hash", 0, 4);
+  EXPECT_FALSE(HasCompareOnlyRange(attacker));
+  EXPECT_TRUE(HasSinkTaint(attacker));
+  EXPECT_FALSE(HasSinkTaint(SafeStringTaint()));
+}
+
 TEST(StringTaint, EmptyByDefault)
 {
   SafeStringTaint taint;

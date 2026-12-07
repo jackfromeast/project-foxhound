@@ -1496,6 +1496,13 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
           nsCString(kAttackerSources[i].data(), kAttackerSources[i].size()));
     }
   }
+  // A compare record of a compare-only input lists that source, so that it
+  // does not count as lacking an attacker source.
+  if ((aRecord.compareOnlySourceMask & kCompareOnlySourceMask) != 0u) {
+    for (std::string_view name : kCompareOnlySources) {
+      sources.AppendElement(nsCString(name.data(), name.size()));
+    }
+  }
   read.mTaintSources = &sources;
   read.mNeedsAttackerSource = read.mKind == InputReportKind::Property ||
                               read.mKind == InputReportKind::Compare;

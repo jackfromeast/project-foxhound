@@ -214,7 +214,14 @@ class TaintNode {
 
   // Cached bitmask of kAttackerSources reached through source nodes along this
   // node's ancestry chain.
-  uint32_t attackerSourceMask() const { return attackerSourceMask_; }
+  inline uint32_t attackerSourceMask() const;
+
+  // kCompareOnlySourceMask when a compare-only source is on this node's
+  // ancestry chain, else 0.
+  inline uint32_t compareOnlySourceMask() const;
+
+  // Both masks as cached. A child's mask starts from its parent's.
+  uint32_t sourceMask() const { return sourceMask_; }
 
  private:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
@@ -227,7 +234,7 @@ class TaintNode {
 
   std::atomic_uint32_t refcount_;
 
-  uint32_t attackerSourceMask_;
+  uint32_t sourceMask_;
 
   // The operation that led to the creation of this node.
   TaintOperation operation_;
@@ -241,7 +248,7 @@ class TaintNode {
 static_assert(
     sizeof(void*) != 8 || alignof(TaintOperation) < 8 ||
         sizeof(TaintNode) == sizeof(void*) + 8 + sizeof(TaintOperation),
-    "attackerSourceMask_ must fit inside existing TaintNode padding on 64-bit");
+    "sourceMask_ must fit inside existing TaintNode padding on 64-bit");
 
 // Foxhound: sources an attacker fills directly, or through a write gadget in
 // storage or cookies. Must remain sorted.
@@ -271,8 +278,8 @@ inline constexpr std::string_view kAttackerSources[] = {
     "window.name",
 };
 
-static_assert(std::size(kAttackerSources) <= 32,
-              "kAttackerSources must fit in a 32-bit mask");
+static_assert(std::size(kAttackerSources) <= 31,
+              "kAttackerSources must leave bit 31 to compare-only sources");
 static_assert(std::is_sorted(std::begin(kAttackerSources),
                              std::end(kAttackerSources)),
               "kAttackerSources must be sorted");
@@ -288,6 +295,37 @@ constexpr uint32_t AttackerSourceBit(std::string_view name) noexcept {
     return 0u;
   }
   return uint32_t{1} << static_cast<uint32_t>(it - begin);
+}
+
+// Foxhound: sources that only make compare records. They are not attacker
+// sources, and sink reports drop the ranges that carry only them. All of them
+// set bit 31 of a TaintNode's mask. Must remain sorted.
+inline constexpr std::string_view kCompareOnlySources[] = {
+    "MessageEvent.origin",
+};
+
+static_assert(std::is_sorted(std::begin(kCompareOnlySources),
+                             std::end(kCompareOnlySources)),
+              "kCompareOnlySources must be sorted");
+
+inline constexpr uint32_t kCompareOnlySourceMask = uint32_t{1} << 31;
+
+static_assert((kValidAttackerSourceMask & kCompareOnlySourceMask) == 0u,
+              "compare-only sources must not share a bit with attacker sources");
+
+constexpr uint32_t CompareOnlySourceBit(std::string_view name) noexcept {
+  const auto* begin = std::begin(kCompareOnlySources);
+  const auto* end = std::end(kCompareOnlySources);
+  const auto* it = std::lower_bound(begin, end, name);
+  return it != end && *it == name ? kCompareOnlySourceMask : 0u;
+}
+
+inline uint32_t TaintNode::attackerSourceMask() const {
+  return sourceMask_ & kValidAttackerSourceMask;
+}
+
+inline uint32_t TaintNode::compareOnlySourceMask() const {
+  return sourceMask_ & kCompareOnlySourceMask;
 }
 
 inline constexpr uint32_t kSecretAttackerSourceMask =
@@ -748,6 +786,25 @@ const StringTaint& EmptyTaintRef();
 // flows carrying kSecretAttackerSourceMask.
 uint32_t CollectAttackerSourceMask(const StringTaint& taint,
                                    TaintFlow* outFlow = nullptr);
+
+// Foxhound: kCompareOnlySourceMask when a range of |taint| carries a
+// compare-only source, else 0.
+uint32_t CollectCompareOnlySourceMask(const StringTaint& taint);
+
+// Foxhound: the attacker bits and the compare-only bit of every range of
+// |taint|, in one pass.
+uint32_t CollectSourceMask(const StringTaint& taint);
+
+// Foxhound: whether |range| carries a compare-only source and no attacker
+// source. Sink reports leave such a range out.
+bool IsCompareOnlyRange(const TaintRange& range);
+
+// Foxhound: whether some range of |taint| is compare-only.
+bool HasCompareOnlyRange(const StringTaint& taint);
+
+// Foxhound: whether some range of |taint| is not compare-only, so that a sink
+// report would keep it.
+bool HasSinkTaint(const StringTaint& taint);
 
 /*
  * A version of StringTaint which deletes the taint range pointer when

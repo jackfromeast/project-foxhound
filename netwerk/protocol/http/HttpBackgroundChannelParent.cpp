@@ -226,8 +226,10 @@ bool HttpBackgroundChannelParent::OnTransportAndData(
        aTransportStatus,
        aOnDataAvailableStart](const nsDependentCSubstring& aData,
                               uint64_t aOffset, uint32_t aCount) {
+        // Foxhound: aData is this chunk, whose taint already starts at 0,
+        // while aOffset is the chunk's offset in the whole response.
         nsDependentCSubstring taint;
-        taint.Append(SerializeStringTaintForE2E(aData.Taint().safeSubTaint(aOffset, aOffset + aCount)));
+        taint.Append(SerializeStringTaintForE2E(aData.Taint()));
         return self->SendOnTransportAndData(aChannelStatus, aTransportStatus,
                                             aOffset, aData, taint, false,
                                             aOnDataAvailableStart);

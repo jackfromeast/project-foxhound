@@ -19142,6 +19142,13 @@
   value: false
   mirror: always
 
+# Foxhound: also taint stored reflections, whose value came in an earlier
+# request rather than in the response's own URL or a navigation URL.
+- name: tainting.input_reflection.taint_stored
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
 # Foxhound: for tests only. Puts the tier of the reading frame into the dedup
 # key of input reports, so that every tier that reads an input reports it.
 - name: tainting.input_report.tier_in_key
@@ -19222,6 +19229,11 @@
   mirror: always
 
 - name: tainting.source.localStorage.getItem
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.server.reflection
   type: RelaxedAtomicBool
   value: true
   mirror: always

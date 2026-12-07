@@ -19,6 +19,7 @@
 #include "mozilla/UniquePtr.h"
 #include "mozilla/dom/ReflectionMatcher.h"
 #include "mozilla/dom/ReflectionTypes.h"
+#include "Taint.h"
 #include "nsString.h"
 #include "nsTArray.h"
 
@@ -48,12 +49,15 @@ void RecordPendingReflections(Document* aDoc, const ReflectionData* aData,
                               bool aWithSetCookie);
 
 // Scans what a network append added to aNode, which held aOldLength units
-// before. Text under <style> is skipped, text under <script> is an inline
-// script.
-void ScanNetworkText(Document* aDoc, Text* aNode, uint32_t aOldLength);
+// before, and taints what it finds. Text under <style> is skipped, text under
+// <script> is an inline script, and then the node is marked reported unless
+// it held taint from script that was not reported before the append.
+void ScanNetworkText(Document* aDoc, Text* aNode, uint32_t aOldLength,
+                     bool aHadUnreportedTaint);
 
-// Scans an attribute value that the network parse is about to set.
-void ScanNetworkValue(Document* aDoc, const nsAString& aValue,
+// Scans an attribute value that the network parse is about to set, and
+// taints what it finds in aValue. Returns whether it added taint.
+bool ScanNetworkValue(Document* aDoc, nsAString& aValue,
                       ReflectionWhere aWhere);
 
 // Scans buffers of one response for the candidates of its reflection data.
@@ -74,6 +78,12 @@ class ReflectionScanner final {
             ReflectionWhere aWhere,
             nsTArray<ReflectionMatcher::Match>* aMatches = nullptr);
 
+  // Overlays server.reflection on the matches of candidates the parent marked
+  // for taint, aOffset units into aTaint. Returns whether it added taint.
+  bool Overlay(Document* aDoc,
+               const nsTArray<ReflectionMatcher::Match>& aMatches,
+               uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint);
+
  private:
   const ReflectionMatcher& Matcher();
   template <typename CharT>
@@ -85,8 +95,13 @@ class ReflectionScanner final {
                    const ReflectionMatcher::Match& aMatch,
                    ReflectionWhere aWhere);
 
+  TaintFlow FlowFor(Document* aDoc, uint32_t aCandidate,
+                    ReflectionWhere aWhere);
+
   RefPtr<ReflectionData> mData;
   UniquePtr<ReflectionMatcher> mMatcher;
+  // One flow per candidate and where, keyed by candidate * 8 + where.
+  nsTArray<std::pair<uint32_t, TaintFlow>> mFlows;
 };
 
 // A network-loaded document's Wave 4 state: the scanner of its own response,
@@ -117,8 +132,7 @@ class DocumentReflectionState final {
                 ReflectionWhere aWhere);
 
   // Scans an attribute value the network parse is about to set.
-  void ScanValue(Document* aDoc, const nsAString& aValue,
-                 ReflectionWhere aWhere);
+  bool ScanValue(Document* aDoc, nsAString& aValue, ReflectionWhere aWhere);
 
  private:
   bool Budget(uint32_t aUnits);

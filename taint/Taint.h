@@ -266,6 +266,7 @@ inline constexpr std::string_view kAttackerSources[] = {
     "location.href",
     "location.pathname",
     "location.search",
+    "server.reflection",
     "sessionStorage.getItem",
     "window.name",
 };

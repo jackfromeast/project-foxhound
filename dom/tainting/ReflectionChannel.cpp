@@ -167,6 +167,28 @@ void BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
   }
 }
 
+// Taint is for values an attacker can hand over in a link: the response's
+// own query when it is a navigation, a subresource value that a navigation
+// URL also carried, and stored values only when taint_stored is on.
+void SetTaintFlags(nsIChannel* aChannel, const Scope& aScope,
+                   net::ReflectionLoadData& aData) {
+  ReflectionStore* store = ReflectionStore::GetOrCreate();
+  OriginAttributes attrs = NetworkAttributes(aChannel);
+  bool taintStored = StaticPrefs::tainting_input_reflection_taint_stored();
+  for (net::ReflectionCandidate& candidate : aData.candidates()) {
+    if (candidate.url() != 0) {
+      candidate.taint() = taintStored;
+    } else if (aScope.mNavigation) {
+      candidate.taint() = true;
+    } else {
+      candidate.taint() =
+          store && (store->WasNavigated(attrs, candidate.value()) ||
+                    (!candidate.subToken().IsEmpty() &&
+                     store->WasNavigated(attrs, candidate.subToken())));
+    }
+  }
+}
+
 uint32_t UrlIndex(nsTArray<nsCString>& aUrls, const nsACString& aUrl) {
   size_t index = aUrls.IndexOf(aUrl);
   if (index == aUrls.NoIndex) {
@@ -340,6 +362,7 @@ void ReflectionOnStartRequest(nsIChannel* aChannel,
   if (!media) {
     BuildCandidates(aChannel, scope, data);
   }
+  SetTaintFlags(aChannel, scope, data);
   RefPtr<ReflectionData> existing = scope.mLoadInfo->GetReflectionData();
   CopyPending(existing, data);
   SetData(scope.mLoadInfo, std::move(data));

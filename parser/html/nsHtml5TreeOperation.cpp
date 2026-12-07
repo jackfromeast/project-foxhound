@@ -7,6 +7,8 @@
 
 #include "nsHtml5TreeOperation.h"
 #include "mozilla/dom/InputReflection.h"
+#include "mozilla/StringBuffer.h"
+#include "nsTaintingUtils.h"
 #include "mozAutoDocUpdate.h"
 #include "mozilla/CycleCollectedJSContext.h"
 #include "mozilla/Likely.h"
@@ -234,15 +236,40 @@ nsHtml5TreeOperation::~nsHtml5TreeOperation() {
 // Foxhound: Wave 4 scans of network-parsed text and attribute values for
 // reflected request parameters. See dom/tainting/InputReflection.h.
 static void ScanReflectedText(nsHtml5DocumentBuilder* aBuilder, Text* aNode,
-                              uint32_t aOldLength) {
-  mozilla::dom::ScanNetworkText(aBuilder->GetDocument(), aNode, aOldLength);
+                              uint32_t aOldLength, bool aHadUnreportedTaint) {
+  mozilla::dom::ScanNetworkText(aBuilder->GetDocument(), aNode, aOldLength,
+                                aHadUnreportedTaint);
 }
 
-static void ScanReflectedAttributes(nsHtml5DocumentBuilder* aBuilder,
+// Replaces a value in which the scan found a reflection by a fresh string that
+// carries the taint, so that no shared buffer or atom ever gets it.
+static bool TaintReflectedValue(nsHtml5DocumentBuilder* aBuilder,
+                                nsHtml5String& aValue,
+                                mozilla::dom::ReflectionWhere aWhere) {
+  nsAutoString value;
+  aValue.ToString(value);
+  if (!mozilla::dom::ScanNetworkValue(aBuilder->GetDocument(), value,
+                                      aWhere)) {
+    return false;
+  }
+  RefPtr<mozilla::StringBuffer> buffer = mozilla::StringBuffer::Create(
+      value.BeginReading(), value.Length(), value.Taint());
+  if (!buffer) {
+    return false;
+  }
+  nsAutoString owned;
+  owned.Assign(buffer.forget(), value.Length());
+  aValue.Release();
+  aValue = nsHtml5String::FromString(owned);
+  return true;
+}
+
+// Returns whether a value got reflection taint.
+static bool ScanReflectedAttributes(nsHtml5DocumentBuilder* aBuilder,
                                     nsIContent* aElement,
                                     nsHtml5HtmlAttributes* aAttributes) {
   if (!aAttributes) {
-    return;
+    return false;
   }
   bool refresh = false;
   if (aElement->IsHTMLElement(nsGkAtoms::meta)) {
@@ -250,15 +277,15 @@ static void ScanReflectedAttributes(nsHtml5DocumentBuilder* aBuilder,
         aAttributes->getValue(nsHtml5AttributeName::ATTR_HTTP_EQUIV);
     refresh = httpEquiv && httpEquiv.LowerCaseEqualsASCII("refresh");
   }
+  bool tainted = false;
   for (nsHtml5AttributeEntry& entry : *aAttributes) {
-    nsAutoString value;
-    entry.ValueRef().ToString(value);
     bool content = refresh && entry.NameHTML() == nsGkAtoms::content;
-    mozilla::dom::ScanNetworkValue(
-        aBuilder->GetDocument(), value,
+    tainted |= TaintReflectedValue(
+        aBuilder, entry.ValueRef(),
         content ? mozilla::dom::ReflectionWhere::Refresh
                 : mozilla::dom::ReflectionWhere::Attribute);
   }
+  return tainted;
 }
 
 nsresult nsHtml5TreeOperation::AppendTextToTextNode(
@@ -268,6 +295,11 @@ nsresult nsHtml5TreeOperation::AppendTextToTextNode(
   MOZ_ASSERT(aBuilder);
   MOZ_ASSERT(aBuilder->IsInDocUpdate());
   uint32_t oldLength = aTextNode->TextLength();
+  // Foxhound: the append clears the reported mark, so read it first.
+  bool hadUnreportedTaint =
+      MOZ_UNLIKELY(aBuilder->ScanReflections()) &&
+      aTextNode->GetCharacterDataBuffer()->isTainted() &&
+      !IsTaintReported(*aTextNode);
   CharacterDataChangeInfo info = {true, oldLength, oldLength, aLength,
                                   MutationEffectOnScript::KeepTrustWorthiness};
   MutationObservers::NotifyCharacterDataWillChange(aTextNode, info);
@@ -277,7 +309,7 @@ nsresult nsHtml5TreeOperation::AppendTextToTextNode(
 
   MutationObservers::NotifyCharacterDataChanged(aTextNode, info);
   if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-    ScanReflectedText(aBuilder, aTextNode, oldLength);
+    ScanReflectedText(aBuilder, aTextNode, oldLength, hadUnreportedTaint);
   }
   return rv;
 }
@@ -306,7 +338,7 @@ nsHtml5TreeOperation::AppendText(const char16_t* aBuffer,
 
   rv = Append(text, aParent, aBuilder);
   if (NS_SUCCEEDED(rv) && MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-    ScanReflectedText(aBuilder, text, 0);
+    ScanReflectedText(aBuilder, text, 0, false);
   }
   return rv;
 }
@@ -517,18 +549,24 @@ nsresult nsHtml5TreeOperation::AddAttributes(nsIContent* aNode,
 
   Element* node = aNode->AsElement();
   nsHtml5OtherDocUpdate update(node->OwnerDoc(), aBuilder->GetDocument());
+  // Foxhound: an existing <html> or <body> may hold unreported taint from
+  // script, which the reported mark of a reflected attribute must not hide.
+  bool hadUnreportedTaint =
+      MOZ_UNLIKELY(aBuilder->ScanReflections()) &&
+      HasRunOrLoadAttributeTaint(*node) && !IsTaintReported(*node);
+  bool reflected = false;
 
   for (nsHtml5AttributeEntry& entry : *aAttributes) {
     nsHtml5String& val = entry.ValueRef();
     nsAtom* localName = entry.NameHTML();
     if (!node->HasAttr(kNameSpaceID_None, localName) &&
         (localName != nsGkAtoms::nonce)) {
-      if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-        nsAutoString value;
-        val.ToString(value);
-        mozilla::dom::ScanNetworkValue(aBuilder->GetDocument(), value,
-                                       mozilla::dom::ReflectionWhere::Attribute);
-      }
+      bool tainted =
+          MOZ_UNLIKELY(aBuilder->ScanReflections()) &&
+          TaintReflectedValue(aBuilder, val,
+                              mozilla::dom::ReflectionWhere::Attribute);
+      reflected |= tainted;
+      AutoSuppressParserAttrSinks suppressSinks(tainted);
       // If value is already an atom, use it directly to avoid string
       // allocation.
       nsAtom* valAtom = val.MaybeAsUntaintedAtom();
@@ -545,6 +583,9 @@ nsresult nsHtml5TreeOperation::AddAttributes(nsIContent* aNode,
       }
       // XXX what to do with nsresult?
     }
+  }
+  if (reflected && !hadUnreportedTaint) {
+    MarkTaintReported(*node);
   }
   return NS_OK;
 }
@@ -667,16 +708,19 @@ nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
       return element;
     }
 
-    if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-      ScanReflectedAttributes(aBuilder, element, aAttributes);
-    }
+    bool reflected = MOZ_UNLIKELY(aBuilder->ScanReflections()) &&
+                     ScanReflectedAttributes(aBuilder, element, aAttributes);
 
     // aCreator is nullptr iff this is a custom element. We can use
     // the fast path when we have a non-custom (HTML) element.
     if (aCreator) {
       SetHTMLElementAttributesFast(element, aAttributes);
     } else {
+      AutoSuppressParserAttrSinks suppressSinks(reflected);
       SetHTMLElementAttributes(element, aAttributes);
+    }
+    if (reflected) {
+      MarkTaintReported(*element);
     }
     return element;
   };
@@ -746,9 +790,9 @@ nsIContent* nsHtml5TreeOperation::CreateSVGElement(
     newContent->SetParserHadDuplicateAttributeError();
   }
 
-  if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-    ScanReflectedAttributes(aBuilder, newContent, aAttributes);
-  }
+  bool reflected = MOZ_UNLIKELY(aBuilder->ScanReflections()) &&
+                   ScanReflectedAttributes(aBuilder, newContent, aAttributes);
+  AutoSuppressParserAttrSinks suppressSinks(reflected);
 
   for (nsHtml5AttributeEntry& entry : *aAttributes) {
     nsHtml5String& val = entry.ValueRef();
@@ -779,6 +823,9 @@ nsIContent* nsHtml5TreeOperation::CreateSVGElement(
 #ifdef DEBUG
   aAttributes->MarkAsMovedFrom();
 #endif
+  if (reflected) {
+    MarkTaintReported(*newContent);
+  }
   return newContent;
 }
 
@@ -821,9 +868,9 @@ nsIContent* nsHtml5TreeOperation::CreateMathMLElement(
     newContent->SetParserHadDuplicateAttributeError();
   }
 
-  if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-    ScanReflectedAttributes(aBuilder, newContent, aAttributes);
-  }
+  bool reflected = MOZ_UNLIKELY(aBuilder->ScanReflections()) &&
+                   ScanReflectedAttributes(aBuilder, newContent, aAttributes);
+  AutoSuppressParserAttrSinks suppressSinks(reflected);
 
   for (nsHtml5AttributeEntry& entry : *aAttributes) {
     nsHtml5String& val = entry.ValueRef();
@@ -854,6 +901,9 @@ nsIContent* nsHtml5TreeOperation::CreateMathMLElement(
 #ifdef DEBUG
   aAttributes->MarkAsMovedFrom();
 #endif
+  if (reflected) {
+    MarkTaintReported(*newContent);
+  }
   return newContent;
 }
 
@@ -913,7 +963,7 @@ nsresult nsHtml5TreeOperation::FosterParentText(
     MutationObservers::NotifyContentInserted(
         foster, text, {MutationEffectOnScript::KeepTrustWorthiness});
     if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
-      ScanReflectedText(aBuilder, text, 0);
+      ScanReflectedText(aBuilder, text, 0, false);
     }
     return rv;
   }

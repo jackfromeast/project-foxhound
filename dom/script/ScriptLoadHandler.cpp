@@ -536,16 +536,24 @@ void ScriptLoadHandler::ScanReflections(nsIChannel* aChannel) {
     return;
   }
   ReflectionScanner scanner(data);
+  nsTArray<ReflectionMatcher::Match> matches;
   if (mRequest->IsUTF16Text()) {
     const auto& text = mRequest->ScriptText<char16_t>();
     scanner.Scan(doc, Span(text.begin(), text.length()), 0,
-                 ReflectionWhere::ResponseBody);
+                 ReflectionWhere::ResponseBody, &matches);
   } else {
     const auto& text = mRequest->ScriptText<Utf8Unit>();
     scanner.Scan(doc,
                  Span(reinterpret_cast<const char*>(text.begin()),
                       text.length()),
-                 0, ReflectionWhere::ResponseBody);
+                 0, ReflectionWhere::ResponseBody, &matches);
+  }
+  // Script taint is indexed in the code units of the decoded text, bytes for
+  // UTF-8 scripts, as the tokenizer reads it.
+  SafeStringTaint taint(mRequest->Taint());
+  if (!matches.IsEmpty() &&
+      scanner.Overlay(doc, matches, 0, ReflectionWhere::ResponseBody, taint)) {
+    mRequest->SetReceivedScriptTaint(taint);
   }
 }
 

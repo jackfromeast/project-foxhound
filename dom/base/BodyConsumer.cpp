@@ -628,9 +628,14 @@ void BodyConsumer::ScanReflections(nsAString& aText) {
     return;
   }
   ReflectionScanner scanner(mReflectionData);
+  nsTArray<ReflectionMatcher::Match> matches;
   scanner.Scan(inner->GetExtantDoc(),
                Span(aText.BeginReading(), aText.Length()), 0,
-               ReflectionWhere::ResponseBody);
+               ReflectionWhere::ResponseBody, &matches);
+  if (!matches.IsEmpty()) {
+    scanner.Overlay(inner->GetExtantDoc(), matches, 0,
+                    ReflectionWhere::ResponseBody, aText.Taint());
+  }
 }
 
 /*

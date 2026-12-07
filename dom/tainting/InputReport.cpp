@@ -898,6 +898,10 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   CutTo(record.mKey, kKeyCut, &record.mKeyCut);
   CopyUntaintedUTF8(aReflection.mCanary, record.mCanary);
   CutTo(record.mCanary, kCanaryCut, &record.mCanaryCut);
+  if (aReflection.mTainted && StaticPrefs::tainting_active() &&
+      StaticPrefs::tainting_source_server_reflection()) {
+    record.mTaintSources.AppendElement("server.reflection"_ns);
+  }
   if (!aReflection.mInputUrl.IsEmpty()) {
     record.mHasInputUrl = true;
     CopyUntaintedUTF8(aReflection.mInputUrl, record.mInputUrl);

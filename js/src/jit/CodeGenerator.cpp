@@ -2394,6 +2394,14 @@ static bool PrepareAndExecuteRegExp(MacroAssembler& masm, Register regexp,
   // Initialize MatchPairs::pairs[0]::start to MatchPair::NoMatch
   masm.store32(Imm32(MatchPair::NoMatch), firstMatchStartAddress);
 
+  // Foxhound: a tainted input is matched in C++, which records the match
+  // (vm/InputCompare.h). The pairs above tell it that nothing ran here.
+  if (InputComparisonsEnabled()) {
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(input, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   failure);
+  }
+
   // Determine the set of volatile inputs to save when calling into C++ or
   // regexp code.
   LiveGeneralRegisterSet volatileRegs;
@@ -14372,12 +14380,6 @@ void CodeGenerator::visitLinearizeString(LLinearizeString* lir) {
   auto* ool = oolCallVM<Fn, jit::LinearizeForCharAccess>(
       lir, ArgList(str), StoreRegisterTo(output));
 
-  // Foxhound: if we detect a tainted string argument we bail out to the interpreter.
-  masm.branchPtr(Assembler::NotEqual,
-                 Address(str, JSString::offsetOfTaint()),
-                 ImmPtr(nullptr),
-                 ool->entry());
-
   masm.branchIfRope(str, ool->entry());
 
   if (str != output) {
@@ -14951,6 +14953,13 @@ void CodeGenerator::visitStringStartsWithInline(LStringStartsWithInline* lir) {
   auto* ool = oolCallVM<Fn, js::StringStartsWith>(
       lir, ArgList(string, ImmGCPtr(searchString)), StoreRegisterTo(output));
 
+  // Foxhound: a guarded search records a tainted string (vm/InputCompare.h).
+  if (lir->mirRaw()->isGuard()) {
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(string, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   ool->entry());
+  }
+
   masm.move32(Imm32(0), output);
 
   // Can't be a prefix when the string is smaller than the search string.
@@ -15028,6 +15037,13 @@ void CodeGenerator::visitStringEndsWithInline(LStringEndsWithInline* lir) {
   using Fn = bool (*)(JSContext*, HandleString, HandleString, bool*);
   auto* ool = oolCallVM<Fn, js::StringEndsWith>(
       lir, ArgList(string, ImmGCPtr(searchString)), StoreRegisterTo(output));
+
+  // Foxhound: a guarded search records a tainted string (vm/InputCompare.h).
+  if (lir->mirRaw()->isGuard()) {
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(string, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   ool->entry());
+  }
 
   masm.move32(Imm32(0), output);
 

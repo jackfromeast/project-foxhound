@@ -1547,7 +1547,7 @@
     searchString: String
   result_type: Boolean
   movable: true
-  congruent_to: if_operands_equal
+  congruent_to: custom
   alias_set: none
   possibly_calls: true
   generate_lir: true
@@ -1559,7 +1559,7 @@
     searchString: String
   result_type: Int32
   movable: true
-  congruent_to: if_operands_equal
+  congruent_to: custom
   alias_set: none
   possibly_calls: true
   generate_lir: true
@@ -1571,7 +1571,7 @@
     searchString: String
   result_type: Int32
   movable: true
-  congruent_to: if_operands_equal
+  congruent_to: custom
   alias_set: none
   possibly_calls: true
   generate_lir: true
@@ -1583,7 +1583,7 @@
     searchString: String
   result_type: Boolean
   movable: true
-  congruent_to: if_operands_equal
+  congruent_to: custom
   alias_set: none
   possibly_calls: true
   generate_lir: true
@@ -1595,7 +1595,7 @@
     searchString: String
   result_type: Boolean
   movable: true
-  congruent_to: if_operands_equal
+  congruent_to: custom
   alias_set: none
   possibly_calls: true
   generate_lir: true

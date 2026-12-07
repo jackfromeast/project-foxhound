@@ -165,6 +165,10 @@ void MaybeSpewMessage(JSContext* cx, JSString* str);
 // Print a message to stdout.
 void TaintFoxReport(JSContext* cx, const char* msg);
 
+// Removes the ranges that only compare records use: those with a compare-only
+// source and no attacker source. A range with both keeps its attacker flow.
+void StripCompareOnlyTaint(StringTaint& taint);
+
 }  // namespace JS
 
 namespace js {

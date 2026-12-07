@@ -648,6 +648,22 @@ void JS::TaintFoxReport(JSContext* cx, const char* msg) {
   JS_ReportWarningUTF8(cx, "%s", msg);
 }
 
+void JS::StripCompareOnlyTaint(StringTaint& taint) {
+  if (CollectCompareOnlySourceMask(taint) == 0u) {
+    return;
+  }
+  SafeStringTaint kept;
+  for (const TaintRange& range : taint) {
+    const TaintNode* head = range.flow().head();
+    if (head && head->compareOnlySourceMask() != 0u &&
+        head->attackerSourceMask() == 0u) {
+      continue;
+    }
+    kept.append(range);
+  }
+  taint = std::move(kept);
+}
+
 // Debugger.Object.executeInGlobal names its script "debugger eval code", and
 // an eval or Function inside it is named after it, "debugger eval code line 3
 // > eval". A page cannot give its scripts such a file name.

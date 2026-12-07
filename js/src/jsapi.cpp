@@ -5299,6 +5299,39 @@ static const char16_t* CanaryReason(const StringTaint& taint, uint32_t begin) {
   return tainted ? u"no attacker source" : u"untainted";
 }
 
+// A new string with linear's characters and the given taint, or nullptr on
+// failure, which leaves an exception pending.
+static JSString* CopyWithTaint(JSContext* cx, JS::Handle<JSLinearString*> linear,
+                               const StringTaint& taint) {
+  JS::AutoStableStringChars stable(cx);
+  if (!stable.init(cx, linear)) {
+    return nullptr;
+  }
+  JSString* copy =
+      stable.isLatin1()
+          ? NewStringCopyN<CanGC>(cx, stable.latin1Range().begin().get(),
+                                  linear->length())
+          : NewStringCopyN<CanGC>(cx, stable.twoByteRange().begin().get(),
+                                  linear->length());
+  if (copy && taint.hasTaint()) {
+    copy->setTaint(cx, taint);
+  }
+  return copy;
+}
+
+// A copy of str without the ranges that only compare records use, or nullptr
+// on failure, which leaves an exception pending. The page's own string keeps
+// them, so later comparisons of it still record.
+static JSString* CompareOnlyStrippedCopy(JSContext* cx, JS::HandleString str) {
+  JS::Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
+  if (!linear) {
+    return nullptr;
+  }
+  SafeStringTaint taint(linear->taint());
+  JS::StripCompareOnlyTaint(taint);
+  return CopyWithTaint(cx, linear, taint);
+}
+
 // A copy of str whose tokens without an attacker source carry the canary
 // operation, or nullptr when no token needs it or on failure, which leaves an
 // exception pending.
@@ -5345,21 +5378,7 @@ static JSString* CanaryReportCopy(JSContext* cx, JS::HandleString str) {
     op.setSource();
     taint.overlay(begins[i], begins[i] + JS::kTaintCanaryLength, TaintFlow(op));
   }
-  JS::AutoStableStringChars stable(cx);
-  if (!stable.init(cx, linear)) {
-    return nullptr;
-  }
-  JSString* copy =
-      stable.isLatin1()
-          ? NewStringCopyN<CanGC>(cx, stable.latin1Range().begin().get(),
-                                  linear->length())
-          : NewStringCopyN<CanGC>(cx, stable.twoByteRange().begin().get(),
-                                  linear->length());
-  if (!copy) {
-    return nullptr;
-  }
-  copy->setTaint(cx, taint);
-  return copy;
+  return CopyWithTaint(cx, linear, taint);
 }
 
 // Whether str holds a canary token. A rope is flattened first; a failure
@@ -5388,23 +5407,40 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   if (!sink || !str) {
     return false;
   }
-  bool tainted = str->isTainted();
+  // Foxhound: compare-only taint, such as MessageEvent.origin, is for compare
+  // records only. The report starts from a copy without it, and everything
+  // below but the in-place step on the page's string works on that copy. A
+  // copy that cannot be made drops the report rather than send those ranges.
+  JS::RootedString base(cx, str);
+  bool compareOnly =
+      str->isTainted() && CollectCompareOnlySourceMask(str->taint()) != 0u;
+  if (compareOnly) {
+    if (!js::IsTaintSinkActive(sink)) {
+      return false;
+    }
+    base = CompareOnlyStrippedCopy(cx, str);
+    if (!base) {
+      JS_ClearPendingException(cx);
+      return false;
+    }
+  }
+  bool tainted = base->isTainted();
   // Foxhound: the canary fallback runs in the main runtime only, which
   // workers' runtimes are not.
   bool maybeCanary = JS::GetTaintCanaryFallback() &&
                      cx->runtime()->isMainRuntime() &&
-                     str->length() >= JS::kTaintCanaryLength &&
-                     HoldsCanary(cx, str);
+                     base->length() >= JS::kTaintCanaryLength &&
+                     HoldsCanary(cx, base);
   if (!tainted && !maybeCanary) {
     return false;
   }
-  if (!js::IsTaintSinkActive(sink)) {
+  if (!compareOnly && !js::IsTaintSinkActive(sink)) {
     return false;
   }
 
-  JS::RootedString reportStr(cx, str);
+  JS::RootedString reportStr(cx, base);
   if (maybeCanary && JS::IsTaintCanaryPageCaller(cx)) {
-    if (JSString* copy = CanaryReportCopy(cx, str)) {
+    if (JSString* copy = CanaryReportCopy(cx, base)) {
       reportStr = copy;
     } else if (cx->isExceptionPending()) {
       // Foxhound: a failed copy falls back to the report the string gets

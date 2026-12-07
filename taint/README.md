@@ -32,6 +32,10 @@ In js/src/jsapi.cpp, at sinks only (see [docs/Sinks.md](docs/Sinks.md))
 * canary, on a Foxtrot canary token in a sink string whose characters carry
   no attacker source
 
+In dom/events/MessageEvent.cpp, for compare records only, which sink reports
+leave out (see [docs/InputReports.md](docs/InputReports.md#comparisons))
+* MessageEvent.origin
+
 In dom/html/HTMLScriptElement.cpp
 * script.innerHTML
 

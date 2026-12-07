@@ -1,4 +1,4 @@
-# Sinks: canary fallback and attribute writes
+# Sinks: canary fallback, compare-only taint and attribute writes
 
 A sink reports a string that carries taint. Taint can get lost on the way, for
 example through `charCodeAt` and `String.fromCharCode`, a `TypedArray`, or a
@@ -90,6 +90,24 @@ With the attribute-write prefs on, each `setAttribute`, `setAttributeNS` and
 each one of 32 or more units one token scan. A write that reports builds the
 element's description. For an element without a parent, the description holds
 every attribute, each value cut after 256 units.
+
+## Compare-only taint
+
+A source in `kCompareOnlySources` (`taint/Taint.h`), today only
+`MessageEvent.origin`, exists for compare records
+([InputReports.md](InputReports.md#comparisons)). Every node of a flow from it
+has bit 31 of its cached source mask set (`TaintNode::compareOnlySourceMask`),
+outside the attacker bits. `JS_ReportTaintSink` reports a copy of the sink
+string without the ranges whose flow has that bit and no attacker source
+(`JS::StripCompareOnlyTaint`), and the canary fallback works on that copy. So
+`iframe.src = e.origin + "/x"` and `innerHTML = e.origin` report nothing,
+`innerHTML = e.origin + e.data` reports the data ranges, and a token after an
+origin gets an `untainted` canary report. A range that also carries an
+attacker source, such as an origin string posted on to another frame, stays.
+The page's own string keeps its taint, so its later comparisons still record,
+and it gets the sink step when a range of the copy is tainted. If the copy
+cannot be made, the report is dropped. An origin that becomes a script URL,
+`importScripts` argument or worker URL is not reported either.
 
 ## Attribute writes
 

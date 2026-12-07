@@ -123,7 +123,9 @@ class CharacterData : public nsIContent {
   uint32_t TextLength() const final { return TextDataLength(); }
 
   // Foxhound: Wave 4 overlays reflection taint on network-parsed text.
-  StringTaint& TextTaint() { return mBuffer.Taint(); }
+  void OverlayTaint(uint32_t aBegin, uint32_t aEnd, const TaintFlow& aFlow) {
+    mBuffer.Taint().overlay(aBegin, aEnd, aFlow);
+  }
 
   const CharacterDataBuffer& DataBuffer() const { return mBuffer; }
   uint32_t TextDataLength() const { return mBuffer.GetLength(); }

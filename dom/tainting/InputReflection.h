@@ -60,6 +60,13 @@ void ScanNetworkText(Document* aDoc, Text* aNode, uint32_t aOldLength,
 bool ScanNetworkValue(Document* aDoc, nsAString& aValue,
                       ReflectionWhere aWhere);
 
+// A span of a scanned text and the flow that reflection taint puts on it.
+struct ReflectionTaintSpan {
+  uint32_t mBegin;
+  uint32_t mEnd;
+  TaintFlow mFlow;
+};
+
 // Scans buffers of one response for the candidates of its reflection data.
 class ReflectionScanner final {
  public:
@@ -78,8 +85,15 @@ class ReflectionScanner final {
             ReflectionWhere aWhere,
             nsTArray<ReflectionMatcher::Match>* aMatches = nullptr);
 
-  // Overlays server.reflection on the matches of candidates the parent marked
-  // for taint, aOffset units into aTaint. Returns whether it added taint.
+  // Appends a server.reflection span for each match of a candidate the
+  // parent marked for taint, aOffset units into the text. A value that
+  // several keys carried gets one span per key.
+  void TaintSpans(Document* aDoc,
+                  const nsTArray<ReflectionMatcher::Match>& aMatches,
+                  uint32_t aOffset, ReflectionWhere aWhere,
+                  nsTArray<ReflectionTaintSpan>& aOut);
+
+  // Overlays those spans on aTaint. Returns whether it added taint.
   bool Overlay(Document* aDoc,
                const nsTArray<ReflectionMatcher::Match>& aMatches,
                uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint);

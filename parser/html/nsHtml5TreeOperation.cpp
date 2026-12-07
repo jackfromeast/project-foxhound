@@ -241,8 +241,10 @@ static void ScanReflectedText(nsHtml5DocumentBuilder* aBuilder, Text* aNode,
                                 aHadUnreportedTaint);
 }
 
-// Replaces a value in which the scan found a reflection by a fresh string that
-// carries the taint, so that no shared buffer or atom ever gets it.
+// Replaces a value in which the scan found a reflection by one that carries
+// the taint, so that no shared buffer or atom ever gets it. An atom stays an
+// atom with the taint beside it, because the fast attribute path sets the id
+// and class flags only for atoms.
 static bool TaintReflectedValue(nsHtml5DocumentBuilder* aBuilder,
                                 nsHtml5String& aValue,
                                 mozilla::dom::ReflectionWhere aWhere) {
@@ -251,6 +253,12 @@ static bool TaintReflectedValue(nsHtml5DocumentBuilder* aBuilder,
   if (!mozilla::dom::ScanNetworkValue(aBuilder->GetDocument(), value,
                                       aWhere)) {
     return false;
+  }
+  if (aValue.IsAtom()) {
+    RefPtr<nsAtom> atom = aValue.ForgetAtom();
+    aValue.Release();
+    aValue = nsHtml5String::FromAtom(atom.forget(), value.Taint());
+    return true;
   }
   RefPtr<mozilla::StringBuffer> buffer = mozilla::StringBuffer::Create(
       value.BeginReading(), value.Length(), value.Taint());

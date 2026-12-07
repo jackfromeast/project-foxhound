@@ -970,7 +970,7 @@ AutoSuppressParserAttrSinks::~AutoSuppressParserAttrSinks() {
 }
 
 bool ParserAttrSinksSuppressed() {
-  return NS_IsMainThread() && sParserAttrSinkSuppression > 0;
+  return sParserAttrSinkSuppression > 0 && NS_IsMainThread();
 }
 
 void MarkTaintReported(nsINode& aNode) {

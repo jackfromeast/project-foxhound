@@ -48,6 +48,9 @@ function identifierSharesTheAtom() {
   assertNotTainted(fxRead);
 }
 
+// A known gap: delazification compiles without the script's taint. The pin
+// relies on lazy parsing, so a shell that parses everything eagerly taints
+// the literal and fails here.
 function lazyFunctionLosesTaint() {
   eval(taint('function fxLazy() { return "inner"; } fxRead = fxLazy();'));
   assertEq(fxRead, "inner");

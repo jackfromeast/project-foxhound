@@ -239,26 +239,34 @@ TaintFlow ReflectionScanner::FlowFor(Document* aDoc, uint32_t aCandidate,
   return flow;
 }
 
-bool ReflectionScanner::Overlay(
+void ReflectionScanner::TaintSpans(
     Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
-    uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint) {
+    uint32_t aOffset, ReflectionWhere aWhere,
+    nsTArray<ReflectionTaintSpan>& aOut) {
   if (!ReflectionTaintActive() || !HasCandidates()) {
-    return false;
+    return;
   }
-  bool overlaid = false;
   for (const ReflectionMatcher::Match& match : aMatches) {
     for (const ReflectionMatcher::Owner& owner :
          Matcher().Owners(match.mNeedle)) {
-      if (!mData->Data().candidates()[owner.mCandidate].taint()) {
-        continue;
+      if (mData->Data().candidates()[owner.mCandidate].taint()) {
+        aOut.AppendElement(ReflectionTaintSpan{
+            match.mBegin + aOffset, match.mEnd + aOffset,
+            FlowFor(aDoc, owner.mCandidate, aWhere)});
       }
-      aTaint.overlay(match.mBegin + aOffset, match.mEnd + aOffset,
-                     FlowFor(aDoc, owner.mCandidate, aWhere));
-      overlaid = true;
-      break;
     }
   }
-  return overlaid;
+}
+
+bool ReflectionScanner::Overlay(
+    Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
+    uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint) {
+  nsTArray<ReflectionTaintSpan> spans;
+  TaintSpans(aDoc, aMatches, aOffset, aWhere, spans);
+  for (const ReflectionTaintSpan& span : spans) {
+    aTaint.overlay(span.mBegin, span.mEnd, span.mFlow);
+  }
+  return !spans.IsEmpty();
 }
 
 DocumentReflectionState::DocumentReflectionState() = default;
@@ -334,8 +342,10 @@ void DocumentReflectionState::ScanText(Document* aDoc, Text* aNode,
   nsTArray<ReflectionMatcher::Match> matches;
   mScanner->Scan(aDoc, Span(text.BeginReading(), text.Length()), overlap,
                  aWhere, &matches);
-  if (!matches.IsEmpty()) {
-    mScanner->Overlay(aDoc, matches, start, aWhere, aNode->TextTaint());
+  nsTArray<ReflectionTaintSpan> spans;
+  mScanner->TaintSpans(aDoc, matches, start, aWhere, spans);
+  for (const ReflectionTaintSpan& span : spans) {
+    aNode->OverlayTaint(span.mBegin, span.mEnd, span.mFlow);
   }
 }
 

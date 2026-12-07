@@ -58,6 +58,63 @@
       ok(!ops.includes("server.reflection"), `${what}: not tainted (${ops})`);
     }
 
+    // The arguments of the server.reflection operations of the string |expr|
+    // evaluates to.
+    function reflectionArgs(frame, expr) {
+      return JSON.parse(frame.contentWindow.eval(`(() => {
+        const args = [];
+        for (const range of (${expr})?.taint || []) {
+          for (const op of range.flow) {
+            if (op.operation === "server.reflection") {
+              args.push(Array.from(op.arguments));
+            }
+          }
+        }
+        return JSON.stringify(args);
+      })()`));
+    }
+
+    function fullyReflected(frame, expr, what) {
+      const covered = JSON.parse(frame.contentWindow.eval(`(() => {
+        const s = (${expr});
+        const marks = new Array(s.length).fill(false);
+        for (const range of s.taint || []) {
+          if (range.flow.some(op => op.operation === "server.reflection")) {
+            for (let i = range.begin; i < range.end; i++) {
+              marks[i] = true;
+            }
+          }
+        }
+        return JSON.stringify(s.length > 0 && marks.every(Boolean));
+      })()`));
+      ok(covered, `${what}: every character tainted`);
+    }
+
+    // Reads |prop| of the object |expr| evaluates to from page code, and
+    // returns whether that read made a property record from server.reflection.
+    async function readIsReflected(frame, expr, prop) {
+      const win = frame.contentWindow;
+      const before = win.fxAll.length;
+      win.eval(`(function fxReadProp(o) { return o.${prop}; })(${expr});`);
+      await settle(50);
+      return Array.from(win.fxAll).slice(before).some(
+        r => r.kind === "property" && r.key === prop && r.present &&
+             r.taint_sources.includes("server.reflection"));
+    }
+
+    // Removes the element |selector| finds and appends it to the body again,
+    // and returns the sink reports that made.
+    function reinsert(frame, selector) {
+      const win = frame.contentWindow;
+      const before = win.fxSinks.length;
+      win.eval(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.remove();
+        document.body.appendChild(el);
+      })();`);
+      return Array.from(win.fxSinks).slice(before);
+    }
+
     function propertyRecords(frame, key) {
       return Array.from(frame.contentWindow.fxAll).filter(
         r => r.kind === "property" && r.key === key);
@@ -69,7 +126,7 @@
 
     add_task(async function test_text_and_islands() {
       const frame = await openFrame(
-        "mode=scripts&s=fxscript01&j=fxisland02&euro=1");
+        `mode=scripts&s=fxscript01&j=fxisland02&euro=1&e=${encodeURIComponent("fx€script1")}`);
       reflected(frame, `fxS`, "inline script literal");
       reflected(frame, `document.getElementById("island").textContent`,
                 "island text");
@@ -78,6 +135,11 @@
       ok(ops.includes("JSON.parse"), "the island value went through JSON.parse");
       reflected(frame, `document.getElementById("euro").textContent`,
                 "a two-byte text node");
+      fullyReflected(frame, `fxE`, "a non-ASCII literal of an inline script");
+      fullyReflected(frame, `JSON.parse(document.getElementById("island").textContent).e`,
+                     "a non-ASCII value of a two-byte island");
+      ok(await readIsReflected(frame, "fxO", "s"),
+         "an object literal of a reflected inline script is marked");
       frame.contentWindow.eval(`
         function fxReadIsland(o) { return o.q; }
         fxReadIsland(JSON.parse(document.getElementById("island").textContent));`);
@@ -94,43 +156,107 @@
 
     add_task(async function test_attributes_and_sinks() {
       const frame = await openFrame("mode=attributes&a=fxhrefaa01&r=fxrefresh4&s=fxsvghref3");
-      reflected(frame, `document.querySelector("a").getAttribute("href")`, "href");
+      const link = `document.querySelector('a[href*="next="]')`;
+      reflected(frame, `${link}.getAttribute("href")`, "href");
       reflected(frame, `document.querySelector("meta").content`, "meta content");
+      reflected(frame, `document.querySelector("svg a").getAttribute("href")`, "SVG href");
       const win = frame.contentWindow;
       is(win.fxSinks.length, 0, "parsing reported no sink");
-      win.eval(`
-        const a = document.querySelector("a");
-        document.body.appendChild(a);
-        const svgA = document.querySelector("svg a");
-        document.body.appendChild(svgA);`);
-      is(win.fxSinks.length, 0, "moving parsed elements reported no sink");
+      is(reinsert(frame, 'a[href*="next="]').length, 0,
+         "re-inserting a reflected link reported no sink");
+      is(reinsert(frame, "svg a").length, 0, "re-inserting a reflected SVG link reported no sink");
       win.eval(`document.body.insertAdjacentHTML("beforeend", "<b></b>");
         const div = document.createElement("div");
-        div.innerHTML = document.querySelector("a").getAttribute("href");`);
+        div.innerHTML = ${link}.getAttribute("href");`);
       ok(win.fxSinks.some(s => s.sink === "innerHTML" && s.ops.includes("server.reflection")),
          "a reflected value passed to innerHTML is reported");
+      frame.remove();
+    });
+
+    add_task(async function test_atom_attributes() {
+      const frame = await openFrame("mode=attributes&i=fxidval001");
+      const win = frame.contentWindow;
+      const div = win.document.getElementById("panel-fxidval001");
+      ok(div, "getElementById finds an element with a reflected id");
+      is(win.document.querySelector(".active"), div, "a class selector matches it");
+      is(win.document.getElementsByClassName("tab").length, 1, "getElementsByClassName finds it");
+      is(win.getComputedStyle(div).color, "rgb(1, 2, 3)", "class rules apply to it");
+      reflected(frame, `document.querySelector("div").getAttribute("id")`, "id");
+      reflected(frame, `document.querySelector("div").getAttribute("class")`, "class");
       frame.remove();
     });
 
     add_task(async function test_reflected_script_element() {
       const frame = await openFrame("mode=scripts&s=fxscript01");
       const win = frame.contentWindow;
-      win.eval(`const s = document.querySelector("script:not([id])");
-        const host = document.createElement("div");
-        document.body.appendChild(host);
-        host.appendChild(document.importNode(s, false));`);
-      is(win.fxSinks.length, 0, "moving parsed reflected script text reported no sink");
+      is(win.fxSinks.length, 0, "parsing reflected script text reported no sink");
+      is(reinsert(frame, "#fxs").length, 0,
+         "re-inserting a script with reflected text reported no sink");
+      const before = win.fxSinks.length;
+      win.eval(`document.body.appendChild(document.getElementById("fxs").cloneNode(true));`);
+      ok(Array.from(win.fxSinks).slice(before).some(s => s.ops.includes("server.reflection")),
+         "inserting a clone of it reports");
       frame.remove();
     });
 
+    // A parse run from the event loop has no JS context, so its sink checks
+    // cannot report either way. The guard matters for network operations that
+    // a script's document.write() flushes. Re-insertion checks the mark.
+    add_task(async function test_custom_element() {
+      const frame = await openFrame("mode=custom&o=fxonclick1");
+      const win = frame.contentWindow;
+      reflected(frame, `document.getElementById("ce").getAttribute("onclick")`,
+                "a custom element's handler");
+      is(win.fxSinks.length, 0, "parsing a custom element with a reflected handler reported no sink");
+      is(reinsert(frame, "#ce").length, 0, "re-inserting it reported no sink");
+      frame.remove();
+    });
+
+    add_task(async function test_split_script() {
+      const frame = await openFrame("mode=splitscript&s=fxsplits01");
+      reflected(frame, `fxS2`, "a script split across two network chunks");
+      is(reinsert(frame, "#fxs2").length, 0,
+         "re-inserting it reported no sink, though the second chunk had no reflection");
+      frame.remove();
+    });
+
+    add_task(async function test_split_script_with_page_taint() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=splitscript&s=fxsplits02&delay=1500#;fxHashed=1;`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentDocument?.getElementById("fxs2")?.firstChild),
+         "the first chunk of the script arrived");
+      frame.contentWindow.eval(
+        `document.getElementById("fxs2").firstChild.appendData(location.hash.slice(1));`);
+      ok(await until(() => frame.contentWindow.fxLoaded), "the page loaded");
+      await settle(100);
+      is(frame.contentWindow.fxHashed, 1, "the script ran with the text the page appended");
+      ok(reinsert(frame, "#fxs2").some(s => s.ops.includes("location.hash")),
+         "re-inserting it reports the taint that page script appended");
+      frame.remove();
+    });
+
+    add_task(async function test_script_chunk_taint() {
+      for (const chunks of [1, 2]) {
+        const frame = await openFrame(`mode=e2epage&chunks=${chunks}`);
+        ok(opsIn(frame, `fxB`).length > 0,
+           `${chunks} chunks: the network taint lands on the second literal (${opsIn(frame, `fxB`)})`);
+        is(opsIn(frame, `fxA`).length, 0, `${chunks} chunks: the first literal stays untainted`);
+        frame.remove();
+      }
+    });
+
     add_task(async function test_jsonp() {
-      const frame = await openFrame("mode=jsonppage&cb=fxcallbk01&q=fxjsonpq02", "fxDone");
+      const frame = await openFrame(
+        `mode=jsonppage&cb=fxcallbk01&q=fxjsonpq02&e=${encodeURIComponent("fx€jsonpq3")}`, "fxDone");
       reflected(frame, `fxData.q`, "JSONP object literal");
+      fullyReflected(frame, `fxData.e`, "a non-ASCII value of a UTF-8 script");
+      ok(await readIsReflected(frame, "fxData", "q"), "a JSONP object literal is marked");
       frame.remove();
     });
 
     add_task(async function test_fetch_and_xhr() {
-      const frame = await openFrame("mode=landing&q=fxfetchq01&x=fxxhrval02");
+      const frame = await openFrame("mode=landing&q=fxfetchq01&x=fxxhrval02&c=fxcorsval03");
       const win = frame.contentWindow;
       await win.eval(`(async () => {
         window.fxFetched = await (await fetch("${SJS}?mode=api&q=fxfetchq01")).json();
@@ -147,7 +273,9 @@
           xhr.onload = () => resolve([xhr.responseText, xhr.responseText]);
           xhr.send();
         });
-        window.fxOwn = await (await fetch("${SJS}?mode=api&q=fxnotinurl")).json();
+        window.fxCors = await (await fetch(
+          "http://example.org/tests/taint/test/mochitest/${SJS}?mode=apicors&q=fxcorsval03")).json();
+        window.fxOwn = await (await fetch("${SJS}?mode=api&q=fxNotInUrl7")).json();
       })()`);
       await settle(50);
       reflected(frame, `fxFetched.q`, "fetch().json()");
@@ -155,9 +283,29 @@
       reflected(frame, `fxText[0]`, "XHR responseText");
       reflected(frame, `fxText[1]`, "a second responseText read");
       notReflected(frame, `fxOwn.q`, "a value the page URL never carried");
-      const own = Array.from(win.fxRecords).filter(r => r.canary === "fxnotinurl");
+      const own = Array.from(win.fxRecords).filter(r => r.canary === "fxNotInUrl7");
       is(own.length, 1, "it is still recorded");
       is(own[0] && own[0].taint_sources.length, 0, "with no taint source");
+      ok(own[0] && own[0].input_url.endsWith("mode=api&q=fxNotInUrl7"), "from the API request");
+      ok(await readIsReflected(frame, "fxFetched", "q"), "fetch().json() gives a marked object");
+      ok(await readIsReflected(frame, "fxXhr", "q"), "XHR json gives a marked object");
+
+      const sameRecord = Array.from(win.fxRecords).find(
+        r => r.canary === "fxfetchq01" && r.where === "response body");
+      ok(sameRecord && sameRecord.input_url.includes("?mode=api&q=fxfetchq01"),
+         "a same-origin input_url keeps its query");
+      const sameArgs = reflectionArgs(frame, `fxFetched.q`);
+      ok(sameArgs.length > 0 && sameArgs.every(
+           a => a[0] === "q" && a[1] === "response body" && a[2] === sameRecord?.input_url),
+         `the taint names the same input_url (${JSON.stringify(sameArgs)})`);
+      const crossRecord = Array.from(win.fxRecords).find(
+        r => r.canary === "fxcorsval03" && r.where === "response body");
+      is(crossRecord && crossRecord.input_url,
+         "http://example.org/tests/taint/test/mochitest/input_reflection.sjs",
+         "a cross-origin input_url is cut to origin and path");
+      const crossArgs = reflectionArgs(frame, `fxCors.q`);
+      ok(crossArgs.length > 0 && crossArgs.every(a => a[2] === crossRecord?.input_url),
+         `the taint's input_url is cut like the record's (${JSON.stringify(crossArgs)})`);
       frame.remove();
     });
 

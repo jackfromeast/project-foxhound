@@ -28,16 +28,16 @@ namespace JS {
 inline constexpr size_t kTaintCanaryLength = 32;
 inline constexpr size_t kMaxCanariesPerSink = 64;
 
-// Stores the begin offset of each token in aChars, left to right and without
+// Stores the begin offset of each token in chars, left to right and without
 // overlap, at most kMaxCanariesPerSink of them, and returns how many.
 extern JS_PUBLIC_API size_t
-FindTaintCanaries(mozilla::Span<const char16_t> aChars, uint32_t* aBegins);
+FindTaintCanaries(mozilla::Span<const char16_t> chars, uint32_t* begins);
 extern JS_PUBLIC_API size_t
-FindTaintCanaries(mozilla::Span<const JS::Latin1Char> aChars,
-                  uint32_t* aBegins);
+FindTaintCanaries(mozilla::Span<const JS::Latin1Char> chars,
+                  uint32_t* begins);
 
-extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char16_t> aChars);
-extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char> aChars);
+extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char16_t> chars);
+extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char> chars);
 
 // Whether the code running on cx is page code that the canary fallback
 // follows: not a script the debugger introduced, not taint_reporting.js or a
@@ -46,15 +46,15 @@ extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char> aChars);
 extern JS_PUBLIC_API bool IsTaintCanaryPageCaller(JSContext* cx);
 
 // Mirrors tainting.active && tainting.source.canary.
-extern JS_PUBLIC_API void SetTaintCanaryFallback(bool aEnabled);
+extern JS_PUBLIC_API void SetTaintCanaryFallback(bool enabled);
 extern JS_PUBLIC_API bool GetTaintCanaryFallback();
 
 // Whether a tainting.sink.* pref allows the named sink. JS_ReportTaintSink
 // asks it before reporting. Set once on the main thread before any worker
 // starts; without it every sink is active.
-using TaintSinkActiveCallback = bool (*)(const char* aSink);
+using TaintSinkActiveCallback = bool (*)(const char* sink);
 extern JS_PUBLIC_API void SetTaintSinkActiveCallback(
-    TaintSinkActiveCallback aCallback);
+    TaintSinkActiveCallback callback);
 
 }  // namespace JS
 

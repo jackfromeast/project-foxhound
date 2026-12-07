@@ -5284,11 +5284,11 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleValue value, const char* sink, JS::H
 
 // The reason a token gets the canary operation, or nullptr when an attacker
 // source reaches one of its characters.
-static const char16_t* CanaryReason(const StringTaint& aTaint, uint32_t aBegin) {
-  uint32_t end = aBegin + JS::kTaintCanaryLength;
+static const char16_t* CanaryReason(const StringTaint& taint, uint32_t begin) {
+  uint32_t end = begin + JS::kTaintCanaryLength;
   bool tainted = false;
-  for (const TaintRange& range : aTaint) {
-    if (range.end() <= aBegin || range.begin() >= end) {
+  for (const TaintRange& range : taint) {
+    if (range.end() <= begin || range.begin() >= end) {
       continue;
     }
     tainted = true;
@@ -5299,49 +5299,51 @@ static const char16_t* CanaryReason(const StringTaint& aTaint, uint32_t aBegin) 
   return tainted ? u"no attacker source" : u"untainted";
 }
 
-// A copy of aStr whose tokens without an attacker source carry the canary
+// A copy of str whose tokens without an attacker source carry the canary
 // operation, or nullptr when no token needs it or on failure, which leaves an
 // exception pending.
-static JSString* CanaryReportCopy(JSContext* cx, JS::HandleString aStr) {
-  JS::Rooted<JSLinearString*> linear(cx, aStr->ensureLinear(cx));
+static JSString* CanaryReportCopy(JSContext* cx, JS::HandleString str) {
+  JS::Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
     return nullptr;
   }
   uint32_t begins[JS::kMaxCanariesPerSink];
-  size_t count;
+  const char16_t* reasons[JS::kMaxCanariesPerSink];
+  std::u16string tokens[JS::kMaxCanariesPerSink];
+  size_t needed = 0;
   {
     JS::AutoCheckCannotGC nogc;
-    count = linear->hasLatin1Chars()
-                ? JS::FindTaintCanaries(
-                      mozilla::Span(linear->latin1Chars(nogc), linear->length()),
-                      begins)
-                : JS::FindTaintCanaries(
-                      mozilla::Span(linear->twoByteChars(nogc), linear->length()),
-                      begins);
+    size_t count =
+        linear->hasLatin1Chars()
+            ? JS::FindTaintCanaries(
+                  mozilla::Span(linear->latin1Chars(nogc), linear->length()),
+                  begins)
+            : JS::FindTaintCanaries(
+                  mozilla::Span(linear->twoByteChars(nogc), linear->length()),
+                  begins);
+    for (size_t i = 0; i < count; i++) {
+      const char16_t* reason = CanaryReason(linear->taint(), begins[i]);
+      if (!reason) {
+        continue;
+      }
+      begins[needed] = begins[i];
+      reasons[needed] = reason;
+      for (uint32_t j = 0; j < JS::kTaintCanaryLength; j++) {
+        tokens[needed].push_back(linear->latin1OrTwoByteChar(begins[i] + j));
+      }
+      needed++;
+    }
+  }
+  if (!needed) {
+    return nullptr;
   }
   SafeStringTaint taint(linear->taint());
   TaintLocation location = TaintLocationFromContext(cx);
-  bool overlaid = false;
-  for (size_t i = 0; i < count; i++) {
-    const char16_t* reason = CanaryReason(linear->taint(), begins[i]);
-    if (!reason) {
-      continue;
-    }
-    std::u16string token;
-    {
-      JS::AutoCheckCannotGC nogc;
-      for (uint32_t j = 0; j < JS::kTaintCanaryLength; j++) {
-        token.push_back(linear->latin1OrTwoByteChar(begins[i] + j));
-      }
-    }
-    TaintOperation op("canary", location, {token, std::u16string(reason)});
+  for (size_t i = 0; i < needed; i++) {
+    TaintOperation op("canary", location,
+                      {tokens[i], std::u16string(reasons[i])});
     op.setSource();
-    taint.overlay(begins[i], begins[i] + JS::kTaintCanaryLength,
-                  TaintFlow(op));
-    overlaid = true;
-  }
-  if (!overlaid) {
-    return nullptr;
+    taint.overlay(begins[i], begins[i] + JS::kTaintCanaryLength, TaintFlow(op));
   }
   JS::AutoStableStringChars stable(cx);
   if (!stable.init(cx, linear)) {
@@ -5360,12 +5362,11 @@ static JSString* CanaryReportCopy(JSContext* cx, JS::HandleString aStr) {
   return copy;
 }
 
-// Whether aStr holds a canary token. A rope is flattened first; a failure
+// Whether str holds a canary token. A rope is flattened first; a failure
 // counts as no token.
-static bool HoldsCanary(JSContext* cx, JS::HandleString aStr) {
-  JSLinearString* linear = aStr->ensureLinear(cx);
+static bool HoldsCanary(JSContext* cx, JS::HandleString str) {
+  JSLinearString* linear = str->ensureLinear(cx);
   if (!linear) {
-    cx->recoverFromOutOfMemory();
     JS_ClearPendingException(cx);
     return false;
   }
@@ -5383,6 +5384,7 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 {
   const unsigned TAINT_REPORT_FUNCTION_SLOT = 5;
 
+  MOZ_ASSERT(!cx->isExceptionPending());
   if (!sink || !str) {
     return false;
   }
@@ -5400,8 +5402,6 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     return false;
   }
 
-  MOZ_ASSERT(!cx->isExceptionPending());
-
   JS::RootedString reportStr(cx, str);
   if (maybeCanary && JS::IsTaintCanaryPageCaller(cx)) {
     if (JSString* copy = CanaryReportCopy(cx, str)) {
@@ -5409,7 +5409,6 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     } else if (cx->isExceptionPending()) {
       // Foxhound: a failed copy falls back to the report the string gets
       // without the canary operation.
-      cx->recoverFromOutOfMemory();
       JS_ClearPendingException(cx);
     }
   }
@@ -5421,7 +5420,6 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   // page code and GC. Every failure from here on clears its exception and
   // drops the report, which must never throw into the page.
   auto dropReport = [cx]() {
-    cx->recoverFromOutOfMemory();
     JS_ClearPendingException(cx);
     return false;
   };

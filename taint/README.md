@@ -28,6 +28,10 @@ In dom/base/nsDocument.cpp
 In dom/base/nsGlobalWindow.cpp
 * window.name
 
+In js/src/jsapi.cpp, at sinks only (see [docs/Sinks.md](docs/Sinks.md))
+* canary, on a Foxtrot canary token in a sink string whose characters carry
+  no attacker source
+
 In dom/html/HTMLScriptElement.cpp
 * script.innerHTML
 
@@ -147,8 +151,9 @@ With the canary fallback on, a Foxtrot canary token without an attacker source
 counts as run-or-load data too, and every sink reports a string whose token
 lost its attacker taint, with a `canary` source operation on the token (pref
 `tainting.source.canary`, see [docs/Sinks.md](docs/Sinks.md)). The pref of
-every sink gates it, including `tainting.sink.eval` and
-`tainting.sink.Function.ctor`. The `source.src` and `source.srcset` sinks have
+every sink gates it, and `tainting.sink.eval`, `tainting.sink.Function.ctor`
+and `tainting.active` now also gate the tainted reports of `eval`, `Function`
+and `foxhound_sink`. The `source.src` and `source.srcset` sinks have
 the prefs `tainting.sink.source.src` and `tainting.sink.source.srcset`.
 
 In dom/base/Location.cpp

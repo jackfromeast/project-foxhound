@@ -10,6 +10,8 @@
 
     // A Foxtrot canary token: "fx" and 30 characters of [a-z0-9].
     const TOKEN = "fxk2c9q4m7w1z8a3b6d0e5g2h4j7n9p1";
+    // Never in a navigation URL of this test, so Wave 4 never taints its echo.
+    const ECHO_TOKEN = "fxe0c1h2o3t4o5k6e7n8a9b0c1d2e3f4";
     const VALUE = TOKEN + "'\"<x>";
     const HERE = "/tests/taint/test/mochitest/";
 
@@ -235,7 +237,8 @@
 
     add_task(async function test_every_sink() {
       const names = Object.keys(SINKS).concat(Object.keys(NOT_DRIVEN));
-      is(names.length, 70, "every tainting.sink.* sink is listed");
+      is(names.length, SpecialPowers.Services.prefs.getChildList("tainting.sink.").length,
+         "every tainting.sink.* sink is listed");
       for (const sink of Object.keys(SINKS)) {
         checkCanary(sink, await drive(sink));
       }
@@ -281,11 +284,15 @@
     });
 
     add_task(async function test_echo_has_no_attacker_source() {
-      const echoed = await (await fetch(`canary_echo.sjs?v=${TOKEN}`)).json();
+      const echoed = await (await fetch(`canary_echo.sjs?v=${ECHO_TOKEN}`)).json();
       reports = [];
       document.createElement("div").innerHTML = echoed.v;
       const found = reportsOf("innerHTML");
-      checkCanary("a fetch.json() echo", found, "no attacker source");
+      is(found.length, 1, "a fetch.json() echo is reported once");
+      const ops = found[0] ? canaryOps(found[0]) : [];
+      ok(ops.length > 0 && ops.every(op => op.args[0] === ECHO_TOKEN &&
+                                           op.args[1] === "no attacker source"),
+         "with the reason no attacker source");
       ok(found[0] && found[0].str.taint.some(
            range => range.flow.some(op => op.operation === "fetch.json()")),
          "the echo keeps its fetch.json() chain");
@@ -307,6 +314,23 @@
       reports = [];
       h.appendChild(script);
       is(reportsOf("element.appendChild").length, 0, "and once only");
+    });
+
+    add_task(async function test_token_beside_an_attribute_sink() {
+      const before = location.hash;
+      location.hash = "abc";
+      const video = document.createElement("video");
+      video.setAttribute("poster", "x?" + TOKEN);
+      reports = [];
+      video.src = "x?" + location.hash.slice(1);
+      is(reportsOf("media.src").length, 1, "the tainted src reports");
+      reports = [];
+      host().appendChild(video);
+      const found = reportsOf("element.appendChild");
+      is(found.length, 1, "inserting the element still reports its poster token");
+      ok(found[0] && canaryOps(found[0]).some(op => op.args[0] === TOKEN),
+         "with the canary operation on the token");
+      location.hash = before;
     });
 
     add_task(async function test_report_targets() {
@@ -331,10 +355,21 @@
       await SpecialPowers.popPrefEnv();
     });
 
+    // In a release build this mainly guards the privileged path against
+    // crashes: the report would go to the SpecialPowers global, which has no
+    // window.
     add_task(async function test_privileged_caller() {
       reports = [];
       SpecialPowers.wrap(document.createElement("div")).innerHTML = VALUE;
       is(reportsOf("innerHTML").length, 0, "a privileged caller reports nothing");
+    });
+
+    add_task(async function test_rope_value() {
+      const half = "a".repeat(40);
+      reports = [];
+      window.postMessage(half + VALUE + half, "*");
+      const found = reportsOf("window.postMessage");
+      checkCanary("a concatenated postMessage value", found);
     });
 
     add_task(async function test_workers() {

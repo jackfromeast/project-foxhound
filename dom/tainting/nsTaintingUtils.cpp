@@ -705,12 +705,10 @@ static nsresult DispatchSinkString(JSContext* cx, const Str& str,
                                    const char* name, const Arg* arg,
                                    bool* aReported) {
   JS::Rooted<JS::Value> argval(cx, JS::NullValue());
-  if (arg && !mozilla::dom::ToJSValue(cx, *arg, &argval)) {
-    return NS_ERROR_FAILURE;
-  }
-
   JS::Rooted<JS::Value> strval(cx);
-  if (!mozilla::dom::ToJSValue(cx, str, &strval)) {
+  if ((arg && !mozilla::dom::ToJSValue(cx, *arg, &argval)) ||
+      !mozilla::dom::ToJSValue(cx, str, &strval)) {
+    JS_ClearPendingException(cx);
     return NS_ERROR_FAILURE;
   }
 
@@ -719,7 +717,7 @@ static nsresult DispatchSinkString(JSContext* cx, const Str& str,
 }
 
 // NS_ERROR_FAILURE where a report could not go out, NS_OK otherwise.
-static nsresult CheckReportable(JSContext* cx, const char* name) {
+static nsresult CheckReportable(JSContext* cx) {
   if (!cx) {
     return NS_ERROR_FAILURE;
   }
@@ -737,7 +735,7 @@ static nsresult ReportSinkString(JSContext* cx, const Str& str,
   if (!NeedsTaintSinkCheck(str)) {
     return NS_OK;
   }
-  nsresult rv = CheckReportable(cx, name);
+  nsresult rv = CheckReportable(cx);
   if (NS_FAILED(rv) || !isSinkActive(name)) {
     return rv;
   }
@@ -814,7 +812,7 @@ static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
     return NS_OK;
   }
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
-  nsresult rv = CheckReportable(cx, name);
+  nsresult rv = CheckReportable(cx);
   if (NS_FAILED(rv) || !isSinkActive(name)) {
     return rv;
   }
@@ -849,7 +847,7 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
   // The parser and cloneNode set attributes while scripts are blocked, where
   // no report can go out, so skip describing the element there.
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
-  nsresult rv = CheckReportable(cx, name);
+  nsresult rv = CheckReportable(cx);
   if (NS_FAILED(rv)) {
     return rv;
   }
@@ -1042,23 +1040,6 @@ void ClearTaintReportedForAttribute(Element& aElement, const nsAtom* aName) {
   }
 }
 
-bool HasRunOrLoadAttributeTaint(const Element& aElement) {
-  for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
-    BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
-    if (IsAttrValueTainted(*attr.mValue) &&
-        IsRunOrLoadAttribute(aElement, attr.mName->LocalName())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static bool IsScriptOrStyle(const nsINode* aNode) {
-  return aNode &&
-         (aNode->IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style) ||
-          aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
-}
-
 // A value kept as a string or an atom, read without serializing it.
 static bool AttrValueMayHoldCanary(const nsAttrValue& aValue) {
   if (mozilla::StringBuffer* buffer = aValue.GetStoredStringBuffer()) {
@@ -1074,7 +1055,7 @@ static bool AttrValueMayHoldCanary(const nsAttrValue& aValue) {
   return false;
 }
 
-static bool HasRunOrLoadAttributeData(const Element& aElement) {
+bool HasRunOrLoadAttributeTaint(const Element& aElement) {
   for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
     BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
     if (IsRunOrLoadAttribute(aElement, attr.mName->LocalName()) &&
@@ -1086,12 +1067,18 @@ static bool HasRunOrLoadAttributeData(const Element& aElement) {
   return false;
 }
 
+static bool IsScriptOrStyle(const nsINode* aNode) {
+  return aNode &&
+         (aNode->IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style) ||
+          aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
+}
+
 // Whether aNode itself holds tainted data, or a canary token the canary
 // fallback reports, where it can run code or load something: a run-or-load
 // attribute, or its text inside a script or style.
 static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
   if (const Element* element = Element::FromNode(aNode)) {
-    return HasRunOrLoadAttributeData(*element);
+    return HasRunOrLoadAttributeTaint(*element);
   }
   if (!aNode.IsText() || !IsScriptOrStyle(aNode.GetParentNode())) {
     return false;

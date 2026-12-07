@@ -139,6 +139,8 @@ void CollectAttackerSources(const StringTaint& aTaint,
 // clears the mark. Nodes in documents loaded as data are never marked.
 void MarkTaintReported(nsINode& aNode);
 bool IsTaintReported(const nsINode& aNode);
+// Whether a run-or-load attribute of aElement carries taint, or a canary
+// token the canary fallback reports.
 bool HasRunOrLoadAttributeTaint(const mozilla::dom::Element& aElement);
 
 // Foxhound: while one lives, attributes that the network HTML parse sets with

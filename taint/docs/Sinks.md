@@ -48,7 +48,9 @@ the sink is called from:
 1. a script the debugger introduced, such as Playwright's init scripts and
    `page.evaluate`, so a harness that seeds canaries does not report them;
 2. `taint_reporting.js`, or while a report is being dispatched;
-3. privileged code (trusted principals);
+3. privileged code: the system principal, on the realm the sink runs in or
+   on the calling frame's realm. Expanded principals and sandboxes, such as
+   WebExtension and webcompat content scripts, are not excluded;
 4. a worker, or a stack without a scripted frame.
 
 These checks run only after a token was found and the sink pref allows the
@@ -59,11 +61,25 @@ sink.
 | Pref | Default | Effect |
 |---|---|---|
 | `tainting.source.canary` | `true` | Turns the fallback on, together with `tainting.active` |
-| `tainting.sink.*` | `true` | Each sink's own pref also gates the fallback, `eval` and `Function.ctor` included |
+| `tainting.sink.*` | `true` | Each sink's own pref also gates the fallback. `tainting.sink.eval` and `tainting.sink.Function.ctor` now gate the tainted reports of `eval` and `Function` too, through `JS::SetTaintSinkActiveCallback` |
+
+`JS_ReportTaintSink` returns whether it dispatched a report, and the DOM's
+reported marks follow that outcome. The shell's `setTaintCanaryFallback(on)`
+turns the fallback on without the prefs, for jstests.
+
+## What reports
+
+Every token without an attacker source in the string a sink receives is
+reported. For `element.append`, `prepend`, `before` and `after` with node
+arguments, that string is the markup of the moved nodes, so a token anywhere
+in a moved subtree reports on every such move. URL-carrying requests and storage
+writes report whenever their copy of a token lost its taint.
 
 ## Cost
 
-With the pref off, one relaxed load per sink call. With it on, an untainted
+With the pref off, a DOM sink pays up to two relaxed loads and a thread check
+for a string of 32 or more units, and a SpiderMonkey sink one relaxed load.
+With it on, an untainted
 sink string of 32 or more units gets one SIMD search for `fx`. Event handler
 attributes are scanned only after their name matched, and the insertion sinks
 scan run-or-load attribute values and script and style text of the inserted

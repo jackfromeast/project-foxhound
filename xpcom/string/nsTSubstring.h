@@ -576,6 +576,7 @@ class nsTSubstring : public mozilla::detail::nsTStringRepr<T> {
   [[nodiscard]] bool Replace(index_type aCutStart, size_type aCutLength,
                              const self_type& aStr,
                              const fallible_t& aFallible) {
+    aCutStart = XPCOM_MIN(aCutStart, this->Length());
     if (!Replace(aCutStart, aCutLength, aStr.Data(), aStr.Length(),
                  aFallible)) {
       return false;

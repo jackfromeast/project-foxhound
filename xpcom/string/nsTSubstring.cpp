@@ -744,8 +744,8 @@ bool nsTSubstring<T>::Replace(index_type aCutStart, size_type aCutLength,
 
   if (tupleLength > 0) {
     aTuple.WriteTo(this->mData + aCutStart, tupleLength);
-    // Foxhound: propagate taint.
-    this->mTaint.replace(aCutStart, aCutStart + aCutLength, tupleLength, aTuple.Taint());
+    // Foxhound: ReplacePrep already moved the taint after the cut.
+    this->mTaint.insert(aCutStart, aTuple.Taint());
   }
   return true;
 }

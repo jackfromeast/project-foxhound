@@ -292,7 +292,8 @@ void DefaultURI::Serialize(ipc::URIParams& aParams) {
 }
 
 size_t DefaultURI::SizeOfIncludingThis(MallocSizeOf aMallocSizeOf) {
-  return aMallocSizeOf(this) + mURL->SizeOf();
+  return aMallocSizeOf(this) + mURL->SizeOf() +
+         mTaintedSpec.SizeOfExcludingThisIfUnshared(aMallocSizeOf);
 }
 
 //----------------------------------------------------------------------------

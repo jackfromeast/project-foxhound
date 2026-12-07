@@ -7,12 +7,15 @@
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
       const BASE = "https://base.example/";
+      const T = value => String.tainted(value);
 
       // The characters of a string that carry taint, as a string of "x" for
       // tainted and "." for untainted characters.
       function taintMap(str) {
         let map = Array.from(str, () => ".");
         for (let range of str.taint) {
+          ok(range.begin < range.end && range.end <= str.length,
+             `range [${range.begin}, ${range.end}) lies inside ${JSON.stringify(str)}`);
           for (let i = range.begin; i < range.end; i++) {
             map[i] = "x";
           }
@@ -24,8 +27,8 @@
         return "x".repeat(str.length);
       }
 
-      function hrefOf(value) {
-        return new URL(String.tainted(value), BASE).href;
+      function runs(...parts) {
+        return parts.map(([char, count]) => char.repeat(count)).join("");
       }
 
       // Opaque URLs serialize to their input after trimming, tab and newline
@@ -36,7 +39,6 @@
         ["java\tscript:alert(1)", "javascript:alert(1)"],
         [" javascript:alert(1) ", "javascript:alert(1)"],
         ["javascript:al\nert(1)", "javascript:alert(1)"],
-        ["javascript:alert('é')", "javascript:alert('%C3%A9')"],
         ["javascript:x//#\"><img>", "javascript:x//#%22%3E%3Cimg%3E"],
         ["blob:https://example.org/fxEEEE", "blob:https://example.org/fxEEEE"],
         ["about:blankfx", "about:blankfx"],
@@ -46,32 +48,88 @@
 
       add_task(function test_opaque_href() {
         for (let [input, href] of OPAQUE) {
-          let url = new URL(String.tainted(input), BASE);
+          let url = new URL(T(input), BASE);
           is(url.href, href, `${JSON.stringify(input)}: href`);
           is(taintMap(url.href), allTainted(href),
              `${JSON.stringify(input)}: taint of href`);
           is(taintMap(url.toString()), allTainted(href),
              `${JSON.stringify(input)}: taint of toString()`);
+          is(taintMap(URL.parse(T(input), BASE).href), allTainted(href),
+             `${JSON.stringify(input)}: taint of URL.parse`);
           is(taintMap(new URL(input, BASE).href), ".".repeat(href.length),
              `${JSON.stringify(input)}: untainted input`);
         }
       });
 
-      add_task(function test_scheme_case() {
-        // The lowercased scheme replaces the written one, and its characters
-        // lose taint. The rest keeps it.
-        let href = hrefOf("JavaScript:alert(1)");
-        is(href, "javascript:alert(1)", "lowercased scheme");
-        is(taintMap(href), "..........xxxxxxxxx", "taint after the scheme");
+      // Partly tainted inputs, with the exact characters that keep taint.
+      const PARTIAL = [
+        [() => "jav" + T("a\tscript:al\nert(1)"), "javascript:alert(1)",
+         runs([".", 3], ["x", 16])],
+        [() => "  javascript:" + T("abc") + "  ", "javascript:abc",
+         runs([".", 11], ["x", 3])],
+        [() => "javascript:x#a b" + T("cd e") + "f", "javascript:x#a%20bcd%20ef",
+         runs([".", 18], ["x", 6], [".", 1])],
+        [() => "data:text/html," + T("<b>x</b>") + "," + T("yz") + "é",
+         "data:text/html,<b>x</b>,yz%C3%A9",
+         runs([".", 15], ["x", 8], [".", 1], ["x", 2], [".", 6])],
+        [() => T("javascript:alert(1)") + "//é", "javascript:alert(1)//%C3%A9",
+         runs(["x", 19], [".", 8])],
+        [() => "JavaScript:" + T("alert(1)"), "javascript:alert(1)",
+         runs([".", 11], ["x", 8])],
+        [() => T("JavaScript:alert(1)"), "javascript:alert(1)",
+         runs([".", 10], ["x", 9])],
+        [() => "mailto:" + T("abc"), "mailto:abc", runs([".", 7], ["x", 3])],
+        [() => "foo://host/" + T("abc"), "foo://host/abc",
+         runs([".", 11], ["x", 3])],
+        // A mailto: or unknown-scheme URL keeps taint when its serialization
+        // equals the input without the whitespace it drops, and none
+        // otherwise.
+        [() => " foo:" + T("abc"), "foo:abc", runs([".", 4], ["x", 3])],
+        [() => "FOO:" + T("abc"), "foo:abc", runs([".", 7])],
+      ];
+
+      add_task(function test_partial() {
+        for (let [input, href, expected] of PARTIAL) {
+          let url = new URL(input(), BASE);
+          is(url.href, href, `${JSON.stringify(input())}: href`);
+          is(taintMap(url.href), expected,
+             `${JSON.stringify(input())}: taint of href`);
+        }
       });
 
       add_task(function test_opaque_components() {
         // search and hash start with a separator that URL adds itself.
-        let url = new URL(String.tainted("javascript:alert(1)?q=fx#hfx"));
+        let url = new URL(T("javascript:alert(1)?q=fx#hfx"));
         for (let [name, skip] of [["pathname", 0], ["search", 1], ["hash", 1]]) {
           let value = url[name].slice(skip);
           ok(value.length > 0, `${name} is not empty`);
           is(taintMap(value), allTainted(value), `taint of ${name}`);
+        }
+      });
+
+      // The search and hash setters of an opaque URL keep the taint of the
+      // rest of the URL in place, and the hash setter that of its value.
+      add_task(function test_opaque_setters() {
+        let cases = [
+          ["javascript:x#" + T("ab") + "cdefgh", url => { url.search = "q"; },
+           "javascript:x?q#abcdefgh", runs([".", 15], ["x", 2], [".", 6])],
+          ["javascript:x?longquery#" + T("hashhashhash"),
+           url => { url.search = "q"; },
+           "javascript:x?q#hashhashhash", runs([".", 15], ["x", 12])],
+          ["javascript:x?q#" + T("hashhashhash"),
+           url => { url.search = "longquery"; },
+           "javascript:x?longquery#hashhashhash", runs([".", 23], ["x", 12])],
+          ["data:text/plain,x#" + T("hashhash"), url => { url.search = "abc"; },
+           "data:text/plain,x?abc#hashhash", runs([".", 22], ["x", 8])],
+          ["javascript:x", url => { url.hash = T("abc"); },
+           "javascript:x#abc", runs([".", 13], ["x", 3])],
+        ];
+        for (let [input, set, href, expected] of cases) {
+          let url = new URL(input);
+          set(url);
+          is(url.href, href, `${JSON.stringify(input)}: href after the setter`);
+          is(taintMap(url.href), expected,
+             `${JSON.stringify(input)}: taint after the setter`);
         }
       });
 
@@ -87,7 +145,7 @@
 
       add_task(function test_hierarchical() {
         for (let [input, tail] of HIERARCHICAL) {
-          let href = hrefOf(input);
+          let href = new URL(T(input), BASE).href;
           ok(href.endsWith(tail), `${JSON.stringify(input)}: href ${href}`);
           is(taintMap(href.slice(-tail.length)), allTainted(tail),
              `${JSON.stringify(input)}: taint of ${tail}`);
@@ -100,12 +158,16 @@
         addEventListener("__taintreport", listener);
         try {
           let anchor = document.createElement("a");
-          anchor.href = new URL(String.tainted("javascript:void(0)")).href;
+          anchor.href =
+            new URL("javascript:void(" + T("fxCANARY") + ")//é").href;
         } finally {
           removeEventListener("__taintreport", listener);
         }
-        let sinks = reports.map(report => report.sink);
-        ok(sinks.includes("a.href"), `a.href reports a javascript: URL (${sinks})`);
+        let report = reports.find(detail => detail.sink == "a.href");
+        ok(report, `a.href reports a javascript: URL (${reports.map(r => r.sink)})`);
+        is(report.str, "javascript:void(fxCANARY)//%C3%A9", "reported string");
+        is(taintMap(report.str), runs([".", 16], ["x", 8], [".", 9]),
+           "reported taint");
       });
     </script>
   </head>

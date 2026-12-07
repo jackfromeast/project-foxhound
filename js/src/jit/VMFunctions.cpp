@@ -29,7 +29,9 @@
 #include "vm/ArrayObject.h"
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
+#include "vm/EqualityOperations.h"
 #include "vm/Float16.h"
+#include "vm/InputCompare.h"
 #include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSAtomUtils.h"  // AtomizeString
@@ -667,6 +669,31 @@ template bool StringsEqual<EqualityKind::Equal>(JSContext* cx, HandleString lhs,
 template bool StringsEqual<EqualityKind::NotEqual>(JSContext* cx,
                                                    HandleString lhs,
                                                    HandleString rhs, bool* res);
+
+bool StringsEqualAndRecord(JSContext* cx, HandleString lhs, HandleString rhs,
+                           int32_t op, bool* res) {
+  // The JIT comes here for every tainted operand, so lengths and atoms are
+  // not checked yet.
+  bool equal;
+  if (!EqualStrings(cx, lhs, rhs, &equal)) {
+    return false;
+  }
+  JSOp jsop = JSOp(op);
+  RecordInputCompareEquality(cx, lhs, rhs, equal, InputCompareOpForJSOp(jsop));
+  *res = (jsop == JSOp::Eq || jsop == JSOp::StrictEq) ? equal : !equal;
+  return true;
+}
+
+bool SameValueAndRecord(JSContext* cx, HandleValue lhs, HandleValue rhs,
+                        bool* same) {
+  if (!SameValue(cx, lhs, rhs, same)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareValues(cx, lhs, rhs, *same, InputCompareOp::ObjectIs);
+  }
+  return true;
+}
 
 template <ComparisonKind Kind>
 bool StringsCompare(JSContext* cx, HandleString lhs, HandleString rhs,

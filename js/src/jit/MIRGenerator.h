@@ -150,11 +150,14 @@ class MIRGenerator final {
   bool instrumentedProfilingIsCached_;
   bool stringsCanBeInNursery_;
   bool bigIntsCanBeInNursery_;
+  // Foxhound: InputComparisonsEnabled() when the compilation started.
+  const bool inputComparisons_;
 
   bool disableLICM_ = false;
 
  public:
   void disableLICM() { disableLICM_ = true; }
+  bool inputComparisons() const { return inputComparisons_; }
   bool licmEnabled() const;
   bool branchHintingEnabled() const;
 

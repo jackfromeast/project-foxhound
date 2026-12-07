@@ -6125,6 +6125,13 @@ MDefinition* MCompare::tryFoldIntZero(TempAllocator& alloc) {
 }
 
 MDefinition* MCompare::foldsTo(TempAllocator& alloc) {
+  // Foxhound: a guarded string comparison records (vm/InputCompare.h) and
+  // has a resume point of its own, which a fold would leave pointing at a
+  // later definition. No fold may replace it.
+  if (isGuard() && compareType() == Compare_String) {
+    return this;
+  }
+
   bool result;
 
   if (tryFold(&result) || evaluateConstantOperands(alloc, &result)) {
@@ -6244,7 +6251,20 @@ MDefinition* MStrictConstantCompareBoolean::foldsTo(TempAllocator& alloc) {
   return MConstant::NewBoolean(alloc, jsop() == JSOp::StrictNe);
 }
 
+bool MSameValue::congruentTo(const MDefinition* ins) const {
+  // Foxhound: each guarded MSameValue records its own comparison.
+  if (isGuard()) {
+    return false;
+  }
+  return congruentIfOperandsEqual(ins);
+}
+
 MDefinition* MSameValue::foldsTo(TempAllocator& alloc) {
+  // Foxhound: see MCompare::foldsTo.
+  if (isGuard()) {
+    return this;
+  }
+
   MDefinition* lhs = left();
   if (lhs->isBox()) {
     lhs = lhs->toBox()->input();

@@ -51,6 +51,7 @@
 #endif
 #include "vm/EqualityOperations.h"  // js::StrictlyEqual
 #include "vm/GeneratorObject.h"
+#include "vm/InputCompare.h"
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
@@ -94,7 +95,9 @@ static MOZ_ALWAYS_INLINE bool LooseEqualityOp(JSContext* cx,
   HandleValue rval = regs.stackHandleAt(-1);
   HandleValue lval = regs.stackHandleAt(-2);
   bool cond;
-  if (!LooselyEqual(cx, lval, rval, &cond)) {
+  if (!LooselyEqualForPage(cx, lval, rval,
+                           Eq ? InputCompareOp::Eq : InputCompareOp::Ne,
+                           &cond)) {
     return false;
   }
   cond = (cond == Eq);
@@ -2572,28 +2575,33 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
     }
     END_CASE(Ne)
 
-#define STRICT_EQUALITY_OP(OP, COND)                  \
-  JS_BEGIN_MACRO                                      \
-    const Value& lval = REGS.sp[-2];                  \
-    const Value& rval = REGS.sp[-1];                  \
-    bool equal;                                       \
-    if (!js::StrictlyEqual(cx, lval, rval, &equal)) { \
-      goto error;                                     \
-    }                                                 \
-    (COND) = equal OP true;                           \
-    REGS.sp--;                                        \
+#define STRICT_EQUALITY_OP(OP, COND, RECORD_OP)                             \
+  JS_BEGIN_MACRO                                                            \
+    const Value& lval = REGS.sp[-2];                                        \
+    const Value& rval = REGS.sp[-1];                                        \
+    bool equal;                                                             \
+    if (!js::StrictlyEqual(cx, lval, rval, &equal)) {                       \
+      goto error;                                                           \
+    }                                                                       \
+    if (MOZ_UNLIKELY(InputComparisonsEnabled()) && lval.isString() &&       \
+        rval.isString()) {                                                  \
+      RecordInputCompareValues(cx, REGS.stackHandleAt(-2),                  \
+                               REGS.stackHandleAt(-1), equal, (RECORD_OP)); \
+    }                                                                       \
+    (COND) = equal OP true;                                                 \
+    REGS.sp--;                                                              \
   JS_END_MACRO
 
     CASE(StrictEq) {
       bool cond;
-      STRICT_EQUALITY_OP(==, cond);
+      STRICT_EQUALITY_OP(==, cond, InputCompareOp::StrictEq);
       REGS.sp[-1].setBoolean(cond);
     }
     END_CASE(StrictEq)
 
     CASE(StrictNe) {
       bool cond;
-      STRICT_EQUALITY_OP(!=, cond);
+      STRICT_EQUALITY_OP(!=, cond, InputCompareOp::StrictNe);
       REGS.sp[-1].setBoolean(cond);
     }
     END_CASE(StrictNe)

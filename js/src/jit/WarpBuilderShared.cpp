@@ -39,6 +39,22 @@ bool WarpBuilderShared::resumeAfter(MInstruction* ins, BytecodeLocation loc) {
   return true;
 }
 
+bool WarpBuilderShared::resumeAfterInputRecord(MInstruction* ins,
+                                               BytecodeLocation loc) {
+  MOZ_ASSERT(ins->isGuard());
+  MOZ_ASSERT(!ins->isMovable());
+  MOZ_ASSERT(!ins->resumePoint());
+
+  MResumePoint* resumePoint = MResumePoint::New(
+      alloc(), ins->block(), loc.toRawBytecode(), ResumeMode::ResumeAfter);
+  if (!resumePoint) {
+    return false;
+  }
+
+  ins->setResumePoint(resumePoint);
+  return true;
+}
+
 MConstant* WarpBuilderShared::constant(const Value& v) {
   MOZ_ASSERT_IF(v.isString(), v.toString()->isLinear());
   MOZ_ASSERT_IF(v.isGCThing(), !IsInsideNursery(v.toGCThing()));

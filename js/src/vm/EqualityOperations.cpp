@@ -16,6 +16,7 @@
 #include "js/Value.h"       // JS::Int32Value, JS::SameType, JS::Value
 #include "vm/BigIntType.h"  // JS::BigInt
 #include "vm/ConstantCompareOperand.h"
+#include "vm/InputCompare.h"
 #include "vm/JSContext.h"   // CHECK_THREAD
 #include "vm/JSObject.h"    // js::ToPrimitive
 #include "vm/StringType.h"  // js::EqualStrings
@@ -80,12 +81,23 @@ static bool LooselyEqualBooleanAndOther(JSContext* cx,
 //
 // IsLooselyEqual ( x, y )
 // https://tc39.es/ecma262/#sec-islooselyequal
-bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
-                      JS::Handle<JS::Value> rval, bool* result) {
+//
+// Foxhound: with |recordOp|, a comparison of two strings is recorded, also
+// after ToPrimitive in steps 11 and 12.
+static bool LooselyEqualImpl(JSContext* cx, JS::Handle<JS::Value> lval,
+                             JS::Handle<JS::Value> rval,
+                             const js::InputCompareOp* recordOp,
+                             bool* result) {
   // Step 1. If SameType(x, y) is true, then
   if (JS::SameType(lval, rval)) {
     // Step 1.a. Return IsStrictlyEqual(x, y).
-    return EqualGivenSameType(cx, lval, rval, result);
+    if (!EqualGivenSameType(cx, lval, rval, result)) {
+      return false;
+    }
+    if (MOZ_UNLIKELY(recordOp) && lval.isString()) {
+      js::RecordInputCompareValues(cx, lval, rval, *result, *recordOp);
+    }
+    return true;
   }
 
   // NOTE: JS::SameType distinguishes between Int32 vs Double,
@@ -186,7 +198,7 @@ bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
     if (!ToPrimitive(cx, &rvalue)) {
       return false;
     }
-    return js::LooselyEqual(cx, lval, rvalue, result);
+    return LooselyEqualImpl(cx, lval, rvalue, recordOp, result);
   }
 
   // Step 12. If x is an Object and y is either a String, a Number, a BigInt,
@@ -197,7 +209,7 @@ bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
     if (!ToPrimitive(cx, &lvalue)) {
       return false;
     }
-    return js::LooselyEqual(cx, lvalue, rval, result);
+    return LooselyEqualImpl(cx, lvalue, rval, recordOp, result);
   }
 
   // Step 13. If x is a BigInt and y is a Number, or if x is a Number and y
@@ -216,6 +228,20 @@ bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
   // Step 14. Return false.
   *result = false;
   return true;
+}
+
+bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
+                      JS::Handle<JS::Value> rval, bool* result) {
+  return LooselyEqualImpl(cx, lval, rval, nullptr, result);
+}
+
+bool js::LooselyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
+                             JS::Handle<JS::Value> rval, InputCompareOp op,
+                             bool* result) {
+  return LooselyEqualImpl(cx, lval, rval,
+                          MOZ_UNLIKELY(InputComparisonsEnabled()) ? &op
+                                                                  : nullptr,
+                          result);
 }
 
 JS_PUBLIC_API bool JS::LooselyEqual(JSContext* cx, Handle<Value> value1,
@@ -256,6 +282,19 @@ bool js::StrictlyEqual(JSContext* cx, const JS::Value& lval,
   }
 
   *equal = false;
+  return true;
+}
+
+bool js::StrictlyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
+                              JS::Handle<JS::Value> rval, InputCompareOp op,
+                              bool* equal) {
+  if (!js::StrictlyEqual(cx, lval, rval, equal)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled()) && lval.isString() &&
+      rval.isString()) {
+    js::RecordInputCompareValues(cx, lval, rval, *equal, op);
+  }
   return true;
 }
 

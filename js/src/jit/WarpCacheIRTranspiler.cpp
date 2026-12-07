@@ -109,6 +109,20 @@ class MOZ_RAII WarpCacheIRTranspiler : public WarpBuilderShared {
     return resumeAfterUnchecked(ins);
   }
 
+  // Foxhound: whether this compilation records comparisons in this script,
+  // and how a pure instruction becomes a recording point. Call
+  // markInputRecord after pushResult.
+  bool recordsInputComparisons() { return mirGen().inputComparisons(); }
+  bool recordsPageComparisons() {
+    return recordsInputComparisons() &&
+           !builder_->info().script()->selfHosted();
+  }
+  [[nodiscard]] bool markInputRecord(MInstruction* ins) {
+    ins->setGuard();
+    ins->setNotMovable();
+    return resumeAfterInputRecord(ins, loc_);
+  }
+
   // CacheIR instructions writing to the IC's result register (the *Result
   // instructions) must call this to push the result onto the virtual stack.
   void pushResult(MDefinition* result) {
@@ -2730,6 +2744,11 @@ bool WarpCacheIRTranspiler::emitLoadStringCharResult(StringOperandId strId,
   MDefinition* str = getOperand(strId);
   MDefinition* index = getOperand(indexId);
 
+  // Foxhound: the character of a tainted string keeps its taint in the VM,
+  // as the Baseline and Ion IC stubs of this op already ensure.
+  auto* notTainted = MGuardNotTaintedString::New(alloc(), str);
+  add(notTainted);
+
   if (handleOOB) {
     auto* charCode = MCharCodeAtOrNegative::New(alloc(), str, index);
     add(charCode);
@@ -2761,6 +2780,10 @@ bool WarpCacheIRTranspiler::emitLoadStringAtResult(StringOperandId strId,
                                                    bool handleOOB) {
   MDefinition* str = getOperand(strId);
   MDefinition* index = getOperand(indexId);
+
+  // Foxhound: see emitLoadStringCharResult.
+  auto* notTainted = MGuardNotTaintedString::New(alloc(), str);
+  add(notTainted);
 
   if (handleOOB) {
     auto* charCode = MCharCodeAtOrNegative::New(alloc(), str, index);
@@ -3899,6 +3922,10 @@ bool WarpCacheIRTranspiler::emitCompareResult(
   add(ins);
 
   pushResult(ins);
+  if (compareType == MCompare::Compare_String && IsEqualityOp(op) &&
+      recordsPageComparisons()) {
+    return markInputRecord(ins);
+  }
   return true;
 }
 
@@ -3922,7 +3949,8 @@ bool WarpCacheIRTranspiler::emitCompareObjectResult(JSOp op, ObjOperandId lhsId,
 
 bool WarpCacheIRTranspiler::emitCompareStringResult(JSOp op,
                                                     StringOperandId lhsId,
-                                                    StringOperandId rhsId) {
+                                                    StringOperandId rhsId,
+                                                    bool recordInput) {
   return emitCompareResult(op, lhsId, rhsId, MCompare::Compare_String);
 }
 
@@ -3995,6 +4023,9 @@ bool WarpCacheIRTranspiler::emitSameValueResult(ValOperandId lhsId,
   add(sameValue);
 
   pushResult(sameValue);
+  if (recordsPageComparisons()) {
+    return markInputRecord(sameValue);
+  }
   return true;
 }
 

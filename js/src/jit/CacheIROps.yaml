@@ -3493,6 +3493,9 @@
     op: JSOpImm
     lhs: StringId
     rhs: StringId
+    # Foxhound: record a comparison of a tainted string (vm/InputCompare.h).
+    # Part of the stub's bytes, so shared stub code follows the pref.
+    recordInput: BoolImm
 
 - name: CompareObjectResult
   shared: true

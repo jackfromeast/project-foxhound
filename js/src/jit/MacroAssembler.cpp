@@ -1380,7 +1380,8 @@ void MacroAssembler::compareStringChars(JSOp op, Register stringChars,
 }
 
 void MacroAssembler::compareStrings(JSOp op, Register left, Register right,
-                                    Register result, Label* fail) {
+                                    Register result, Label* fail,
+                                    bool checkTaint) {
   MOZ_ASSERT(left != result);
   MOZ_ASSERT(right != result);
   MOZ_ASSERT(IsEqualityOp(op) || IsRelationalOp(op));
@@ -1409,6 +1410,14 @@ void MacroAssembler::compareStrings(JSOp op, Register left, Register right,
                  atomBit, &setNotEqualResult);
 
     bind(&leftIsNotAtom);
+    // Foxhound: a comparison of a tainted string is recorded in the VM
+    // (vm/InputCompare.h).
+    if (checkTaint) {
+      branchPtr(Assembler::NotEqual, Address(left, JSString::offsetOfTaint()),
+                ImmPtr(nullptr), fail);
+      branchPtr(Assembler::NotEqual, Address(right, JSString::offsetOfTaint()),
+                ImmPtr(nullptr), fail);
+    }
     // Strings of different length can never be equal.
     loadStringLength(left, result);
     branch32(Assembler::Equal, Address(right, JSString::offsetOfLength()),

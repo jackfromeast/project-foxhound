@@ -2790,6 +2790,12 @@ AttachDecision GetPropIRGenerator::tryAttachStringChar(ValOperandId valId,
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: the stub fails for a tainted string, whose character keeps its
+  // taint in the VM. Attaching it would only make Ion bail out.
+  if (val_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   StringOperandId strId = writer.guardToString(valId);
   Int32OperandId int32IndexId = EmitGuardToInt32Index(writer, idVal_, indexId);
   if (attach == AttachStringChar::Linearize) {
@@ -8267,6 +8273,13 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringChar(
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: a character of a tainted string keeps its taint in the native.
+  // Char codes are numbers and keep their stub.
+  if ((kind == StringChar::CharAt || kind == StringChar::At) &&
+      thisval_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   bool handleOOB = attach == AttachStringChar::OutOfBounds;
 
   // Initialize the input operand.
@@ -10276,9 +10289,15 @@ AttachDecision InlinableNativeIRGenerator::tryAttachObjectIs() {
         break;
       }
       case JS::ValueType::String: {
+        // Foxhound: SameValueResult records the comparison as Object.is.
+        if (InputComparisonsEnabled()) {
+          writer.sameValueResult(lhsId, rhsId);
+          break;
+        }
         StringOperandId lhsStrId = writer.guardToString(lhsId);
         StringOperandId rhsStrId = writer.guardToString(rhsId);
-        writer.compareStringResult(JSOp::StrictEq, lhsStrId, rhsStrId);
+        writer.compareStringResult(JSOp::StrictEq, lhsStrId, rhsStrId,
+                                   false);
         break;
       }
       case JS::ValueType::Symbol: {
@@ -14704,7 +14723,8 @@ AttachDecision CompareIRGenerator::tryAttachString(ValOperandId lhsId,
 
   StringOperandId lhsStrId = writer.guardToString(lhsId);
   StringOperandId rhsStrId = writer.guardToString(rhsId);
-  writer.compareStringResult(op_, lhsStrId, rhsStrId);
+  writer.compareStringResult(op_, lhsStrId, rhsStrId,
+                             IsEqualityOp(op_) && InputComparisonsEnabled());
 
   trackAttached("Compare.String");
   return AttachDecision::Attach;

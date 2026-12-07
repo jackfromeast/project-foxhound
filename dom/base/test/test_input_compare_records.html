@@ -1,0 +1,306 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Comparison records</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+const PREFS = [
+  ["tainting.active", true],
+  ["tainting.input_report.enabled", true],
+  ["tainting.input_comparisons.enabled", true],
+];
+
+function tick() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function collect(target = window) {
+  const records = [];
+  const dropped = [];
+  const onReport = event => {
+    records.push(...event.detail.records);
+    dropped.push(event.detail.dropped);
+  };
+  target.addEventListener("__inputreport", onReport);
+  return {
+    records,
+    dropped,
+    compares: () => records.filter(r => r.kind === "compare"),
+    stop: () => target.removeEventListener("__inputreport", onReport),
+  };
+}
+
+async function withQuery(query, run) {
+  const originalURL = location.href;
+  history.replaceState(null, "", query);
+  try {
+    return await run();
+  } finally {
+    history.replaceState(null, "", originalURL);
+  }
+}
+
+function firstKey() {
+  return new URLSearchParams(location.search).keys().next().value;
+}
+
+function isNext(k) {
+  return k === "next";
+}
+
+function sameName(k) {
+  return Object.is(k, "same");
+}
+
+function navIncludes(k) {
+  return ["back", "next"].includes(k);
+}
+
+// Records are deduplicated per document, so each task compares at sites of
+// its own.
+function isConsent(k) {
+  return k === "consent";
+}
+
+function isPrefOff(k) {
+  return k === "prefoff";
+}
+
+function isPrefOn(k) {
+  return k === "prefon";
+}
+
+function isReportOff(k) {
+  return k === "reportoff";
+}
+
+function isListened(k) {
+  return k === "listened";
+}
+
+function isInListener(k) {
+  return k === "inlistener";
+}
+
+async function waitFor(condition) {
+  for (let i = 0; i < 200 && !condition(); i++) {
+    await tick();
+  }
+  return condition();
+}
+
+add_task(async function test_record_fields() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const report = collect();
+  try {
+    await withQuery("?fxdecoy=1", async () => {
+      const k = firstKey();
+      is(isNext(k), false, "the comparison still answers");
+      is(sameName(k), false, "Object.is still answers");
+      is(navIncludes(k), false, "includes still answers");
+      await tick();
+    });
+    const compares = report.compares();
+    const equality = compares.find(r => r.operation === "StrictEq");
+    ok(equality, "=== makes a record");
+    if (equality) {
+      is(equality.source, "string", "source");
+      is(equality.key, "next", "the needle is the key");
+      is(equality.present, false, "a miss is not present");
+      is(equality.excerpt, "fxdecoy", "the excerpt is the input");
+      ok(equality.taint_sources.includes("location.search"),
+         "the attacker source");
+      is(equality.site.function, "isNext", "the site is the page function");
+      ok(!("flags" in equality), "no flags outside RegExp records");
+      ok(typeof equality.seq === "number", "a sequence number");
+    }
+    const sameValue = compares.find(r => r.operation === "Object.is");
+    ok(sameValue && sameValue.key === "same" && !sameValue.present,
+       "Object.is makes a record");
+    const array = compares.filter(r => r.source === "Array");
+    is(array.map(r => r.key).join(","), "back,next",
+       "Array.includes records each element it compares");
+    ok(array.every(r => r.operation === "includes" &&
+                        r.site.function === "navIncludes"),
+       "Array records name the operation and site");
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_cookie_excerpt_and_source_filter() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  document.cookie = "fxconsent=yes";
+  const report = collect();
+  try {
+    await withQuery("?fxdecoy=1", async () => {
+      const mixed = location.search + document.cookie;
+      is(isConsent(mixed), false, "mixed input compares");
+      const cookieOnly = document.cookie.split("=")[0];
+      is(isConsent(cookieOnly + "x"), false, "cookie input compares");
+      await tick();
+    });
+    const compares = report.compares().filter(r => r.key === "consent");
+    is(compares.length, 1, "only the input with URL taint records");
+    if (compares.length) {
+      is(compares[0].excerpt, null, "cookie taint hides the excerpt");
+      ok(compares[0].taint_sources.includes("document.cookie") &&
+         compares[0].taint_sources.includes("location.search"),
+         "both sources are listed");
+    }
+  } finally {
+    document.cookie = "fxconsent=; max-age=0";
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_site_cap() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const names = [];
+  for (let i = 1; i <= 40; i++) {
+    names.push("opt" + String(i).padStart(2, "0"));
+  }
+  function knownName(k) {
+    for (const name of names) {
+      if (k === name) {
+        return name;
+      }
+    }
+    return null;
+  }
+  const report = collect();
+  try {
+    await withQuery("?fxdecoy=1", async () => {
+      is(knownName(firstKey()), null, "the loop still answers");
+      await tick();
+    });
+    const keys = new Set(report.compares()
+      .filter(r => r.site.function === "knownName").map(r => r.key));
+    is(keys.size, 32, "one site keeps 32 needles");
+    ok(keys.has("opt32") && !keys.has("opt33"), "the first 32 are kept");
+    // Each event carries the document's running totals.
+    const capped = Math.max(...report.dropped.map(d => d.compare_site_cap));
+    is(capped, 8, "the other 8 are dropped as compare_site_cap");
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_prefs() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const report = collect();
+  try {
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_comparisons.enabled", false],
+    ]});
+    await withQuery("?fxdecoy=1", async () => {
+      for (let i = 0; i < 2000; i++) {
+        isPrefOff(firstKey());
+        isPrefOn(firstKey());
+      }
+      await tick();
+    });
+    is(report.compares().length, 0, "no records with the pref off");
+    await SpecialPowers.popPrefEnv();
+
+    await withQuery("?fxdecoy=1", async () => {
+      isPrefOn(firstKey());
+      await tick();
+    });
+    ok(report.compares().some(r => r.key === "prefon"),
+       "records after the pref is on again, at a site warmed while it was off");
+
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_report.enabled", false],
+    ]});
+    const before = report.compares().length;
+    await withQuery("?fxdecoy=1", async () => {
+      isReportOff(firstKey());
+      await tick();
+    });
+    is(report.compares().length, before,
+       "no records without input reports");
+    await SpecialPowers.popPrefEnv();
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_listener_comparisons_are_silent() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  let inListener = 0;
+  const onReport = () => {
+    inListener++;
+    isInListener(location.search);
+  };
+  const report = collect();
+  window.addEventListener("__inputreport", onReport);
+  try {
+    await withQuery("?fxdecoy=1", async () => {
+      isListened(firstKey());
+      await tick();
+      await tick();
+    });
+    ok(inListener > 0, "the listener ran");
+    ok(report.compares().some(r => r.key === "listened" &&
+                                   r.excerpt === "fxdecoy"),
+       "the page's own comparison records");
+    is(report.compares().filter(r => r.key === "inlistener").length, 0,
+       "comparisons inside a report listener make no record");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_frames_and_workers() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const report = collect();
+  try {
+    await withQuery("?fxdecoy=1", async () => {
+      const frame = document.createElement("iframe");
+      frame.srcdoc = "<script>parent.isNext(" +
+        "new URLSearchParams(parent.location.search).keys().next().value);" +
+        "function own(k) { return k === 'framed'; }" +
+        "own(new URLSearchParams(parent.location.search).keys().next().value);" +
+        "<\/script>";
+      const loaded = new Promise(resolve => frame.onload = resolve);
+      document.body.appendChild(frame);
+      await loaded;
+      await tick();
+      frame.remove();
+    });
+    ok(report.compares().some(r => r.key === "framed" &&
+                                   r.site.function === "own"),
+       "a srcdoc frame's comparison reaches the parent");
+
+    const source = "function workerKey(k) { return k === 'limit'; }" +
+      "onmessage = e => { workerKey(e.data); postMessage('done'); };";
+    const url = URL.createObjectURL(new Blob([source]));
+    const worker = new Worker(url);
+    const answered = new Promise(resolve => worker.onmessage = resolve);
+    await withQuery("?fxdecoy=1", async () => {
+      worker.postMessage(firstKey());
+      await answered;
+    });
+    await waitFor(() => report.compares().some(r => r.key === "limit"));
+    const relayed = report.compares().find(r => r.key === "limit");
+    ok(relayed, "a dedicated worker's comparison reaches the window");
+    if (relayed) {
+      ok(typeof relayed.worker === "number", "the record names its worker");
+      ok(relayed.taint_sources.includes("MessageEvent"),
+         "a message carries its source into the worker");
+    }
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+</script>

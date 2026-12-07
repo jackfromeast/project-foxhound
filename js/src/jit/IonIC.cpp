@@ -10,6 +10,7 @@
 #include "jit/VMFunctions.h"
 #include "util/DiagnosticAssertions.h"
 #include "vm/EqualityOperations.h"
+#include "vm/InputCompare.h"
 #include "vm/Iteration.h"
 
 #include "vm/Interpreter-inl.h"
@@ -707,23 +708,27 @@ bool IonCompareIC::update(JSContext* cx, HandleScript outerScript,
       }
       break;
     case JSOp::Eq:
-      if (!js::LooselyEqual(cx, lhsCopy, rhsCopy, res)) {
+      if (!js::LooselyEqualForPage(cx, lhsCopy, rhsCopy, InputCompareOp::Eq,
+                                   res)) {
         return false;
       }
       break;
     case JSOp::Ne:
-      if (!js::LooselyEqual(cx, lhsCopy, rhsCopy, res)) {
+      if (!js::LooselyEqualForPage(cx, lhsCopy, rhsCopy, InputCompareOp::Ne,
+                                   res)) {
         return false;
       }
       *res = !*res;
       break;
     case JSOp::StrictEq:
-      if (!js::StrictlyEqual(cx, lhsCopy, rhsCopy, res)) {
+      if (!js::StrictlyEqualForPage(cx, lhsCopy, rhsCopy,
+                                    InputCompareOp::StrictEq, res)) {
         return false;
       }
       break;
     case JSOp::StrictNe:
-      if (!js::StrictlyEqual(cx, lhsCopy, rhsCopy, res)) {
+      if (!js::StrictlyEqualForPage(cx, lhsCopy, rhsCopy,
+                                    InputCompareOp::StrictNe, res)) {
         return false;
       }
       *res = !*res;

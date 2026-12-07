@@ -5764,9 +5764,10 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   // Compares two strings for equality based on the JSOP.
   // This checks for identical pointers, atoms and length and fails for
-  // everything else.
+  // everything else. With |checkTaint|, an equality op also fails when either
+  // string is tainted.
   void compareStrings(JSOp op, Register left, Register right, Register result,
-                      Label* fail);
+                      Label* fail, bool checkTaint = false);
 
   // Result of the typeof operation. Falls back to slow-path for proxies.
   void typeOfObject(Register objReg, Register scratch, Label* slow,

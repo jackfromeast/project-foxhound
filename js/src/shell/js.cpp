@@ -10033,6 +10033,14 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
     r.key.assign(record.key, record.keyLength);
   }
   r.present = record.present;
+  r.hasFlags = record.flags != nullptr;
+  if (record.flags) {
+    r.flags = record.flags;
+  }
+  r.hasValue = record.value != nullptr;
+  if (record.value) {
+    r.value.assign(record.value, record.valueLength);
+  }
   r.filename = site.filename ? site.filename : "";
   r.line = location.line();
   r.column = location.pos();
@@ -10061,6 +10069,19 @@ static bool SetInputObjectsEnabled(JSContext* cx, unsigned argc, Value* vp) {
   bool wasEnabled = JS::GetInputObjectsEnabled();
   bool enabled = ToBoolean(args.get(0));
   JS::SetInputObjectsEnabled(enabled);
+  if (!wasEnabled && enabled) {
+    JS::FlushJITAndCachesForInputObjects(cx);
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
+static bool SetInputComparisonsEnabled(JSContext* cx, unsigned argc,
+                                       Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  bool wasEnabled = JS::GetInputComparisonsEnabled();
+  bool enabled = ToBoolean(args.get(0));
+  JS::SetInputComparisonsEnabled(enabled);
   if (!wasEnabled && enabled) {
     JS::FlushJITAndCachesForInputObjects(cx);
   }
@@ -10121,6 +10142,18 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
       }
       key.setString(str);
     }
+    if (r.hasFlags &&
+        !DefineStringProperty(cx, obj, "flags", r.flags.c_str())) {
+      return false;
+    }
+    if (r.hasValue) {
+      RootedString value(
+          cx, JS_NewUCStringCopyN(cx, r.value.data(), r.value.size()));
+      if (!value ||
+          !JS_DefineProperty(cx, obj, "value", value, JSPROP_ENUMERATE)) {
+        return false;
+      }
+    }
     if (!JS_DefineProperty(cx, obj, "key", key, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, obj, "present",
                            r.present ? JS::TrueHandleValue
@@ -10162,6 +10195,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "setInputObjectsEnabled(on)",
 "  Foxhound: Enable or disable input-object marking and recording, flushing\n"
 "  JIT code and property caches on an off-to-on transition."),
+
+    JS_FN_HELP("setInputComparisonsEnabled", SetInputComparisonsEnabled, 1, 0,
+"setInputComparisonsEnabled(on)",
+"  Foxhound: Enable or disable comparison records of kind compare, flushing\n"
+"  JIT code on an off-to-on transition."),
 
     JS_FN_HELP("isInputObject", IsInputObject, 1, 0,
 "isInputObject(obj)",

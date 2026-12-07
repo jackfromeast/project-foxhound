@@ -2944,7 +2944,8 @@ class MCompare : public MBinaryInstruction, public ComparePolicy::Data {
 
  public:
   bool congruentTo(const MDefinition* ins) const override {
-    if (!binaryCongruentTo(ins)) {
+    // Foxhound: each guarded comparison records its own site.
+    if (isGuard() || !binaryCongruentTo(ins)) {
       return false;
     }
     return compareType() == ins->toCompare()->compareType() &&

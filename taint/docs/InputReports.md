@@ -8,9 +8,10 @@ An input report records a read of an attacker-controllable input by page script:
 |---|---|---|
 | `tainting.input_report.enabled` | `false` | Turns input reports on. Off, each report point costs one load and one branch |
 | `tainting.input_objects.enabled` | `true` | Marks attacker-derived plain objects, `Map`, and `Set` instances and reports their lookups when input reports are on |
+| `tainting.input_comparisons.enabled` | `true` | Reports comparisons and searches on attacker-tainted strings as `compare` records when input reports are on |
 | `tainting.input_report.tier_in_key` | `false` | For tests only. Adds the tier of the reading frame to the dedup key |
 
-Input reports need `tainting.active`. Object marking and property records need all three of `tainting.active`, `tainting.input_report.enabled` and `tainting.input_objects.enabled`. Changes to these prefs take effect at runtime. Enabling object marking flushes JIT code and caches on the main thread and in dedicated workers so warmed paths use the recording hooks. Disabling it stops subsequent object marking and property records.
+Input reports need `tainting.active`. Object marking and property records need all three of `tainting.active`, `tainting.input_report.enabled` and `tainting.input_objects.enabled`, and compare records `tainting.input_comparisons.enabled` in place of the last. Changes to these prefs take effect at runtime. Enabling object marking or compare records flushes JIT code and caches on the main thread and in dedicated workers so warmed paths use the recording hooks. Disabling them stops subsequent object marking, property records and compare records.
 
 ## The event
 
@@ -24,14 +25,14 @@ Records still pending when a document is hidden, as when its frame is removed, a
 |---|---|
 | `records` | the new records, in `seq` order |
 | `counts` | `[seq, n]` for records whose repeat count grew since the last event |
-| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
+| `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `compare_site_cap`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
 | `frame_url` | the reading document's URL |
 | `page_url` | the top document's URL when its principal covers the reader's, else null |
 | `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
 | `subframe` | true on the copy dispatched on the parent |
 
-A record holds `kind` (`read`, `enumerate` or `property`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources.
+A record holds `kind` (`read`, `enumerate`, `property` or `compare`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources. A `compare` record is described in [Comparisons](#comparisons).
 
 `site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
 
@@ -67,13 +68,25 @@ A hashchange event's `newURL` and `oldURL` are the taint source `HashChangeEvent
 
 The `tainting.source.*` prefs gate the taint of a source, not its reports: with `tainting.source.location.search` off, reads of `location.search` are still reported, with empty `taint_sources`, but a `URLSearchParams` built from it carries no attacker source, so its misses are not reported.
 
+## Comparisons
+
+A `compare` record is made when page script compares or searches two strings of which exactly one carries an attacker source, and that source is not `document.cookie`, `cookieStore.get`, `localStorage.getItem`, `sessionStorage.getItem` or `StorageEvent`. The other string is the needle and becomes the `key`. Empty needles and a string compared with itself make no record. `present` is whether the two strings were equal, also for `!==` and `!=`, and `excerpt` is an untainted copy of the tainted string for equal and unequal strings alike, null when it carries cookie taint. Every tier makes the same records, and in Ion a record has the comparison's own position.
+
+| `source` | `operation` | Made by |
+|---|---|---|
+| `string` | `StrictEq`, `StrictNe`, `Eq`, `Ne` | `===`, `!==`, `==`, `!=` with two strings, in either order, a string `case` label (as `StrictEq`), and `==` with an object after `ToPrimitive` |
+| `string` | `Object.is` | `Object.is` with two strings |
+| `Array` | `includes`, `indexOf`, `lastIndexOf` | each string element the search compares with a string search element, in the search's order and up to the element it stops at. When the engine reads the elements as dense storage, which includes plain array-likes and `arguments`, a search whose needle is the search element records one miss, and one whose input is the search element records at most 256 elements. Proxies and objects with sparse or accessor elements record every pair |
+
+Comparisons inside self-hosted code make no record, except where a page method uses them as listed above. A site, the reading frame's script position whatever the tier, keeps its first 32 distinct needles; later ones count as `compare_site_cap`.
+
 ## What is not recorded
 
 A read is not recorded when there is no script frame, when the reading frame's realm has the system or an expanded principal or is a sandbox, when its script was introduced by the debugger (Playwright's init scripts and `page.evaluate`, DevTools input) or by an `eval` or `Function` in such code, when it runs in a worker debugger's global (Playwright's worker code), while a taint or input report is being dispatched, or when a derived object such as `URLSearchParams` carries no attacker source.
 
 ## Budgets
 
-Records are deduplicated on kind, source, operation, key and call site, with a repeat count. The first record of each distinct (kind, source, key) is kept until a document holds 4096 of them per kind. `property` records also distinguish present from absent, including in this distinct-key budget. A known key at another site or operation has a budget of 4096 records. A `mark` ID gets up to 256 non-distinct property records, shared across copies that inherit that ID, before excess records count as `object_repeat`; this limit does not apply with the test-only `tier_in_key` pref. A zone holds at most 4096 marked objects; excess marking attempts count as `zone_mark_cap`. A keyless source keeps the first record of up to 256 sites. Enumerations have 1024 records. A document holds at most 4 MiB. Under pressure excerpts go first, then repeats, then keyless sites, and a distinct key last.
+Records are deduplicated on kind, source, operation, key and call site, with a repeat count. The first record of each distinct (kind, source, key) is kept until a document holds 4096 of them per kind. `property` and `compare` records also distinguish present from absent, including in this distinct-key budget, and `compare` records their RegExp flags. A known key at another site or operation has a budget of 4096 records, and `compare` records have 4096 of their own. A `mark` ID gets up to 256 non-distinct property records, shared across copies that inherit that ID, before excess records count as `object_repeat`; this limit does not apply with the test-only `tier_in_key` pref. A zone holds at most 4096 marked objects; excess marking attempts count as `zone_mark_cap`. A keyless source keeps the first record of up to 256 sites. Enumerations have 1024 records. A document holds at most 4 MiB. Under pressure excerpts go first, then repeats, then keyless sites, and a distinct key last.
 
 ## Taint reports while input reports are on
 

@@ -12732,8 +12732,18 @@ void CodeGenerator::visitCompareS(LCompareS* lir) {
 
   OutOfLineCode* ool = nullptr;
 
+  // Foxhound: a guarded comparison records a tainted string
+  // (vm/InputCompare.h).
+  bool record = lir->mir()->isGuard() && IsEqualityOp(op);
+
   using Fn = bool (*)(JSContext*, HandleString, HandleString, bool*);
-  if (op == JSOp::Eq || op == JSOp::StrictEq) {
+  if (record) {
+    using RecordFn =
+        bool (*)(JSContext*, HandleString, HandleString, int32_t, bool*);
+    ool = oolCallVM<RecordFn, jit::StringsEqualAndRecord>(
+        lir, ArgList(left, right, Imm32(int32_t(op))),
+        StoreRegisterTo(output));
+  } else if (op == JSOp::Eq || op == JSOp::StrictEq) {
     ool = oolCallVM<Fn, jit::StringsEqual<EqualityKind::Equal>>(
         lir, ArgList(left, right), StoreRegisterTo(output));
   } else if (op == JSOp::Ne || op == JSOp::StrictNe) {
@@ -12760,7 +12770,7 @@ void CodeGenerator::visitCompareS(LCompareS* lir) {
             lir, ArgList(left, right), StoreRegisterTo(output));
   }
 
-  masm.compareStrings(op, left, right, output, ool->entry());
+  masm.compareStrings(op, left, right, output, ool->entry(), record);
 
   masm.bind(ool->rejoin());
 }
@@ -12777,8 +12787,18 @@ void CodeGenerator::visitCompareSInline(LCompareSInline* lir) {
 
   OutOfLineCode* ool = nullptr;
 
+  // Foxhound: a guarded comparison records a tainted string
+  // (vm/InputCompare.h).
+  bool record = lir->mir()->isGuard();
+
   using Fn = bool (*)(JSContext*, HandleString, HandleString, bool*);
-  if (op == JSOp::Eq || op == JSOp::StrictEq) {
+  if (record) {
+    using RecordFn =
+        bool (*)(JSContext*, HandleString, HandleString, int32_t, bool*);
+    ool = oolCallVM<RecordFn, jit::StringsEqualAndRecord>(
+        lir, ArgList(ImmGCPtr(str), input, Imm32(int32_t(op))),
+        StoreRegisterTo(output));
+  } else if (op == JSOp::Eq || op == JSOp::StrictEq) {
     ool = oolCallVM<Fn, jit::StringsEqual<EqualityKind::Equal>>(
         lir, ArgList(ImmGCPtr(str), input), StoreRegisterTo(output));
   } else {
@@ -12797,6 +12817,12 @@ void CodeGenerator::visitCompareSInline(LCompareSInline* lir) {
     masm.jump(ool->rejoin());
 
     masm.bind(&notPointerEqual);
+
+    if (record) {
+      masm.branchPtr(Assembler::NotEqual,
+                     Address(input, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                     ool->entry());
+    }
 
     Label setNotEqualResult;
 
@@ -13525,9 +13551,17 @@ void CodeGenerator::visitSameValue(LSameValue* lir) {
   ValueOperand rhs = ToValue(lir->right());
   Register output = ToRegister(lir->output());
 
-  using Fn = bool (*)(JSContext*, const Value&, const Value&, bool*);
-  OutOfLineCode* ool =
-      oolCallVM<Fn, SameValue>(lir, ArgList(lhs, rhs), StoreRegisterTo(output));
+  OutOfLineCode* ool;
+  if (lir->mir()->isGuard()) {
+    // Foxhound: records a comparison of strings as Object.is.
+    using Fn = bool (*)(JSContext*, HandleValue, HandleValue, bool*);
+    ool = oolCallVM<Fn, jit::SameValueAndRecord>(lir, ArgList(lhs, rhs),
+                                                StoreRegisterTo(output));
+  } else {
+    using Fn = bool (*)(JSContext*, const Value&, const Value&, bool*);
+    ool = oolCallVM<Fn, SameValue>(lir, ArgList(lhs, rhs),
+                                   StoreRegisterTo(output));
+  }
 
   // First check to see if the values have identical bits.
   // This is correct for SameValue because SameValue(NaN,NaN) is true,

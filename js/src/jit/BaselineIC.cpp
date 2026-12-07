@@ -32,6 +32,7 @@
 #include "vm/BytecodeLocation.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/EqualityOperations.h"
+#include "vm/InputCompare.h"
 #include "vm/JSFunction.h"
 #include "vm/JSScript.h"
 #include "vm/Opcodes.h"
@@ -2456,23 +2457,27 @@ bool DoCompareFallback(JSContext* cx, BaselineFrame* frame,
       }
       break;
     case JSOp::Eq:
-      if (!js::LooselyEqual(cx, lhsCopy, rhsCopy, &out)) {
+      if (!js::LooselyEqualForPage(cx, lhsCopy, rhsCopy, InputCompareOp::Eq,
+                                   &out)) {
         return false;
       }
       break;
     case JSOp::Ne:
-      if (!js::LooselyEqual(cx, lhsCopy, rhsCopy, &out)) {
+      if (!js::LooselyEqualForPage(cx, lhsCopy, rhsCopy, InputCompareOp::Ne,
+                                   &out)) {
         return false;
       }
       out = !out;
       break;
     case JSOp::StrictEq:
-      if (!js::StrictlyEqual(cx, lhsCopy, rhsCopy, &out)) {
+      if (!js::StrictlyEqualForPage(cx, lhsCopy, rhsCopy,
+                                    InputCompareOp::StrictEq, &out)) {
         return false;
       }
       break;
     case JSOp::StrictNe:
-      if (!js::StrictlyEqual(cx, lhsCopy, rhsCopy, &out)) {
+      if (!js::StrictlyEqualForPage(cx, lhsCopy, rhsCopy,
+                                    InputCompareOp::StrictNe, &out)) {
         return false;
       }
       out = !out;

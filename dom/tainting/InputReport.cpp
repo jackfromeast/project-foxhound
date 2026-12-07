@@ -51,6 +51,7 @@ namespace {
 constexpr uint32_t kDistinctKeysPerKind = 4096;
 constexpr uint32_t kMaxRepeatRecordsPerObject = 256;
 constexpr uint32_t kRepeatRecords = 4096;
+constexpr uint32_t kMaxNeedlesPerCompareSite = 32;
 constexpr uint32_t kKeylessSitesPerSource = 256;
 constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
@@ -111,6 +112,7 @@ struct Dropped {
   uint32_t mBytes = 0;
   uint32_t mDedupTable = 0;
   uint32_t mZoneMarkCap = 0;
+  uint32_t mCompareSiteCap = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -124,6 +126,7 @@ struct Dropped {
     mBytes += aOther.mBytes;
     mDedupTable += aOther.mDedupTable;
     mZoneMarkCap += aOther.mZoneMarkCap;
+    mCompareSiteCap += aOther.mCompareSiteCap;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -156,6 +159,8 @@ const char* KindName(InputReportKind aKind) {
       return "enumerate";
     case InputReportKind::Property:
       return "property";
+    case InputReportKind::Compare:
+      return "compare";
   }
   MOZ_CRASH("Unexpected input report kind");
 }
@@ -202,6 +207,8 @@ struct InputReportRecord {
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
+  bool mHasFlags = false;
+  nsCString mFlags;
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
   nsTArray<nsCString> mTaintSources;
@@ -227,7 +234,7 @@ struct InputReportRecord {
                    2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
                         mFunction.Length() + mOrigin.Length() +
                         mInputUrl.Length() + mWorkerUrl.Length()) +
-                   mScriptHash.Length();
+                   mScriptHash.Length() + mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
     }
@@ -265,9 +272,17 @@ class InputReportBuffer final {
   MOZ_CAN_RUN_SCRIPT void Flush();
 
  private:
-  enum class Admission : uint8_t { Enumerate, Keyless, Distinct, Repeat };
+  enum class Admission : uint8_t {
+    Enumerate,
+    Keyless,
+    Distinct,
+    Repeat,
+    CompareRepeat
+  };
   Maybe<Admission> Admit(const InputReportRecord& aRecord,
-                         const nsCString& aDistinctKey, bool aKeyless);
+                         const nsCString& aDistinctKey, bool aKeyless,
+                         const nsCString& aCompareSite);
+  bool NoteCompareNeedle(const nsCString& aSite, const nsString& aKey);
   void Count(Admission aAdmission, const char* aSource);
   void Store(InputReportRecord&& aRecord);
   void QueueFlush();
@@ -289,8 +304,12 @@ class InputReportBuffer final {
   nsTHashMap<nsCStringHashKey, std::pair<double, uint32_t>> mDedup;
   nsTArray<nsCString> mDirtyCounts;
   nsTHashSet<nsCStringHashKey> mDistinct;
-  uint32_t mDistinctPerKind[3] = {0, 0, 0};
+  uint32_t mDistinctPerKind[4] = {0, 0, 0, 0};
   uint32_t mRepeats = 0;
+  uint32_t mCompareRepeats = 0;
+  // The distinct keys of compare records per site (vm/InputCompare.h).
+  nsTHashMap<nsCStringHashKey, nsTHashSet<nsStringHashKey>>
+      mCompareSiteNeedles;
   uint32_t mEnumerates = 0;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
@@ -425,6 +444,10 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
        !DefineAscii(aCx, obj, "via", aRecord.mVia))) {
     return false;
   }
+  if (aRecord.mHasFlags &&
+      !DefineString(aCx, obj, "flags", NS_ConvertASCIItoUTF16(aRecord.mFlags))) {
+    return false;
+  }
   if (aRecord.mValueMatch &&
       !DefineBool(aCx, obj, "value_match", *aRecord.mValueMatch)) {
     return false;
@@ -498,6 +521,8 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "zone_mark_cap", aDropped.mZoneMarkCap,
                          JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "compare_site_cap",
+                         aDropped.mCompareSiteCap, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -553,13 +578,21 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     CopyUntaintedUTF8(*aRead.mKeyUTF8, record.mKey);
   }
   CutTo(record.mKey, kKeyCut, &record.mKeyCut);
+  if (aRead.mFlags) {
+    record.mHasFlags = true;
+    record.mFlags.Assign(aRead.mFlags);
+  }
 
   nsAutoCString distinctKey;
   distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
                            record.mHasKey);
   AppendUTF16toUTF8(record.mKey, distinctKey);
-  if (record.mKind == InputReportKind::Property) {
+  if (record.mKind == InputReportKind::Property ||
+      record.mKind == InputReportKind::Compare) {
     distinctKey.AppendPrintf("|%d", record.mPresent);
+  }
+  if (record.mHasFlags) {
+    distinctKey.AppendPrintf("|%s", record.mFlags.get());
   }
   nsAutoCString dedupKey(distinctKey);
   dedupKey.AppendPrintf("|%s|%u:%u:%u", record.mOperation, aSite.sourceId,
@@ -580,7 +613,17 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
 
   bool keyless = !record.mHasKey && record.mKind == InputReportKind::Read;
-  Maybe<Admission> admission = Admit(record, distinctKey, keyless);
+  // A compare site is the reading frame's pc, whatever the tier.
+  nsAutoCString compareSite;
+  if (record.mKind == InputReportKind::Compare) {
+    compareSite.AppendPrintf("%u:%u:%u", aSite.sourceId, aSite.sourceStart,
+                             aSite.pcOffset);
+    if (aSite.sourceId == 0 && aSite.filename) {
+      compareSite.AppendPrintf(":%s", aSite.filename);
+    }
+  }
+  Maybe<Admission> admission =
+      Admit(record, distinctKey, keyless, compareSite);
   if (!admission) {
     return;
   }
@@ -664,6 +707,13 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     QueueFlush();
     return;
   }
+  if (record.mKind == InputReportKind::Compare &&
+      !NoteCompareNeedle(compareSite, record.mKey)) {
+    mDropped.mOom++;
+    mDroppedChanged = true;
+    QueueFlush();
+    return;
+  }
   mBytes += bytes;
   Count(*admission, record.mSource);
   if (record.mKind == InputReportKind::Property &&
@@ -683,7 +733,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
 // first: the first record of a distinct name is the last thing dropped.
 Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
     const InputReportRecord& aRecord, const nsCString& aDistinctKey,
-    bool aKeyless) {
+    bool aKeyless, const nsCString& aCompareSite) {
   auto drop = [this](uint32_t& aCounter) {
     aCounter++;
     mDroppedChanged = true;
@@ -692,6 +742,15 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
   };
   if (mDedup.Count() >= kDedupEntries) {
     return drop(mDropped.mDedupTable);
+  }
+  // A site that compares one input with a long list keeps its first needles.
+  if (aRecord.mKind == InputReportKind::Compare) {
+    if (auto needles = mCompareSiteNeedles.Lookup(aCompareSite)) {
+      if (needles->Count() >= kMaxNeedlesPerCompareSite &&
+          !needles->Contains(aRecord.mKey)) {
+        return drop(mDropped.mCompareSiteCap);
+      }
+    }
   }
   bool distinct = !mDistinct.Contains(aDistinctKey);
   if (aRecord.mKind == InputReportKind::Enumerate) {
@@ -721,10 +780,30 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
           kMaxRepeatRecordsPerObject) {
     return drop(mDropped.mObjectRepeat);
   }
-  if (mRepeats >= kRepeatRecords || mBytes > kByteCap / 4 * 3) {
+  // Compare records have repeats of their own, so that a library that
+  // compares in a loop cannot use up the repeats of the other kinds.
+  bool compare = aRecord.mKind == InputReportKind::Compare;
+  if ((compare ? mCompareRepeats : mRepeats) >= kRepeatRecords ||
+      mBytes > kByteCap / 4 * 3) {
     return drop(mDropped.mRepeat);
   }
-  return Some(Admission::Repeat);
+  return Some(compare ? Admission::CompareRepeat : Admission::Repeat);
+}
+
+// Notes the key of a compare record at its site. Returns false on OOM, with
+// nothing changed.
+bool InputReportBuffer::NoteCompareNeedle(const nsCString& aSite,
+                                          const nsString& aKey) {
+  auto needles = mCompareSiteNeedles.Lookup(aSite);
+  if (!needles) {
+    nsTHashSet<nsStringHashKey> created;
+    if (!created.Insert(aKey, fallible)) {
+      return false;
+    }
+    return mCompareSiteNeedles.InsertOrUpdate(aSite, std::move(created),
+                                              fallible);
+  }
+  return needles->Insert(aKey, fallible);
 }
 
 void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
@@ -739,6 +818,9 @@ void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
       break;
     case Admission::Repeat:
       mRepeats++;
+      break;
+    case Admission::CompareRepeat:
+      mCompareRepeats++;
       break;
   }
 }
@@ -1272,6 +1354,8 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     read.mKind = InputReportKind::Property;
   } else if (aRecord.kind && strcmp(aRecord.kind, "enumerate") == 0) {
     read.mKind = InputReportKind::Enumerate;
+  } else if (aRecord.kind && strcmp(aRecord.kind, "compare") == 0) {
+    read.mKind = InputReportKind::Compare;
   }
   read.mSource = aRecord.source;
   read.mOperation = aRecord.operation;
@@ -1283,6 +1367,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mPresent = aRecord.present;
   read.mMarkId = aRecord.markId;
   read.mVia = aRecord.via;
+  read.mFlags = aRecord.flags;
   nsTArray<nsCString> sources;
   for (size_t i = 0; i < std::size(kAttackerSources); ++i) {
     if ((aRecord.taintSourceMask & (uint32_t{1} << i)) != 0u) {
@@ -1291,9 +1376,11 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     }
   }
   read.mTaintSources = &sources;
-  read.mNeedsAttackerSource = read.mKind == InputReportKind::Property;
+  read.mNeedsAttackerSource = read.mKind == InputReportKind::Property ||
+                              read.mKind == InputReportKind::Compare;
   nsString value;
-  if (aRecord.present &&
+  // A compare record's excerpt is the input it compared, found or not.
+  if ((aRecord.present || read.mKind == InputReportKind::Compare) &&
       (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
     if (aRecord.value) {
       value.Assign(aRecord.value, aRecord.valueLength);
@@ -1342,6 +1429,7 @@ constexpr const char* kInputObjectsPrefs[] = {
     "tainting.active",
     "tainting.input_report.enabled",
     "tainting.input_objects.enabled",
+    "tainting.input_comparisons.enabled",
 };
 
 bool EffectiveInputObjectsEnabled() {
@@ -1350,12 +1438,22 @@ bool EffectiveInputObjectsEnabled() {
          StaticPrefs::tainting_input_objects_enabled();
 }
 
+bool EffectiveInputComparisonsEnabled() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_input_report_enabled() &&
+         StaticPrefs::tainting_input_comparisons_enabled();
+}
+
+// Turning either on discards JIT code compiled without its checks.
 void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   MOZ_ASSERT(NS_IsMainThread());
   bool wasEnabled = JS::GetInputObjectsEnabled();
   bool nowEnabled = EffectiveInputObjectsEnabled();
   JS::SetInputObjectsEnabled(nowEnabled);
-  if (!wasEnabled && nowEnabled) {
+  bool wasComparing = JS::GetInputComparisonsEnabled();
+  bool nowComparing = EffectiveInputComparisonsEnabled();
+  JS::SetInputComparisonsEnabled(nowComparing);
+  if ((!wasEnabled && nowEnabled) || (!wasComparing && nowComparing)) {
     if (auto* cx = static_cast<JSContext*>(aClosure)) {
       JS::FlushJITAndCachesForInputObjects(cx);
     }
@@ -1371,6 +1469,7 @@ void InstallInputReportCallbacks(JSContext* aCx) {
   JS::SetInputReportCallbacks(aCx, &kInputReportCallbacks);
   if (NS_IsMainThread()) {
     JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
+    JS::SetInputComparisonsEnabled(EffectiveInputComparisonsEnabled());
     for (const char* pref : kInputObjectsPrefs) {
       Preferences::RegisterCallback(OnInputObjectsPrefChanged,
                                     nsDependentCString(pref), aCx);

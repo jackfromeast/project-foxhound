@@ -310,6 +310,7 @@ namespace jit {
   _(RegExpMatcherRaw, js::RegExpMatcherRaw)                                    \
   _(RegExpSearcherRaw, js::RegExpSearcherRaw)                                  \
   _(SameValue, js::SameValue)                                                  \
+  _(SameValueAndRecord, js::jit::SameValueAndRecord)                           \
   _(SetArrayLength, js::jit::SetArrayLength)                                   \
   _(SetElementMegamorphicNoCache, js::jit::SetElementMegamorphic<false>)       \
   _(SetElementMegamorphicYesCache, js::jit::SetElementMegamorphic<true>)       \
@@ -351,6 +352,7 @@ namespace jit {
   _(StringsCompareLessThan,                                                    \
     js::jit::StringsCompare<js::jit::ComparisonKind::LessThan>)                \
   _(StringsEqual, js::jit::StringsEqual<js::jit::EqualityKind::Equal>)         \
+  _(StringsEqualAndRecord, js::jit::StringsEqualAndRecord)                     \
   _(StringsNotEqual, js::jit::StringsEqual<js::jit::EqualityKind::NotEqual>)   \
   _(SubstringKernel, js::SubstringKernel)                                      \
   _(ThrowBadDerivedReturnOrUninitializedThis,                                  \

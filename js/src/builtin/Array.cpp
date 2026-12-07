@@ -36,6 +36,7 @@
 #include "util/Text.h"
 #include "vm/ArgumentsObject.h"
 #include "vm/EqualityOperations.h"
+#include "vm/InputCompare.h"
 #include "vm/Interpreter.h"
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
@@ -4597,8 +4598,15 @@ static bool array_indexOf(JSContext* cx, unsigned argc, Value* vp) {
       rval.setInt32(-1);
       return true;
     };
-    return SearchElementDense<SearchKind::IndexOf>(cx, searchElement, iterator,
-                                                   args.rval());
+    if (!SearchElementDense<SearchKind::IndexOf>(cx, searchElement, iterator,
+                                                 args.rval())) {
+      return false;
+    }
+    if (MOZ_UNLIKELY(InputComparisonsEnabled()) && length > start) {
+      RecordInputCompareArraySearch(cx, obj, searchElement, start, length - 1,
+                                    InputCompareOp::ArrayIndexOf);
+    }
+    return true;
   }
 
   // Step 10.
@@ -4619,6 +4627,10 @@ static bool array_indexOf(JSContext* cx, unsigned argc, Value* vp) {
     bool equal;
     if (!StrictlyEqual(cx, v, searchElement, &equal)) {
       return false;
+    }
+    if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+      RecordInputCompareValues(cx, v, searchElement, equal,
+                               InputCompareOp::ArrayIndexOf);
     }
     if (equal) {
       args.rval().setNumber(k);
@@ -4711,8 +4723,15 @@ static bool array_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
       rval.setInt32(-1);
       return true;
     };
-    return SearchElementDense<SearchKind::IndexOf>(cx, searchElement, iterator,
-                                                   args.rval());
+    if (!SearchElementDense<SearchKind::IndexOf>(cx, searchElement, iterator,
+                                                 args.rval())) {
+      return false;
+    }
+    if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+      RecordInputCompareArraySearch(cx, obj, searchElement, end, 0,
+                                    InputCompareOp::ArrayLastIndexOf);
+    }
+    return true;
   }
 
   // Step 7.
@@ -4733,6 +4752,10 @@ static bool array_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
     bool equal;
     if (!StrictlyEqual(cx, v, searchElement, &equal)) {
       return false;
+    }
+    if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+      RecordInputCompareValues(cx, v, searchElement, equal,
+                               InputCompareOp::ArrayLastIndexOf);
     }
     if (equal) {
       args.rval().setNumber(uint64_t(i));
@@ -4832,8 +4855,15 @@ static bool array_includes(JSContext* cx, unsigned argc, Value* vp) {
       rval.setBoolean(false);
       return true;
     };
-    return SearchElementDense<SearchKind::Includes>(cx, searchElement, iterator,
-                                                    args.rval());
+    if (!SearchElementDense<SearchKind::Includes>(cx, searchElement, iterator,
+                                                  args.rval())) {
+      return false;
+    }
+    if (MOZ_UNLIKELY(InputComparisonsEnabled()) && length > start) {
+      RecordInputCompareArraySearch(cx, obj, searchElement, start, length - 1,
+                                    InputCompareOp::ArrayIncludes);
+    }
+    return true;
   }
 
   // Step 10.
@@ -4850,6 +4880,10 @@ static bool array_includes(JSContext* cx, unsigned argc, Value* vp) {
     bool equal;
     if (!SameValueZero(cx, v, searchElement, &equal)) {
       return false;
+    }
+    if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+      RecordInputCompareValues(cx, v, searchElement, equal,
+                               InputCompareOp::ArrayIncludes);
     }
     if (equal) {
       args.rval().setBoolean(true);

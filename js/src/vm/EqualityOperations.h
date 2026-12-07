@@ -34,6 +34,17 @@ extern bool StrictlyEqual(JSContext* cx, const JS::Value& lval,
 extern bool LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
                          JS::Handle<JS::Value> rval, bool* equal);
 
+enum class InputCompareOp : uint8_t;
+
+// Foxhound: the equality ops of page code. They compute |lval == rval| and
+// |lval === rval| and record a comparison of strings (vm/InputCompare.h).
+extern bool LooselyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
+                                JS::Handle<JS::Value> rval, InputCompareOp op,
+                                bool* equal);
+extern bool StrictlyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
+                                 JS::Handle<JS::Value> rval, InputCompareOp op,
+                                 bool* equal);
+
 /**
  * Computes |SameValue(v1, v2)| -- strict equality except that NaNs are
  * considered equal and opposite-signed zeroes are considered unequal.

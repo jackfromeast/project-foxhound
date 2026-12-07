@@ -252,11 +252,11 @@
       box.innerHTML = '<img src="' + event.data + '">';
       const home = document.createElement("a");
       home.href = o + "/home";
-      box.append(home);
-      document.body.append(box);
+      box.appendChild(home);
+      document.body.appendChild(box);
       is(reportsOf("innerHTML").length, 1, "the markup reports once");
       is(reportsOf("a.href").length, 0, "the origin link reports nothing");
-      is(reportsOf("element.append").length, 0, "and its insertion reports nothing");
+      is(reportsOf("element.appendChild").length, 0, "and its insertion reports nothing");
       box.remove();
 
       taintReports = [];

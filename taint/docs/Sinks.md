@@ -109,8 +109,9 @@ and it gets the sink step when a range of the copy is tainted. If the copy
 cannot be made, the report is dropped. The DOM's sink pre-checks and its
 run-or-load checks for insertions and reported marks count only the ranges a
 report keeps (`HasSinkTaint`), so an origin in a link or frame URL neither
-reports nor makes an insertion report flows that were already reported. An origin that becomes a script URL,
-`importScripts` argument or worker URL is not reported either.
+reports nor makes an insertion report flows that were already reported. An
+origin that becomes a script URL, `importScripts` argument or worker URL is not
+reported either.
 
 ## Attribute writes
 

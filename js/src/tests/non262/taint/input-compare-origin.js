@@ -173,6 +173,14 @@ function originAsNeedle() {
                   key: "https://evil.example", present: false,
                   value: "https://parent.example",
                   sources: ["location.search"]}], "[param].includes(origin)");
+
+  // One miss tells as much as many when the origin is the needle.
+  const other = String.tainted("https://other.example", "location.search");
+  assertRecords(warm(arrayHas, [parent, other], origin()),
+                [{source: "Array", operation: "includes",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}], "[params].includes(origin)");
 }
 
 // Array searches for a literal over origins take the element pre-scan.

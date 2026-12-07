@@ -516,7 +516,8 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
   };
 
   RootedString search(cx, searchElement.toString());
-  const bool searchIsInput = SourceMask(search) != 0u;
+  const uint32_t searchMask = SourceMask(search);
+  const bool searchIsInput = searchMask != 0u;
   if (!searchIsInput) {
     // Most searches touch no input at all, so look before rooting anything.
     JS::AutoCheckCannotGC nogc;
@@ -557,11 +558,14 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
         return;
       }
       // When the needle is the search element, one miss tells as much as
-      // many.
-      bool skip = !searchIsInput && !equal && recordedMiss;
+      // many. A message origin searched for is the needle of an attacker
+      // element.
+      bool searchIsNeedle =
+          !searchIsInput || NeedleMask(searchMask, SourceMask(element)) == 0u;
+      bool skip = searchIsNeedle && !equal && recordedMiss;
       if (!skip && RecordPair(cx, element, search, equal, op)) {
         recordedMiss = recordedMiss || !equal;
-        if (searchIsInput && ++recorded >= kMaxArrayElementNeedles) {
+        if (!searchIsNeedle && ++recorded >= kMaxArrayElementNeedles) {
           return;
         }
       }

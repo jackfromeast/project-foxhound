@@ -6,15 +6,27 @@
 
 const CAPTURE = `<script>
 window.fxRecords = [];
+window.fxAll = [];
+window.fxSinks = [];
 addEventListener("__inputreport", e => {
   if (!e.isTrusted) {
     return;
   }
   for (const r of e.detail.records) {
+    window.fxAll.push(r);
     if (r.kind === "reflection") {
       window.fxRecords.push(r);
     }
   }
+}, true);
+addEventListener("__taintreport", e => {
+  const ops = [];
+  for (const range of e.detail.str.taint || []) {
+    for (const op of range.flow) {
+      ops.push(op.operation);
+    }
+  }
+  window.fxSinks.push({sink: e.detail.sink, ops});
 }, true);
 </script>`;
 
@@ -94,7 +106,8 @@ const MODES = {
       `<script>var fxS = ${scriptJson(p.s || "")};</script>` +
         `<script type="application/json" id="island">${scriptJson({ q: p.j || "" })}</script>` +
         `<!-- ${(p.c || "").replace(/-/g, "")} -->` +
-        `<style>/* ${(p.y || "").replace(/[<*/]/g, "")} */</style>`
+        `<style>/* ${(p.y || "").replace(/[<*/]/g, "")} */</style>` +
+        (p.euro ? `<p id="euro">&#8364; ${escapeHtml(p.j || "")}</p>` : "")
     );
   },
   headers(p, response) {

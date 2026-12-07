@@ -1,0 +1,192 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Wave 4: reflection taint</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <script src="input_report_utils.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    const SJS = "input_reflection.sjs";
+
+    SimpleTest.requestFlakyTimeout("Waits for frames to load and to flush their records.");
+
+    async function until(test, ms = 5000) {
+      const start = Date.now();
+      while (!test()) {
+        if (Date.now() - start > ms) {
+          return false;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return true;
+    }
+
+    async function openFrame(query, ready = "fxLoaded") {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?${query}`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentWindow && frame.contentWindow[ready]),
+         `${query}: ${ready}`);
+      await settle(100);
+      return frame;
+    }
+
+    // The taint operations of the string |expr| evaluates to in the frame.
+    function opsIn(frame, expr) {
+      return JSON.parse(frame.contentWindow.eval(`(() => {
+        const names = [];
+        for (const range of (${expr})?.taint || []) {
+          for (const op of range.flow) {
+            names.push(op.operation);
+          }
+        }
+        return JSON.stringify(names);
+      })()`));
+    }
+
+    function reflected(frame, expr, what) {
+      const ops = opsIn(frame, expr);
+      ok(ops.includes("server.reflection"), `${what}: tainted (${ops})`);
+      return ops;
+    }
+
+    function notReflected(frame, expr, what) {
+      const ops = opsIn(frame, expr);
+      ok(!ops.includes("server.reflection"), `${what}: not tainted (${ops})`);
+    }
+
+    function propertyRecords(frame, key) {
+      return Array.from(frame.contentWindow.fxAll).filter(
+        r => r.kind === "property" && r.key === key);
+    }
+
+    add_task(async function setup() {
+      await setInputPrefs();
+    });
+
+    add_task(async function test_text_and_islands() {
+      const frame = await openFrame(
+        "mode=scripts&s=fxscript01&j=fxisland02&euro=1");
+      reflected(frame, `fxS`, "inline script literal");
+      reflected(frame, `document.getElementById("island").textContent`,
+                "island text");
+      const ops = reflected(frame, `JSON.parse(document.getElementById("island").textContent).q`,
+                            "parsed island value");
+      ok(ops.includes("JSON.parse"), "the island value went through JSON.parse");
+      reflected(frame, `document.getElementById("euro").textContent`,
+                "a two-byte text node");
+      frame.contentWindow.eval(`
+        function fxReadIsland(o) { return o.q; }
+        fxReadIsland(JSON.parse(document.getElementById("island").textContent));`);
+      await settle(50);
+      const records = propertyRecords(frame, "q");
+      ok(records.some(r => r.present && r.taint_sources.includes("server.reflection")),
+         "reading the parsed island is a property record from server.reflection");
+      const reflections = Array.from(frame.contentWindow.fxRecords);
+      ok(reflections.length > 0 &&
+         reflections.every(r => r.taint_sources.includes("server.reflection")),
+         "reflection records name the source they tainted");
+      frame.remove();
+    });
+
+    add_task(async function test_attributes_and_sinks() {
+      const frame = await openFrame("mode=attributes&a=fxhrefaa01&r=fxrefresh4&s=fxsvghref3");
+      reflected(frame, `document.querySelector("a").getAttribute("href")`, "href");
+      reflected(frame, `document.querySelector("meta").content`, "meta content");
+      const win = frame.contentWindow;
+      is(win.fxSinks.length, 0, "parsing reported no sink");
+      win.eval(`
+        const a = document.querySelector("a");
+        document.body.appendChild(a);
+        const svgA = document.querySelector("svg a");
+        document.body.appendChild(svgA);`);
+      is(win.fxSinks.length, 0, "moving parsed elements reported no sink");
+      win.eval(`document.body.insertAdjacentHTML("beforeend", "<b></b>");
+        const div = document.createElement("div");
+        div.innerHTML = document.querySelector("a").getAttribute("href");`);
+      ok(win.fxSinks.some(s => s.sink === "innerHTML" && s.ops.includes("server.reflection")),
+         "a reflected value passed to innerHTML is reported");
+      frame.remove();
+    });
+
+    add_task(async function test_reflected_script_element() {
+      const frame = await openFrame("mode=scripts&s=fxscript01");
+      const win = frame.contentWindow;
+      win.eval(`const s = document.querySelector("script:not([id])");
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        host.appendChild(document.importNode(s, false));`);
+      is(win.fxSinks.length, 0, "moving parsed reflected script text reported no sink");
+      frame.remove();
+    });
+
+    add_task(async function test_jsonp() {
+      const frame = await openFrame("mode=jsonppage&cb=fxcallbk01&q=fxjsonpq02", "fxDone");
+      reflected(frame, `fxData.q`, "JSONP object literal");
+      frame.remove();
+    });
+
+    add_task(async function test_fetch_and_xhr() {
+      const frame = await openFrame("mode=landing&q=fxfetchq01&x=fxxhrval02");
+      const win = frame.contentWindow;
+      await win.eval(`(async () => {
+        window.fxFetched = await (await fetch("${SJS}?mode=api&q=fxfetchq01")).json();
+        window.fxXhr = await new Promise(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET", "${SJS}?mode=api&q=fxxhrval02");
+          xhr.responseType = "json";
+          xhr.onload = () => resolve(xhr.response);
+          xhr.send();
+        });
+        window.fxText = await new Promise(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET", "${SJS}?mode=api&q=fxxhrval02");
+          xhr.onload = () => resolve([xhr.responseText, xhr.responseText]);
+          xhr.send();
+        });
+        window.fxOwn = await (await fetch("${SJS}?mode=api&q=fxnotinurl")).json();
+      })()`);
+      await settle(50);
+      reflected(frame, `fxFetched.q`, "fetch().json()");
+      reflected(frame, `fxXhr.q`, "XHR json");
+      reflected(frame, `fxText[0]`, "XHR responseText");
+      reflected(frame, `fxText[1]`, "a second responseText read");
+      notReflected(frame, `fxOwn.q`, "a value the page URL never carried");
+      const own = Array.from(win.fxRecords).filter(r => r.canary === "fxnotinurl");
+      is(own.length, 1, "it is still recorded");
+      is(own[0] && own[0].taint_sources.length, 0, "with no taint source");
+      frame.remove();
+    });
+
+    add_task(async function test_stored() {
+      (await openFrame("mode=store&note=fxstored02")).remove();
+      let frame = await openFrame("mode=show");
+      notReflected(frame, `document.getElementById("note").textContent`,
+                   "a stored reflection by default");
+      frame.remove();
+      await SpecialPowers.pushPrefEnv({set: [["tainting.input_reflection.taint_stored", true]]});
+      frame = await openFrame("mode=show");
+      reflected(frame, `document.getElementById("note").textContent`,
+                "a stored reflection with taint_stored");
+      frame.remove();
+      await SpecialPowers.popPrefEnv();
+    });
+
+    add_task(async function test_source_pref_off() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.source.server.reflection", false]]});
+      const frame = await openFrame("mode=scripts&s=fxscript05");
+      notReflected(frame, `fxS`, "with the source off");
+      const records = Array.from(frame.contentWindow.fxRecords);
+      ok(records.length > 0, "records are still made");
+      ok(records.every(r => r.taint_sources.length === 0), "with no taint source");
+      frame.remove();
+      await SpecialPowers.popPrefEnv();
+    });
+  </script>
+</head>
+<body>
+</body>
+</html>

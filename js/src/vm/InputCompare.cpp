@@ -26,7 +26,8 @@ using namespace js;
 namespace {
 
 // Comparisons on storage and cookie values compare names that the page's own
-// storage or cookie code knows, so they are not recorded.
+// storage or cookie code knows, so they are not recorded, except cookie values
+// while InputCompareCookies() holds.
 constexpr uint32_t kStorageAttackerSourceMask =
     AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
     AttackerSourceBit("document.cookie") |
@@ -47,6 +48,15 @@ constexpr uint32_t kCompareSourceMask =
 // with one exception: see NeedleMask.
 constexpr uint32_t kInputSourceMask =
     kCompareSourceMask | kCompareOnlySourceMask;
+
+constexpr uint32_t kCookieAttackerSourceMask =
+    AttackerSourceBit("cookieStore.get") | AttackerSourceBit("document.cookie");
+
+// kInputSourceMask, and the cookie sources while InputCompareCookies() holds.
+uint32_t InputSourceMask() {
+  return InputCompareCookies() ? kInputSourceMask | kCookieAttackerSourceMask
+                               : kInputSourceMask;
+}
 
 // Gecko cuts keys at 256 UTF-16 units and marks the cut, so one more unit is
 // copied. Excerpts are cut at 128.
@@ -239,7 +249,7 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
   JSString* haystack = lhsMask != 0u ? lhs : rhs;
   JSString* needle = lhsMask != 0u ? rhs : lhs;
   uint32_t mask = lhsMask | rhsMask;
-  if ((mask & kInputSourceMask) == 0u || needle->empty() ||
+  if ((mask & InputSourceMask()) == 0u || needle->empty() ||
       !IsPageLevel(cx)) {
     return false;
   }
@@ -251,7 +261,7 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
 // not recorded: the input needs a recorded source, and the needle none.
 uint32_t DirectedInputMask(JSString* input, JSString* needle) {
   uint32_t mask = SourceMask(input);
-  if ((mask & kInputSourceMask) == 0u ||
+  if ((mask & InputSourceMask()) == 0u ||
       (needle && NeedleMask(SourceMask(needle), mask) != 0u)) {
     return 0u;
   }

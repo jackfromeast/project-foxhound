@@ -181,6 +181,10 @@ extern mozilla::Atomic<bool, mozilla::Relaxed> gInputComparisonsEnabled;
 
 inline bool InputComparisonsEnabled() { return gInputComparisonsEnabled; }
 
+extern mozilla::Atomic<bool, mozilla::Relaxed> gInputCompareCookies;
+
+inline bool InputCompareCookies() { return gInputCompareCookies; }
+
 void RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
                            bool present, const Value* value,
                            const char* operation);

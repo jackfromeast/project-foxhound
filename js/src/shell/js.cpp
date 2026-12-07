@@ -10107,6 +10107,13 @@ static bool SetInputComparisonsEnabled(JSContext* cx, unsigned argc,
   return true;
 }
 
+static bool SetInputCompareCookies(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  JS::SetInputCompareCookies(ToBoolean(args.get(0)));
+  args.rval().setUndefined();
+  return true;
+}
+
 static bool IsInputObject(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   if (args.length() < 1 || !args[0].isObject()) {
@@ -10239,6 +10246,10 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "setInputComparisonsEnabled(on)",
 "  Foxhound: Enable or disable comparison records of kind compare, flushing\n"
 "  JIT code on an off-to-on transition."),
+
+    JS_FN_HELP("setInputCompareCookies", SetInputCompareCookies, 1, 0,
+"setInputCompareCookies(on)",
+"  Foxhound: Record comparisons whose input carries only cookie taint."),
 
     JS_FN_HELP("isInputObject", IsInputObject, 1, 0,
 "isInputObject(obj)",

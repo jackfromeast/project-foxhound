@@ -1558,6 +1558,7 @@ constexpr const char* kInputObjectsPrefs[] = {
     "tainting.input_report.enabled",
     "tainting.input_objects.enabled",
     "tainting.input_comparisons.enabled",
+    "tainting.input_comparisons.cookies",
 };
 
 bool EffectiveInputObjectsEnabled() {
@@ -1581,6 +1582,7 @@ void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   bool wasComparing = JS::GetInputComparisonsEnabled();
   bool nowComparing = EffectiveInputComparisonsEnabled();
   JS::SetInputComparisonsEnabled(nowComparing);
+  JS::SetInputCompareCookies(StaticPrefs::tainting_input_comparisons_cookies());
   if ((!wasEnabled && nowEnabled) || (!wasComparing && nowComparing)) {
     if (auto* cx = static_cast<JSContext*>(aClosure)) {
       JS::FlushJITAndCachesForInputObjects(cx);
@@ -1608,6 +1610,8 @@ void InstallInputReportCallbacks(JSContext* aCx) {
   if (NS_IsMainThread()) {
     JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
     JS::SetInputComparisonsEnabled(EffectiveInputComparisonsEnabled());
+    JS::SetInputCompareCookies(
+        StaticPrefs::tainting_input_comparisons_cookies());
     for (const char* pref : kInputObjectsPrefs) {
       Preferences::RegisterCallback(OnInputObjectsPrefChanged,
                                     nsDependentCString(pref), aCx);

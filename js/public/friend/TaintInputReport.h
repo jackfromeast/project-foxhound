@@ -139,6 +139,11 @@ extern JS_PUBLIC_API bool GetInputObjectsEnabled();
 extern JS_PUBLIC_API void SetInputComparisonsEnabled(bool enabled);
 extern JS_PUBLIC_API bool GetInputComparisonsEnabled();
 
+// Mirrors tainting.input_comparisons.cookies: a comparison whose input carries
+// only cookie taint is recorded too. A cookie value never becomes a key.
+extern JS_PUBLIC_API void SetInputCompareCookies(bool enabled);
+extern JS_PUBLIC_API bool GetInputCompareCookies();
+
 // Discards JIT code, megamorphic property caches, and per-realm plain-object
 // assign caches after input-object tracking transitions from off to on.
 extern JS_PUBLIC_API void FlushJITAndCachesForInputObjects(JSContext* cx);

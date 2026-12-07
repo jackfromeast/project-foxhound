@@ -1116,6 +1116,7 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   const JS::InputReportCallbacks* inputReportCallbacks = nullptr;
   uint32_t taintReportDispatchDepth = 0;
   uint32_t suppressInputObjectRecordDepth_ = 0;
+  uint32_t suppressInputCompareRecordDepth_ = 0;
 
  public:
   JS::PersistentRooted<js::UniquePtr<js::MicroTaskQueueSet>> microTaskQueues;
@@ -1155,6 +1156,21 @@ class MOZ_RAII AutoUnsuppressInputObjectRecord {
   ~AutoUnsuppressInputObjectRecord() {
     MOZ_ASSERT(cx_->suppressInputObjectRecordDepth_ == 0);
     cx_->suppressInputObjectRecordDepth_ = priorDepth_;
+  }
+};
+
+// Foxhound: no comparison records (vm/InputCompare.h) while it lives.
+class MOZ_RAII AutoSuppressInputCompareRecord {
+  JSContext* cx_;
+
+ public:
+  explicit AutoSuppressInputCompareRecord(JSContext* cx) : cx_(cx) {
+    cx_->suppressInputCompareRecordDepth_++;
+  }
+
+  ~AutoSuppressInputCompareRecord() {
+    MOZ_ASSERT(cx_->suppressInputCompareRecordDepth_ > 0);
+    cx_->suppressInputCompareRecordDepth_--;
   }
 };
 

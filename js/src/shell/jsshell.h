@@ -264,6 +264,10 @@ struct ShellContext {
     std::u16string key;
     bool hasKey;
     bool present;
+    bool hasFlags;
+    std::string flags;
+    bool hasValue;
+    std::u16string value;
     std::string filename;
     uint32_t line;
     uint32_t column;

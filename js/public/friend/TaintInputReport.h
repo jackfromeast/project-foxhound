@@ -77,6 +77,8 @@ struct InputRecord {
   const char* valueTag = nullptr;
   uint64_t markId = 0;
   const char* via = nullptr;
+  // The flags of a RegExp needle, as RegExp.prototype.flags gives them.
+  const char* flags = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are
@@ -126,6 +128,13 @@ class MOZ_RAII JS_PUBLIC_API AutoTaintReportDispatch {
 // tainting.input_objects.enabled into SpiderMonkey via a relaxed atomic.
 extern JS_PUBLIC_API void SetInputObjectsEnabled(bool enabled);
 extern JS_PUBLIC_API bool GetInputObjectsEnabled();
+
+// Mirrors tainting.active && tainting.input_report.enabled &&
+// tainting.input_comparisons.enabled: comparisons and searches on
+// attacker-tainted strings are recorded as kind "compare". Turning it on needs
+// FlushJITAndCachesForInputObjects, so that JIT code gets the taint checks.
+extern JS_PUBLIC_API void SetInputComparisonsEnabled(bool enabled);
+extern JS_PUBLIC_API bool GetInputComparisonsEnabled();
 
 // Discards JIT code, megamorphic property caches, and per-realm plain-object
 // assign caches after input-object tracking transitions from off to on.

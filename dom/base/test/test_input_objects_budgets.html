@@ -34,9 +34,9 @@ add_task(async function test_input_object_budgets() {
     const dropped = batches.at(-1).dropped;
     const expectedKeys = ["excerpt", "repeat", "object_repeat", "keyless_site",
       "kind_budget", "distinct_key", "bytes", "dedup_table",
-      "zone_mark_cap", "oom", "no_window"];
+      "zone_mark_cap", "compare_site_cap", "oom", "no_window"];
     SimpleTest.isDeeply(Object.keys(dropped).sort(), expectedKeys.sort(),
-                        "all eleven drop reasons appear on the wire");
+                        "all twelve drop reasons appear on the wire");
     for (const key of expectedKeys) {
       is(typeof dropped[key], "number", `${key} is a numeric counter`);
     }

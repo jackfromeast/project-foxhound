@@ -30,7 +30,7 @@ class StringTaint;
 
 namespace mozilla::dom {
 
-enum class InputReportKind : uint8_t { Read, Enumerate, Property };
+enum class InputReportKind : uint8_t { Read, Enumerate, Property, Compare };
 
 // A read of an input, as its report point describes it. Every pointer is
 // borrowed for the call only.
@@ -48,6 +48,8 @@ struct InputRead {
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
+  // The flags of a RegExp needle of a compare record.
+  const char* mFlags = nullptr;
   // The number of values, for reads that return several.
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;

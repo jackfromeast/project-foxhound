@@ -19114,6 +19114,13 @@
   value: true
   mirror: always
 
+# Foxhound: record comparisons and searches on attacker-tainted strings as
+# kind "compare" in __inputreport when input reports are enabled.
+- name: tainting.input_comparisons.enabled
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: for tests only. Puts the tier of the reading frame into the dedup
 # key of input reports, so that every tier that reads an input reports it.
 - name: tainting.input_report.tier_in_key

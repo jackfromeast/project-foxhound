@@ -245,14 +245,19 @@ void ScanHeader(const ReflectionMatcher& aMatcher,
   for (const ReflectionMatcher::Match& match : matches) {
     nsDependentCSubstring canary(aHeader, match.mBegin,
                                  match.mEnd - match.mBegin);
+    bool matchEcho = false;
+    for (const ReflectionMatcher::Owner& owner :
+         aMatcher.Owners(match.mNeedle)) {
+      matchEcho |= IsReflectionUrlEcho(
+          Span(aHeader.BeginReading(), aHeader.Length()), match.mBegin,
+          aCandidates.candidates()[owner.mCandidate], false);
+    }
     for (const ReflectionMatcher::Owner& owner :
          aMatcher.Owners(match.mNeedle)) {
       const net::ReflectionCandidate& candidate =
           aCandidates.candidates()[owner.mCandidate];
       uint32_t url = UrlIndex(aOut.urls(), aCandidates.urls()[candidate.url()]);
-      bool urlEcho = IsReflectionUrlEcho(
-          Span(aHeader.BeginReading(), aHeader.Length()), match.mBegin,
-          candidate, false);
+      bool urlEcho = candidate.path() && matchEcho;
       bool duplicate = false;
       for (const net::PendingReflection& pending : aOut.pending()) {
         duplicate |= pending.key() == candidate.key() &&
@@ -301,7 +306,8 @@ void ReflectionOnOpen(nsIChannel* aChannel) {
       AddValueAndSubToken(candidate.value(), values);
     }
     AppendFragmentValues(scope.mURI, values);
-    if (StaticPrefs::tainting_input_reflection_path()) {
+    if (StaticPrefs::tainting_input_reflection_path() &&
+        StaticPrefs::tainting_input_reflection_path_taint()) {
       nsTArray<net::ReflectionCandidate> path;
       AppendPathCandidates(scope.mURI, 0, kReflectionMaxPathCandidatesPerUrl,
                            path);

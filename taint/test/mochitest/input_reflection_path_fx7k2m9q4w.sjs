@@ -46,9 +46,16 @@ const MODES = {
       response,
       `<a id="link" href="${PATH}">self</a>` +
         `<a id="share" href="/share?u=${encodeURIComponent(`https://example.org${PATH}`)}">share</a>` +
-        `<script>window.fxState = ${json}; var fxNext = "&#x2F;mochitest&#x2F;${SEGMENT}";</script>`,
+        `<script>window.fxState = ${json}; var fxNext = "&#x2F;mochitest&#x2F;${SEGMENT}";</script>` +
+        `<script>window.fxRouter = {routePath: "${PATH.replace(/\//g, "\\u002F")}"};</script>`,
       `<link rel="canonical" href="https://example.org${PATH}">`
     );
+  },
+  // A redirect whose Location copies the URL, to the value mode.
+  hop(response) {
+    response.setStatusLine("1.1", 302, "Found");
+    response.setHeader("Location", `${PATH}?mode=value`, false);
+    response.setHeader("Cache-Control", "no-store", false);
   },
 };
 

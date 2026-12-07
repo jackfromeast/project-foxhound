@@ -81,11 +81,12 @@ class ReflectionScanner final {
   // reads.
   uint32_t EchoContext16();
 
-  // Records the matches that end after aMinEnd, and appends them to aMatches
-  // when it is not null.
+  // Records the matches that end after aMinEnd and start at or after
+  // aMinBegin, and appends them to aMatches when it is not null.
   void Scan(Document* aDoc, Span<const char16_t> aText, uint32_t aMinEnd,
             ReflectionWhere aWhere,
-            nsTArray<ReflectionMatcher::Match>* aMatches = nullptr);
+            nsTArray<ReflectionMatcher::Match>* aMatches = nullptr,
+            uint32_t aMinBegin = 0);
   void Scan(Document* aDoc, Span<const char> aText, uint32_t aMinEnd,
             ReflectionWhere aWhere,
             nsTArray<ReflectionMatcher::Match>* aMatches = nullptr);
@@ -111,7 +112,12 @@ class ReflectionScanner final {
   template <typename CharT>
   void ScanImpl(Document* aDoc, Span<const CharT> aText, uint32_t aMinEnd,
                 ReflectionWhere aWhere,
-                nsTArray<ReflectionMatcher::Match>* aMatches);
+                nsTArray<ReflectionMatcher::Match>* aMatches,
+                uint32_t aMinBegin);
+  // Whether the match is a URL echo for any path candidate it belongs to.
+  template <typename CharT>
+  bool UrlEcho(Span<const CharT> aText, const ReflectionMatcher::Match& aMatch,
+               ReflectionWhere aWhere);
   template <typename CharT>
   void RecordMatch(Document* aDoc, Span<const CharT> aText,
                    const ReflectionMatcher::Match& aMatch,

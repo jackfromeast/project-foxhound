@@ -42,6 +42,28 @@
       return {frame, records};
     }
 
+    // Header reflections arrive when the document element is inserted,
+    // before the page's own capture script runs.
+    function captureFromInsertion(match) {
+      const state = {records: []};
+      const observer = {
+        observe(subject) {
+          const doc = SpecialPowers.unwrap(subject);
+          if (!doc || !doc.defaultView || !String(doc.URL).includes(match)) {
+            return;
+          }
+          doc.defaultView.addEventListener("__inputreport", e => {
+            if (e.isTrusted) {
+              state.records.push(...e.detail.records.filter(r => r.kind === "reflection"));
+            }
+          }, true);
+        },
+      };
+      SpecialPowers.addObserver(observer, "document-element-inserted");
+      state.stop = () => SpecialPowers.removeObserver(observer, "document-element-inserted");
+      return state;
+    }
+
     function pathRecords(records, where) {
       return records.filter(r => r.key === KEY && r.where === where);
     }
@@ -97,6 +119,23 @@
          "an echoed canonical link is not tainted");
       ok(!sourcesOf(frame.contentWindow.fxState.url).includes("server.reflection"),
          "an echoed JSON URL is not tainted");
+      is(frame.contentWindow.fxRouter.routePath,
+         `/tests/taint/test/mochitest/${SEGMENT}`, "router state with escaped slashes");
+      ok(!sourcesOf(frame.contentWindow.fxRouter.routePath).includes("server.reflection"),
+         "router state with \\u002F separators is not tainted");
+      frame.remove();
+    });
+
+    add_task(async function test_location_echo() {
+      const capture = captureFromInsertion("mode=value");
+      const {frame, records} = await load("hop");
+      capture.stop();
+      const locations = pathRecords(capture.records, "Location");
+      is(locations.length, 1, "one Location record of the hop");
+      is(locations[0] && locations[0].url_echo, true, "a Location that copies the URL is a URL echo");
+      ok(locations[0] && locations[0].input_url.includes("mode=hop"), "input_url is the hop");
+      is(pathRecords(capture.records, "text").length, 1,
+         "the landing page's own value record");
       frame.remove();
     });
 

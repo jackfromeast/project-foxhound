@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <type_traits>
 
 #include "mozilla/Components.h"
 #include "mozilla/StaticPrefs_tainting.h"
@@ -178,6 +179,18 @@ bool IsReflectionCandidateValue(const nsACString& aValue, nsIURI* aRequest,
 
 namespace {
 
+// The echo test only reads the end of the previous segment.
+void KeepTail(nsACString& aSegment) {
+  if (aSegment.Length() <= kReflectionMaxPrevSegmentBytes) {
+    return;
+  }
+  uint32_t start = aSegment.Length() - kReflectionMaxPrevSegmentBytes;
+  while (start < aSegment.Length() && (uint8_t(aSegment[start]) & 0xC0) == 0x80) {
+    start++;
+  }
+  aSegment.Cut(0, start);
+}
+
 // A path segment must also mix letters and digits, which slugs and file names
 // such as post-registration or iframe.html do not.
 bool IsReflectionPathValue(const nsACString& aValue, nsIURI* aRequest,
@@ -203,12 +216,13 @@ void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
   nsAutoCString prevRaw;
   nsAutoCString prevDecoded;
   for (const nsACString& part : Substring(path, 1).Split('/')) {
-    nsAutoCString raw(part);
+    nsAutoCString full(part);
+    full.Taint().clear();
+    nsAutoCString raw(full);
     int32_t params = raw.FindChar(';');
     if (params >= 0) {
       raw.Truncate(params);
     }
-    raw.Taint().clear();
     nsAutoCString decoded;
     DecodeComponent(raw, false, decoded);
     if (added < max && !decoded.IsEmpty() &&
@@ -222,8 +236,10 @@ void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
                                                   true, prevRaw, prevDecoded));
       added++;
     }
-    prevRaw = raw;
+    prevRaw = full;
     prevDecoded = decoded;
+    KeepTail(prevRaw);
+    KeepTail(prevDecoded);
     index++;
   }
 }
@@ -306,46 +322,67 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
 
 namespace {
 
-constexpr nsLiteralCString kPathSeparators[] = {"/"_ns, "\\/"_ns, "%2F"_ns,
-                                                "%2f"_ns};
-constexpr nsLiteralCString kEntitySeparators[] = {"&#x2F;"_ns, "&#x2f;"_ns,
-                                                  "&#47;"_ns};
+constexpr nsLiteralCString kPathSeparators[] = {"/"_ns, "\\/"_ns, "%2f"_ns};
+// Inline script keeps character references and JS escapes undecoded.
+constexpr nsLiteralCString kScriptSeparators[] = {
+    "&#x2f;"_ns, "&#47;"_ns, "\\u002f"_ns, "\\x2f"_ns};
 
-// Whether the aSuffix.Length() units of aText before aEnd are aSuffix, byte
-// for unit.
-template <typename CharT>
-bool EndsWithBytes(Span<const CharT> aText, size_t aEnd,
-                   const nsACString& aSuffix) {
+char32_t FoldAscii(char32_t aUnit) {
+  return aUnit >= 'A' && aUnit <= 'Z' ? aUnit + ('a' - 'A') : aUnit;
+}
+
+// Whether the units of aText before aEnd are aSuffix, ignoring ASCII case.
+template <typename CharT, typename SuffixT>
+bool EndsWithUnits(Span<const CharT> aText, size_t aEnd,
+                   Span<const SuffixT> aSuffix) {
   if (aSuffix.IsEmpty() || aSuffix.Length() > aEnd) {
     return false;
   }
   size_t start = aEnd - aSuffix.Length();
   for (size_t i = 0; i < aSuffix.Length(); i++) {
-    if (aText[start + i] != CharT(uint8_t(aSuffix[i]))) {
+    char32_t text = std::make_unsigned_t<CharT>(aText[start + i]);
+    char32_t suffix = std::make_unsigned_t<SuffixT>(aSuffix[i]);
+    if (FoldAscii(text) != FoldAscii(suffix)) {
       return false;
     }
   }
   return true;
 }
 
+// Whether aText ends at aEnd with the UTF-8 string aSuffix, in the text's
+// encoding.
+template <typename CharT>
+bool EndsWithText(Span<const CharT> aText, size_t aEnd,
+                  const nsACString& aSuffix) {
+  Span<const char> suffix(aSuffix.BeginReading(), aSuffix.Length());
+  if constexpr (std::is_same_v<CharT, char16_t>) {
+    if (!IsAscii(suffix)) {
+      NS_ConvertUTF8toUTF16 wide(aSuffix);
+      return EndsWithUnits(
+          aText, aEnd, Span<const char16_t>(wide.BeginReading(), wide.Length()));
+    }
+  }
+  return EndsWithUnits(aText, aEnd, suffix);
+}
+
 template <typename CharT>
 bool FollowsSeparator(Span<const CharT> aText, size_t aBegin,
                       const net::ReflectionCandidate& aCandidate,
                       const nsLiteralCString& aSeparator) {
-  if (!EndsWithBytes(aText, aBegin, aSeparator)) {
+  if (!EndsWithText(aText, aBegin, aSeparator)) {
     return false;
   }
   if (aCandidate.prevRaw().IsEmpty()) {
     return true;
   }
   size_t before = aBegin - aSeparator.Length();
-  return EndsWithBytes(aText, before, aCandidate.prevRaw()) ||
-         EndsWithBytes(aText, before, aCandidate.prevDecoded());
+  return EndsWithText(aText, before, aCandidate.prevRaw()) ||
+         EndsWithText(aText, before, aCandidate.prevDecoded());
 }
 
 template <typename CharT>
 bool UrlEcho(Span<const CharT> aText, size_t aBegin,
-             const net::ReflectionCandidate& aCandidate, bool aEntities) {
+             const net::ReflectionCandidate& aCandidate, bool aInlineScript) {
   if (!aCandidate.path()) {
     return false;
   }
@@ -354,8 +391,8 @@ bool UrlEcho(Span<const CharT> aText, size_t aBegin,
       return true;
     }
   }
-  if (aEntities) {
-    for (const nsLiteralCString& separator : kEntitySeparators) {
+  if (aInlineScript) {
+    for (const nsLiteralCString& separator : kScriptSeparators) {
       if (FollowsSeparator(aText, aBegin, aCandidate, separator)) {
         return true;
       }
@@ -368,14 +405,14 @@ bool UrlEcho(Span<const CharT> aText, size_t aBegin,
 
 bool IsReflectionUrlEcho(Span<const char16_t> aText, size_t aBegin,
                          const net::ReflectionCandidate& aCandidate,
-                         bool aEntities) {
-  return UrlEcho(aText, aBegin, aCandidate, aEntities);
+                         bool aInlineScript) {
+  return UrlEcho(aText, aBegin, aCandidate, aInlineScript);
 }
 
 bool IsReflectionUrlEcho(Span<const char> aText, size_t aBegin,
                          const net::ReflectionCandidate& aCandidate,
-                         bool aEntities) {
-  return UrlEcho(aText, aBegin, aCandidate, aEntities);
+                         bool aInlineScript) {
+  return UrlEcho(aText, aBegin, aCandidate, aInlineScript);
 }
 
 void CutReflectionUrl(nsACString& aUrl) { CutUTF8(aUrl, kReflectionUrlCut); }

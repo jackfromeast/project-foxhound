@@ -36,6 +36,8 @@ inline constexpr uint32_t kReflectionUrlCut = 2048;
 inline constexpr uint32_t kReflectionKeyCut16 = 256;
 inline constexpr uint32_t kReflectionKeyCutBytes = 768;
 inline constexpr uint32_t kReflectionMaxPathCandidatesPerUrl = 16;
+// The bytes of the previous segment a path candidate keeps for its echo test.
+inline constexpr uint32_t kReflectionMaxPrevSegmentBytes = 64;
 
 // The current min_length pref, clamped.
 uint32_t ReflectionMinLength();
@@ -65,15 +67,15 @@ void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
 
 // Whether a match of aCandidate that starts at aBegin in aText continues a
 // copy of the request URL rather than reflecting a value: it follows a path
-// separator, which for a candidate with a previous segment follows that
-// segment. aEntities also accepts the character references of '/', which
-// script text keeps undecoded.
+// separator, which for a candidate with a non-empty previous segment follows
+// that segment, ignoring ASCII case. aInlineScript also accepts the character
+// references and JS escapes of '/', which script text keeps undecoded.
 bool IsReflectionUrlEcho(Span<const char16_t> aText, size_t aBegin,
                          const net::ReflectionCandidate& aCandidate,
-                         bool aEntities);
+                         bool aInlineScript);
 bool IsReflectionUrlEcho(Span<const char> aText, size_t aBegin,
                          const net::ReflectionCandidate& aCandidate,
-                         bool aEntities);
+                         bool aInlineScript);
 
 // Cuts aUrl to kReflectionUrlCut bytes without splitting a UTF-8 sequence.
 void CutReflectionUrl(nsACString& aUrl);

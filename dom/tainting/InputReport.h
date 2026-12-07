@@ -56,6 +56,8 @@ struct InputRead {
   const char* mVia = nullptr;
   // The flags of a RegExp needle of a compare record.
   const char* mFlags = nullptr;
+  // "number" for a compare record whose needle is a number. Static.
+  const char* mNeedleType = nullptr;
   // The number of values, for reads that return several.
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;

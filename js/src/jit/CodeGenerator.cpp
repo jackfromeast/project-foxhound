@@ -5301,6 +5301,16 @@ void CodeGenerator::visitGuardNotTaintedString(LGuardNotTaintedString* guard) {
   bailoutFrom(&bail, guard->snapshot());
 }
 
+void CodeGenerator::visitRecordInputSwitch(LRecordInputSwitch* lir) {
+  ValueOperand value = ToValue(lir->value());
+
+  using Fn = bool (*)(JSContext*, HandleValue);
+  auto* ool = oolCallVM<Fn, RecordInputCompareSwitch>(lir, ArgList(value),
+                                                     StoreNothing());
+  masm.branchTestString(Assembler::Equal, value, ool->entry());
+  masm.bind(ool->rejoin());
+}
+
 void CodeGenerator::visitGuardNoObjectFlag(LGuardNoObjectFlag* guard) {
   Register obj = ToRegister(guard->object());
   Register scratch = ToRegister(guard->temp0());

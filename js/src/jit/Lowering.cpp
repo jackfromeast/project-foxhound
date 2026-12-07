@@ -5741,6 +5741,12 @@ void LIRGenerator::visitGuardNotTaintedString(MGuardNotTaintedString* ins) {
   add(guard, ins);
 }
 
+void LIRGenerator::visitRecordInputSwitch(MRecordInputSwitch* ins) {
+  auto* lir = new (alloc()) LRecordInputSwitch(useBox(ins->value()));
+  add(lir, ins);
+  assignSafepoint(lir, ins);
+}
+
 void LIRGenerator::visitGuardNoObjectFlag(MGuardNoObjectFlag* ins) {
   auto* guard =
       new (alloc()) LGuardNoObjectFlag(useRegister(ins->object()), temp());

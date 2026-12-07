@@ -68,7 +68,8 @@ void RecordInputCompareEquality(JSContext* cx, JS::HandleString lhs,
                                 JS::HandleString rhs, bool equal,
                                 InputCompareOp op);
 
-// Two values compared for equality, recorded when both are strings.
+// Two values compared for equality, recorded when both are strings or one is
+// a string and the other a number.
 void RecordInputCompareValues(JSContext* cx, JS::HandleValue lhs,
                               JS::HandleValue rhs, bool equal,
                               InputCompareOp op);
@@ -93,6 +94,23 @@ void RecordInputCompareSearchNative(JSContext* cx, const JS::CallArgs& args,
 void RecordInputCompareRegExp(JSContext* cx, JS::HandleString input,
                               JS::Handle<RegExpObject*> regexp, bool matched,
                               int32_t lastIndex);
+
+// An element of an Array search compared with the search element, recorded
+// when both are strings or the element is a number and the search element a
+// string.
+void RecordInputCompareArrayElement(JSContext* cx, JS::HandleValue element,
+                                    JS::HandleValue searchElement, bool equal,
+                                    InputCompareOp op);
+
+// A string compared for equality with a number. NaN makes no record.
+void RecordInputCompareNumber(JSContext* cx, JS::HandleString input,
+                              double number, bool equal, InputCompareOp op);
+
+// A JSOp::TableSwitch at |pc| of |script| whose discriminant |value| went to
+// the default target: a string is recorded as compared with each case value
+// whose target is not the default.
+void RecordInputCompareTableSwitch(JSContext* cx, JS::HandleScript script,
+                                   jsbytecode* pc, JS::HandleValue value);
 
 // Replays the dense search of an Array search native over the elements it
 // visited, from |start| towards |end| (inclusive, either direction), and

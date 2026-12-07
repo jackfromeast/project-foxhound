@@ -381,6 +381,10 @@ bool StringsEqualAndRecord(JSContext* cx, HandleString lhs, HandleString rhs,
 bool SameValueAndRecord(JSContext* cx, HandleValue lhs, HandleValue rhs,
                         bool* same);
 
+// Foxhound: records the string discriminant |value| of the table switch at
+// the pc of the innermost script frame (vm/InputCompare.h).
+bool RecordInputCompareSwitch(JSContext* cx, HandleValue value);
+
 enum class ComparisonKind : bool { GreaterThanOrEqual, LessThan };
 
 template <ComparisonKind Kind>

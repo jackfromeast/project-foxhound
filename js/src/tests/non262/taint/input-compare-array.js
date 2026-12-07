@@ -91,7 +91,8 @@ function holesTest() {
                 "indexOf", [], "start past the initialized length");
   const mixed = [1, "back", null, "next"];
   assertPerCall(records(k => mixed.indexOf(k), attacker("next")), "indexOf",
-                [["back", false], ["next", true]], "non-strings");
+                [["1", false], ["back", false], ["next", true]],
+                "a number element is a needle, null is skipped");
 }
 
 function slowPathTest() {

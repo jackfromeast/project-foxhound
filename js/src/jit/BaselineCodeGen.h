@@ -236,6 +236,11 @@ class BaselineCodeGen {
   // firstResumeIndex stored in JSOp::TableSwitch.
   void emitTableSwitchJump(Register key, Register scratch1, Register scratch2);
 
+  // Foxhound: records a string discriminant of a table switch in R0, which
+  // it replaces with undefined (vm/InputCompare.h).
+  [[nodiscard]] bool emitRecordInputSwitch();
+  [[nodiscard]] bool emitRecordInputSwitchCall();
+
   [[nodiscard]] bool emitReturn();
 
   [[nodiscard]] bool emitTest(bool branchIfTrue);

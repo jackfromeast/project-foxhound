@@ -4629,7 +4629,7 @@ static bool array_indexOf(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
     if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
-      RecordInputCompareValues(cx, v, searchElement, equal,
+      RecordInputCompareArrayElement(cx, v, searchElement, equal,
                                InputCompareOp::ArrayIndexOf);
     }
     if (equal) {
@@ -4754,7 +4754,7 @@ static bool array_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
     if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
-      RecordInputCompareValues(cx, v, searchElement, equal,
+      RecordInputCompareArrayElement(cx, v, searchElement, equal,
                                InputCompareOp::ArrayLastIndexOf);
     }
     if (equal) {
@@ -4882,7 +4882,7 @@ static bool array_includes(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
     if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
-      RecordInputCompareValues(cx, v, searchElement, equal,
+      RecordInputCompareArrayElement(cx, v, searchElement, equal,
                                InputCompareOp::ArrayIncludes);
     }
     if (equal) {

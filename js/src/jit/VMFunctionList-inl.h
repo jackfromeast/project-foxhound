@@ -310,6 +310,7 @@ namespace jit {
   _(RegExpMatcherRaw, js::RegExpMatcherRaw)                                    \
   _(RegExpSearcherRaw, js::RegExpSearcherRaw)                                  \
   _(SameValue, js::SameValue)                                                  \
+  _(RecordInputCompareSwitch, js::jit::RecordInputCompareSwitch)               \
   _(SameValueAndRecord, js::jit::SameValueAndRecord)                           \
   _(SetArrayLength, js::jit::SetArrayLength)                                   \
   _(SetElementMegamorphicNoCache, js::jit::SetElementMegamorphic<false>)       \

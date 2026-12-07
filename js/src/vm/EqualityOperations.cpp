@@ -135,6 +135,9 @@ static bool LooselyEqualImpl(JSContext* cx, JS::Handle<JS::Value> lval,
       return false;
     }
     *result = (lval.toNumber() == num);
+    if (MOZ_UNLIKELY(recordOp)) {
+      js::RecordInputCompareValues(cx, lval, rval, *result, *recordOp);
+    }
     return true;
   }
 
@@ -146,6 +149,9 @@ static bool LooselyEqualImpl(JSContext* cx, JS::Handle<JS::Value> lval,
       return false;
     }
     *result = (num == rval.toNumber());
+    if (MOZ_UNLIKELY(recordOp)) {
+      js::RecordInputCompareValues(cx, lval, rval, *result, *recordOp);
+    }
     return true;
   }
 
@@ -291,8 +297,8 @@ bool js::StrictlyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
   if (!js::StrictlyEqual(cx, lval, rval, equal)) {
     return false;
   }
-  if (MOZ_UNLIKELY(InputComparisonsEnabled()) && lval.isString() &&
-      rval.isString()) {
+  if (MOZ_UNLIKELY(InputComparisonsEnabled()) &&
+      (lval.isString() || rval.isString())) {
     js::RecordInputCompareValues(cx, lval, rval, *equal, op);
   }
   return true;

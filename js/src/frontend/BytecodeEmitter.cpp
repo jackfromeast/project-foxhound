@@ -8764,6 +8764,12 @@ Maybe<ConstantCompareOperand>
 BytecodeEmitter::parseNodeToConstantCompareOperand(ParseNode* constant) {
   switch (constant->getKind()) {
     case ParseNodeKind::NumberExpr: {
+      // Foxhound: a page's comparison with a number literal stays a StrictEq,
+      // whose paths record a string compared with a number
+      // (vm/InputCompare.h).
+      if (emitterMode != BytecodeEmitter::SelfHosting) {
+        return Nothing();
+      }
       double d = constant->as<NumericLiteral>().value();
       int32_t ival;
       if (NumberEqualsInt32(d, &ival)) {

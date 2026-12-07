@@ -2583,8 +2583,9 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
     if (!js::StrictlyEqual(cx, lval, rval, &equal)) {                       \
       goto error;                                                           \
     }                                                                       \
-    if (MOZ_UNLIKELY(InputComparisonsEnabled()) && lval.isString() &&       \
-        rval.isString()) {                                                  \
+    if (MOZ_UNLIKELY(InputComparisonsEnabled()) &&                          \
+        ((lval.isString() && (rval.isString() || rval.isNumber())) ||       \
+         (rval.isString() && lval.isNumber()))) {                           \
       RecordInputCompareValues(cx, REGS.stackHandleAt(-2),                  \
                                REGS.stackHandleAt(-1), equal, (RECORD_OP)); \
     }                                                                       \
@@ -3595,6 +3596,11 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       } else {
         /* Use mozilla::NumberEqualsInt32 to treat -0 (double) as 0. */
         if (!rref.isDouble() || !NumberEqualsInt32(rref.toDouble(), &i)) {
+          if (MOZ_UNLIKELY(InputComparisonsEnabled()) && rref.isString()) {
+            // The discriminant is popped, so it is rooted for the recorder.
+            ReservedRooted<Value> discriminant(&rootValue0, rref);
+            RecordInputCompareTableSwitch(cx, script, REGS.pc, discriminant);
+          }
           ADVANCE_AND_DISPATCH(len);
         }
       }

@@ -3126,6 +3126,19 @@ bool WarpBuilder::build_TableSwitch(BytecodeLocation loc) {
   int32_t high = loc.getTableSwitchHigh();
   size_t numCases = high - low + 1;
 
+  // Foxhound: records a string discriminant (vm/InputCompare.h). The resume
+  // point is at the switch, with the discriminant still on the stack.
+  if (mirGen().inputComparisons() && !script_->selfHosted()) {
+    MDefinition* value = current->peek(-1);
+    if (value->type() == MIRType::Value || value->type() == MIRType::String) {
+      auto* record = MRecordInputSwitch::New(alloc(), value);
+      current->add(record);
+      if (!resumeAtInputRecord(record, loc)) {
+        return false;
+      }
+    }
+  }
+
   MDefinition* input = current->pop();
   MTableSwitch* tableswitch = MTableSwitch::New(alloc(), input, low, high);
   current->end(tableswitch);

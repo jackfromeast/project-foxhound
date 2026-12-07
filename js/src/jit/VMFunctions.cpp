@@ -684,6 +684,19 @@ bool StringsEqualAndRecord(JSContext* cx, HandleString lhs, HandleString rhs,
   return true;
 }
 
+bool RecordInputCompareSwitch(JSContext* cx, HandleValue value) {
+  if (!value.isString() || !InputComparisonsEnabled()) {
+    return true;
+  }
+  ScriptFrameIter iter(cx);
+  if (iter.done() || JSOp(*iter.pc()) != JSOp::TableSwitch) {
+    return true;
+  }
+  RootedScript script(cx, iter.script());
+  RecordInputCompareTableSwitch(cx, script, iter.pc(), value);
+  return true;
+}
+
 bool SameValueAndRecord(JSContext* cx, HandleValue lhs, HandleValue rhs,
                         bool* same) {
   if (!SameValue(cx, lhs, rhs, same)) {

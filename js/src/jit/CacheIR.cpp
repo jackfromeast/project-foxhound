@@ -2790,6 +2790,12 @@ AttachDecision GetPropIRGenerator::tryAttachStringChar(ValOperandId valId,
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: the stub fails for a tainted string, whose character keeps its
+  // taint in the VM. Attaching it would only make Ion bail out.
+  if (val_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   StringOperandId strId = writer.guardToString(valId);
   Int32OperandId int32IndexId = EmitGuardToInt32Index(writer, idVal_, indexId);
   if (attach == AttachStringChar::Linearize) {
@@ -8264,6 +8270,13 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringChar(
 
   auto attach = CanAttachStringChar(thisval_, indexArg, kind);
   if (attach == AttachStringChar::No) {
+    return AttachDecision::NoAction;
+  }
+
+  // Foxhound: a character of a tainted string keeps its taint in the native.
+  // Char codes are numbers and keep their stub.
+  if ((kind == StringChar::CharAt || kind == StringChar::At) &&
+      thisval_.toString()->isTainted()) {
     return AttachDecision::NoAction;
   }
 

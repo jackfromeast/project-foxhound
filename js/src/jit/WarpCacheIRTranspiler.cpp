@@ -2744,6 +2744,11 @@ bool WarpCacheIRTranspiler::emitLoadStringCharResult(StringOperandId strId,
   MDefinition* str = getOperand(strId);
   MDefinition* index = getOperand(indexId);
 
+  // Foxhound: the character of a tainted string keeps its taint in the VM,
+  // as the Baseline and Ion IC stubs of this op already ensure.
+  auto* notTainted = MGuardNotTaintedString::New(alloc(), str);
+  add(notTainted);
+
   if (handleOOB) {
     auto* charCode = MCharCodeAtOrNegative::New(alloc(), str, index);
     add(charCode);
@@ -2775,6 +2780,10 @@ bool WarpCacheIRTranspiler::emitLoadStringAtResult(StringOperandId strId,
                                                    bool handleOOB) {
   MDefinition* str = getOperand(strId);
   MDefinition* index = getOperand(indexId);
+
+  // Foxhound: see emitLoadStringCharResult.
+  auto* notTainted = MGuardNotTaintedString::New(alloc(), str);
+  add(notTainted);
 
   if (handleOOB) {
     auto* charCode = MCharCodeAtOrNegative::New(alloc(), str, index);

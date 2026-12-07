@@ -19121,6 +19121,13 @@
   value: true
   mirror: always
 
+# Foxhound: also record comparisons whose input carries only document.cookie
+# or cookieStore.get taint. A cookie value never becomes a key.
+- name: tainting.input_comparisons.cookies
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: record request parameters that a response writes back, as kind
 # "reflection" in __inputreport when input reports are enabled.
 - name: tainting.input_reflection.enabled

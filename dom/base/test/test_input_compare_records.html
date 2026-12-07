@@ -129,26 +129,92 @@ add_task(async function test_record_fields() {
   }
 });
 
-add_task(async function test_cookie_excerpt_and_source_filter() {
+function isCookieConsent(k) {
+  return k === "consent";
+}
+
+function isCookieOff(k) {
+  return k === "consent";
+}
+
+function cookieNeedle(k, c) {
+  return k === c;
+}
+
+function sharedSite(k) {
+  return k === "shared";
+}
+
+function cookieSearch(k) {
+  return k.startsWith("fx");
+}
+
+function cookieAllow(k) {
+  return ["no", "yes"].includes(k);
+}
+
+function cookieRegExp(k) {
+  return /consent/.test(k);
+}
+
+add_task(async function test_cookie_inputs() {
   await SpecialPowers.pushPrefEnv({set: PREFS});
   document.cookie = "fxconsent=yes";
   const report = collect();
   try {
-    await withQuery("?fxdecoy=1", async () => {
+    await withQuery("?fxconsent=1", async () => {
       const mixed = location.search + document.cookie;
       is(isConsent(mixed), false, "mixed input compares");
       const cookieOnly = document.cookie.split("=")[0];
-      is(isConsent(cookieOnly + "x"), false, "cookie input compares");
+      is(isCookieConsent(cookieOnly + "x"), false, "cookie input compares");
+      cookieNeedle(firstKey(), cookieOnly);
+      sharedSite(cookieOnly + "y");
+      sharedSite(firstKey());
+      cookieSearch(cookieOnly);
+      cookieAllow(cookieOnly);
+      cookieRegExp(cookieOnly);
+      await SpecialPowers.pushPrefEnv({set: [
+        ["tainting.input_comparisons.cookies", false],
+      ]});
+      is(isCookieOff(cookieOnly + "x"), false, "cookie input with the pref off");
+      await SpecialPowers.popPrefEnv();
       await tick();
     });
-    const compares = report.compares().filter(r => r.key === "consent");
-    is(compares.length, 1, "only the input with URL taint records");
-    if (compares.length) {
-      is(compares[0].excerpt, null, "cookie taint hides the excerpt");
-      ok(compares[0].taint_sources.includes("document.cookie") &&
-         compares[0].taint_sources.includes("location.search"),
+    const at = name => report.compares().filter(r => r.site.function === name);
+    const mixed = at("isConsent");
+    is(mixed.length, 1, "the input with URL and cookie taint records");
+    if (mixed.length) {
+      is(mixed[0].excerpt, null, "cookie taint hides the excerpt");
+      ok(mixed[0].taint_sources.includes("document.cookie") &&
+         mixed[0].taint_sources.includes("location.search"),
          "both sources are listed");
     }
+    const cookie = at("isCookieConsent");
+    is(cookie.length, 1, "an input with only cookie taint records");
+    if (cookie.length) {
+      is(cookie[0].key, "consent", "the needle is the key");
+      is(cookie[0].excerpt, null, "no excerpt of the cookie");
+      is(JSON.stringify(cookie[0].taint_sources), JSON.stringify(["document.cookie"]),
+         "the cookie is the only source");
+    }
+    is(at("cookieNeedle").length, 0, "a cookie value never becomes a key");
+    const shared = at("sharedSite");
+    is(shared.length, 2, "a cookie input and a URL input at one site stay apart");
+    ok(shared.some(r => r.excerpt === null &&
+                        JSON.stringify(r.taint_sources) === '["document.cookie"]') &&
+       shared.some(r => r.excerpt !== null &&
+                        r.taint_sources.includes("location.search")),
+       "each keeps its own sources and excerpt");
+    for (const name of ["cookieSearch", "cookieAllow"]) {
+      const found = at(name);
+      ok(found.length > 0, `${name} records`);
+      ok(found.every(r => r.excerpt === null &&
+                          JSON.stringify(r.taint_sources) === '["document.cookie"]'),
+         `${name}: no excerpt and only the cookie source`);
+    }
+    is(at("cookieRegExp").length, 0, "a RegExp run on a cookie input makes no record");
+    is(at("isCookieOff").length, 0,
+       "no cookie input records with tainting.input_comparisons.cookies off");
   } finally {
     document.cookie = "fxconsent=; max-age=0";
     report.stop();

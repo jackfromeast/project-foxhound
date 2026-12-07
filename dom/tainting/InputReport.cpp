@@ -58,6 +58,16 @@ constexpr uint32_t kMaxNeedlesPerCompareSite = 32;
 // reader needs in full.
 constexpr uint32_t kMaxNeedlesPerArraySearchSite = 96;
 constexpr uint32_t kKeylessSitesPerSource = 256;
+// The sources whose values are compare inputs only for cookies, behind
+// tainting.input_comparisons.cookies (js/src/vm/InputCompare.cpp).
+constexpr uint32_t kCookieAndStorageSourceMask =
+    kSecretAttackerSourceMask | AttackerSourceBit("StorageEvent") |
+    AttackerSourceBit("localStorage.getItem") |
+    AttackerSourceBit("sessionStorage.getItem");
+static_assert(AttackerSourceBit("StorageEvent") != 0u &&
+                  AttackerSourceBit("localStorage.getItem") != 0u &&
+                  AttackerSourceBit("sessionStorage.getItem") != 0u,
+              "storage attacker sources must be in kAttackerSources");
 constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
 constexpr size_t kByteCap = 4 * 1024 * 1024;
@@ -625,6 +635,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (record.mHasFlags) {
     distinctKey.AppendPrintf("|%s", record.mFlags.get());
   }
+  // Cookie inputs keep their own needles, so that they never fold or crowd
+  // out the records of other inputs at a shared site.
+  if (aRead.mCookieInput) {
+    distinctKey.AppendLiteral("|cookie");
+  }
   nsAutoCString dedupKey(distinctKey);
   dedupKey.AppendPrintf("|%s|%u:%u:%u", record.mOperation, aSite.sourceId,
                         aSite.sourceStart, aSite.pcOffset);
@@ -651,6 +666,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
                              aSite.pcOffset);
     if (aSite.sourceId == 0 && aSite.filename) {
       compareSite.AppendPrintf(":%s", aSite.filename);
+    }
+    if (aRead.mCookieInput) {
+      compareSite.AppendLiteral("|cookie");
     }
   }
   Maybe<Admission> admission =
@@ -1506,6 +1524,10 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mTaintSources = &sources;
   read.mNeedsAttackerSource = read.mKind == InputReportKind::Property ||
                               read.mKind == InputReportKind::Compare;
+  read.mCookieInput =
+      read.mKind == InputReportKind::Compare &&
+      (aRecord.taintSourceMask & kSecretAttackerSourceMask) != 0u &&
+      (aRecord.taintSourceMask & ~kCookieAndStorageSourceMask) == 0u;
   nsString value;
   // A compare record's excerpt is the input it compared, found or not.
   if ((aRecord.present || read.mKind == InputReportKind::Compare) &&
@@ -1558,6 +1580,7 @@ constexpr const char* kInputObjectsPrefs[] = {
     "tainting.input_report.enabled",
     "tainting.input_objects.enabled",
     "tainting.input_comparisons.enabled",
+    "tainting.input_comparisons.cookies",
 };
 
 bool EffectiveInputObjectsEnabled() {
@@ -1581,6 +1604,7 @@ void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   bool wasComparing = JS::GetInputComparisonsEnabled();
   bool nowComparing = EffectiveInputComparisonsEnabled();
   JS::SetInputComparisonsEnabled(nowComparing);
+  JS::SetInputCompareCookies(StaticPrefs::tainting_input_comparisons_cookies());
   if ((!wasEnabled && nowEnabled) || (!wasComparing && nowComparing)) {
     if (auto* cx = static_cast<JSContext*>(aClosure)) {
       JS::FlushJITAndCachesForInputObjects(cx);
@@ -1608,6 +1632,8 @@ void InstallInputReportCallbacks(JSContext* aCx) {
   if (NS_IsMainThread()) {
     JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
     JS::SetInputComparisonsEnabled(EffectiveInputComparisonsEnabled());
+    JS::SetInputCompareCookies(
+        StaticPrefs::tainting_input_comparisons_cookies());
     for (const char* pref : kInputObjectsPrefs) {
       Preferences::RegisterCallback(OnInputObjectsPrefChanged,
                                     nsDependentCString(pref), aCx);

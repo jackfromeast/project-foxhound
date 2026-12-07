@@ -964,6 +964,14 @@ void JS::SetInputComparisonsEnabled(bool enabled) {
 
 bool JS::GetInputComparisonsEnabled() { return js::gInputComparisonsEnabled; }
 
+mozilla::Atomic<bool, mozilla::Relaxed> js::gInputCompareCookies(false);
+
+void JS::SetInputCompareCookies(bool enabled) {
+  js::gInputCompareCookies = enabled;
+}
+
+bool JS::GetInputCompareCookies() { return js::gInputCompareCookies; }
+
 void JS::FlushJITAndCachesForInputObjects(JSContext* cx) {
   JSRuntime* rt = cx->runtime();
   js::ReleaseAllJITCode(rt->gcContext());

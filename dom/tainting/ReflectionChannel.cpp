@@ -1,0 +1,335 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "mozilla/dom/ReflectionChannel.h"
+
+#include "mozilla/BasePrincipal.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/StoragePrincipalHelper.h"
+#include "mozilla/dom/ReflectionCandidates.h"
+#include "mozilla/dom/ReflectionData.h"
+#include "mozilla/dom/ReflectionMatcher.h"
+#include "mozilla/dom/ReflectionStore.h"
+#include "mozilla/dom/ReflectionTypes.h"
+#include "nsIChannel.h"
+#include "nsIChannelEventSink.h"
+#include "nsIContentPolicy.h"
+#include "nsILoadInfo.h"
+#include "nsIPrincipal.h"
+#include "nsIURI.h"
+#include "nsIURIMutator.h"
+#include "nsNetUtil.h"
+#include "nsThreadUtils.h"
+#include "nsXULAppAPI.h"
+
+namespace mozilla::dom {
+
+namespace {
+
+constexpr uint32_t kMaxStoredPerSnapshot = 32;
+constexpr uint32_t kMaxPending = 64;
+
+struct Scope {
+  nsCOMPtr<nsIURI> mURI;
+  nsCOMPtr<nsILoadInfo> mLoadInfo;
+  bool mNavigation = false;
+};
+
+bool InScope(nsIChannel* aChannel, Scope& aScope) {
+  if (!InputReflectionsEnabled() || !XRE_IsParentProcess() ||
+      !NS_IsMainThread() || !aChannel) {
+    return false;
+  }
+  aChannel->GetURI(getter_AddRefs(aScope.mURI));
+  if (!aScope.mURI ||
+      !(aScope.mURI->SchemeIs("http") || aScope.mURI->SchemeIs("https"))) {
+    return false;
+  }
+  aScope.mLoadInfo = aChannel->LoadInfo();
+  ExtContentPolicyType type = aScope.mLoadInfo->GetExternalContentPolicyType();
+  aScope.mNavigation = type == ExtContentPolicy::TYPE_DOCUMENT ||
+                       type == ExtContentPolicy::TYPE_SUBDOCUMENT;
+  bool subresource = type == ExtContentPolicy::TYPE_SCRIPT ||
+                     type == ExtContentPolicy::TYPE_XMLHTTPREQUEST ||
+                     type == ExtContentPolicy::TYPE_FETCH ||
+                     type == ExtContentPolicy::TYPE_BEACON;
+  if (!aScope.mNavigation && !subresource) {
+    return false;
+  }
+  nsIPrincipal* triggering = aScope.mLoadInfo->TriggeringPrincipal();
+  return aScope.mNavigation || !triggering || !triggering->IsSystemPrincipal();
+}
+
+OriginAttributes NetworkAttributes(nsIChannel* aChannel) {
+  OriginAttributes attrs;
+  StoragePrincipalHelper::GetOriginAttributesForNetworkState(aChannel, attrs);
+  return attrs;
+}
+
+void RequestUrl(nsIURI* aURI, nsACString& aOut) {
+  if (NS_FAILED(aURI->GetSpecIgnoringRef(aOut))) {
+    aOut.Truncate();
+  }
+  CutReflectionUrl(aOut);
+  aOut.Taint().clear();
+}
+
+bool RequesterIsSameSite(nsILoadInfo* aLoadInfo, const nsACString& aSiteKey) {
+  nsIPrincipal* loading = aLoadInfo->GetLoadingPrincipal();
+  if (!loading) {
+    return false;
+  }
+  nsCOMPtr<nsIURI> uri = loading->GetURI();
+  if (!uri) {
+    return false;
+  }
+  nsAutoCString site;
+  ReflectionSiteKey(uri, site);
+  return site == aSiteKey;
+}
+
+void AddValueAndSubToken(const nsACString& aValue, nsTArray<nsCString>& aOut) {
+  aOut.AppendElement(aValue);
+  nsAutoCString subToken;
+  ReflectionSubToken(aValue, subToken);
+  if (!subToken.IsEmpty()) {
+    aOut.AppendElement(subToken);
+  }
+}
+
+// Values of the fragment, parsed as form pairs after its first '?' if any.
+void AppendFragmentValues(nsIURI* aURI, nsTArray<nsCString>& aOut) {
+  nsAutoCString ref;
+  if (NS_FAILED(aURI->GetRef(ref)) || ref.IsEmpty()) {
+    return;
+  }
+  int32_t question = ref.FindChar('?');
+  nsTArray<std::pair<nsCString, nsCString>> pairs;
+  ParseReflectionQuery(
+      question < 0 ? nsCString(ref) : nsCString(Substring(ref, question + 1)),
+      pairs);
+  uint32_t minLength = ReflectionMinLength();
+  for (auto& [key, value] : pairs) {
+    if (!key.IsEmpty() && IsReflectionCandidateValue(value, aURI, minLength)) {
+      AddValueAndSubToken(value, aOut);
+    }
+  }
+}
+
+// Tier 0 and, where allowed, Tier 2 of a response. urls[0] is the request.
+void BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
+                     net::ReflectionLoadData& aOut) {
+  nsAutoCString url;
+  RequestUrl(aScope.mURI, url);
+  aOut.urls().AppendElement(url);
+  AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
+  nsAutoCString site;
+  ReflectionSiteKey(aScope.mURI, site);
+  if (!aScope.mNavigation && !RequesterIsSameSite(aScope.mLoadInfo, site)) {
+    return;
+  }
+  ReflectionStore* store = ReflectionStore::GetOrCreate();
+  if (!store) {
+    return;
+  }
+  nsTArray<nsCString> skip;
+  for (const net::ReflectionCandidate& candidate : aOut.candidates()) {
+    skip.AppendElement(candidate.value());
+  }
+  size_t firstStoredUrl = aOut.urls().Length();
+  store->AppendStored(NetworkAttributes(aChannel), site, skip,
+                      kMaxStoredPerSnapshot, aOut.urls(), aOut.candidates());
+  for (size_t i = firstStoredUrl; i < aOut.urls().Length(); i++) {
+    if (!ReflectionSameOrigin(aOut.urls()[i], aScope.mURI)) {
+      nsCOMPtr<nsIURI> stored;
+      if (NS_SUCCEEDED(NS_NewURI(getter_AddRefs(stored), aOut.urls()[i]))) {
+        ReflectionOriginAndPath(stored, aOut.urls()[i]);
+      } else {
+        aOut.urls()[i].Truncate();
+      }
+    }
+  }
+}
+
+uint32_t UrlIndex(nsTArray<nsCString>& aUrls, const nsACString& aUrl) {
+  size_t index = aUrls.IndexOf(aUrl);
+  if (index == aUrls.NoIndex) {
+    index = aUrls.Length();
+    aUrls.AppendElement(aUrl);
+  }
+  return uint32_t(index);
+}
+
+// Copies the pending reflections of aFrom into aTo, re-indexing their URLs.
+void CopyPending(const ReflectionData* aFrom, net::ReflectionLoadData& aTo) {
+  if (!aFrom) {
+    return;
+  }
+  aTo.droppedPending() += aFrom->Data().droppedPending();
+  for (const net::PendingReflection& pending : aFrom->Data().pending()) {
+    net::PendingReflection copy(pending);
+    copy.url() = UrlIndex(aTo.urls(), aFrom->Url(pending.url()));
+    aTo.pending().AppendElement(std::move(copy));
+  }
+}
+
+void SetData(nsILoadInfo* aLoadInfo, net::ReflectionLoadData&& aData) {
+  if (aData.candidates().IsEmpty() && aData.pending().IsEmpty() &&
+      aData.droppedPending() == 0) {
+    aLoadInfo->SetReflectionData(nullptr);
+    return;
+  }
+  RefPtr<ReflectionData> data = new ReflectionData(std::move(aData));
+  aLoadInfo->SetReflectionData(data);
+}
+
+void ScanHeader(const ReflectionMatcher& aMatcher,
+                const net::ReflectionLoadData& aCandidates,
+                const nsACString& aHeader, ReflectionWhere aWhere,
+                net::ReflectionLoadData& aOut) {
+  if (aHeader.IsEmpty()) {
+    return;
+  }
+  nsTArray<ReflectionMatcher::Match> matches;
+  aMatcher.Scan(Span(aHeader.BeginReading(), aHeader.Length()), 0, matches);
+  for (const ReflectionMatcher::Match& match : matches) {
+    nsDependentCSubstring canary(aHeader, match.mBegin,
+                                 match.mEnd - match.mBegin);
+    for (const ReflectionMatcher::Owner& owner :
+         aMatcher.Owners(match.mNeedle)) {
+      const net::ReflectionCandidate& candidate =
+          aCandidates.candidates()[owner.mCandidate];
+      uint32_t url = UrlIndex(aOut.urls(), aCandidates.urls()[candidate.url()]);
+      bool duplicate = false;
+      for (const net::PendingReflection& pending : aOut.pending()) {
+        duplicate |= pending.key() == candidate.key() &&
+                     pending.canary() == canary && pending.where() == aWhere &&
+                     pending.url() == url;
+      }
+      if (duplicate) {
+        continue;
+      }
+      if (aOut.pending().Length() >= kMaxPending) {
+        aOut.droppedPending()++;
+        continue;
+      }
+      nsCString copy(canary);
+      copy.Taint().clear();
+      aOut.pending().AppendElement(net::PendingReflection(
+          candidate.key(), candidate.keyCut(), copy, aWhere, url));
+    }
+  }
+}
+
+}  // namespace
+
+void ReflectionOnOpen(nsIChannel* aChannel) {
+  Scope scope;
+  if (!InScope(aChannel, scope)) {
+    return;
+  }
+  ReflectionStore* store = ReflectionStore::GetOrCreate();
+  if (!store) {
+    return;
+  }
+  nsTArray<net::ReflectionCandidate> candidates;
+  AppendQueryCandidates(scope.mURI, 0, candidates);
+  OriginAttributes attrs = NetworkAttributes(aChannel);
+  if (!candidates.IsEmpty()) {
+    nsAutoCString site;
+    ReflectionSiteKey(scope.mURI, site);
+    nsAutoCString url;
+    RequestUrl(scope.mURI, url);
+    store->Add(attrs, site, candidates, url);
+  }
+  if (scope.mNavigation) {
+    nsTArray<nsCString> values;
+    for (const net::ReflectionCandidate& candidate : candidates) {
+      AddValueAndSubToken(candidate.value(), values);
+    }
+    AppendFragmentValues(scope.mURI, values);
+    store->AddNavigationValues(attrs, values);
+  }
+}
+
+void ReflectionOnResponseHeaders(nsIChannel* aChannel,
+                                 const nsACString& aLocation,
+                                 const nsACString& aRefresh,
+                                 const nsACString& aSetCookie) {
+  Scope scope;
+  if ((aLocation.IsEmpty() && aRefresh.IsEmpty() && aSetCookie.IsEmpty()) ||
+      !InScope(aChannel, scope)) {
+    return;
+  }
+  net::ReflectionLoadData candidates;
+  BuildCandidates(aChannel, scope, candidates);
+  if (candidates.candidates().IsEmpty()) {
+    return;
+  }
+  ReflectionMatcher matcher(candidates.candidates());
+  net::ReflectionLoadData data;
+  RefPtr<ReflectionData> existing = scope.mLoadInfo->GetReflectionData();
+  CopyPending(existing, data);
+  ScanHeader(matcher, candidates, aLocation, ReflectionWhere::Location, data);
+  ScanHeader(matcher, candidates, aRefresh, ReflectionWhere::Refresh, data);
+  ScanHeader(matcher, candidates, aSetCookie, ReflectionWhere::SetCookie, data);
+  SetData(scope.mLoadInfo, std::move(data));
+}
+
+void ReflectionOnRedirect(nsIURI* aOldURI, nsIURI* aNewURI,
+                          uint32_t aRedirectFlags, nsILoadInfo* aNewLoadInfo) {
+  if (!InputReflectionsEnabled() || !aNewLoadInfo) {
+    return;
+  }
+  RefPtr<ReflectionData> existing = aNewLoadInfo->GetReflectionData();
+  if (!existing) {
+    return;
+  }
+  bool crossOrigin =
+      !(aRedirectFlags & nsIChannelEventSink::REDIRECT_INTERNAL) &&
+      !ReflectionSameOrigin(aOldURI, aNewURI);
+  net::ReflectionLoadData data;
+  data.droppedPending() = existing->Data().droppedPending();
+  for (const net::PendingReflection& pending : existing->Data().pending()) {
+    nsAutoCString url(existing->Url(pending.url()));
+    if (crossOrigin) {
+      if (pending.where() != ReflectionWhere::Location ||
+          !StaticPrefs::tainting_input_reflection_cross_origin_redirects()) {
+        continue;
+      }
+      nsCOMPtr<nsIURI> uri;
+      if (NS_FAILED(NS_NewURI(getter_AddRefs(uri), url))) {
+        continue;
+      }
+      ReflectionOriginAndPath(uri, url);
+    }
+    net::PendingReflection copy(pending);
+    copy.url() = UrlIndex(data.urls(), url);
+    data.pending().AppendElement(std::move(copy));
+  }
+  SetData(aNewLoadInfo, std::move(data));
+}
+
+void ReflectionOnStartRequest(nsIChannel* aChannel,
+                              const nsACString& aContentType) {
+  Scope scope;
+  if (!InScope(aChannel, scope)) {
+    return;
+  }
+  net::ReflectionLoadData data;
+  bool media = StringBeginsWith(aContentType, "image/"_ns) ||
+               StringBeginsWith(aContentType, "audio/"_ns) ||
+               StringBeginsWith(aContentType, "video/"_ns) ||
+               StringBeginsWith(aContentType, "font/"_ns);
+  if (!media) {
+    BuildCandidates(aChannel, scope, data);
+  }
+  RefPtr<ReflectionData> existing = scope.mLoadInfo->GetReflectionData();
+  CopyPending(existing, data);
+  SetData(scope.mLoadInfo, std::move(data));
+}
+
+}  // namespace mozilla::dom

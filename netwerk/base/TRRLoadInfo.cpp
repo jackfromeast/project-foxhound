@@ -461,6 +461,10 @@ void TRRLoadInfo::SetPerformanceStorage(
 
 PerformanceStorage* TRRLoadInfo::GetPerformanceStorage() { return nullptr; }
 
+ReflectionData* TRRLoadInfo::GetReflectionData() { return nullptr; }
+
+void TRRLoadInfo::SetReflectionData(ReflectionData* aData) {}
+
 NS_IMETHODIMP
 TRRLoadInfo::GetCspEventListener(nsICSPEventListener** aCSPEventListener) {
   return NS_ERROR_NOT_IMPLEMENTED;

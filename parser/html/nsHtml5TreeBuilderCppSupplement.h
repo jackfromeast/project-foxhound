@@ -1501,6 +1501,13 @@ mozilla::Result<bool, nsresult> nsHtml5TreeBuilder::Flush(bool aDiscretionary) {
         MOZ_ASSERT(mOpQueue[0].IsMarkAsBroken(),
                    "Tree builder is broken but the op in queue is not marked "
                    "as broken.");
+      } else if (mReflectionMarker) {
+        nsTArray<nsHtml5TreeOperation> marker;
+        marker.AppendElement()->Init(
+            mozilla::AsVariant(opSetReflectionScan(*mReflectionMarker)));
+        if (!mOpSink->MoveOpsFrom(marker)) {
+          return mozilla::Err(NS_ERROR_OUT_OF_MEMORY);
+        }
       }
       if (!mOpSink->MoveOpsFrom(mOpQueue)) {
         return mozilla::Err(NS_ERROR_OUT_OF_MEMORY);

@@ -1920,6 +1920,9 @@ HttpChannelParent::StartRedirect(nsIChannel* newChannel, uint32_t redirectFlags,
   ParentLoadInfoForwarderArgs loadInfoForwarderArg;
   mozilla::ipc::LoadInfoToParentLoadInfoForwarder(loadInfo,
                                                   &loadInfoForwarderArg);
+  // Foxhound: the old channel's header reflections are not filtered for the
+  // redirect yet. The child gets the final ones with OnStartRequest.
+  loadInfoForwarderArg.reflection() = Nothing();
 
   MOZ_DIAGNOSTIC_ASSERT(NS_IsMainThread());
   nsHttpResponseHead* responseHead = mChannel->GetResponseHead();

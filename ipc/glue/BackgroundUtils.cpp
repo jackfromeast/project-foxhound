@@ -31,6 +31,7 @@
 #include "mozilla/dom/CanonicalBrowsingContext.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/PolicyContainer.h"
+#include "mozilla/dom/ReflectionData.h"
 #include "mozilla/dom/WindowGlobalParent.h"
 #include "mozilla/LoadInfo.h"
 
@@ -948,6 +949,11 @@ void LoadInfoToParentLoadInfoForwarder(
   Maybe<RequestMode> requestMode;
   aLoadInfo->GetRequestMode(&requestMode);
 
+  Maybe<ReflectionLoadData> reflection;
+  if (ReflectionData* data = aLoadInfo->GetReflectionData()) {
+    reflection.emplace(data->Data());
+  }
+
   *aForwarderArgsOut = ParentLoadInfoForwarderArgs(
       aLoadInfo->GetAllowInsecureRedirectToDataURI(), ipcController, tainting,
       aLoadInfo->GetSkipContentSniffing(), aLoadInfo->GetHttpsOnlyStatus(),
@@ -967,12 +973,19 @@ void LoadInfoToParentLoadInfoForwarder(
       overriddenFingerprintingSettingsArg, aLoadInfo->GetIsMetaRefresh(),
       isThirdPartyContextToTopWindow, aLoadInfo->GetIsInThirdPartyContext(),
       aLoadInfo->GetIsOn3PCBExceptionList(), unstrippedURI,
-      aLoadInfo->GetUserNavigationInvolvement());
+      aLoadInfo->GetUserNavigationInvolvement(), reflection);
 }
 
 nsresult MergeParentLoadInfoForwarder(
     ParentLoadInfoForwarderArgs const& aForwarderArgs, nsILoadInfo* aLoadInfo) {
   nsresult rv;
+
+  RefPtr<ReflectionData> reflection;
+  if (aForwarderArgs.reflection()) {
+    reflection = new ReflectionData(
+        ReflectionLoadData(aForwarderArgs.reflection().ref()));
+  }
+  aLoadInfo->SetReflectionData(reflection);
 
   rv = aLoadInfo->SetAllowInsecureRedirectToDataURI(
       aForwarderArgs.allowInsecureRedirectToDataURI());

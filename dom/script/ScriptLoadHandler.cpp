@@ -6,6 +6,8 @@
  */
 
 #include "ScriptLoadHandler.h"
+#include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/ReflectionData.h"
 
 #include <stdlib.h>
 
@@ -508,6 +510,32 @@ ScriptLoadHandler::OnStreamComplete(nsIIncrementalStreamLoader* aLoader,
 #endif
 }
 
+void ScriptLoadHandler::ScanReflections(nsIChannel* aChannel) {
+  Document* doc = mScriptLoader->mDocument;
+  nsCOMPtr<nsILoadInfo> loadInfo = aChannel->LoadInfo();
+  RefPtr<ReflectionData> data = loadInfo->GetReflectionData();
+  if (!doc || !data) {
+    return;
+  }
+  nsCOMPtr<nsIURI> uri;
+  aChannel->GetURI(getter_AddRefs(uri));
+  if (uri && doc->NodePrincipal()->IsSameOrigin(uri)) {
+    RecordPendingReflections(doc, data, true);
+  }
+  ReflectionScanner scanner(data);
+  if (mRequest->IsUTF16Text()) {
+    const auto& text = mRequest->ScriptText<char16_t>();
+    scanner.Scan(doc, Span(text.begin(), text.length()), 0,
+                 ReflectionWhere::ResponseBody);
+  } else {
+    const auto& text = mRequest->ScriptText<Utf8Unit>();
+    scanner.Scan(doc,
+                 Span(reinterpret_cast<const char*>(text.begin()),
+                      text.length()),
+                 0, ReflectionWhere::ResponseBody);
+  }
+}
+
 nsresult ScriptLoadHandler::DoOnStreamComplete(nsIChannel* aChannel,
                                                nsresult aStatus,
                                                uint32_t aDataLength,
@@ -560,6 +588,10 @@ nsresult ScriptLoadHandler::DoOnStreamComplete(nsIChannel* aChannel,
       // If SRI is required for this load, appending new bytes to the hash.
       if (mSRIDataVerifier && NS_SUCCEEDED(mSRIStatus)) {
         mSRIStatus = mSRIDataVerifier->Update(aDataLength, aData);
+      }
+
+      if (MOZ_UNLIKELY(InputReflectionsEnabled()) && NS_SUCCEEDED(aStatus)) {
+        ScanReflections(aChannel);
       }
     } else if (mRequest->IsWasmBytes()) {
       auto& wasmBytes = mRequest->WasmBytes();

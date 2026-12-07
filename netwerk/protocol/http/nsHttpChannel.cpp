@@ -156,6 +156,8 @@
 #  include "mozilla/StaticPrefs_fuzzing.h"
 #endif
 
+#include "mozilla/dom/ReflectionChannel.h"
+#include "mozilla/dom/ReflectionTypes.h"
 #include "mozilla/dom/ReportDeliver.h"
 #include "mozilla/dom/ReportingHeader.h"
 
@@ -2370,6 +2372,13 @@ nsresult nsHttpChannel::CallOnStartRequest() {
     return mStatus;
   }
 
+  if (MOZ_UNLIKELY(dom::InputReflectionsEnabled()) && !mCanceled &&
+      mResponseHead) {
+    nsAutoCString contentType;
+    mResponseHead->ContentType(contentType);
+    dom::ReflectionOnStartRequest(this, contentType);
+  }
+
   // Ensure mListener->OnStartRequest will be invoked before exiting
   // this function.
   auto onStartGuard = MakeScopeExit([&] {
@@ -3146,6 +3155,18 @@ nsresult nsHttpChannel::ProcessResponse(nsHttpConnectionInfo* aConnInfo) {
 
   // notify "http-on-examine-response" observers
   gHttpHandler->OnExamineResponse(this);
+
+  if (MOZ_UNLIKELY(dom::InputReflectionsEnabled())) {
+    nsAutoCString location;
+    nsAutoCString refresh;
+    nsAutoCString setCookie;
+    if (httpStatus >= 300 && httpStatus < 400) {
+      (void)mResponseHead->GetHeader(nsHttp::Location, location);
+    }
+    (void)mResponseHead->GetHeader(nsHttp::ResolveAtom("Refresh"_ns), refresh);
+    (void)mResponseHead->GetHeader(nsHttp::Set_Cookie, setCookie);
+    dom::ReflectionOnResponseHeaders(this, location, refresh, setCookie);
+  }
 
   MaybeSuspendAfterExamineResponse();
 
@@ -7633,6 +7654,10 @@ nsHttpChannel::AsyncOpen(nsIStreamListener* aListener) {
   UpdatePrivateBrowsing();
 
   AntiTrackingUtils::UpdateAntiTrackingInfoForChannel(this);
+
+  if (MOZ_UNLIKELY(dom::InputReflectionsEnabled())) {
+    dom::ReflectionOnOpen(this);
+  }
 
   // Recalculate the default userAgent header after the AntiTrackingInfo gets
   // updated because we can only know whether the site is exempted from

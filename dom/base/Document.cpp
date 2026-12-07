@@ -121,7 +121,9 @@
 #include "mozilla/StaticPrefs_fission.h"
 #include "mozilla/StaticPrefs_full_screen_api.h"
 #include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/InputReport.h"
+#include "mozilla/dom/ReflectionData.h"
 #include "mozilla/StaticPrefs_layout.h"
 #include "mozilla/StaticPrefs_network.h"
 #include "mozilla/StaticPrefs_page_load.h"
@@ -3433,6 +3435,15 @@ nsresult Document::StartDocumentLoad(const char* aCommand, nsIChannel* aChannel,
              "Bad readyState");
   SetReadyStateInternal(READYSTATE_LOADING);
 
+  if (MOZ_UNLIKELY(InputReflectionsEnabled()) &&
+      !nsCRT::strcmp(aCommand, "view") && !mLoadedAsData) {
+    nsCOMPtr<nsILoadInfo> loadInfo = aChannel->LoadInfo();
+    if (ReflectionData* data = loadInfo->GetReflectionData()) {
+      EnsureReflectionState().SetData(data);
+      RecordPendingReflections(this, data, true);
+    }
+  }
+
   if (nsCRT::strcmp(kLoadAsData, aCommand) == 0) {
     MOZ_RELEASE_ASSERT(mLoadedAsData);
     SetLoadedAsData(true, /* aConsiderForMemoryReporting */ true);
@@ -6171,6 +6182,20 @@ void Document::MaybeEditingStateChanged() {
   }
 }
 
+DocumentReflectionState& Document::EnsureReflectionState() {
+  if (!mReflectionState) {
+    mReflectionState = MakeUnique<DocumentReflectionState>();
+  }
+  return *mReflectionState;
+}
+
+void Document::ReleaseReflectionRecords() {
+  mReflectionRecordsReleased = true;
+  if (mReflectionState) {
+    mReflectionState->ReleaseInto(this);
+  }
+}
+
 void Document::NotifyFetchOrXHRSuccess() {
   if (mShouldNotifyFetchSuccess) {
     nsContentUtils::DispatchEventOnlyToChrome(
@@ -8585,6 +8610,9 @@ void Document::MozSetImageElement(const nsAString& aImageElementId,
 }
 
 void Document::DispatchContentLoadedEvents() {
+  if (!mReflectionRecordsReleased) {
+    ReleaseReflectionRecords();
+  }
   // If you add early returns from this method, make sure you're
   // calling UnblockOnload properly.
 
@@ -10350,6 +10378,10 @@ Document* Document::Open(const Optional<nsAString>& /* unused */,
   // At this point we know this is a valid-enough document.open() call
   // and not a no-op.  Increment our use counter.
   SetUseCounter(eUseCounter_custom_DocumentOpen);
+
+  // Foxhound: what follows is written by script, so reflections stop here.
+  ReleaseReflectionRecords();
+  mReflectionState = nullptr;
 
   // XXX The spec has changed. There is a new step 7 and step 8 has changed
   // a bit.
@@ -12680,6 +12712,9 @@ void Document::OnPageHide(bool aPersisted, EventTarget* aDispatchStartTarget,
                           bool aOnlySystemGroup) {
   // Foxhound: deliver the input reports of this document before pagehide.
   if (InputReportsEnabled()) {
+    if (!mReflectionRecordsReleased) {
+      ReleaseReflectionRecords();
+    }
     if (nsPIDOMWindowInner* inner = GetInnerWindow()) {
       if (inner->GetExtantDoc() == this) {
         FlushInputReports(nsGlobalWindowInner::Cast(inner));

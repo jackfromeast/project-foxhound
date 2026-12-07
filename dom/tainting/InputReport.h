@@ -30,7 +30,13 @@ class StringTaint;
 
 namespace mozilla::dom {
 
-enum class InputReportKind : uint8_t { Read, Enumerate, Property, Compare };
+enum class InputReportKind : uint8_t {
+  Read,
+  Enumerate,
+  Property,
+  Compare,
+  Reflection
+};
 
 // A read of an input, as its report point describes it. Every pointer is
 // borrowed for the call only.
@@ -128,6 +134,16 @@ class MOZ_RAII AutoReportValueRead final {
   const T& mValue;
   const ErrorResult& mRv;
 };
+
+struct ReflectionRecord;
+
+// Adds a "reflection" record aCount times, with its input URL already cut for
+// the receiving document. See dom/tainting/InputReflection.h.
+void AddReflectionRecord(nsIGlobalObject* aGlobal,
+                         const ReflectionRecord& aRecord, uint32_t aCount);
+
+// Counts reflection records dropped before they reached a buffer.
+void AddReflectionDrops(nsIGlobalObject* aGlobal, uint32_t aCount);
 
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);

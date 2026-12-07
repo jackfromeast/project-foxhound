@@ -22,8 +22,10 @@ include "mozilla/dom/ConsoleReportIPCUtils.h";
 include "mozilla/net/CacheInfoIPCTypes.h";
 include "mozilla/AntiTrackingIPCUtils.h";
 include "mozilla/net/ClassOfService.h";
+include "mozilla/dom/ReflectionIPCUtils.h";
 
 using mozilla::OriginAttributes from "mozilla/ipc/BackgroundUtils.h";
+using mozilla::dom::ReflectionWhere from "mozilla/dom/ReflectionTypes.h";
 using mozilla::net::RequestHeaderTuples from "mozilla/net/PHttpChannelParams.h";
 using struct nsHttpAtom from "nsHttp.h";
 [MoveOnly] using class mozilla::net::nsHttpResponseHead from "nsHttpResponseHead.h";
@@ -235,6 +237,36 @@ struct LoadInfoArgs
  * process.  We don't want to use LoadInfoArgs for that since it's
  * too huge and we only care about small subpart of properties anyway.
  */
+// Foxhound: a request parameter a response may reflect. url indexes
+// ReflectionLoadData.urls.
+struct ReflectionCandidate
+{
+  nsCString key;
+  bool keyCut;
+  nsCString value;
+  nsCString subToken;
+  uint32_t url;
+  bool taint;
+};
+
+// Foxhound: a parameter that a response header of the redirect chain reflected.
+struct PendingReflection
+{
+  nsCString key;
+  bool keyCut;
+  nsCString canary;
+  ReflectionWhere where;
+  uint32_t url;
+};
+
+struct ReflectionLoadData
+{
+  nsCString[] urls;
+  ReflectionCandidate[] candidates;
+  PendingReflection[] pending;
+  uint32_t droppedPending;
+};
+
 struct ParentLoadInfoForwarderArgs
 {
   // WebExtextensions' WebRequest API allows extensions to intercept and
@@ -325,6 +357,9 @@ struct ParentLoadInfoForwarderArgs
   nullable nsIURI unstrippedURI;
 
   UserNavigationInvolvement userNavigationInvolvement;
+
+  // Foxhound: see dom/tainting/InputReflection.h.
+  ReflectionLoadData? reflection;
 
   // IMPORTANT: when you add new properites here you must also update
   // LoadInfoToParentLoadInfoForwarder and MergeParentLoadInfoForwarder

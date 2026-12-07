@@ -23,6 +23,7 @@
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CustomEvent.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerPrivate.h"
@@ -57,6 +58,7 @@ constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
 constexpr size_t kByteCap = 4 * 1024 * 1024;
 constexpr uint32_t kKeyCut = 256;
+constexpr uint32_t kCanaryCut = 512;
 constexpr uint32_t kExcerptCut = 128;
 constexpr uint32_t kFilenameCut = 2048;
 constexpr uint32_t kFunctionCut = 160;
@@ -161,6 +163,8 @@ const char* KindName(InputReportKind aKind) {
       return "property";
     case InputReportKind::Compare:
       return "compare";
+    case InputReportKind::Reflection:
+      return "reflection";
   }
   MOZ_CRASH("Unexpected input report kind");
 }
@@ -228,12 +232,18 @@ struct InputReportRecord {
   nsString mInputUrl;
   // The script URL of the dedicated worker that made the record, if any.
   nsString mWorkerUrl;
+  // Reflection records have no site, and say where the canary came back.
+  bool mHasSite = true;
+  const char* mWhere = nullptr;
+  nsString mCanary;
+  bool mCanaryCut = false;
 
   size_t Bytes() const {
     size_t bytes = sizeof(*this) +
                    2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
                         mFunction.Length() + mOrigin.Length() +
-                        mInputUrl.Length() + mWorkerUrl.Length()) +
+                        mInputUrl.Length() + mWorkerUrl.Length() +
+                        mCanary.Length()) +
                    mScriptHash.Length() + mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
@@ -265,6 +275,8 @@ class InputReportBuffer final {
   void Add(JSContext* aCx, const InputRead& aRead,
            const JS::InputReadSite& aSite, const nsAString* aInputUrl,
            const TaintLocation* aLocation = nullptr);
+  void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
+  void AddReflectionDrops(uint32_t aCount);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
   void AddZoneMarkDrops(uint32_t aCount);
@@ -304,7 +316,7 @@ class InputReportBuffer final {
   nsTHashMap<nsCStringHashKey, std::pair<double, uint32_t>> mDedup;
   nsTArray<nsCString> mDirtyCounts;
   nsTHashSet<nsCStringHashKey> mDistinct;
-  uint32_t mDistinctPerKind[4] = {0, 0, 0, 0};
+  uint32_t mDistinctPerKind[5] = {0, 0, 0, 0, 0};
   uint32_t mRepeats = 0;
   uint32_t mCompareRepeats = 0;
   // The distinct keys of compare records per site (vm/InputCompare.h).
@@ -414,6 +426,22 @@ bool DefineAsciiStrings(JSContext* aCx, JS::Handle<JSObject*> aObj,
   return JS_DefineProperty(aCx, aObj, aName, array, JSPROP_ENUMERATE);
 }
 
+bool DefineSite(JSContext* aCx, const InputReportRecord& aRecord,
+                JS::Handle<JSObject*> aObj) {
+  JS::Rooted<JSObject*> site(aCx, NewNullProtoObject(aCx));
+  return site && DefineString(aCx, site, "filename", aRecord.mFilename) &&
+         JS_DefineProperty(aCx, site, "line", aRecord.mLine,
+                           JSPROP_ENUMERATE) &&
+         JS_DefineProperty(aCx, site, "pos", aRecord.mPos, JSPROP_ENUMERATE) &&
+         DefineString(aCx, site, "function", aRecord.mFunction) &&
+         DefineString(aCx, site, "scripthash",
+                      NS_ConvertASCIItoUTF16(aRecord.mScriptHash)) &&
+         JS_DefineProperty(aCx, site, "scriptline", aRecord.mScriptLine,
+                           JSPROP_ENUMERATE) &&
+         JS_DefineProperty(aCx, aObj, "site", site, JSPROP_ENUMERATE) &&
+         DefineAscii(aCx, aObj, "tier", TierName(aRecord.mTier));
+}
+
 bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
                 int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
   JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
@@ -463,17 +491,14 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
                           : !DefineNull(aCx, obj, "excerpt")) {
     return false;
   }
-  JS::Rooted<JSObject*> site(aCx, NewNullProtoObject(aCx));
-  if (!site || !DefineString(aCx, site, "filename", aRecord.mFilename) ||
-      !JS_DefineProperty(aCx, site, "line", aRecord.mLine, JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(aCx, site, "pos", aRecord.mPos, JSPROP_ENUMERATE) ||
-      !DefineString(aCx, site, "function", aRecord.mFunction) ||
-      !DefineString(aCx, site, "scripthash",
-                    NS_ConvertASCIItoUTF16(aRecord.mScriptHash)) ||
-      !JS_DefineProperty(aCx, site, "scriptline", aRecord.mScriptLine,
-                         JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(aCx, obj, "site", site, JSPROP_ENUMERATE) ||
-      !DefineAscii(aCx, obj, "tier", TierName(aRecord.mTier))) {
+  if (!aRecord.mHasSite) {
+    if (!DefineNull(aCx, obj, "site") || !DefineNull(aCx, obj, "tier") ||
+        !DefineAscii(aCx, obj, "where", aRecord.mWhere) ||
+        !DefineString(aCx, obj, "canary", aRecord.mCanary) ||
+        (aRecord.mCanaryCut && !DefineBool(aCx, obj, "canary_cut", true))) {
+      return false;
+    }
+  } else if (!DefineSite(aCx, aRecord, obj)) {
     return false;
   }
   if (aRecord.mChannel) {
@@ -855,6 +880,73 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
     }
     mBytes += bytes;
   }
+  QueueFlush();
+}
+
+void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
+                                      uint32_t aCount) {
+  InputReportRecord record;
+  record.mKind = InputReportKind::Reflection;
+  record.mSource = "server.reflection";
+  record.mOperation = ReflectionWhereName(aReflection.mWhere);
+  record.mWhere = record.mOperation;
+  record.mPresent = true;
+  record.mHasSite = false;
+  record.mHasKey = true;
+  CopyUntaintedUTF8(aReflection.mKey, record.mKey);
+  record.mKeyCut = aReflection.mKeyCut;
+  CutTo(record.mKey, kKeyCut, &record.mKeyCut);
+  CopyUntaintedUTF8(aReflection.mCanary, record.mCanary);
+  CutTo(record.mCanary, kCanaryCut, &record.mCanaryCut);
+  if (!aReflection.mInputUrl.IsEmpty()) {
+    record.mHasInputUrl = true;
+    CopyUntaintedUTF8(aReflection.mInputUrl, record.mInputUrl);
+    CutTo(record.mInputUrl, kFilenameCut);
+  }
+
+  // Length prefixes keep a '|' in the key or canary from colliding.
+  nsAutoCString key;
+  key.AppendPrintf("reflection|%u:", record.mKey.Length());
+  AppendUTF16toUTF8(record.mKey, key);
+  key.AppendPrintf("|%s|%u:", record.mWhere, record.mCanary.Length());
+  AppendUTF16toUTF8(record.mCanary, key);
+
+  if (auto entry = mDedup.Lookup(key)) {
+    entry.Data().second += aCount;
+    if (!mDirtyCounts.Contains(key)) {
+      mDirtyCounts.AppendElement(key);
+    }
+    QueueFlush();
+    return;
+  }
+  Maybe<Admission> admission = Admit(record, key, false, EmptyCString());
+  if (!admission) {
+    return;
+  }
+  size_t bytes = record.Bytes() + 2 * (kEntryOverhead + key.Length());
+  if (mBytes + bytes > kByteCap) {
+    mDropped.mBytes++;
+    mDroppedChanged = true;
+    QueueFlush();
+    return;
+  }
+  mBytes += bytes;
+  Count(*admission, record.mSource);
+  record.mSeq = mNextSeq++;
+  mDedup.InsertOrUpdate(key, std::make_pair(double(record.mSeq), aCount));
+  if (aCount > 1) {
+    mDirtyCounts.AppendElement(key);
+  }
+  if (!mDistinct.Contains(key)) {
+    mDistinct.Insert(key);
+    mDistinctPerKind[uint8_t(record.mKind)]++;
+  }
+  Store(std::move(record));
+}
+
+void InputReportBuffer::AddReflectionDrops(uint32_t aCount) {
+  mDropped.mKindBudget += aCount;
+  mDroppedChanged = true;
   QueueFlush();
 }
 
@@ -1306,6 +1398,19 @@ void ReportURLRead(const char* aSource, const char* aOperation,
   read.mTaintSources = &sources;
   read.mNeedsAttackerSource = true;
   ReportInputRead(read);
+}
+
+void AddReflectionRecord(nsIGlobalObject* aGlobal,
+                         const ReflectionRecord& aRecord, uint32_t aCount) {
+  if (aGlobal && aCount > 0 && InputReportsEnabled()) {
+    aGlobal->EnsureInputReports().AddReflection(aRecord, aCount);
+  }
+}
+
+void AddReflectionDrops(nsIGlobalObject* aGlobal, uint32_t aCount) {
+  if (aGlobal && aCount > 0 && InputReportsEnabled()) {
+    aGlobal->EnsureInputReports().AddReflectionDrops(aCount);
+  }
 }
 
 void FlushInputReports(nsIGlobalObject* aGlobal) {

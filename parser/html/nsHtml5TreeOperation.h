@@ -554,6 +554,12 @@ struct opEnableEncodingMenu {};
 
 struct opMicrotaskCheckpoint {};
 
+// Foxhound: says whether the ops after it came from the network parse.
+struct opSetReflectionScan {
+  explicit opSetReflectionScan(bool aNetwork) : mNetwork(aNetwork) {}
+  bool mNetwork;
+};
+
 typedef mozilla::Variant<
     uninitialized,
     // main HTML5 ops
@@ -574,7 +580,7 @@ typedef mozilla::Variant<
     opMaybeComplainAboutCharset, opMaybeComplainAboutDeepTree, opAddClass,
     opAddViewSourceHref, opAddViewSourceBase, opAddErrorType, opAddLineNumberId,
     opStartLayout, opEnableEncodingMenu, opMicrotaskCheckpoint,
-    opShallowCloneInto>
+    opShallowCloneInto, opSetReflectionScan>
     treeOperation;
 
 class nsHtml5TreeOperation final {

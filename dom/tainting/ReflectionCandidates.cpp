@@ -1,0 +1,308 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "mozilla/dom/ReflectionCandidates.h"
+
+#include <algorithm>
+#include <bitset>
+
+#include "mozilla/Components.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/TextUtils.h"
+#include "mozilla/Utf8.h"
+#include "mozilla/net/NeckoChannelParams.h"
+#include "nsIEffectiveTLDService.h"
+#include "nsIPrincipal.h"
+#include "nsIURI.h"
+#include "nsIURIMutator.h"
+#include "nsNetUtil.h"
+#include "nsReadableUtils.h"
+
+namespace mozilla::dom {
+
+namespace {
+
+int HexValue(char aChar) {
+  if (aChar >= '0' && aChar <= '9') {
+    return aChar - '0';
+  }
+  if (aChar >= 'a' && aChar <= 'f') {
+    return aChar - 'a' + 10;
+  }
+  if (aChar >= 'A' && aChar <= 'F') {
+    return aChar - 'A' + 10;
+  }
+  return -1;
+}
+
+void DecodeFormComponent(const nsACString& aIn, nsCString& aOut) {
+  aOut.Truncate();
+  const char* p = aIn.BeginReading();
+  const char* end = aIn.EndReading();
+  while (p < end) {
+    char c = *p++;
+    if (c == '+') {
+      aOut.Append(' ');
+    } else if (c == '%' && end - p >= 2 && HexValue(p[0]) >= 0 &&
+               HexValue(p[1]) >= 0) {
+      aOut.Append(char((HexValue(p[0]) << 4) | HexValue(p[1])));
+      p += 2;
+    } else {
+      aOut.Append(c);
+    }
+  }
+  if (!IsUtf8(Span(aOut.BeginReading(), aOut.Length()))) {
+    nsAutoString wide;
+    CopyUTF8toUTF16(aOut, wide);
+    CopyUTF16toUTF8(wide, aOut);
+  }
+  aOut.Taint().clear();
+}
+
+void CutUTF8(nsACString& aString, uint32_t aMax) {
+  if (aString.Length() <= aMax) {
+    return;
+  }
+  uint32_t length = aMax;
+  while (length > 0 && (uint8_t(aString[length]) & 0xC0) == 0x80) {
+    length--;
+  }
+  aString.Truncate(length);
+}
+
+bool IsTokenByte(uint8_t aByte) {
+  return IsAsciiAlphanumeric(char(aByte)) || aByte == '-' || aByte == '_';
+}
+
+struct Variety {
+  uint32_t mDistinct = 0;
+  uint32_t mClasses = 0;
+  bool mDigit = false;
+  bool mLetter = false;
+  bool mDashOrUnderscore = false;
+};
+
+Variety VarietyOf(const nsACString& aValue) {
+  std::bitset<256> seen;
+  bool lower = false;
+  bool upper = false;
+  bool other = false;
+  Variety variety;
+  for (uint32_t i = 0; i < aValue.Length(); i++) {
+    char c = aValue[i];
+    uint8_t byte = uint8_t(c);
+    seen.set(byte);
+    if (IsAsciiLowercaseAlpha(c)) {
+      lower = true;
+    } else if (IsAsciiUppercaseAlpha(c)) {
+      upper = true;
+    } else if (IsAsciiDigit(c)) {
+      variety.mDigit = true;
+    } else {
+      other = true;
+      variety.mDashOrUnderscore |= c == '-' || c == '_';
+    }
+  }
+  variety.mLetter = lower || upper;
+  variety.mDistinct = uint32_t(seen.count());
+  variety.mClasses = lower + upper + variety.mDigit + other;
+  return variety;
+}
+
+bool IsOwnOrigin(const nsACString& aValue, nsIURI* aRequest) {
+  if (!aRequest || !(StringBeginsWith(aValue, "http://"_ns,
+                                      nsCaseInsensitiveCStringComparator) ||
+                     StringBeginsWith(aValue, "https://"_ns,
+                                      nsCaseInsensitiveCStringComparator))) {
+    return false;
+  }
+  nsCOMPtr<nsIURI> uri;
+  if (NS_FAILED(NS_NewURI(getter_AddRefs(uri), aValue))) {
+    return false;
+  }
+  nsAutoCString pathQueryRef;
+  if (NS_FAILED(uri->GetPathQueryRef(pathQueryRef)) ||
+      (!pathQueryRef.IsEmpty() && !pathQueryRef.EqualsLiteral("/"))) {
+    return false;
+  }
+  return ReflectionSameOrigin(uri, aRequest);
+}
+
+}  // namespace
+
+uint32_t ReflectionMinLength() {
+  return std::clamp(StaticPrefs::tainting_input_reflection_min_length(), 4u,
+                    256u);
+}
+
+void ParseReflectionQuery(const nsACString& aQuery,
+                          nsTArray<std::pair<nsCString, nsCString>>& aOut) {
+  for (const nsACString& pair : aQuery.Split('&')) {
+    if (pair.IsEmpty()) {
+      continue;
+    }
+    int32_t eq = pair.FindChar('=');
+    nsCString key;
+    nsCString value;
+    if (eq < 0) {
+      DecodeFormComponent(pair, key);
+    } else {
+      DecodeFormComponent(Substring(pair, 0, eq), key);
+      DecodeFormComponent(Substring(pair, eq + 1), value);
+    }
+    aOut.EmplaceBack(std::move(key), std::move(value));
+  }
+}
+
+bool IsReflectionCandidateValue(const nsACString& aValue, nsIURI* aRequest,
+                                uint32_t aMinLength) {
+  uint32_t length = aValue.Length();
+  if (length < aMinLength || length > kReflectionMaxValueBytes) {
+    return false;
+  }
+  Variety variety = VarietyOf(aValue);
+  if (variety.mDistinct < 5) {
+    return false;
+  }
+  if (variety.mClasses < 2 && !(length >= 16 && variety.mDistinct >= 6)) {
+    return false;
+  }
+  return !IsOwnOrigin(aValue, aRequest);
+}
+
+void ReflectionSubToken(const nsACString& aValue, nsACString& aOut) {
+  aOut.Truncate();
+  bool punctuated = false;
+  for (uint32_t i = 0; i < aValue.Length(); i++) {
+    punctuated |= !IsTokenByte(uint8_t(aValue[i]));
+  }
+  if (!punctuated) {
+    return;
+  }
+  uint32_t bestStart = 0;
+  uint32_t bestLength = 0;
+  uint32_t start = 0;
+  uint32_t length = aValue.Length();
+  for (uint32_t i = 0; i <= length; i++) {
+    if (i < length && IsTokenByte(uint8_t(aValue[i]))) {
+      continue;
+    }
+    if (i - start > bestLength) {
+      bestStart = start;
+      bestLength = i - start;
+    }
+    start = i + 1;
+  }
+  if (bestLength < 16) {
+    return;
+  }
+  const nsDependentCSubstring run(aValue, bestStart, bestLength);
+  Variety variety = VarietyOf(run);
+  bool mixed = variety.mDigit && variety.mLetter;
+  bool longPlain =
+      bestLength >= 24 && variety.mDistinct >= 8 && !variety.mDashOrUnderscore;
+  if (variety.mDistinct >= 6 && (mixed || longPlain)) {
+    aOut.Assign(run);
+    aOut.Taint().clear();
+  }
+}
+
+void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
+                           nsTArray<net::ReflectionCandidate>& aOut) {
+  nsAutoCString query;
+  if (!aURI || NS_FAILED(aURI->GetQuery(query)) || query.IsEmpty()) {
+    return;
+  }
+  nsTArray<std::pair<nsCString, nsCString>> pairs;
+  ParseReflectionQuery(query, pairs);
+  uint32_t minLength = ReflectionMinLength();
+  uint32_t added = 0;
+  for (uint32_t i = 0; i < pairs.Length(); i++) {
+    auto& [key, value] = pairs[i];
+    if (key.IsEmpty() || !IsReflectionCandidateValue(value, aURI, minLength)) {
+      continue;
+    }
+    bool duplicate = false;
+    for (uint32_t j = 0; j < i; j++) {
+      duplicate |= pairs[j].first == key && pairs[j].second == value;
+    }
+    if (duplicate) {
+      continue;
+    }
+    if (added == kReflectionMaxCandidatesPerUrl) {
+      return;
+    }
+    bool keyCut = NS_ConvertUTF8toUTF16(key).Length() > kReflectionKeyCut16;
+    CutUTF8(key, kReflectionKeyCutBytes);
+    nsAutoCString subToken;
+    ReflectionSubToken(value, subToken);
+    aOut.AppendElement(net::ReflectionCandidate(key, keyCut, value, subToken,
+                                                aUrlIndex, false));
+    added++;
+  }
+}
+
+void CutReflectionUrl(nsACString& aUrl) { CutUTF8(aUrl, kReflectionUrlCut); }
+
+void ReflectionOriginAndPath(nsIURI* aURI, nsACString& aOut) {
+  aOut.Truncate();
+  nsCOMPtr<nsIURI> stripped;
+  if (NS_FAILED(NS_MutateURI(aURI)
+                    .SetUserPass(""_ns)
+                    .SetQuery(""_ns)
+                    .SetRef(""_ns)
+                    .Finalize(stripped)) ||
+      NS_FAILED(stripped->GetSpec(aOut))) {
+    aOut.Truncate();
+  }
+  CutReflectionUrl(aOut);
+  aOut.Taint().clear();
+}
+
+void ReflectionUrlFor(const nsACString& aUrl, nsIPrincipal* aPrincipal,
+                      nsACString& aOut) {
+  aOut.Truncate();
+  nsCOMPtr<nsIURI> uri;
+  if (aUrl.IsEmpty() || NS_FAILED(NS_NewURI(getter_AddRefs(uri), aUrl))) {
+    return;
+  }
+  if (aPrincipal && aPrincipal->IsSameOrigin(uri)) {
+    aOut.Assign(aUrl);
+    CutReflectionUrl(aOut);
+    aOut.Taint().clear();
+    return;
+  }
+  ReflectionOriginAndPath(uri, aOut);
+}
+
+bool ReflectionSameOrigin(nsIURI* aA, nsIURI* aB) {
+  return aA && aB && NS_SecurityCompareURIs(aA, aB, false);
+}
+
+bool ReflectionSameOrigin(const nsACString& aA, nsIURI* aB) {
+  nsCOMPtr<nsIURI> uri;
+  return NS_SUCCEEDED(NS_NewURI(getter_AddRefs(uri), aA)) &&
+         ReflectionSameOrigin(uri, aB);
+}
+
+void ReflectionSiteKey(nsIURI* aURI, nsACString& aOut) {
+  aOut.Truncate();
+  if (!aURI) {
+    return;
+  }
+  nsCOMPtr<nsIEffectiveTLDService> etld = components::EffectiveTLD::Service();
+  if (etld && NS_SUCCEEDED(etld->GetBaseDomain(aURI, 0, aOut)) &&
+      !aOut.IsEmpty()) {
+    return;
+  }
+  nsAutoCString host;
+  aURI->GetAsciiHost(host);
+  aOut.Assign(host);
+  aOut.Append(':');
+  aOut.AppendInt(NS_GetRealPort(aURI));
+}
+
+}  // namespace mozilla::dom

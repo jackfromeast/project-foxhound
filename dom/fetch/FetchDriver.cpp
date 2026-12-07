@@ -3,6 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "mozilla/dom/FetchDriver.h"
+#include "mozilla/dom/ReflectionData.h"
+#include "mozilla/dom/ReflectionTypes.h"
 
 #include "Fetch.h"
 #include "FetchLog.h"
@@ -1318,6 +1320,9 @@ FetchDriver::OnStartRequest(nsIRequest* aRequest) {
   response->InitChannelInfo(channel);
 
   nsCOMPtr<nsILoadInfo> loadInfo = channel->LoadInfo();
+  if (MOZ_UNLIKELY(InputReflectionsEnabled())) {
+    response->SetReflectionData(loadInfo->GetReflectionData());
+  }
   // Propagate any tainting from the channel back to our response here.  This
   // step is not reflected in the spec because the spec is written such that
   // FetchEvent.respondWith() just passes the already-tainted Response back to

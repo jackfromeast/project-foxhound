@@ -191,6 +191,8 @@ class XMLHttpRequestDoneNotifier;
 
 // Make sure that any non-DOM interfaces added here are also added to
 // nsXMLHttpRequestXPCOMifier.
+class ReflectionScanner;
+
 class XMLHttpRequestMainThread final : public XMLHttpRequest,
                                        public SupportsWeakPtr,
                                        public nsIStreamListener,
@@ -623,6 +625,9 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   // Only used for DEFAULT and TEXT responseTypes.
   XMLHttpRequestString mResponseText;
 
+  UniquePtr<ReflectionScanner> mReflectionScanner;
+  uint32_t mReflectionScanned = 0;
+
   // For DEFAULT responseType we use this to keep track of how far we've
   // lazily decoded from mResponseBody to mResponseText
   uint32_t mResponseBodyDecodedPos;
@@ -766,6 +771,11 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   bool mIsMappedArrayBuffer;
 
   void ResetResponse();
+
+  // Foxhound: Wave 4. Records the header reflections of the response and keeps
+  // its candidates; then scans the response text as far as it has arrived.
+  void StartReflections(nsIChannel* aChannel);
+  void ScanReflections(nsAString& aText);
 
   bool ShouldBlockAuthPrompt();
 

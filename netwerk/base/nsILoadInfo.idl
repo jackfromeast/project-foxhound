@@ -34,6 +34,7 @@ class ClientInfo;
 class ClientSource;
 struct FeaturePolicyInfo;
 class PerformanceStorage;
+class ReflectionData;
 class ServiceWorkerDescriptor;
 enum class RequestMode : uint8_t;
 enum class ForceMediaDocument : uint8_t;
@@ -57,6 +58,7 @@ native OriginAttributes(mozilla::OriginAttributes);
 [ref] native const_MaybeRFPTargetSet(const mozilla::Maybe<mozilla::RFPTargetSet>);
       native RFPTargetSet(mozilla::RFPTargetSet);
 [ptr] native PerformanceStoragePtr(mozilla::dom::PerformanceStorage);
+[ptr] native ReflectionDataPtr(mozilla::dom::ReflectionData);
       native LoadTainting(mozilla::LoadTainting);
       native CSPRef(already_AddRefed<nsIContentSecurityPolicy>);
       native PolicyContainerRef(already_AddRefed<nsIPolicyContainer>);
@@ -1416,6 +1418,17 @@ interface nsILoadInfo : nsISupports
    */
   [noscript, nostdcall, notxpcom]
   PerformanceStoragePtr GetPerformanceStorage();
+
+  /**
+   * Foxhound: the request parameters a response may reflect and the header
+   * reflections of its redirect chain, see dom/tainting/InputReflection.h.
+   * The data is immutable; setting replaces it.
+   */
+  [noscript, nostdcall, notxpcom]
+  ReflectionDataPtr GetReflectionData();
+
+  [noscript, nostdcall, notxpcom]
+  void SetReflectionData(in ReflectionDataPtr aData);
 
   /**
    * Returns the CSP (or Preload CSP for preloads) which should be enforced

@@ -10,12 +10,28 @@ EXPORTS += [
 ]
 
 EXPORTS.mozilla.dom += [
+    "InputReflection.h",
     "InputReport.h",
+    "ReflectionCandidates.h",
+    "ReflectionChannel.h",
+    "ReflectionData.h",
+    "ReflectionIPCUtils.h",
+    "ReflectionMatcher.h",
+    "ReflectionStore.h",
+    "ReflectionTypes.h",
 ]
 
 UNIFIED_SOURCES += [
     "InputReport.cpp",
     "nsTaintingUtils.cpp",
+]
+
+SOURCES += [
+    "InputReflection.cpp",
+    "ReflectionCandidates.cpp",
+    "ReflectionChannel.cpp",
+    "ReflectionMatcher.cpp",
+    "ReflectionStore.cpp",
 ]
 
 LOCAL_INCLUDES += [

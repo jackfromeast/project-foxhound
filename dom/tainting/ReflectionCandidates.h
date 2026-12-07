@@ -1,0 +1,80 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/*
+ * Foxhound: which request parameters Wave 4 looks for in responses. See
+ * "Candidates" in taint/docs/InputReports.md.
+ */
+
+#ifndef mozilla_dom_ReflectionCandidates_h
+#define mozilla_dom_ReflectionCandidates_h
+
+#include <utility>
+
+#include "nsString.h"
+#include "nsTArray.h"
+
+class nsIURI;
+class nsIPrincipal;
+
+namespace mozilla {
+
+namespace net {
+class ReflectionCandidate;
+}  // namespace net
+
+namespace dom {
+
+inline constexpr uint32_t kReflectionMaxValueBytes = 512;
+inline constexpr uint32_t kReflectionMaxCandidatesPerUrl = 32;
+inline constexpr uint32_t kReflectionUrlCut = 2048;
+inline constexpr uint32_t kReflectionKeyCut16 = 256;
+inline constexpr uint32_t kReflectionKeyCutBytes = 768;
+
+// The current min_length pref, clamped.
+uint32_t ReflectionMinLength();
+
+// Splits an application/x-www-form-urlencoded query into decoded pairs, with
+// invalid UTF-8 replaced by U+FFFD.
+void ParseReflectionQuery(const nsACString& aQuery,
+                          nsTArray<std::pair<nsCString, nsCString>>& aOut);
+
+// Whether a decoded parameter value of a request to aRequest is a candidate.
+bool IsReflectionCandidateValue(const nsACString& aValue, nsIURI* aRequest,
+                                uint32_t aMinLength);
+
+// The token inside a value with punctuation that is looked for on its own, or
+// an empty string.
+void ReflectionSubToken(const nsACString& aValue, nsACString& aOut);
+
+// Appends the candidates of aURI's query, at most
+// kReflectionMaxCandidatesPerUrl, each pointing at URL index aUrlIndex.
+void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
+                           nsTArray<net::ReflectionCandidate>& aOut);
+
+// Cuts aUrl to kReflectionUrlCut bytes without splitting a UTF-8 sequence.
+void CutReflectionUrl(nsACString& aUrl);
+
+// aURI's spec without user, password, query and fragment.
+void ReflectionOriginAndPath(nsIURI* aURI, nsACString& aOut);
+
+// aUrl unchanged when it is same-origin with aPrincipal, else its origin and
+// path, cut to kReflectionUrlCut.
+void ReflectionUrlFor(const nsACString& aUrl, nsIPrincipal* aPrincipal,
+                      nsACString& aOut);
+
+// Whether two URLs have the same scheme, host and port.
+bool ReflectionSameOrigin(nsIURI* aA, nsIURI* aB);
+bool ReflectionSameOrigin(const nsACString& aA, nsIURI* aB);
+
+// The eTLD+1 of aURI, or host:port for IP literals and hosts without a public
+// suffix.
+void ReflectionSiteKey(nsIURI* aURI, nsACString& aOut);
+
+}  // namespace dom
+}  // namespace mozilla
+
+#endif  // mozilla_dom_ReflectionCandidates_h

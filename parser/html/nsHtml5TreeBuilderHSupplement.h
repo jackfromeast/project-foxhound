@@ -38,6 +38,9 @@ nsresult mBroken;
 // associated with the more complex path. See comments in
 // `nsHtml5TreeBuilder::createElement` in the CppSupplement for details.
 bool mCurrentHtmlScriptCannotDocumentWriteOrBlock;
+// Foxhound: when set, every flushed batch starts with an opSetReflectionScan
+// that carries this value, true for the network parse.
+mozilla::Maybe<bool> mReflectionMarker;
 bool mPreventScriptExecution;
 /**
  * Whether to actually generate speculative load operations that actually
@@ -161,6 +164,8 @@ void FlushLoads();
  *                           treat the first speculation as an
  *                           encoding speculation.
  */
+void SetReflectionMarker(bool aNetwork) { mReflectionMarker = mozilla::Some(aNetwork); }
+
 void SetDocumentCharset(NotNull<const Encoding*> aEncoding,
                         nsCharsetSource aCharsetSource,
                         bool aCommitEncodingSpeculation);

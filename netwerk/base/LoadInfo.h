@@ -32,6 +32,7 @@ namespace mozilla {
 
 namespace dom {
 class PerformanceStorage;
+class ReflectionData;
 class XMLHttpRequestMainThread;
 class CanonicalBrowsingContext;
 class WindowGlobalParent;
@@ -501,6 +502,7 @@ class LoadInfo final : public nsILoadInfo {
   Maybe<mozilla::dom::ClientInfo> mInitialClientInfo;
   Maybe<mozilla::dom::ServiceWorkerDescriptor> mController;
   RefPtr<mozilla::dom::PerformanceStorage> mPerformanceStorage;
+  RefPtr<mozilla::dom::ReflectionData> mReflectionData;
 
   nsWeakPtr mLoadingContext;
   nsWeakPtr mContextForTopLevelLoad;

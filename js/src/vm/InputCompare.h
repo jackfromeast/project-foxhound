@@ -18,11 +18,14 @@
 #include <stdint.h>
 
 #include "jstaint.h"
+#include "js/CallArgs.h"
 #include "js/RootingAPI.h"
 #include "js/TypeDecls.h"
 #include "vm/Opcodes.h"
 
 namespace js {
+
+class RegExpObject;
 
 // The operation of a record. Each value also decides which self-hosted
 // frames may stand between the record point and the page frame.
@@ -35,6 +38,21 @@ enum class InputCompareOp : uint8_t {
   ArrayIncludes,
   ArrayIndexOf,
   ArrayLastIndexOf,
+};
+
+// The String.prototype search a record point serves. The record's operation
+// can differ: an indexOf made by String.prototype.replace records "replace".
+enum class InputSearch : uint8_t {
+  Includes,
+  IndexOf,
+  LastIndexOf,
+  StartsWith,
+  EndsWith,
+  FlatSearch,
+  FlatMatch,
+  Replace,
+  ReplaceAll,
+  Split,
 };
 
 // The equality op of a page's JSOp::StrictEq, StrictNe, Eq or Ne.
@@ -54,6 +72,22 @@ void RecordInputCompareEquality(JSContext* cx, JS::HandleString lhs,
 void RecordInputCompareValues(JSContext* cx, JS::HandleValue lhs,
                               JS::HandleValue rhs, bool equal,
                               InputCompareOp op);
+
+// A string search of |needle| in |haystack|. |fromPosition| says that an
+// indexOf started past the first character.
+void RecordInputCompareSearch(JSContext* cx, JS::HandleString haystack,
+                              JS::HandleString needle, bool present,
+                              InputSearch search, bool fromPosition = false);
+
+// A String.prototype search native that has returned: its receiver and first
+// argument as it left them, and its result in rval.
+void RecordInputCompareSearchNative(JSContext* cx, const JS::CallArgs& args,
+                                    InputSearch search);
+
+// An execution of |regexp| on |input| from |lastIndex|.
+void RecordInputCompareRegExp(JSContext* cx, JS::HandleString input,
+                              JS::Handle<RegExpObject*> regexp, bool matched,
+                              int32_t lastIndex);
 
 // Replays the dense search of an Array search native over the elements it
 // visited, from |start| towards |end| (inclusive, either direction), and

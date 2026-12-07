@@ -58,6 +58,7 @@
 #include "util/StringBuilder.h"
 #include "util/Unicode.h"
 #include "vm/GlobalObject.h"
+#include "vm/InputCompare.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
 #include "vm/RegExpObject.h"
@@ -2903,7 +2904,7 @@ static MOZ_ALWAYS_INLINE bool ReportErrorIfFirstArgIsRegExp(
 
 // ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
 // 22.1.3.8 String.prototype.includes ( searchString [ , position ] )
-bool js::str_includes(JSContext* cx, unsigned argc, Value* vp) {
+static bool StrIncludesImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "includes");
   CallArgs args = CallArgsFromVp(argc, vp);
 
@@ -2942,8 +2943,20 @@ bool js::str_includes(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
-bool js::StringIncludes(JSContext* cx, HandleString string,
-                        HandleString searchString, bool* result) {
+// Foxhound: records the search (vm/InputCompare.h).
+bool js::str_includes(JSContext* cx, unsigned argc, Value* vp) {
+  if (!StrIncludesImpl(cx, argc, vp)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearchNative(cx, CallArgsFromVp(argc, vp),
+                                   InputSearch::Includes);
+  }
+  return true;
+}
+
+static bool StringIncludesImpl(JSContext* cx, HandleString string,
+                               HandleString searchString, bool* result) {
   JSLinearString* text = string->ensureLinear(cx);
   if (!text) {
     return false;
@@ -2960,7 +2973,19 @@ bool js::StringIncludes(JSContext* cx, HandleString string,
 
 // ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
 // 22.1.3.9 String.prototype.indexOf ( searchString [ , position ] )
-bool js::str_indexOf(JSContext* cx, unsigned argc, Value* vp) {
+bool js::StringIncludes(JSContext* cx, HandleString string,
+                        HandleString searchString, bool* result) {
+  if (!StringIncludesImpl(cx, string, searchString, result)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, string, searchString, *result,
+                             InputSearch::Includes);
+  }
+  return true;
+}
+
+static bool StrIndexOfImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "indexOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
@@ -3001,8 +3026,19 @@ bool js::str_indexOf(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
-bool js::StringIndexOf(JSContext* cx, HandleString string,
-                       HandleString searchString, int32_t* result) {
+bool js::str_indexOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (!StrIndexOfImpl(cx, argc, vp)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearchNative(cx, CallArgsFromVp(argc, vp),
+                                   InputSearch::IndexOf);
+  }
+  return true;
+}
+
+static bool StringIndexOfImpl(JSContext* cx, HandleString string,
+                              HandleString searchString, int32_t* result) {
   if (string == searchString) {
     *result = 0;
     return true;
@@ -3019,6 +3055,18 @@ bool js::StringIndexOf(JSContext* cx, HandleString string,
   }
 
   *result = StringMatch(text, searchStr, 0);
+  return true;
+}
+
+bool js::StringIndexOf(JSContext* cx, HandleString string,
+                       HandleString searchString, int32_t* result) {
+  if (!StringIndexOfImpl(cx, string, searchString, result)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, string, searchString, *result != -1,
+                             InputSearch::IndexOf);
+  }
   return true;
 }
 
@@ -3079,7 +3127,7 @@ static int32_t LastIndexOf(const JSLinearString* text,
 
 // ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
 // 22.1.3.11 String.prototype.lastIndexOf ( searchString [ , position ] )
-static bool str_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
+static bool StrLastIndexOfImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "lastIndexOf");
   CallArgs args = CallArgsFromVp(argc, vp);
 
@@ -3154,8 +3202,20 @@ static bool str_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
-bool js::StringLastIndexOf(JSContext* cx, HandleString string,
-                           HandleString searchString, int32_t* result) {
+static bool str_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
+  if (!StrLastIndexOfImpl(cx, argc, vp)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearchNative(cx, CallArgsFromVp(argc, vp),
+                                   InputSearch::LastIndexOf);
+  }
+  return true;
+}
+
+static bool StringLastIndexOfImpl(JSContext* cx, HandleString string,
+                                  HandleString searchString,
+                                  int32_t* result) {
   if (string == searchString) {
     *result = 0;
     return true;
@@ -3194,7 +3254,19 @@ bool js::StringLastIndexOf(JSContext* cx, HandleString string,
 
 // ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
 // 22.1.3.24 String.prototype.startsWith ( searchString [ , position ] )
-static bool str_startsWith(JSContext* cx, unsigned argc, Value* vp) {
+bool js::StringLastIndexOf(JSContext* cx, HandleString string,
+                           HandleString searchString, int32_t* result) {
+  if (!StringLastIndexOfImpl(cx, string, searchString, result)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, string, searchString, *result != -1,
+                             InputSearch::LastIndexOf);
+  }
+  return true;
+}
+
+static bool StrStartsWithImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "startsWith");
   CallArgs args = CallArgsFromVp(argc, vp);
 
@@ -3246,8 +3318,19 @@ static bool str_startsWith(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
-bool js::StringStartsWith(JSContext* cx, HandleString string,
-                          HandleString searchString, bool* result) {
+static bool str_startsWith(JSContext* cx, unsigned argc, Value* vp) {
+  if (!StrStartsWithImpl(cx, argc, vp)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearchNative(cx, CallArgsFromVp(argc, vp),
+                                   InputSearch::StartsWith);
+  }
+  return true;
+}
+
+static bool StringStartsWithImpl(JSContext* cx, HandleString string,
+                                 HandleString searchString, bool* result) {
   if (searchString->length() > string->length()) {
     *result = false;
     return true;
@@ -3269,7 +3352,19 @@ bool js::StringStartsWith(JSContext* cx, HandleString string,
 
 // ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
 // 22.1.3.7 String.prototype.endsWith ( searchString [ , endPosition ] )
-static bool str_endsWith(JSContext* cx, unsigned argc, Value* vp) {
+bool js::StringStartsWith(JSContext* cx, HandleString string,
+                          HandleString searchString, bool* result) {
+  if (!StringStartsWithImpl(cx, string, searchString, result)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, string, searchString, *result,
+                             InputSearch::StartsWith);
+  }
+  return true;
+}
+
+static bool StrEndsWithImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "endsWith");
   CallArgs args = CallArgsFromVp(argc, vp);
 
@@ -3323,8 +3418,19 @@ static bool str_endsWith(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
-bool js::StringEndsWith(JSContext* cx, HandleString string,
-                        HandleString searchString, bool* result) {
+static bool str_endsWith(JSContext* cx, unsigned argc, Value* vp) {
+  if (!StrEndsWithImpl(cx, argc, vp)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearchNative(cx, CallArgsFromVp(argc, vp),
+                                   InputSearch::EndsWith);
+  }
+  return true;
+}
+
+static bool StringEndsWithImpl(JSContext* cx, HandleString string,
+                               HandleString searchString, bool* result) {
   if (searchString->length() > string->length()) {
     *result = false;
     return true;
@@ -3343,6 +3449,18 @@ bool js::StringEndsWith(JSContext* cx, HandleString string,
   uint32_t start = str->length() - searchStr->length();
 
   *result = HasSubstringAt(str, searchStr, start);
+  return true;
+}
+
+bool js::StringEndsWith(JSContext* cx, HandleString string,
+                        HandleString searchString, bool* result) {
+  if (!StringEndsWithImpl(cx, string, searchString, result)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, string, searchString, *result,
+                             InputSearch::EndsWith);
+  }
   return true;
 }
 
@@ -3895,6 +4013,12 @@ static JSString* ReplaceStringRaw(JSContext* cx, HandleString string,
     match = StringMatch(&string->asLinear(), pat, 0);
   }
 
+  // Foxhound: records the search (vm/InputCompare.h).
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, string, pattern, match >= 0,
+                             InputSearch::Replace);
+  }
+
   if (match < 0) {
     // Foxhound: copy string to add taint operation later on
     return NewDependentString(cx, string, 0, string->length());
@@ -4196,6 +4320,21 @@ JSString* js::str_replaceAll_string_raw(JSContext* cx, HandleString string,
                                         HandleString replaceString) {
   const size_t stringLength = string->length();
   const size_t searchLength = searchString->length();
+
+  // Foxhound: records the search (vm/InputCompare.h).
+  if (MOZ_UNLIKELY(InputComparisonsEnabled()) && searchLength > 0 &&
+      string->isTainted()) {
+    bool found = false;
+    if (searchLength <= stringLength) {
+      if (!string->ensureLinear(cx) || !searchString->ensureLinear(cx)) {
+        return nullptr;
+      }
+      found = StringMatch(&string->asLinear(), &searchString->asLinear(),
+                          0) != -1;
+    }
+    RecordInputCompareSearch(cx, string, searchString, found,
+                             InputSearch::ReplaceAll);
+  }
 
   // Directly return when we're guaranteed to find no match.
   if (searchLength > stringLength) {
@@ -4513,6 +4652,15 @@ ArrayObject* js::StringSplitString(JSContext* cx, HandleString str,
   Rooted<JSLinearString*> linearSep(cx, sep->ensureLinear(cx));
   if (!linearSep) {
     return nullptr;
+  }
+
+  // Foxhound: records the search (vm/InputCompare.h). Present is whether the
+  // separator occurs, also when a limit stops the split early.
+  if (MOZ_UNLIKELY(InputComparisonsEnabled()) && linearSep->length() > 0 &&
+      linearStr->isTainted()) {
+    RecordInputCompareSearch(cx, linearStr, linearSep,
+                             StringMatch(linearStr, linearSep, 0) != -1,
+                             InputSearch::Split);
   }
 
   if (linearSep->length() == 0) {
@@ -5648,6 +5796,12 @@ bool js::FlatStringMatch(JSContext* cx, unsigned argc, Value* vp) {
     return true;
   }
 
+  // Foxhound: records the search (vm/InputCompare.h).
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, str, pattern, match >= 0,
+                             InputSearch::FlatMatch);
+  }
+
   return BuildFlatMatchArray(cx, str, pattern, match, args.rval());
 }
 
@@ -5658,8 +5812,8 @@ bool js::FlatStringSearch(JSContext* cx, unsigned argc, Value* vp) {
   MOZ_ASSERT(args[1].isString());
   MOZ_ASSERT(cx->realm()->realmFuses.optimizeRegExpPrototypeFuse.intact());
 
-  JSString* str = args[0].toString();
-  JSString* pattern = args[1].toString();
+  RootedString str(cx, args[0].toString());
+  RootedString pattern(cx, args[1].toString());
 
   bool isFlat = false;
   int32_t match = 0;
@@ -5670,6 +5824,12 @@ bool js::FlatStringSearch(JSContext* cx, unsigned argc, Value* vp) {
   if (!isFlat) {
     args.rval().setInt32(-2);
     return true;
+  }
+
+  // Foxhound: records the search (vm/InputCompare.h).
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareSearch(cx, str, pattern, match >= 0,
+                             InputSearch::FlatSearch);
   }
 
   args.rval().setInt32(match);

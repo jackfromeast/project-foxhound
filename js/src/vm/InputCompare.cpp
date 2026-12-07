@@ -15,6 +15,7 @@
 #include "vm/JSFunction.h"
 #include "vm/NativeObject.h"
 #include "vm/Realm.h"
+#include "vm/RegExpObject.h"
 #include "vm/SelfHosting.h"
 #include "vm/StringType.h"
 
@@ -176,17 +177,18 @@ size_t CopyStringPrefix(JSString* root, char16_t (&dst)[Cap]) {
 }
 
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
-            JSString* needle, bool present, InputCompareOp op) {
+            JSString* needle, bool present, OpInfo info,
+            const char* flags = nullptr) {
   char16_t key[kKeyCopyLimit];
   char16_t excerpt[kExcerptCopyLimit];
   size_t keyLength = CopyStringPrefix(needle, key);
   size_t excerptLength = CopyStringPrefix(haystack, excerpt);
 
-  OpInfo info = InfoOf(op);
   JS::InputRecord record;
   record.kind = "compare";
   record.source = info.source;
   record.operation = info.operation;
+  record.flags = flags;
   record.key = key;
   record.keyLength = keyLength;
   record.hasKey = true;
@@ -216,8 +218,160 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
       !IsPageLevel(cx)) {
     return false;
   }
-  Report(cx, haystack, mask, needle, equal, op);
+  Report(cx, haystack, mask, needle, equal, InfoOf(op));
   return true;
+}
+
+// The attacker mask of a directed operation's input, or 0 when the operation
+// is not recorded: the input needs a recorded source, and the needle none.
+uint32_t DirectedInputMask(JSString* input, JSString* needle) {
+  uint32_t mask = AttackerMask(input);
+  if ((mask & kCompareSourceMask) == 0u ||
+      (needle && AttackerMask(needle) != 0u)) {
+    return 0u;
+  }
+  return mask;
+}
+
+// The named self-hosted frames of a record point, innermost first.
+struct SelfHostedFrames {
+  static constexpr size_t Max = 4;
+  PropertyName* names[Max] = {};
+  size_t count = 0;
+};
+
+bool ReadSelfHostedFrames(JSContext* cx, SelfHostedFrames* frames) {
+  return WalkSelfHostedFrames(cx, [frames](PropertyName* name) {
+    if (frames->count < SelfHostedFrames::Max) {
+      frames->names[frames->count] = name;
+    }
+    frames->count++;
+  });
+}
+
+bool IsOnlyFrame(const SelfHostedFrames& frames, const char* name) {
+  return frames.count == 1 &&
+         StringEqualsAscii(frames.names[0], name, strlen(name));
+}
+
+// The operation of a string search record, or null when it is not recorded.
+const char* SearchOperation(JSContext* cx, InputSearch search, bool present,
+                            bool fromPosition) {
+  SelfHostedFrames frames;
+  if (!ReadSelfHostedFrames(cx, &frames)) {
+    return nullptr;
+  }
+  switch (search) {
+    case InputSearch::Includes:
+      return frames.count == 0 ? "includes" : nullptr;
+    case InputSearch::LastIndexOf:
+      return frames.count == 0 ? "lastIndexOf" : nullptr;
+    case InputSearch::StartsWith:
+      return frames.count == 0 ? "startsWith" : nullptr;
+    case InputSearch::EndsWith:
+      return frames.count == 0 ? "endsWith" : nullptr;
+    case InputSearch::IndexOf:
+      if (frames.count == 0) {
+        return "indexOf";
+      }
+      if (IsOnlyFrame(frames, "String_replace")) {
+        return "replace";
+      }
+      // A callable replacer's loop ends with a miss past the first match.
+      if (IsOnlyFrame(frames, "String_replaceAll") &&
+          (present || !fromPosition)) {
+        return "replaceAll";
+      }
+      return nullptr;
+    case InputSearch::FlatSearch:
+      return IsOnlyFrame(frames, "String_search") ? "search" : nullptr;
+    case InputSearch::FlatMatch:
+      return IsOnlyFrame(frames, "String_match") ? "match" : nullptr;
+    case InputSearch::Replace:
+      return IsOnlyFrame(frames, "String_replace") ? "replace" : nullptr;
+    case InputSearch::ReplaceAll:
+      return IsOnlyFrame(frames, "String_replaceAll") ? "replaceAll"
+                                                       : nullptr;
+    case InputSearch::Split:
+      return IsOnlyFrame(frames, "String_split") ? "split" : nullptr;
+  }
+  MOZ_CRASH("Unexpected input search");
+}
+
+// Whether the miss that ends a loop the engine runs itself is dropped.
+enum class TrailingMiss : uint8_t { Kept, DroppedIfGlobal, Dropped };
+
+struct RegExpOp {
+  const char* frame;
+  const char* operation;
+  TrailingMiss trailing;
+};
+
+constexpr RegExpOp kRegExpOps[] = {
+    {"RegExpTest", "test", TrailingMiss::Kept},
+    {"RegExp_prototype_Exec", "exec", TrailingMiss::Kept},
+    {"String_match", "match", TrailingMiss::DroppedIfGlobal},
+    {"RegExpMatch", "match", TrailingMiss::DroppedIfGlobal},
+    {"RegExpStringIteratorNext", "matchAll", TrailingMiss::Dropped},
+    {"String_search", "search", TrailingMiss::Kept},
+    {"RegExpSearch", "search", TrailingMiss::Kept},
+    {"String_replace", "replace", TrailingMiss::DroppedIfGlobal},
+    {"RegExpReplace", "replace", TrailingMiss::DroppedIfGlobal},
+    {"String_replaceAll", "replaceAll", TrailingMiss::DroppedIfGlobal},
+    {"String_split", "split", TrailingMiss::Dropped},
+    {"RegExpSplit", "split", TrailingMiss::Dropped},
+};
+
+const RegExpOp* FindRegExpOp(PropertyName* name) {
+  for (const RegExpOp& op : kRegExpOps) {
+    if (StringEqualsAscii(name, op.frame, strlen(op.frame))) {
+      return &op;
+    }
+  }
+  return nullptr;
+}
+
+// The operation of a RegExp record: the outermost self-hosted frame that is
+// a RegExp or String method. Other self-hosted code that drives it, such as
+// Array.from over a matchAll iterator, is skipped.
+const RegExpOp* RegExpOperation(JSContext* cx) {
+  const RegExpOp* found = nullptr;
+  bool walked = WalkSelfHostedFrames(cx, [&found](PropertyName* name) {
+    if (const RegExpOp* op = FindRegExpOp(name)) {
+      found = op;
+    }
+  });
+  return walked ? found : nullptr;
+}
+
+// The flags in the order RegExp.prototype.flags gives them.
+void FormatFlags(JS::RegExpFlags flags, char (&out)[9]) {
+  size_t n = 0;
+  if (flags.hasIndices()) {
+    out[n++] = 'd';
+  }
+  if (flags.global()) {
+    out[n++] = 'g';
+  }
+  if (flags.ignoreCase()) {
+    out[n++] = 'i';
+  }
+  if (flags.multiline()) {
+    out[n++] = 'm';
+  }
+  if (flags.dotAll()) {
+    out[n++] = 's';
+  }
+  if (flags.unicode()) {
+    out[n++] = 'u';
+  }
+  if (flags.unicodeSets()) {
+    out[n++] = 'v';
+  }
+  if (flags.sticky()) {
+    out[n++] = 'y';
+  }
+  out[n] = 0;
 }
 
 }  // namespace
@@ -249,6 +403,74 @@ void js::RecordInputCompareValues(JSContext* cx, HandleValue lhs,
   if (lhs.isString() && rhs.isString()) {
     RecordPair(cx, lhs.toString(), rhs.toString(), equal, op);
   }
+}
+
+void js::RecordInputCompareSearch(JSContext* cx, HandleString haystack,
+                                  HandleString needle, bool present,
+                                  InputSearch search, bool fromPosition) {
+  if (haystack == needle || needle->empty() || !RecordGateOpen(cx)) {
+    return;
+  }
+  uint32_t mask = DirectedInputMask(haystack, needle);
+  if (mask == 0u) {
+    return;
+  }
+  const char* operation = SearchOperation(cx, search, present, fromPosition);
+  if (!operation) {
+    return;
+  }
+  Report(cx, haystack, mask, needle, present, {"string", operation});
+}
+
+void js::RecordInputCompareSearchNative(JSContext* cx, const CallArgs& args,
+                                        InputSearch search) {
+  // A receiver or needle that is no string was converted inside the native,
+  // and converting it again here could run script.
+  if (!args.thisv().isString() || !args.get(0).isString()) {
+    return;
+  }
+  bool present = args.rval().isBoolean() ? args.rval().toBoolean()
+                                         : args.rval().toNumber() != -1;
+  bool fromPosition =
+      args.length() > 1 && args[1].isNumber() && args[1].toNumber() > 0;
+  RootedString haystack(cx, args.thisv().toString());
+  RootedString needle(cx, args[0].toString());
+  RecordInputCompareSearch(cx, haystack, needle, present, search,
+                           fromPosition);
+}
+
+void js::RecordInputCompareRegExp(JSContext* cx, HandleString input,
+                                  Handle<RegExpObject*> regexp, bool matched,
+                                  int32_t lastIndex) {
+  if (!RecordGateOpen(cx)) {
+    return;
+  }
+  uint32_t mask = DirectedInputMask(input, nullptr);
+  if (mask == 0u) {
+    return;
+  }
+  const RegExpOp* op = RegExpOperation(cx);
+  if (!op) {
+    return;
+  }
+  JS::RegExpFlags flags = regexp->getFlags();
+  if (!matched && lastIndex > 0 &&
+      (op->trailing == TrailingMiss::Dropped ||
+       (op->trailing == TrailingMiss::DroppedIfGlobal && flags.global()))) {
+    return;
+  }
+  Rooted<JSAtom*> source(cx, regexp->getSource());
+  if (!source || source->empty()) {
+    return;
+  }
+  Rooted<JSLinearString*> key(cx, EscapeRegExpPattern(cx, source));
+  if (!key) {
+    cx->clearPendingException();
+    return;
+  }
+  char flagChars[9];
+  FormatFlags(flags, flagChars);
+  Report(cx, input, mask, key, matched, {"RegExp", op->operation}, flagChars);
 }
 
 void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,

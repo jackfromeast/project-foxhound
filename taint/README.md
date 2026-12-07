@@ -143,6 +143,14 @@ by the markup of each node with run-or-load taint in their shadow roots, which
 the markup of the inserted nodes does not contain. The nodes are marked only
 once the report went out.
 
+With the canary fallback on, a Foxtrot canary token without an attacker source
+counts as run-or-load data too, and every sink reports a string whose token
+lost its attacker taint, with a `canary` source operation on the token (pref
+`tainting.source.canary`, see [docs/Sinks.md](docs/Sinks.md)). The pref of
+every sink gates it, including `tainting.sink.eval` and
+`tainting.sink.Function.ctor`. The `source.src` and `source.srcset` sinks have
+the prefs `tainting.sink.source.src` and `tainting.sink.source.srcset`.
+
 In dom/base/Location.cpp
 * location.hash
 * location.host

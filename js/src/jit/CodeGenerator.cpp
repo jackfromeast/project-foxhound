@@ -14959,6 +14959,13 @@ void CodeGenerator::visitStringStartsWithInline(LStringStartsWithInline* lir) {
   auto* ool = oolCallVM<Fn, js::StringStartsWith>(
       lir, ArgList(string, ImmGCPtr(searchString)), StoreRegisterTo(output));
 
+  // Foxhound: a guarded search records a tainted string (vm/InputCompare.h).
+  if (lir->mirRaw()->isGuard()) {
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(string, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   ool->entry());
+  }
+
   masm.move32(Imm32(0), output);
 
   // Can't be a prefix when the string is smaller than the search string.
@@ -15036,6 +15043,13 @@ void CodeGenerator::visitStringEndsWithInline(LStringEndsWithInline* lir) {
   using Fn = bool (*)(JSContext*, HandleString, HandleString, bool*);
   auto* ool = oolCallVM<Fn, js::StringEndsWith>(
       lir, ArgList(string, ImmGCPtr(searchString)), StoreRegisterTo(output));
+
+  // Foxhound: a guarded search records a tainted string (vm/InputCompare.h).
+  if (lir->mirRaw()->isGuard()) {
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(string, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   ool->entry());
+  }
 
   masm.move32(Imm32(0), output);
 

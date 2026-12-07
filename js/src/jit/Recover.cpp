@@ -1843,6 +1843,8 @@ bool RStringSplit::recover(JSContext* cx, SnapshotIterator& iter) const {
   RootedString str(cx, iter.readString());
   RootedString sep(cx, iter.readString());
 
+  // Foxhound: no comparison record in the middle of a bailout.
+  AutoSuppressInputCompareRecord suppress(cx);
   JSObject* res = StringSplitString(cx, str, sep, INT32_MAX);
   if (!res) {
     return false;
@@ -2392,6 +2394,8 @@ bool RStringReplace::recover(JSContext* cx, SnapshotIterator& iter) const {
   RootedString pattern(cx, iter.readString());
   RootedString replace(cx, iter.readString());
 
+  // Foxhound: no comparison record in the middle of a bailout.
+  AutoSuppressInputCompareRecord suppress(cx);
   JSString* result =
       isFlatReplacement_
           ? js::StringFlatReplaceString(cx, string, pattern, replace)

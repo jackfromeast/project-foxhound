@@ -3099,7 +3099,8 @@ void LIRGenerator::visitStringIncludes(MStringIncludes* ins) {
   auto* searchStr = ins->searchString();
   MOZ_ASSERT(searchStr->type() == MIRType::String);
 
-  if (searchStr->isConstant()) {
+  // Foxhound: a guarded search records in the VM (vm/InputCompare.h).
+  if (searchStr->isConstant() && !ins->isGuard()) {
     JSOffThreadAtom* str = searchStr->toConstant()->toString();
     size_t length = str->length();
     if (length == 1 || length == 2) {
@@ -3129,7 +3130,8 @@ void LIRGenerator::visitStringIndexOf(MStringIndexOf* ins) {
   auto* searchStr = ins->searchString();
   MOZ_ASSERT(searchStr->type() == MIRType::String);
 
-  if (searchStr->isConstant()) {
+  // Foxhound: a guarded search records in the VM (vm/InputCompare.h).
+  if (searchStr->isConstant() && !ins->isGuard()) {
     JSOffThreadAtom* str = searchStr->toConstant()->toString();
     size_t length = str->length();
     if (length == 1 || length == 2) {

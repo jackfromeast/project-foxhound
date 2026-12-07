@@ -2961,6 +2961,11 @@ bool WarpCacheIRTranspiler::emitStringIncludesResult(
   add(includes);
 
   pushResult(includes);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(includes);
+  }
   return true;
 }
 
@@ -2976,6 +2981,11 @@ bool WarpCacheIRTranspiler::emitStringIndexOfResult(
   add(indexOf);
 
   pushResult(indexOf);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(indexOf);
+  }
   return true;
 }
 
@@ -2988,6 +2998,11 @@ bool WarpCacheIRTranspiler::emitStringLastIndexOfResult(
   add(lastIndexOf);
 
   pushResult(lastIndexOf);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(lastIndexOf);
+  }
   return true;
 }
 
@@ -3000,6 +3015,11 @@ bool WarpCacheIRTranspiler::emitStringStartsWithResult(
   add(startsWith);
 
   pushResult(startsWith);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(startsWith);
+  }
   return true;
 }
 
@@ -3012,6 +3032,11 @@ bool WarpCacheIRTranspiler::emitStringEndsWithResult(
   add(endsWith);
 
   pushResult(endsWith);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(endsWith);
+  }
   return true;
 }
 
@@ -4693,6 +4718,11 @@ bool WarpCacheIRTranspiler::emitStringReplaceStringResult(
   add(replace);
 
   pushResult(replace);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(replace);
+  }
   return true;
 }
 
@@ -4705,6 +4735,11 @@ bool WarpCacheIRTranspiler::emitStringSplitStringResult(
   add(split);
 
   pushResult(split);
+  // Foxhound: records the search (vm/InputCompare.h), also in self-hosted
+  // code, where String.prototype methods search for the page.
+  if (recordsInputComparisons()) {
+    return markInputRecord(split);
+  }
   return true;
 }
 

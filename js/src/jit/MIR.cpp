@@ -5711,6 +5711,10 @@ MDefinition* MCompare::tryFoldStringIndexOf(TempAllocator& alloc) {
   // Fold |str.indexOf(searchStr) == 0| to |str.startsWith(searchStr)|.
 
   auto* indexOf = operand->toStringIndexOf();
+  // Foxhound: a guarded indexOf records its search (vm/InputCompare.h).
+  if (indexOf->isGuard()) {
+    return this;
+  }
   auto* startsWith =
       MStringStartsWith::New(alloc, indexOf->string(), indexOf->searchString());
   if (jsop() == JSOp::Eq || jsop() == JSOp::StrictEq) {
@@ -6249,6 +6253,46 @@ MDefinition* MStrictConstantCompareBoolean::foldsTo(TempAllocator& alloc) {
   }
 
   return MConstant::NewBoolean(alloc, jsop() == JSOp::StrictNe);
+}
+
+bool MStringIncludes::congruentTo(const MDefinition* ins) const {
+  // Foxhound: each guarded search records its own site.
+  if (isGuard()) {
+    return false;
+  }
+  return congruentIfOperandsEqual(ins);
+}
+
+bool MStringIndexOf::congruentTo(const MDefinition* ins) const {
+  // Foxhound: each guarded search records its own site.
+  if (isGuard()) {
+    return false;
+  }
+  return congruentIfOperandsEqual(ins);
+}
+
+bool MStringLastIndexOf::congruentTo(const MDefinition* ins) const {
+  // Foxhound: each guarded search records its own site.
+  if (isGuard()) {
+    return false;
+  }
+  return congruentIfOperandsEqual(ins);
+}
+
+bool MStringStartsWith::congruentTo(const MDefinition* ins) const {
+  // Foxhound: each guarded search records its own site.
+  if (isGuard()) {
+    return false;
+  }
+  return congruentIfOperandsEqual(ins);
+}
+
+bool MStringEndsWith::congruentTo(const MDefinition* ins) const {
+  // Foxhound: each guarded search records its own site.
+  if (isGuard()) {
+    return false;
+  }
+  return congruentIfOperandsEqual(ins);
 }
 
 bool MSameValue::congruentTo(const MDefinition* ins) const {
@@ -6935,7 +6979,8 @@ MDefinition* MTableSwitch::foldsTo(TempAllocator& alloc) {
 MDefinition* MArrayJoin::foldsTo(TempAllocator& alloc) {
   MDefinition* arr = array();
 
-  if (!arr->isStringSplit()) {
+  // Foxhound: a guarded split records its search (vm/InputCompare.h).
+  if (!arr->isStringSplit() || arr->isGuard()) {
     return this;
   }
 

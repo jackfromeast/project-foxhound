@@ -6333,7 +6333,8 @@ class MStringReplace : public MTernaryInstruction,
   bool isFlatReplacement() const { return isFlatReplacement_; }
 
   bool congruentTo(const MDefinition* ins) const override {
-    if (!ins->isStringReplace()) {
+    // Foxhound: each guarded replace records its own search.
+    if (isGuard() || !ins->isStringReplace()) {
       return false;
     }
     if (isFlatReplacement_ != ins->toStringReplace()->isFlatReplacement()) {

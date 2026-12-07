@@ -402,6 +402,11 @@ TEST(Reflection, UrlEchoes)
   ReflectionCandidate params = PathCandidate("abc12345xyz", "a;v=2", "a");
   EXPECT_TRUE(Echo16(params, u"/a;v=2/abc12345xyz"));
   EXPECT_TRUE(Echo16(params, u"/a/abc12345xyz"));
+  ReflectionCandidate shoes =
+      PathCandidate("abc12345xyz", "red%20shoes;v=2", "red shoes");
+  EXPECT_TRUE(Echo16(shoes, u"/red%20shoes;v=2/abc12345xyz"));
+  EXPECT_TRUE(Echo16(shoes, u"/red%20shoes/abc12345xyz"));
+  EXPECT_TRUE(Echo16(shoes, u"/red shoes/abc12345xyz"));
 
   ReflectionCandidate first = PathCandidate("abc12345xyz", "", "");
   EXPECT_TRUE(Echo16(first, u"https://h.example/abc12345xyz"));

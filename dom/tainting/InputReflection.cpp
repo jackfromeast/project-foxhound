@@ -229,10 +229,12 @@ void ReflectionScanner::ScanImpl(Document* aDoc, Span<const CharT> aText,
     return;
   }
   nsTArray<ReflectionMatcher::Match> matches;
-  Matcher().Scan(aText, aMinEnd, matches);
-  matches.RemoveElementsBy([aMinBegin](const ReflectionMatcher::Match& aMatch) {
-    return aMatch.mBegin < aMinBegin;
-  });
+  if constexpr (std::is_same_v<CharT, char16_t>) {
+    Matcher().Scan(aText, aMinEnd, matches, aMinBegin);
+  } else {
+    MOZ_ASSERT(aMinBegin == 0);
+    Matcher().Scan(aText, aMinEnd, matches);
+  }
   for (const ReflectionMatcher::Match& match : matches) {
     RecordMatch(aDoc, aText, match, aWhere);
   }

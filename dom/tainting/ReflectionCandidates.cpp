@@ -376,7 +376,11 @@ bool FollowsSeparator(Span<const CharT> aText, size_t aBegin,
     return true;
   }
   size_t before = aBegin - aSeparator.Length();
-  return EndsWithText(aText, before, aCandidate.prevRaw()) ||
+  const nsCString& raw = aCandidate.prevRaw();
+  int32_t params = raw.FindChar(';');
+  return EndsWithText(aText, before, raw) ||
+         (params > 0 &&
+          EndsWithText(aText, before, Substring(raw, 0, params))) ||
          EndsWithText(aText, before, aCandidate.prevDecoded());
 }
 

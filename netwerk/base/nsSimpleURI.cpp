@@ -413,7 +413,10 @@ nsresult nsSimpleURI::SetPathQueryRefInternal() {
     // fallible version of `NS_EscapeURL` which won't do an unnecessary copy in
     // the non-escaping case.
     nsAutoCString escapedRef;
-    if (NS_EscapeURLSpan(Ref(), esc_Ref, escapedRef)) {
+    // Foxhound: the escaped fragment keeps its taint.
+    if (NS_EscapeURLSpan(Ref(),
+                         mSpec.Taint().safeSubTaint(RefStart(), RefEnd()),
+                         esc_Ref, escapedRef)) {
       if (!mSpec.Replace(RefStart(), RefLen(), escapedRef, fallible)) {
         return NS_ERROR_OUT_OF_MEMORY;
       }

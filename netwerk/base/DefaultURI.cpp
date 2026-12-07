@@ -75,6 +75,9 @@ NS_IMETHODIMP DefaultURI::Write(nsIObjectOutputStream* aOutputStream) {
 
 NS_IMETHODIMP DefaultURI::GetSpec(nsACString& aSpec) {
   aSpec = mURL->Spec();
+  if (!mTaintedSpec.IsEmpty()) {
+    aSpec.AssignTaint(mTaintedSpec.Taint());
+  }
   return NS_OK;
 }
 
@@ -219,6 +222,10 @@ NS_IMETHODIMP DefaultURI::EqualsExceptRef(nsIURI* other, bool* _retval) {
 
 NS_IMETHODIMP DefaultURI::GetSpecIgnoringRef(nsACString& aSpecIgnoringRef) {
   aSpecIgnoringRef = mURL->SpecNoRef();
+  if (!mTaintedSpec.IsEmpty()) {
+    aSpecIgnoringRef.AssignTaint(
+        mTaintedSpec.Taint().safeSubTaint(0, aSpecIgnoringRef.Length()));
+  }
   return NS_OK;
 }
 
@@ -301,6 +308,7 @@ NS_IMETHODIMP DefaultURI::Mutator::QueryInterface(REFNSIID aIID,
   if (aIID.Equals(NS_GET_IID(nsIURI))) {
     RefPtr<DefaultURI> defaultURI = new DefaultURI();
     mMutator->Finalize(getter_AddRefs(defaultURI->mURL));
+    SetTaintedSpec(defaultURI);
     foundInterface =
         static_cast<nsISupports*>(static_cast<nsIURI*>((defaultURI.get())));
     NS_ADDREF(foundInterface);
@@ -354,7 +362,15 @@ NS_IMETHODIMP DefaultURI::Mutator::Deserialize(
     return result.unwrapErr();
   }
   mMutator = Some(result.unwrap());
+  mTaintedInput.Truncate();
   return NS_OK;
+}
+
+void DefaultURI::Mutator::SetTaintedSpec(DefaultURI* aURI) {
+  if (aURI->mURL && !mTaintedInput.IsEmpty() &&
+      aURI->mURL->Spec().Equals(mTaintedInput)) {
+    aURI->mTaintedSpec = mTaintedInput;
+  }
 }
 
 NS_IMETHODIMP DefaultURI::Mutator::Finalize(nsIURI** aURI) {
@@ -363,6 +379,7 @@ NS_IMETHODIMP DefaultURI::Mutator::Finalize(nsIURI** aURI) {
   }
   RefPtr<DefaultURI> uri = new DefaultURI();
   mMutator->Finalize(getter_AddRefs(uri->mURL));
+  SetTaintedSpec(uri);
   mMutator = Nothing();
   uri.forget(aURI);
   return NS_OK;
@@ -376,6 +393,11 @@ NS_IMETHODIMP DefaultURI::Mutator::SetSpec(const nsACString& aSpec,
     return result.unwrapErr();
   }
   mMutator = Some(result.unwrap());
+  if (aSpec.isTainted()) {
+    mTaintedInput = aSpec;
+  } else {
+    mTaintedInput.Truncate();
+  }
   return NS_OK;
 }
 
@@ -383,6 +405,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetScheme(const nsACString& aScheme,
                                nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -394,6 +417,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetUserPass(const nsACString& aUserPass,
                                  nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -421,6 +445,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetUsername(const nsACString& aUsername,
                                  nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -432,6 +457,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetPassword(const nsACString& aPassword,
                                  nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -443,6 +469,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetHostPort(const nsACString& aHostPort,
                                  nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -454,6 +481,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetHost(const nsACString& aHost,
                              nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -464,6 +492,7 @@ DefaultURI::Mutator::SetHost(const nsACString& aHost,
 NS_IMETHODIMP
 DefaultURI::Mutator::SetPort(int32_t aPort, nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -475,6 +504,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetPathQueryRef(const nsACString& aPathQueryRef,
                                      nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -518,6 +548,7 @@ DefaultURI::Mutator::SetPathQueryRef(const nsACString& aPathQueryRef,
 NS_IMETHODIMP
 DefaultURI::Mutator::SetRef(const nsACString& aRef, nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -529,6 +560,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetFilePath(const nsACString& aFilePath,
                                  nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -540,6 +572,7 @@ NS_IMETHODIMP
 DefaultURI::Mutator::SetQuery(const nsACString& aQuery,
                               nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }
@@ -552,6 +585,7 @@ DefaultURI::Mutator::SetQueryWithEncoding(const nsACString& aQuery,
                                           const mozilla::Encoding* aEncoding,
                                           nsIURIMutator** aMutator) {
   ASSIGN_AND_ADDREF_THIS(aMutator);
+  mTaintedInput.Truncate();
   if (!mMutator.isSome()) {
     return NS_ERROR_NULL_POINTER;
   }

@@ -44,9 +44,15 @@ class DefaultURI : public nsIURI,
 
    private:
     virtual ~Mutator() = default;
-    void Init(DefaultURI* aFrom) { mMutator = Some(aFrom->mURL->Mutate()); }
+    void Init(DefaultURI* aFrom) {
+      mMutator = Some(aFrom->mURL->Mutate());
+      mTaintedInput = aFrom->mTaintedSpec;
+    }
+    void SetTaintedSpec(DefaultURI* aURI);
 
     Maybe<MozURL::Mutator> mMutator;
+    // Foxhound: the tainted spec the URL was set from, cleared by any setter.
+    nsCString mTaintedInput;
 
     friend class DefaultURI;
   };
@@ -54,6 +60,8 @@ class DefaultURI : public nsIURI,
  private:
   virtual ~DefaultURI() = default;
   RefPtr<MozURL> mURL;
+  // Foxhound: the spec with its taint, kept only when it serializes unchanged.
+  nsCString mTaintedSpec;
 };
 
 }  // namespace net

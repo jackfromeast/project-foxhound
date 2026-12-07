@@ -160,10 +160,16 @@ void TaintOperation::dump(const TaintOperation& op) {}
 
 namespace {
 
-uint32_t ComputeAttackerSourceMask(const TaintNode* parent,
-                                   const TaintOperation& operation) noexcept {
-  return (parent ? parent->attackerSourceMask() : 0u) |
-         (operation.isSource() ? AttackerSourceBit(operation.name()) : 0u);
+// The compare-only bit is inherited like the attacker bits, so that it
+// survives every string derived from a compare-only source.
+uint32_t ComputeSourceMask(const TaintNode* parent,
+                           const TaintOperation& operation) noexcept {
+  uint32_t mask = parent ? parent->sourceMask() : 0u;
+  if (operation.isSource()) {
+    mask |= AttackerSourceBit(operation.name()) |
+            CompareOnlySourceBit(operation.name());
+  }
+  return mask;
 }
 
 }  // namespace
@@ -171,7 +177,7 @@ uint32_t ComputeAttackerSourceMask(const TaintNode* parent,
 TaintNode::TaintNode(TaintNode* parent, const TaintOperation& operation)
     : parent_(parent),
       refcount_(1),
-      attackerSourceMask_(ComputeAttackerSourceMask(parent, operation)),
+      sourceMask_(ComputeSourceMask(parent, operation)),
       operation_(operation) {
   MOZ_COUNT_CTOR(TaintNode);
   if (parent_) {
@@ -182,7 +188,7 @@ TaintNode::TaintNode(TaintNode* parent, const TaintOperation& operation)
 TaintNode::TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept
     : parent_(parent),
       refcount_(1),
-      attackerSourceMask_(ComputeAttackerSourceMask(parent, operation)),
+      sourceMask_(ComputeSourceMask(parent, operation)),
       operation_(std::move(operation)) {
   MOZ_COUNT_CTOR(TaintNode);
   if (parent_) {
@@ -193,7 +199,7 @@ TaintNode::TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept
 TaintNode::TaintNode(const TaintOperation& operation)
     : parent_(nullptr),
       refcount_(1),
-      attackerSourceMask_(ComputeAttackerSourceMask(nullptr, operation)),
+      sourceMask_(ComputeSourceMask(nullptr, operation)),
       operation_(operation) {
   MOZ_COUNT_CTOR(TaintNode);
 }
@@ -201,9 +207,22 @@ TaintNode::TaintNode(const TaintOperation& operation)
 TaintNode::TaintNode(TaintOperation&& operation) noexcept
     : parent_(nullptr),
       refcount_(1),
-      attackerSourceMask_(ComputeAttackerSourceMask(nullptr, operation)),
+      sourceMask_(ComputeSourceMask(nullptr, operation)),
       operation_(std::move(operation)) {
   MOZ_COUNT_CTOR(TaintNode);
+}
+
+uint32_t CollectCompareOnlySourceMask(const StringTaint& taint) {
+  if (!taint.hasTaint()) {
+    return 0u;
+  }
+  for (const TaintRange& range : taint) {
+    TaintNode* head = range.flow().head();
+    if (head && head->compareOnlySourceMask() != 0u) {
+      return kCompareOnlySourceMask;
+    }
+  }
+  return 0u;
 }
 
 uint32_t CollectAttackerSourceMask(const StringTaint& taint,

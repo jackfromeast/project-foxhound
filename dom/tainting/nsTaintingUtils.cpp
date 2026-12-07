@@ -315,6 +315,25 @@ static uint64_t TaintElementNumber(const mozilla::dom::Element* aElement) {
   return number;
 }
 
+// Foxhound: appends aValue with each '"' escaped, at most aMax characters of
+// it, in one pass.
+static void AppendEscapedQuotes(const nsAString& aValue, uint32_t aMax,
+                                nsAString& aOut) {
+  uint32_t length = std::min<uint32_t>(aValue.Length(), aMax);
+  for (uint32_t i = 0; i < length; i++) {
+    if (aValue[i] == char16_t('"')) {
+      aOut.Append(char16_t('\\'));
+    }
+    aOut.Append(aValue[i]);
+  }
+  if (length < aValue.Length()) {
+    aOut.AppendLiteral("...");
+  }
+}
+
+// Each attribute value in the description of an element without a parent.
+static constexpr uint32_t kDescribedValueCut = 256;
+
 // Foxhound: Element::Describe with TaintElementNumber in place of the address.
 static void DescribeElementWithoutParent(const mozilla::dom::Element* aElement,
                                          nsAString& aOut) {
@@ -327,13 +346,10 @@ static void DescribeElementWithoutParent(const mozilla::dom::Element* aElement,
     attr.mName->GetQualifiedName(name);
     nsAutoString value;
     attr.mValue->ToString(value);
-    for (uint32_t j = value.Length(); j > 0; --j) {
-      if (value[j - 1] == char16_t('"')) value.Insert(char16_t('\\'), j - 1);
-    }
     aOut.Append(u' ');
     aOut.Append(name);
     aOut.AppendLiteral("=\"");
-    aOut.Append(value);
+    AppendEscapedQuotes(value, kDescribedValueCut, aOut);
     aOut.Append(u'"');
   }
 }
@@ -386,12 +402,7 @@ static TaintOperation GetTaintOperation(JSContext *cx, const char* name, const n
     nsAutoString attributeName;
     attributeName.Append(attr);
     attributeName.AppendLiteral("=\"");
-    nsAutoString value;
-    value.Append(str);
-    for (uint32_t i = value.Length(); i > 0; --i) {
-      if (value[i - 1] == char16_t('"')) value.Insert(char16_t('\\'), i - 1);
-    }
-    attributeName.Append(value);
+    AppendEscapedQuotes(str, UINT32_MAX, attributeName);
     attributeName.Append('"');
     args.AppendElement(attributeName);
 
@@ -874,7 +885,8 @@ bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node) {
 static AutoTaintAttributeWrite* sCurrentAttributeWrite = nullptr;
 
 AutoTaintAttributeWrite::AutoTaintAttributeWrite()
-    : mOuter(nullptr), mActive(NS_IsMainThread()) {
+    : mOuter(nullptr),
+      mActive(StaticPrefs::tainting_active() && NS_IsMainThread()) {
   if (mActive) {
     mOuter = sCurrentAttributeWrite;
     sCurrentAttributeWrite = this;
@@ -895,23 +907,23 @@ void AutoTaintAttributeWrite::NoteHandlerReported() {
 
 // An attacker source, or a canary token that the fallback reports for page
 // code. The cheap tests come first: setAttribute is hot.
-static bool IsAttributeWriteData(JSContext* cx, const nsAString& aStr) {
-  if (aStr.isTainted() && CollectAttackerSourceMask(aStr.Taint()) != 0) {
-    return true;
-  }
-  return MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length())) &&
-         JS::IsTaintCanaryPageCaller(cx);
-}
-
 static void ReportAttributeWrite(Element& aElement, const nsAString& aName,
                                  const nsAString& aStr, const char* aSink) {
+  bool attacker =
+      aStr.isTainted() && CollectAttackerSourceMask(aStr.Taint()) != 0;
+  if (!attacker &&
+      !MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length()))) {
+    return;
+  }
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
-  if (!cx || !IsAttributeWriteData(cx, aStr) || NS_FAILED(CheckReportable(cx))) {
+  if (!cx || (!attacker && !JS::IsTaintCanaryPageCaller(cx)) ||
+      NS_FAILED(CheckReportable(cx))) {
     return;
   }
   nsTArray<nsString> args;
   args.AppendElement(aName);
   DescribeElement(&aElement, *args.AppendElement());
+  // A write sets no reported mark, so the outcome goes unused.
   bool reported;
   DispatchSinkString(cx, aStr, aSink, &args, &reported);
 }
@@ -919,7 +931,7 @@ static void ReportAttributeWrite(Element& aElement, const nsAString& aName,
 void ReportTaintAttributeWrite(Element& aElement, const nsAString& aName,
                                const nsAString& aValue,
                                const AutoTaintAttributeWrite& aWrite) {
-  if (!StaticPrefs::tainting_active() || !aWrite.IsActive()) {
+  if (!aWrite.IsActive()) {
     return;
   }
   if (StaticPrefs::tainting_sink_element_setAttribute() &&

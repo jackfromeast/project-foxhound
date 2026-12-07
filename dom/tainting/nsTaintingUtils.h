@@ -106,11 +106,13 @@ bool CanaryFallbackActive();
 // setAttributeNS, an Attr node or setAttributeNode, for the
 // element.setAttribute sinks. The eventHandler report of the write marks the
 // innermost one, so that the write does not report its value again. Writes
-// nest when a report listener or a custom element callback writes.
+// nest when a report listener or a Trusted Types policy writes.
 class MOZ_RAII AutoTaintAttributeWrite final {
  public:
   AutoTaintAttributeWrite();
   ~AutoTaintAttributeWrite();
+  AutoTaintAttributeWrite(const AutoTaintAttributeWrite&) = delete;
+  AutoTaintAttributeWrite& operator=(const AutoTaintAttributeWrite&) = delete;
 
   bool IsActive() const { return mActive; }
   bool HandlerReported() const { return mHandlerReported; }

@@ -85,6 +85,12 @@ attributes are scanned only after their name matched, and the insertion sinks
 scan run-or-load attribute values and script and style text of the inserted
 nodes, after the attribute name matched.
 
+With the attribute-write prefs on, each `setAttribute`, `setAttributeNS` and
+`Attr` write tests its value and its name for an attacker source, and gives
+each one of 32 or more units one token scan. A write that reports builds the
+element's description. For an element without a parent, the description holds
+every attribute, each value cut after 256 units.
+
 ## Attribute writes
 
 Writes a page makes through the DOM attribute APIs report as two sinks:
@@ -107,15 +113,19 @@ A write reports, after it succeeded, when the string carries an attacker
 source (`kAttackerSources`) or a canary token the fallback reports for page
 code. A value whose taint comes only from other sources, such as
 `fetch.json()`, reports nothing. The report carries every range of the
-string. The sink operation's arguments are the name as the page passed it
-(the qualified name for `setAttributeNS`) and the element's description, in
-that order, the reverse of `eventHandler`'s.
+string. The sink operation's arguments are the name and the element's
+description, in that order, the reverse of `eventHandler`'s. The name is the
+one the page passed to `setAttribute`, the qualified name for
+`setAttributeNS`, and the `Attr`'s qualified name (`Attr.name`) for `Attr`
+and `setAttributeNode` writes. The description is the element's XPath, or for
+an element without a parent its name, a number and its attributes, such as
+`div@3 data-a="x"`.
 
 A value that `eventHandler` reported during the write (an `on*` attribute,
 also when written as `ONCLICK`) is not reported again. Each write keeps a
 stack-scoped record (`AutoTaintAttributeWrite` in
 `dom/tainting/nsTaintingUtils.h`) that the `eventHandler` report marks, so
-nested writes from a report listener or a custom element callback count
+nested writes from a report listener or a Trusted Types default policy count
 separately. Other attribute sinks are not suppressed:
 `a.setAttribute("href", v)` reports `a.href` and `element.setAttribute`. A
 write sets no reported mark. `attributeChangedCallback` runs after the

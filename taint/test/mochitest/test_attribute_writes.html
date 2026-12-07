@@ -9,6 +9,7 @@
     "use strict";
 
     const TOKEN = "fxw1r2i3t4e5s6a7b8c9d0e1f2g3h4i5";
+    const XLINK = "http://www.w3.org/1999/xlink";
 
     let reports = [];
     let onReport = null;
@@ -78,8 +79,11 @@
       expectWrite("setAttributeNS", "data-b", value);
 
       reports = [];
-      el.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:title", value);
+      el.setAttributeNS(XLINK, "xlink:title", value);
       expectWrite("setAttributeNS with a prefix", "xlink:title", value);
+      reports = [];
+      el.getAttributeNode("xlink:title").value = value;
+      expectWrite("Attr.value with a prefix", "xlink:title", value);
 
       el.setAttribute("data-c", "x");
       const attr = el.getAttributeNode("data-c");
@@ -105,6 +109,12 @@
       reports = [];
       el.attributes.setNamedItem(named);
       expectWrite("NamedNodeMap.setNamedItem", "data-e", value);
+
+      const prefixed = document.createAttributeNS(XLINK, "xlink:href");
+      prefixed.value = value;
+      reports = [];
+      el.setAttributeNode(prefixed);
+      expectWrite("setAttributeNode with a prefix", "xlink:href", value);
     });
 
     add_task(async function test_name() {
@@ -114,17 +124,60 @@
       el.setAttribute(name, "v");
       expectWrite("a tainted name", name, "v", "element.setAttribute(name)");
       is(writes().length, 0, "the untainted value is not reported");
+
+      const qualified = attacker("xlink:fxname");
+      reports = [];
+      el.setAttributeNS(XLINK, qualified, "v");
+      expectWrite("a tainted qualified name", qualified, "v",
+                  "element.setAttribute(name)");
     });
 
-    add_task(async function test_event_handlers() {
-      for (const name of ["onclick", "ONCLICK"]) {
-        const el = document.createElement("button");
-        const value = attacker("fxhandler" + name.length);
+    // Each way to write onclick, which reports as eventHandler only.
+    const HANDLER_WRITES = {
+      "setAttribute": (el, value) => el.setAttribute("onclick", value),
+      "setAttribute in capitals": (el, value) => el.setAttribute("ONCLICK", value),
+      "setAttributeNS": (el, value) => el.setAttributeNS(null, "onclick", value),
+      "Attr.value": (el, value) => {
+        el.setAttribute("onclick", "");
         reports = [];
-        el.setAttribute(name, value);
-        is(writes("eventHandler").length, 1, `${name}: eventHandler reports`);
-        is(writes().length, 0, `${name}: element.setAttribute does not`);
+        el.getAttributeNode("onclick").value = value;
+      },
+      "setAttributeNode": (el, value) => {
+        const attr = document.createAttribute("onclick");
+        attr.value = value;
+        reports = [];
+        el.setAttributeNode(attr);
+      },
+    };
+
+    add_task(async function test_event_handlers() {
+      let n = 0;
+      for (const [what, write] of Object.entries(HANDLER_WRITES)) {
+        const el = document.createElement("button");
+        const value = attacker("fxhandler" + n++);
+        reports = [];
+        write(el, value);
+        is(writes("eventHandler").length, 1, `${what}: eventHandler reports`);
+        is(writes().length, 0, `${what}: element.setAttribute does not`);
       }
+    });
+
+    add_task(async function test_write_inside_a_handler_report() {
+      const button = document.createElement("button");
+      const div = document.createElement("div");
+      const value = attacker("fxvalue06");
+      onReport = report => {
+        if (report.sink === "eventHandler") {
+          div.setAttribute("data-k", value);
+        }
+      };
+      reports = [];
+      button.setAttribute("onclick", value);
+      onReport = null;
+      is(writes("eventHandler").length, 1, "eventHandler reports");
+      const names = writes().map(r => sinkArgs(r)[0]);
+      is(JSON.stringify(names), JSON.stringify(["data-k"]),
+         "only the write inside the listener reports as element.setAttribute");
     });
 
     add_task(async function test_beside_attribute_sinks() {
@@ -138,6 +191,7 @@
 
     add_task(async function test_non_attacker_value() {
       const json = await (await fetch("canary_echo.sjs?v=fxnotattacker")).json();
+      ok(json.v.taint.length > 0, "the fetch.json() value is tainted");
       const el = document.createElement("div");
       reports = [];
       el.setAttribute("data-f", json.v);
@@ -200,6 +254,35 @@
       const names = writes().map(r => sinkArgs(r)[0]).sort();
       is(JSON.stringify(names), JSON.stringify(["data-i", "data-j"]),
          "each nested write reports once");
+    });
+
+    add_task(async function test_report_targets() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+      const el = document.createElement("div");
+      reports = [];
+      el.setAttribute("data-l", attacker("fxvalue07"));
+      const found = writes();
+      ok(found[0] && typeof found[0].doc === "string" && found[0].seq > 0,
+         "the report carries doc and seq");
+      await SpecialPowers.popPrefEnv();
+    });
+
+    add_task(async function test_one_pref_off() {
+      for (const [off, on] of [
+        ["element.setAttribute", "element.setAttribute(name)"],
+        ["element.setAttribute(name)", "element.setAttribute"],
+      ]) {
+        const pref = off === "element.setAttribute" ?
+          "tainting.sink.element.setAttribute" :
+          "tainting.sink.element.setAttribute.name";
+        await SpecialPowers.pushPrefEnv({set: [[pref, false]]});
+        const el = document.createElement("div");
+        reports = [];
+        el.setAttribute(attacker("data-fxone"), attacker("fxvalue08"));
+        is(writes(off).length, 0, `${off} is off`);
+        is(writes(on).length, 1, `${on} still reports`);
+        await SpecialPowers.popPrefEnv();
+      }
     });
 
     add_task(async function test_prefs_off() {

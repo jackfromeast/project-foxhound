@@ -8,7 +8,6 @@
 
 #include "mozilla/dom/Attr.h"
 
-#include "nsTaintingUtils.h"
 #include "NodeUbiReporting.h"
 #include "mozAutoDocUpdate.h"
 #include "mozilla/EventDispatcher.h"
@@ -24,6 +23,7 @@
 #include "nsError.h"
 #include "nsIContentInlines.h"
 #include "nsNameSpaceManager.h"
+#include "nsTaintingUtils.h"
 #include "nsTextNode.h"
 #include "nsUnicharUtils.h"
 #include "nsWrapperCacheInlines.h"
@@ -172,9 +172,8 @@ void Attr::SetValue(const nsAString& aValue, nsIPrincipal* aTriggeringPrincipal,
   // here; a write that succeeded reports as element.setAttribute.
   if (!aRv.Failed()) {
     if (nsCOMPtr<Element> owner = GetElement()) {
-      nsAutoString name;
-      mNodeInfo->GetName(name);
-      ReportTaintAttributeWrite(*owner, name, *compliantString, write);
+      ReportTaintAttributeWrite(*owner, mNodeInfo->QualifiedName(),
+                                *compliantString, write);
     }
   }
 }

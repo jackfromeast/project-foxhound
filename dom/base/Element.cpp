@@ -1988,6 +1988,7 @@ void Element::SetAttributeNS(
     const nsAString& aNamespaceURI, const nsAString& aQualifiedName,
     const TrustedHTMLOrTrustedScriptOrTrustedScriptURLOrString& aValue,
     nsIPrincipal* aTriggeringPrincipal, ErrorResult& aError) {
+  // Foxhound: a write that succeeded reports as element.setAttribute.
   AutoTaintAttributeWrite write;
   RefPtr<mozilla::dom::NodeInfo> ni;
   aError = nsContentUtils::GetNodeInfoFromQName(

@@ -7,9 +7,12 @@
 #include "vm/InputCompare.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
+#include "builtin/Number.h"
 #include "js/friend/TaintInputReport.h"
+#include "vm/BytecodeUtil.h"
 #include "vm/FrameIter.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
@@ -66,6 +69,10 @@ constexpr size_t kExcerptCopyLimit = 128;
 // Array searches report at most this many pairs whose needle is an element,
 // beyond the 96 needles per Array search site that Gecko keeps.
 constexpr uint32_t kMaxArrayElementNeedles = 256;
+
+// A TableSwitch reports at most this many case values per run, the needles
+// per site that Gecko keeps.
+constexpr uint32_t kMaxSwitchNeedles = 32;
 
 struct OpInfo {
   const char* source;
@@ -207,7 +214,7 @@ size_t CopyStringPrefix(JSString* root, char16_t (&dst)[Cap]) {
 
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
             JSString* needle, bool present, OpInfo info,
-            const char* flags = nullptr) {
+            const char* flags = nullptr, const char* needleType = nullptr) {
   char16_t key[kKeyCopyLimit];
   char16_t excerpt[kExcerptCopyLimit];
   size_t keyLength = CopyStringPrefix(needle, key);
@@ -218,6 +225,7 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.source = info.source;
   record.operation = info.operation;
   record.flags = flags;
+  record.needleType = needleType;
   record.key = key;
   record.keyLength = keyLength;
   record.hasKey = true;
@@ -266,6 +274,21 @@ uint32_t DirectedInputMask(JSString* input, JSString* needle) {
     return 0u;
   }
   return mask;
+}
+
+// Reports |input|, whose mask is |mask|, compared with |number|, after the
+// gate and frame checks.
+void ReportNumber(JSContext* cx, HandleString input, uint32_t mask,
+                  double number, bool equal, InputCompareOp op) {
+  if (std::isnan(number)) {
+    return;
+  }
+  JSString* needle = NumberToString<CanGC>(cx, number);
+  if (!needle) {
+    cx->clearPendingException();
+    return;
+  }
+  Report(cx, input, mask, needle, equal, InfoOf(op), nullptr, "number");
 }
 
 // The named self-hosted frames of a record point, innermost first.
@@ -437,6 +460,61 @@ void js::RecordInputCompareValues(JSContext* cx, HandleValue lhs,
                                   InputCompareOp op) {
   if (lhs.isString() && rhs.isString()) {
     RecordPair(cx, lhs.toString(), rhs.toString(), equal, op);
+  } else if (lhs.isString() && rhs.isNumber()) {
+    RootedString input(cx, lhs.toString());
+    RecordInputCompareNumber(cx, input, rhs.toNumber(), equal, op);
+  } else if (rhs.isString() && lhs.isNumber()) {
+    RootedString input(cx, rhs.toString());
+    RecordInputCompareNumber(cx, input, lhs.toNumber(), equal, op);
+  }
+}
+
+void js::RecordInputCompareArrayElement(JSContext* cx, HandleValue element,
+                                        HandleValue searchElement, bool equal,
+                                        InputCompareOp op) {
+  if (element.isString() && searchElement.isString()) {
+    RecordPair(cx, element.toString(), searchElement.toString(), equal, op);
+  } else if (element.isNumber() && searchElement.isString()) {
+    RootedString input(cx, searchElement.toString());
+    RecordInputCompareNumber(cx, input, element.toNumber(), equal, op);
+  }
+}
+
+void js::RecordInputCompareNumber(JSContext* cx, HandleString input,
+                                  double number, bool equal,
+                                  InputCompareOp op) {
+  if (std::isnan(number) || !RecordGateOpen(cx)) {
+    return;
+  }
+  uint32_t mask = DirectedInputMask(input, nullptr);
+  if (mask == 0u || !IsPageLevel(cx)) {
+    return;
+  }
+  ReportNumber(cx, input, mask, number, equal, op);
+}
+
+void js::RecordInputCompareTableSwitch(JSContext* cx, HandleScript script,
+                                       jsbytecode* pc, HandleValue value) {
+  MOZ_ASSERT(JSOp(*pc) == JSOp::TableSwitch);
+  if (!value.isString() || !RecordGateOpen(cx)) {
+    return;
+  }
+  RootedString input(cx, value.toString());
+  uint32_t mask = DirectedInputMask(input, nullptr);
+  if (mask == 0u || !IsPageLevel(cx)) {
+    return;
+  }
+  int32_t low = GET_JUMP_OFFSET(pc + JUMP_OFFSET_LEN);
+  int32_t high = GET_JUMP_OFFSET(pc + 2 * JUMP_OFFSET_LEN);
+  uint32_t defaultOffset = script->pcToOffset(pc) + GET_JUMP_OFFSET(pc);
+  uint32_t recorded = 0;
+  for (int64_t i = low; i <= high && recorded < kMaxSwitchNeedles; i++) {
+    if (script->tableSwitchCaseOffset(pc, uint32_t(i - low)) ==
+        defaultOffset) {
+      continue;
+    }
+    ReportNumber(cx, input, mask, double(i), false, InputCompareOp::StrictEq);
+    recorded++;
   }
 }
 
@@ -556,13 +634,23 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
   RootedString element(cx);
   uint32_t recorded = 0;
   bool recordedMiss = false;
+  // Number elements are needles of a search element that is an input.
+  uint32_t numberMask = 0u;
+  if (searchIsInput && IsPageLevel(cx)) {
+    numberMask = DirectedInputMask(search, nullptr);
+  }
   for (uint32_t i = start;; i = next(i)) {
     NativeObject* nobj = &array->as<NativeObject>();
     if (i >= nobj->getDenseInitializedLength()) {
       break;
     }
     const Value& v = nobj->getDenseElement(i);
-    if (v.isString()) {
+    if (numberMask != 0u && v.isNumber() && !std::isnan(v.toNumber())) {
+      ReportNumber(cx, search, numberMask, v.toNumber(), false, op);
+      if (++recorded >= kMaxArrayElementNeedles) {
+        return;
+      }
+    } else if (v.isString()) {
       element = v.toString();
       bool equal = false;
       if (!EqualStrings(cx, element, search, &equal)) {

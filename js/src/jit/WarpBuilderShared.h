@@ -424,6 +424,11 @@ class WarpBuilderShared {
   [[nodiscard]] bool resumeAfterInputRecord(MInstruction* ins,
                                             BytecodeLocation loc);
 
+  // Foxhound: a resume point at the instruction's own pc, for a record
+  // before a jump, which must run again after a bailout.
+  [[nodiscard]] bool resumeAtInputRecord(MInstruction* ins,
+                                         BytecodeLocation loc);
+
   MConstant* constant(const JS::Value& v);
   void pushConstant(const JS::Value& v);
 

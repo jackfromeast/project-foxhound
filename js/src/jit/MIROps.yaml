@@ -3011,6 +3011,16 @@
   generate_lir: true
   lir_temps: 1
 
+# Foxhound: records a string discriminant of a table switch
+# (vm/InputCompare.h).
+- name: RecordInputSwitch
+  operands:
+    value: Value
+  result_type: None
+  guard: true
+  alias_set: none
+  generate_lir: true
+
 - name: GuardNoObjectFlag
   operands:
     object: Object

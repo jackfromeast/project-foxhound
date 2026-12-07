@@ -227,6 +227,7 @@ struct InputReportRecord {
   const char* mVia = nullptr;
   bool mHasFlags = false;
   nsCString mFlags;
+  const char* mNeedleType = nullptr;
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
   nsTArray<nsCString> mTaintSources;
@@ -491,6 +492,10 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
       !DefineString(aCx, obj, "flags", NS_ConvertASCIItoUTF16(aRecord.mFlags))) {
     return false;
   }
+  if (aRecord.mNeedleType &&
+      !DefineAscii(aCx, obj, "needle_type", aRecord.mNeedleType)) {
+    return false;
+  }
   if (aRecord.mValueMatch &&
       !DefineBool(aCx, obj, "value_match", *aRecord.mValueMatch)) {
     return false;
@@ -623,6 +628,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     record.mHasFlags = true;
     record.mFlags.Assign(aRead.mFlags);
   }
+  record.mNeedleType = aRead.mNeedleType;
 
   nsAutoCString distinctKey;
   distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
@@ -634,6 +640,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   if (record.mHasFlags) {
     distinctKey.AppendPrintf("|%s", record.mFlags.get());
+  }
+  if (record.mNeedleType) {
+    distinctKey.AppendPrintf("|%s", record.mNeedleType);
   }
   // Cookie inputs keep their own needles, so that they never fold or crowd
   // out the records of other inputs at a shared site.
@@ -1507,6 +1516,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mMarkId = aRecord.markId;
   read.mVia = aRecord.via;
   read.mFlags = aRecord.flags;
+  read.mNeedleType = aRecord.needleType;
   nsTArray<nsCString> sources;
   for (size_t i = 0; i < std::size(kAttackerSources); ++i) {
     if ((aRecord.taintSourceMask & (uint32_t{1} << i)) != 0u) {

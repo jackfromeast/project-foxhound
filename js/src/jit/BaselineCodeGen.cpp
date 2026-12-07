@@ -6,6 +6,8 @@
 
 #include "mozilla/Casting.h"
 
+#include "jstaint.h"
+
 #include "gc/GC.h"
 #include "jit/BaselineCompileQueue.h"
 #include "jit/BaselineCompileTask.h"
@@ -5839,8 +5841,43 @@ void BaselineInterpreterCodeGen::emitTableSwitchJump(Register key,
 }
 
 template <typename Handler>
+bool BaselineCodeGen<Handler>::emitRecordInputSwitchCall() {
+  Label notString;
+  masm.branchTestString(Assembler::NotEqual, R0, &notString);
+
+  prepareVMCall();
+  pushArg(R0);
+  using Fn = bool (*)(JSContext*, HandleValue);
+  if (!callVM<Fn, jit::RecordInputCompareSwitch>()) {
+    return false;
+  }
+  masm.moveValue(UndefinedValue(), R0);
+
+  masm.bind(&notString);
+  return true;
+}
+
+template <>
+bool BaselineCompilerCodeGen::emitRecordInputSwitch() {
+  // Turning comparisons on discards Baseline code.
+  if (!InputComparisonsEnabled() || handler.script()->selfHosted()) {
+    return true;
+  }
+  return emitRecordInputSwitchCall();
+}
+
+template <>
+bool BaselineInterpreterCodeGen::emitRecordInputSwitch() {
+  return emitRecordInputSwitchCall();
+}
+
+template <typename Handler>
 bool BaselineCodeGen<Handler>::emit_TableSwitch() {
   frame.popRegsAndSync(1);
+
+  if (!emitRecordInputSwitch()) {
+    return false;
+  }
 
   Register key = R0.scratchReg();
   Register scratch1 = R1.scratchReg();

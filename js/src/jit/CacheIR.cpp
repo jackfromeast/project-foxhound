@@ -10228,6 +10228,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachAssertRecoveredOnBailout() {
   return AttachDecision::Attach;
 }
 
+// Foxhound: comparisons that record a tainted string send it to the fallback
+// or to a VM call (vm/InputCompare.h).
+static bool IsTaintedString(const Value& v) {
+  return v.isString() && v.toString()->isTainted();
+}
+
 AttachDecision InlinableNativeIRGenerator::tryAttachObjectIs() {
   // Need two arguments.
   if (argsLength() != 2) {
@@ -10246,7 +10252,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachObjectIs() {
   Value lhs = arg(0);
   Value rhs = arg(1);
 
-  if (!isFirstStub()) {
+  // Foxhound: SameValueResult records a tainted string compared with a
+  // string or a number (vm/InputCompare.h).
+  bool recordInput = InputComparisonsEnabled() && !script()->selfHosted();
+  if (!isFirstStub() ||
+      (recordInput && (IsTaintedString(lhs) || IsTaintedString(rhs)))) {
     writer.sameValueResult(lhsId, rhsId);
   } else if (lhs.isNumber() && rhs.isNumber() &&
              !(lhs.isInt32() && rhs.isInt32())) {
@@ -10258,6 +10268,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachObjectIs() {
     ValueTagOperandId lhsTypeId = writer.loadValueTag(lhsId);
     ValueTagOperandId rhsTypeId = writer.loadValueTag(rhsId);
     writer.guardTagNotEqual(lhsTypeId, rhsTypeId);
+    if (recordInput) {
+      writer.guardNotTaintedString(lhsId);
+      writer.guardNotTaintedString(rhsId);
+    }
     writer.loadBooleanResult(false);
   } else {
     MOZ_ASSERT(lhs.type() == rhs.type());
@@ -14713,7 +14727,9 @@ CompareIRGenerator::CompareIRGenerator(JSContext* cx, HandleScript script,
     : IRGenerator(cx, script, pc, CacheKind::Compare, state),
       op_(op),
       lhsVal_(lhsVal),
-      rhsVal_(rhsVal) {}
+      rhsVal_(rhsVal),
+      recordInputComparisons_(InputComparisonsEnabled() &&
+                              !script->selfHosted()) {}
 
 AttachDecision CompareIRGenerator::tryAttachString(ValOperandId lhsId,
                                                    ValOperandId rhsId) {
@@ -14776,10 +14792,22 @@ AttachDecision CompareIRGenerator::tryAttachStrictDifferentTypes(
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: a tainted string goes to the fallback, which records it when
+  // the other operand is a number (vm/InputCompare.h).
+  bool recordInput = recordsInputComparisons();
+  if (recordInput &&
+      (IsTaintedString(lhsVal_) || IsTaintedString(rhsVal_))) {
+    return AttachDecision::NoAction;
+  }
+
   // Compare tags
   ValueTagOperandId lhsTypeId = writer.loadValueTag(lhsId);
   ValueTagOperandId rhsTypeId = writer.loadValueTag(rhsId);
   writer.guardTagNotEqual(lhsTypeId, rhsTypeId);
+  if (recordInput) {
+    writer.guardNotTaintedString(lhsId);
+    writer.guardNotTaintedString(rhsId);
+  }
 
   // Now that we've passed the guard, we know differing types, so return the
   // bool result.
@@ -14934,11 +14962,28 @@ AttachDecision CompareIRGenerator::tryAttachStringNumber(ValOperandId lhsId,
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tryAttachStrictDifferentTypes leaves a strict pair with a
+  // tainted string to the fallback.
+  if (op_ == JSOp::StrictEq || op_ == JSOp::StrictNe) {
+    return AttachDecision::NoAction;
+  }
+
   // Case should have been handled by tryAttachStrictDifferentTypes
   MOZ_ASSERT(op_ != JSOp::StrictEq && op_ != JSOp::StrictNe);
 
+  // Foxhound: a tainted string goes to the fallback, which records its
+  // equality with a number (vm/InputCompare.h).
+  bool recordInput = IsEqualityOp(op_) && recordsInputComparisons();
+  if (recordInput &&
+      (IsTaintedString(lhsVal_) || IsTaintedString(rhsVal_))) {
+    return AttachDecision::NoAction;
+  }
+
   auto createGuards = [&](const Value& v, ValOperandId vId) {
     if (v.isString()) {
+      if (recordInput) {
+        writer.guardNotTaintedString(vId);
+      }
       StringOperandId strId = writer.guardToString(vId);
       return writer.guardStringToNumber(strId);
     }
@@ -15075,6 +15120,12 @@ AttachDecision CompareIRGenerator::tryAttachBigIntString(ValOperandId lhsId,
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tryAttachStrictDifferentTypes leaves a strict pair with a
+  // tainted string to the fallback.
+  if (op_ == JSOp::StrictEq || op_ == JSOp::StrictNe) {
+    return AttachDecision::NoAction;
+  }
+
   // Case should have been handled by tryAttachStrictDifferentTypes
   MOZ_ASSERT(op_ != JSOp::StrictEq && op_ != JSOp::StrictNe);
 
@@ -15146,11 +15197,17 @@ AttachDecision CompareIRGenerator::tryAttachStub() {
   TRY_ATTACH(tryAttachBigIntNumber(lhsId, rhsId));
   TRY_ATTACH(tryAttachBigIntString(lhsId, rhsId));
 
+  // Foxhound: equality with a tainted string can be left to the fallback,
+  // which records it (vm/InputCompare.h).
+  [[maybe_unused]] bool taintedInput =
+      recordsInputComparisons() &&
+      (IsTaintedString(lhsVal_) || IsTaintedString(rhsVal_));
+
   // Strict equality is always supported.
-  MOZ_ASSERT(!IsStrictEqualityOp(op_));
+  MOZ_ASSERT(!IsStrictEqualityOp(op_) || taintedInput);
 
   // Other operations are unsupported iff at least one operand is an object.
-  MOZ_ASSERT(lhsVal_.isObject() || rhsVal_.isObject());
+  MOZ_ASSERT(lhsVal_.isObject() || rhsVal_.isObject() || taintedInput);
 
   trackAttached(IRGenerator::NotAttached);
   return AttachDecision::NoAction;

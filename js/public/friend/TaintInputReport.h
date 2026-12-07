@@ -82,6 +82,8 @@ struct InputRecord {
   const char* via = nullptr;
   // The flags of a RegExp needle, as RegExp.prototype.flags gives them.
   const char* flags = nullptr;
+  // "number" for a compare record whose needle is a number.
+  const char* needleType = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are

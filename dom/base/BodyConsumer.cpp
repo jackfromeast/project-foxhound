@@ -622,12 +622,6 @@ void BodyConsumer::DispatchContinueConsumeBlobBody(
   (void)NS_WARN_IF(!r->Dispatch(aWorkerRef->Private()));
 }
 
-/*
- * ContinueConsumeBody() is to be called on the target thread whenever the
- * final result of the fetch is known. The fetch promise is resolved or
- * rejected based on whether the fetch succeeded, and the body can be
- * converted into the expected type of JS object.
- */
 void BodyConsumer::ScanReflections(nsAString& aText) {
   nsPIDOMWindowInner* inner = mGlobal ? mGlobal->GetAsInnerWindow() : nullptr;
   if (!inner || !InputReflectionsEnabled()) {
@@ -639,6 +633,12 @@ void BodyConsumer::ScanReflections(nsAString& aText) {
                ReflectionWhere::ResponseBody);
 }
 
+/*
+ * ContinueConsumeBody() is to be called on the target thread whenever the
+ * final result of the fetch is known. The fetch promise is resolved or
+ * rejected based on whether the fetch succeeded, and the body can be
+ * converted into the expected type of JS object.
+ */
 void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
                                        uint8_t* aResult, bool aShuttingDown) {
   AssertIsOnTargetThread();

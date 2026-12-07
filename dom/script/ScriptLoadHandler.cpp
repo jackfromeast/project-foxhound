@@ -7,6 +7,7 @@
 
 #include "ScriptLoadHandler.h"
 #include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/ReflectionCandidates.h"
 #include "mozilla/dom/ReflectionData.h"
 
 #include <stdlib.h>
@@ -521,6 +522,11 @@ void ScriptLoadHandler::ScanReflections(nsIChannel* aChannel) {
   aChannel->GetURI(getter_AddRefs(uri));
   if (uri && doc->NodePrincipal()->IsSameOrigin(uri)) {
     RecordPendingReflections(doc, data, true);
+  }
+  // A script that redirected to another origin does not show the page the
+  // final URL, whose query the candidates would reveal.
+  if (!ReflectionSameOrigin(mRequest->URI(), uri)) {
+    return;
   }
   ReflectionScanner scanner(data);
   if (mRequest->IsUTF16Text()) {

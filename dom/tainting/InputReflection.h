@@ -107,6 +107,7 @@ class DocumentReflectionState final {
   bool HasCandidates() const;
 
   void Defer(const ReflectionRecord& aRecord);
+  void DeferDrops(uint32_t aCount) { mDeferredDropped += aCount; }
 
   // Records the deferred records into aDoc's window.
   void ReleaseInto(Document* aDoc);

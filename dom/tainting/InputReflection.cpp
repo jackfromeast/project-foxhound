@@ -77,6 +77,13 @@ void RecordPendingReflections(Document* aDoc, const ReflectionData* aData,
   if (!aData) {
     return;
   }
+  if (uint32_t dropped = aData->Data().droppedPending()) {
+    if (!aDoc->ReflectionRecordsReleased()) {
+      aDoc->EnsureReflectionState().DeferDrops(dropped);
+    } else if (nsGlobalWindowInner* window = ReceivingWindow(aDoc)) {
+      AddReflectionDrops(window, dropped);
+    }
+  }
   for (const net::PendingReflection& pending : aData->Data().pending()) {
     if (!aWithSetCookie && pending.where() == ReflectionWhere::SetCookie) {
       continue;

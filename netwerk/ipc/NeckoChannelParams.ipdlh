@@ -231,12 +231,6 @@ struct LoadInfoArgs
   PrincipalInfo?[]             ancestorOrigins;
 };
 
-/**
- * This structure is used to carry selected properties of a LoadInfo
- * object to child processes to merge LoadInfo changes from the parent
- * process.  We don't want to use LoadInfoArgs for that since it's
- * too huge and we only care about small subpart of properties anyway.
- */
 // Foxhound: a request parameter a response may reflect. url indexes
 // ReflectionLoadData.urls.
 struct ReflectionCandidate
@@ -267,6 +261,12 @@ struct ReflectionLoadData
   uint32_t droppedPending;
 };
 
+/**
+ * This structure is used to carry selected properties of a LoadInfo
+ * object to child processes to merge LoadInfo changes from the parent
+ * process.  We don't want to use LoadInfoArgs for that since it's
+ * too huge and we only care about small subpart of properties anyway.
+ */
 struct ParentLoadInfoForwarderArgs
 {
   // WebExtextensions' WebRequest API allows extensions to intercept and

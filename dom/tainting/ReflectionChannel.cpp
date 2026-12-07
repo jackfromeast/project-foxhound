@@ -6,6 +6,8 @@
 
 #include "mozilla/dom/ReflectionChannel.h"
 
+#include <algorithm>
+
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/StoragePrincipalHelper.h"
@@ -70,8 +72,13 @@ OriginAttributes NetworkAttributes(nsIChannel* aChannel) {
 }
 
 void RequestUrl(nsIURI* aURI, nsACString& aOut) {
-  if (NS_FAILED(aURI->GetSpecIgnoringRef(aOut))) {
-    aOut.Truncate();
+  aOut.Truncate();
+  nsCOMPtr<nsIURI> stripped;
+  if (NS_SUCCEEDED(NS_MutateURI(aURI)
+                       .SetUserPass(""_ns)
+                       .SetRef(""_ns)
+                       .Finalize(stripped))) {
+    (void)stripped->GetSpec(aOut);
   }
   CutReflectionUrl(aOut);
   aOut.Taint().clear();
@@ -112,9 +119,15 @@ void AppendFragmentValues(nsIURI* aURI, nsTArray<nsCString>& aOut) {
       question < 0 ? nsCString(ref) : nsCString(Substring(ref, question + 1)),
       pairs);
   uint32_t minLength = ReflectionMinLength();
-  for (auto& [key, value] : pairs) {
+  uint32_t examined =
+      std::min<uint32_t>(pairs.Length(), kReflectionMaxPairsPerUrl);
+  uint32_t added = 0;
+  for (uint32_t i = 0;
+       i < examined && added < kReflectionMaxCandidatesPerUrl; i++) {
+    const auto& [key, value] = pairs[i];
     if (!key.IsEmpty() && IsReflectionCandidateValue(value, aURI, minLength)) {
       AddValueAndSubToken(value, aOut);
+      added++;
     }
   }
 }

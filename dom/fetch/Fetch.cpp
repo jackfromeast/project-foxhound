@@ -899,7 +899,8 @@ void MainThreadFetchResolver::OnResponseAvailableInternal(
     if (MOZ_UNLIKELY(InputReflectionsEnabled()) && doc &&
         (aResponse->Type() == ResponseType::Basic ||
          aResponse->Type() == ResponseType::Cors)) {
-      RecordPendingReflections(doc, aResponse->GetReflectionData(),
+      RefPtr<Document> reader(doc);
+      RecordPendingReflections(reader, aResponse->GetReflectionData(),
                                aResponse->Type() == ResponseType::Basic);
     }
 

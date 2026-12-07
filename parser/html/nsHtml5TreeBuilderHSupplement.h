@@ -157,6 +157,10 @@ mozilla::Result<bool, nsresult> Flush(bool aDiscretionary = false);
 
 void FlushLoads();
 
+void SetReflectionMarker(bool aNetwork) {
+  mReflectionMarker = mozilla::Some(aNetwork);
+}
+
 /**
  * Sets the document charset via the speculation queue.
  *
@@ -164,8 +168,6 @@ void FlushLoads();
  *                           treat the first speculation as an
  *                           encoding speculation.
  */
-void SetReflectionMarker(bool aNetwork) { mReflectionMarker = mozilla::Some(aNetwork); }
-
 void SetDocumentCharset(NotNull<const Encoding*> aEncoding,
                         nsCharsetSource aCharsetSource,
                         bool aCommitEncodingSpeculation);

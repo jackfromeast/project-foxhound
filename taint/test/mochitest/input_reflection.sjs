@@ -113,9 +113,29 @@ const MODES = {
   landing(p, response) {
     page(response, "<p>Landing.</p>");
   },
-  plain(p, response) {
-    response.setStatusLine("1.1", 404, "Not Found");
-    send(response, "text/plain", "Not found");
+  hop(p, response) {
+    redirect(
+      response,
+      301,
+      `input_reflection.sjs?mode=hop2&a=${encodeURIComponent(p.a || "")}&b=${encodeURIComponent(p.b || "")}`
+    );
+  },
+  hop2(p, response) {
+    redirect(response, 307, `input_reflection.sjs?mode=landing&ref=${encodeURIComponent(p.b || "")}`);
+  },
+  slowtext(p, response) {
+    const q = p.q || "";
+    response.processAsync();
+    send(response, "text/plain", `head ${q.slice(0, 5)}`);
+    const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback(
+      () => {
+        response.write(`${q.slice(5)} tail`);
+        response.finish();
+      },
+      300,
+      Ci.nsITimer.TYPE_ONE_SHOT
+    );
   },
   split(p, response) {
     const q = p.q || "";
@@ -128,7 +148,7 @@ const MODES = {
     const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
     timer.initWithCallback(
       () => {
-        response.write(`${q.slice(5)} ${q}</p><script>window.fxLoaded = true;</script></body></html>`);
+        response.write(`${q.slice(5)} tail</p><script>window.fxLoaded = true;</script></body></html>`);
         response.finish();
       },
       300,

@@ -220,14 +220,16 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
   ParseReflectionQuery(query, pairs);
   uint32_t minLength = ReflectionMinLength();
   uint32_t added = 0;
-  for (uint32_t i = 0; i < pairs.Length(); i++) {
+  uint32_t examined = std::min<uint32_t>(pairs.Length(),
+                                         kReflectionMaxPairsPerUrl);
+  for (uint32_t i = 0; i < examined; i++) {
     auto& [key, value] = pairs[i];
     if (key.IsEmpty() || !IsReflectionCandidateValue(value, aURI, minLength)) {
       continue;
     }
     bool duplicate = false;
-    for (uint32_t j = 0; j < i; j++) {
-      duplicate |= pairs[j].first == key && pairs[j].second == value;
+    for (uint32_t j = 0; j < i && !duplicate; j++) {
+      duplicate = pairs[j].first == key && pairs[j].second == value;
     }
     if (duplicate) {
       continue;

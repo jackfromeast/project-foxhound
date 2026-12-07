@@ -156,6 +156,35 @@
       ok(r && r.input_url.includes("mode=redirect"), "input_url is the redirecting request");
     });
 
+    add_task(async function test_redirect_chain() {
+      const records = await headerReflectionsOf(
+        "mode=hop&a=fxhopaaa01&b=fxhopbbb02", "mode=landing&ref=fxhopbbb02");
+      expectOne(records, "a", "Location", "fxhopaaa01", "301");
+      expectOne(records, "b", "Location", "fxhopbbb02", "301 then 307");
+    });
+
+    add_task(async function test_xhr_read_while_loading() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=landing`;
+      document.body.appendChild(frame);
+      await new Promise(resolve => { frame.onload = resolve; });
+      const win = frame.contentWindow;
+      const reads = await win.eval(`new Promise(resolve => {
+        const reads = [];
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "${SJS}?mode=slowtext&q=fxslowtxt1");
+        xhr.onprogress = () => reads.push(xhr.responseText);
+        xhr.onload = () => { reads.push(xhr.responseText); resolve(reads); };
+        xhr.send();
+      })`);
+      info(JSON.stringify(reads));
+      await settle(100);
+      const records = Array.from(win.fxRecords);
+      is(matching(records, "q", "response body", "fxslowtxt1").length, 1,
+         "a canary that arrives across reads is found once");
+      frame.remove();
+    });
+
     add_task(async function test_cross_origin_redirect() {
       // A fetch that a redirect sends to another origin, which answers with
       // CORS. The redirect hop's Location reflection is dropped by default.
@@ -189,7 +218,7 @@
     add_task(async function test_split_text() {
       const records = await reflectionsOf("mode=split&q=fxsplit001");
       is(matching(records, "q", "text", "fxsplit001").length, 1,
-         "a canary split across chunks and repeated is one record");
+         "a canary split across two chunks of one text node is found once");
     });
 
     add_task(async function test_script_written_markup() {

@@ -187,12 +187,11 @@ class RequestHeaders {
 };
 
 class nsXHRParseEndListener;
+class ReflectionScanner;
 class XMLHttpRequestDoneNotifier;
 
 // Make sure that any non-DOM interfaces added here are also added to
 // nsXMLHttpRequestXPCOMifier.
-class ReflectionScanner;
-
 class XMLHttpRequestMainThread final : public XMLHttpRequest,
                                        public SupportsWeakPtr,
                                        public nsIStreamListener,
@@ -625,6 +624,8 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   // Only used for DEFAULT and TEXT responseTypes.
   XMLHttpRequestString mResponseText;
 
+  // Foxhound: Wave 4, the scanner of this response's text and how far the
+  // text has been scanned.
   UniquePtr<ReflectionScanner> mReflectionScanner;
   uint32_t mReflectionScanned = 0;
 

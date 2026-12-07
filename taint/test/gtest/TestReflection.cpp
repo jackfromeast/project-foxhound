@@ -8,6 +8,7 @@
 
 #include "mozilla/dom/ReflectionCandidates.h"
 #include "mozilla/dom/ReflectionMatcher.h"
+#include "mozilla/dom/ReflectionStore.h"
 #include "mozilla/net/NeckoChannelParams.h"
 #include "nsIURI.h"
 #include "nsNetUtil.h"
@@ -228,4 +229,64 @@ TEST(Reflection, OriginAndPath)
   ReflectionOriginAndPath(
       Uri("https://u:p@site.example/a/b?code=secret#f").get(), url);
   EXPECT_TRUE(url.EqualsLiteral("https://site.example/a/b"));
+}
+
+TEST(Reflection, StoreSeparatesContextsAndSites)
+{
+  RefPtr<ReflectionStore> store = ReflectionStore::GetOrCreate();
+  ASSERT_TRUE(store);
+  store->ClearAll();
+  OriginAttributes first;
+  first.mUserContextId = 41;
+  OriginAttributes second;
+  second.mUserContextId = 42;
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(Candidate("note", "fxstored01"));
+  store->Add(first, "127.0.0.1:4000"_ns, candidates,
+             "http://127.0.0.1:4000/store?note=fxstored01"_ns);
+
+  auto stored = [&](const OriginAttributes& aAttrs, const char* aSite,
+                    const nsTArray<nsCString>& aSkip) {
+    nsTArray<nsCString> urls;
+    nsTArray<ReflectionCandidate> out;
+    store->AppendStored(aAttrs, nsDependentCString(aSite), aSkip, 32, urls,
+                        out);
+    return out.Length();
+  };
+  EXPECT_EQ(stored(first, "127.0.0.1:4000", {}), 1u);
+  EXPECT_EQ(stored(second, "127.0.0.1:4000", {}), 0u);
+  EXPECT_EQ(stored(first, "127.0.0.1:4001", {}), 0u);
+  EXPECT_EQ(stored(first, "127.0.0.1:4000", {"fxstored01"_ns}), 0u);
+
+  store->AddNavigationValues(first, {"fxnavigat1"_ns});
+  EXPECT_TRUE(store->WasNavigated(first, "fxnavigat1"_ns));
+  EXPECT_FALSE(store->WasNavigated(second, "fxnavigat1"_ns));
+
+  store->Observe(nullptr, "clear-origin-attributes-data",
+                 u"{\"userContextId\":41}");
+  EXPECT_EQ(stored(first, "127.0.0.1:4000", {}), 0u);
+  EXPECT_FALSE(store->WasNavigated(first, "fxnavigat1"_ns));
+}
+
+TEST(Reflection, StoreBoundsABucket)
+{
+  RefPtr<ReflectionStore> store = ReflectionStore::GetOrCreate();
+  ASSERT_TRUE(store);
+  store->ClearAll();
+  OriginAttributes attrs;
+  for (int i = 0; i < 200; i++) {
+    nsAutoCString value("fxbound");
+    value.AppendInt(10000 + i);
+    nsTArray<ReflectionCandidate> candidates;
+    candidates.AppendElement(Candidate("k", value.get()));
+    store->Add(attrs, "example.com"_ns, candidates,
+               "https://example.com/"_ns);
+  }
+  nsTArray<nsCString> urls;
+  nsTArray<ReflectionCandidate> out;
+  store->AppendStored(attrs, "example.com"_ns, {}, 1000, urls, out);
+  EXPECT_EQ(out.Length(), ReflectionStore::kMaxEntriesPerBucket);
+  EXPECT_TRUE(out[0].value().EqualsLiteral("fxbound10199"));
+  EXPECT_EQ(urls.Length(), 1u);
+  store->ClearAll();
 }

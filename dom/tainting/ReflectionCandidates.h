@@ -30,6 +30,7 @@ namespace dom {
 
 inline constexpr uint32_t kReflectionMaxValueBytes = 512;
 inline constexpr uint32_t kReflectionMaxCandidatesPerUrl = 32;
+inline constexpr uint32_t kReflectionMaxPairsPerUrl = 256;
 inline constexpr uint32_t kReflectionUrlCut = 2048;
 inline constexpr uint32_t kReflectionKeyCut16 = 256;
 inline constexpr uint32_t kReflectionKeyCutBytes = 768;

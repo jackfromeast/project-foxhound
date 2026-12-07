@@ -16,12 +16,11 @@ class nsIThread;
 namespace mozilla::dom {
 
 class Promise;
+class ReflectionData;
 class ThreadSafeWorkerRef;
 
 // In order to keep alive the object all the time, we use a ThreadSafeWorkerRef,
 // if created on workers.
-class ReflectionData;
-
 class BodyConsumer final : public AbortFollower,
                            public GlobalTeardownObserver,
                            public GlobalFreezeObserver {

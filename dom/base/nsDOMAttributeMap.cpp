@@ -8,6 +8,7 @@
 
 #include "nsDOMAttributeMap.h"
 
+#include "nsTaintingUtils.h"
 #include "mozilla/MemoryReporting.h"
 #include "mozilla/dom/Attr.h"
 #include "mozilla/dom/Document.h"
@@ -262,12 +263,18 @@ already_AddRefed<Attr> nsDOMAttributeMap::SetNamedItemNS(
   mAttributeCache.InsertOrUpdate(attrkey, RefPtr{&aAttr});
   aAttr.SetMap(this);
 
+  AutoTaintAttributeWrite write;
   rv = mContent->SetAttr(ni->NamespaceID(), ni->NameAtom(), ni->GetPrefixAtom(),
                          *compliantString, true);
   if (NS_FAILED(rv)) {
     DropAttribute(ni->NamespaceID(), ni->NameAtom());
     aError.Throw(rv);
     return nullptr;
+  }
+  if (nsCOMPtr<Element> element = mContent) {
+    nsAutoString name;
+    ni->GetName(name);
+    ReportTaintAttributeWrite(*element, name, *compliantString, write);
   }
 
   return oldAttr.forget();

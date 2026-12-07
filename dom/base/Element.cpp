@@ -1926,6 +1926,9 @@ void Element::SetAttribute(
     const nsAString& aName,
     const TrustedHTMLOrTrustedScriptOrTrustedScriptURLOrString& aValue,
     nsIPrincipal* aTriggeringPrincipal, ErrorResult& aError) {
+  // Foxhound: a write that succeeded reports as element.setAttribute. The
+  // string overload, which DevTools calls, does not.
+  AutoTaintAttributeWrite write;
   // https://dom.spec.whatwg.org/#dom-element-setattribute
   if (!nsContentUtils::IsValidAttributeLocalName(aName)) {
     aError.ThrowInvalidCharacterError("Invalid attribute name");
@@ -1946,6 +1949,9 @@ void Element::SetAttribute(
     }
     aError = SetAttr(kNameSpaceID_None, nameAtom, *compliantString,
                      aTriggeringPrincipal, true);
+    if (!aError.Failed()) {
+      ReportTaintAttributeWrite(*this, aName, *compliantString, write);
+    }
     return;
   }
 
@@ -1962,6 +1968,9 @@ void Element::SetAttribute(
   if (!guard.Mutated(0)) {
     aError = SetAttr(name->NamespaceID(), name->LocalName(), name->GetPrefix(),
                      *compliantString, aTriggeringPrincipal, true);
+    if (!aError.Failed()) {
+      ReportTaintAttributeWrite(*this, aName, *compliantString, write);
+    }
     return;
   }
 
@@ -1970,12 +1979,16 @@ void Element::SetAttribute(
   // a different value, perhaps a nullptr. To be safe, just call the version of
   // Element::SetAttribute accepting a string value.
   SetAttribute(aName, *compliantString, aTriggeringPrincipal, aError);
+  if (!aError.Failed()) {
+    ReportTaintAttributeWrite(*this, aName, *compliantString, write);
+  }
 }
 
 void Element::SetAttributeNS(
     const nsAString& aNamespaceURI, const nsAString& aQualifiedName,
     const TrustedHTMLOrTrustedScriptOrTrustedScriptURLOrString& aValue,
     nsIPrincipal* aTriggeringPrincipal, ErrorResult& aError) {
+  AutoTaintAttributeWrite write;
   RefPtr<mozilla::dom::NodeInfo> ni;
   aError = nsContentUtils::GetNodeInfoFromQName(
       aNamespaceURI, aQualifiedName, NodeInfoManager(), ATTRIBUTE_NODE,
@@ -1995,6 +2008,9 @@ void Element::SetAttributeNS(
   }
   aError = SetAttr(ni->NamespaceID(), ni->NameAtom(), ni->GetPrefixAtom(),
                    *compliantString, aTriggeringPrincipal, true);
+  if (!aError.Failed()) {
+    ReportTaintAttributeWrite(*this, aQualifiedName, *compliantString, write);
+  }
 }
 
 void Element::SetAttributeDevtools(const nsAString& aName,
@@ -4165,8 +4181,12 @@ nsresult Element::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
   // it.
   if (aNamespaceID == kNameSpaceID_None && IsEventAttributeName(aName) &&
       !OwnerDoc()->IsLoadedAsData() && NeedsTaintSinkCheck(aValue)) {
+    bool reported = false;
     ReportTaintSinkAttribute(aValue, "eventHandler", this,
-                             nsDependentAtomString(aName));
+                             nsDependentAtomString(aName), &reported);
+    if (reported) {
+      AutoTaintAttributeWrite::NoteHandlerReported();
+    }
   }
   return NS_OK;
 }

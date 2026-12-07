@@ -129,6 +129,8 @@ constexpr TaintPref kSinkPrefs[] = {
     {"element.replaceChild", StaticPrefs::tainting_sink_element_replaceChild},
     {"element.replaceChildren", StaticPrefs::tainting_sink_element_replaceChildren},
     {"element.replaceWith", StaticPrefs::tainting_sink_element_replaceWith},
+    {"element.setAttribute", StaticPrefs::tainting_sink_element_setAttribute},
+    {"element.setAttribute(name)", StaticPrefs::tainting_sink_element_setAttribute_name},
     {"element.style", StaticPrefs::tainting_sink_element_style},
     {"embed.src", StaticPrefs::tainting_sink_embed_src},
     {"eval", StaticPrefs::tainting_sink_eval},
@@ -867,6 +869,66 @@ bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node) {
   bool reported;
   ReportTaintSinkAtNode(str, name, node, &reported);
   return reported;
+}
+
+static AutoTaintAttributeWrite* sCurrentAttributeWrite = nullptr;
+
+AutoTaintAttributeWrite::AutoTaintAttributeWrite()
+    : mOuter(nullptr), mActive(NS_IsMainThread()) {
+  if (mActive) {
+    mOuter = sCurrentAttributeWrite;
+    sCurrentAttributeWrite = this;
+  }
+}
+
+AutoTaintAttributeWrite::~AutoTaintAttributeWrite() {
+  if (mActive) {
+    sCurrentAttributeWrite = mOuter;
+  }
+}
+
+void AutoTaintAttributeWrite::NoteHandlerReported() {
+  if (NS_IsMainThread() && sCurrentAttributeWrite) {
+    sCurrentAttributeWrite->mHandlerReported = true;
+  }
+}
+
+// An attacker source, or a canary token that the fallback reports for page
+// code. The cheap tests come first: setAttribute is hot.
+static bool IsAttributeWriteData(JSContext* cx, const nsAString& aStr) {
+  if (aStr.isTainted() && CollectAttackerSourceMask(aStr.Taint()) != 0) {
+    return true;
+  }
+  return MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length())) &&
+         JS::IsTaintCanaryPageCaller(cx);
+}
+
+static void ReportAttributeWrite(Element& aElement, const nsAString& aName,
+                                 const nsAString& aStr, const char* aSink) {
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  if (!cx || !IsAttributeWriteData(cx, aStr) || NS_FAILED(CheckReportable(cx))) {
+    return;
+  }
+  nsTArray<nsString> args;
+  args.AppendElement(aName);
+  DescribeElement(&aElement, *args.AppendElement());
+  bool reported;
+  DispatchSinkString(cx, aStr, aSink, &args, &reported);
+}
+
+void ReportTaintAttributeWrite(Element& aElement, const nsAString& aName,
+                               const nsAString& aValue,
+                               const AutoTaintAttributeWrite& aWrite) {
+  if (!StaticPrefs::tainting_active() || !aWrite.IsActive()) {
+    return;
+  }
+  if (StaticPrefs::tainting_sink_element_setAttribute() &&
+      !aWrite.HandlerReported()) {
+    ReportAttributeWrite(aElement, aName, aValue, "element.setAttribute");
+  }
+  if (StaticPrefs::tainting_sink_element_setAttribute_name()) {
+    ReportAttributeWrite(aElement, aName, aName, "element.setAttribute(name)");
+  }
 }
 
 bool ReportedTaintSink(const nsAString& str, const char* name) {

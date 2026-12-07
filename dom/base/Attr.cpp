@@ -8,6 +8,7 @@
 
 #include "mozilla/dom/Attr.h"
 
+#include "nsTaintingUtils.h"
 #include "NodeUbiReporting.h"
 #include "mozAutoDocUpdate.h"
 #include "mozilla/EventDispatcher.h"
@@ -165,7 +166,17 @@ void Attr::SetValue(const nsAString& aValue, nsIPrincipal* aTriggeringPrincipal,
   // After the GetTrustedTypesCompliantAttributeValue() call, the attribute may
   // have been detached or moved to another element so perform the check on
   // GetElement() again.
+  AutoTaintAttributeWrite write;
   SetValueInternal(*compliantString, aRv);
+  // Foxhound: value, nodeValue and textContent of an attached Attr all end
+  // here; a write that succeeded reports as element.setAttribute.
+  if (!aRv.Failed()) {
+    if (nsCOMPtr<Element> owner = GetElement()) {
+      nsAutoString name;
+      mNodeInfo->GetName(name);
+      ReportTaintAttributeWrite(*owner, name, *compliantString, write);
+    }
+  }
 }
 
 void Attr::SetValueInternal(const nsAString& aValue, ErrorResult& aRv) {

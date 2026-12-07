@@ -1,0 +1,128 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Wave 6: reflection records of path segments</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <script src="input_report_utils.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    // The responder's own file name is the path segment under test, the
+    // fifth of /tests/taint/test/mochitest/<name>. The mochitest page's
+    // segments have no digit, so none of them is a candidate.
+    const SEGMENT = "input_reflection_path_fx7k2m9q4w.sjs";
+    const KEY = "path:4";
+
+    SimpleTest.requestFlakyTimeout("Waits for frames to load and to flush their records.");
+
+    async function until(test, ms = 5000) {
+      const start = Date.now();
+      while (!test()) {
+        if (Date.now() - start > ms) {
+          return false;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return true;
+    }
+
+    // Loads a mode in a frame, and returns the frame's reflection records and
+    // its window, which the caller removes.
+    async function load(mode) {
+      const frame = document.createElement("iframe");
+      frame.src = `${SEGMENT}?mode=${mode}`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentWindow && frame.contentWindow.fxLoaded),
+         `${mode}: loaded`);
+      await settle(100);
+      const records = Array.from(frame.contentWindow.fxRecords || []);
+      info(`${mode}: ${JSON.stringify(records)}`);
+      return {frame, records};
+    }
+
+    function pathRecords(records, where) {
+      return records.filter(r => r.key === KEY && r.where === where);
+    }
+
+    function sourcesOf(str) {
+      return (str.taint || []).flatMap(range => range.flow.map(op => op.operation));
+    }
+
+    add_task(async function setup() {
+      await setInputPrefs();
+    });
+
+    add_task(async function test_value() {
+      const {frame, records} = await load("value");
+      for (const where of ["text", "attribute", "inline script"]) {
+        const found = pathRecords(records, where);
+        is(found.length, 1, `one ${where} record`);
+        const r = found[0];
+        if (r) {
+          is(r.canary, SEGMENT, `${where}: canary`);
+          is(r.url_echo, undefined, `${where}: a value, not a URL echo`);
+          ok(r.input_url.includes(SEGMENT), `${where}: input_url`);
+          is(JSON.stringify(r.taint_sources), JSON.stringify(["server.reflection"]),
+             `${where}: tainted`);
+        }
+      }
+      const doc = frame.contentDocument;
+      ok(sourcesOf(doc.getElementById("text").textContent).includes("server.reflection"),
+         "the reflected text carries server.reflection");
+      ok(sourcesOf(doc.getElementById("attr").getAttribute("data-controller"))
+           .includes("server.reflection"),
+         "the reflected attribute carries server.reflection");
+      ok(sourcesOf(frame.contentWindow.dataLayer[0].controller).includes("server.reflection"),
+         "the reflected script literal carries server.reflection");
+      frame.remove();
+    });
+
+    add_task(async function test_echo() {
+      const {frame, records} = await load("echo");
+      const attributes = pathRecords(records, "attribute");
+      is(attributes.length, 1, "the attribute echoes dedupe into one record");
+      is(attributes[0] && attributes[0].url_echo, true, "attribute echoes are URL echoes");
+      is(attributes[0] && JSON.stringify(attributes[0].taint_sources), "[]",
+         "a URL echo carries no taint source");
+      const scripts = pathRecords(records, "inline script");
+      ok(scripts.length >= 1 && scripts.every(r => r.url_echo === true),
+         "JSON and entity echoes in a script are URL echoes");
+      const doc = frame.contentDocument;
+      ok(!sourcesOf(doc.getElementById("link").getAttribute("href")).includes("server.reflection"),
+         "an echoed href is not tainted");
+      ok(!sourcesOf(doc.querySelector("link[rel=canonical]").getAttribute("href"))
+           .includes("server.reflection"),
+         "an echoed canonical link is not tainted");
+      ok(!sourcesOf(frame.contentWindow.fxState.url).includes("server.reflection"),
+         "an echoed JSON URL is not tainted");
+      frame.remove();
+    });
+
+    add_task(async function test_path_taint_off() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.input_reflection.path_taint", false]]});
+      const {frame, records} = await load("value");
+      const r = pathRecords(records, "text")[0];
+      ok(r, "a record without path taint");
+      is(r && JSON.stringify(r.taint_sources), "[]", "no taint source without path taint");
+      ok(!sourcesOf(frame.contentDocument.getElementById("text").textContent)
+           .includes("server.reflection"),
+         "no taint without path taint");
+      frame.remove();
+      await SpecialPowers.popPrefEnv();
+    });
+
+    add_task(async function test_path_off() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.input_reflection.path", false]]});
+      const {frame, records} = await load("value");
+      is(records.filter(r => r.key.startsWith("path:")).length, 0,
+         "no path records with the pref off");
+      frame.remove();
+      await SpecialPowers.popPrefEnv();
+    });
+  </script>
+</head>
+<body>
+</body>
+</html>

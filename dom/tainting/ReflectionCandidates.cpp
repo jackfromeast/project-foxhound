@@ -38,13 +38,16 @@ int HexValue(char aChar) {
   return -1;
 }
 
-void DecodeFormComponent(const nsACString& aIn, nsCString& aOut) {
+// Decodes %XX escapes, and '+' to a space when aPlusIsSpace, with invalid
+// UTF-8 replaced by U+FFFD.
+void DecodeComponent(const nsACString& aIn, bool aPlusIsSpace,
+                     nsCString& aOut) {
   aOut.Truncate();
   const char* p = aIn.BeginReading();
   const char* end = aIn.EndReading();
   while (p < end) {
     char c = *p++;
-    if (c == '+') {
+    if (c == '+' && aPlusIsSpace) {
       aOut.Append(' ');
     } else if (c == '%' && end - p >= 2 && HexValue(p[0]) >= 0 &&
                HexValue(p[1]) >= 0) {
@@ -148,10 +151,10 @@ void ParseReflectionQuery(const nsACString& aQuery,
     nsCString key;
     nsCString value;
     if (eq < 0) {
-      DecodeFormComponent(pair, key);
+      DecodeComponent(pair, true, key);
     } else {
-      DecodeFormComponent(Substring(pair, 0, eq), key);
-      DecodeFormComponent(Substring(pair, eq + 1), value);
+      DecodeComponent(Substring(pair, 0, eq), true, key);
+      DecodeComponent(Substring(pair, eq + 1), true, value);
     }
     aOut.EmplaceBack(std::move(key), std::move(value));
   }
@@ -171,6 +174,58 @@ bool IsReflectionCandidateValue(const nsACString& aValue, nsIURI* aRequest,
     return false;
   }
   return !IsOwnOrigin(aValue, aRequest);
+}
+
+namespace {
+
+// A path segment must also mix letters and digits, which slugs and file names
+// such as post-registration or iframe.html do not.
+bool IsReflectionPathValue(const nsACString& aValue, nsIURI* aRequest,
+                           uint32_t aMinLength) {
+  Variety variety = VarietyOf(aValue);
+  return variety.mDigit && variety.mLetter &&
+         IsReflectionCandidateValue(aValue, aRequest, aMinLength);
+}
+
+}  // namespace
+
+void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
+                          nsTArray<net::ReflectionCandidate>& aOut) {
+  nsAutoCString path;
+  if (!aURI || NS_FAILED(aURI->GetFilePath(path)) ||
+      !StringBeginsWith(path, "/"_ns)) {
+    return;
+  }
+  uint32_t max = std::min(aMax, kReflectionMaxPathCandidatesPerUrl);
+  uint32_t minLength = ReflectionMinLength();
+  uint32_t added = 0;
+  uint32_t index = 0;
+  nsAutoCString prevRaw;
+  nsAutoCString prevDecoded;
+  for (const nsACString& part : Substring(path, 1).Split('/')) {
+    nsAutoCString raw(part);
+    int32_t params = raw.FindChar(';');
+    if (params >= 0) {
+      raw.Truncate(params);
+    }
+    raw.Taint().clear();
+    nsAutoCString decoded;
+    DecodeComponent(raw, false, decoded);
+    if (added < max && !decoded.IsEmpty() &&
+        IsReflectionPathValue(decoded, aURI, minLength)) {
+      nsAutoCString key;
+      key.AppendPrintf("path:%u", index);
+      nsAutoCString subToken;
+      ReflectionSubToken(decoded, subToken);
+      aOut.AppendElement(net::ReflectionCandidate(key, false, decoded,
+                                                  subToken, aUrlIndex, false,
+                                                  true, prevRaw, prevDecoded));
+      added++;
+    }
+    prevRaw = raw;
+    prevDecoded = decoded;
+    index++;
+  }
 }
 
 void ReflectionSubToken(const nsACString& aValue, nsACString& aOut) {
@@ -242,9 +297,85 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
     nsAutoCString subToken;
     ReflectionSubToken(value, subToken);
     aOut.AppendElement(net::ReflectionCandidate(key, keyCut, value, subToken,
-                                                aUrlIndex, false));
+                                                aUrlIndex, false, false,
+                                                EmptyCString(),
+                                                EmptyCString()));
     added++;
   }
+}
+
+namespace {
+
+constexpr nsLiteralCString kPathSeparators[] = {"/"_ns, "\\/"_ns, "%2F"_ns,
+                                                "%2f"_ns};
+constexpr nsLiteralCString kEntitySeparators[] = {"&#x2F;"_ns, "&#x2f;"_ns,
+                                                  "&#47;"_ns};
+
+// Whether the aSuffix.Length() units of aText before aEnd are aSuffix, byte
+// for unit.
+template <typename CharT>
+bool EndsWithBytes(Span<const CharT> aText, size_t aEnd,
+                   const nsACString& aSuffix) {
+  if (aSuffix.IsEmpty() || aSuffix.Length() > aEnd) {
+    return false;
+  }
+  size_t start = aEnd - aSuffix.Length();
+  for (size_t i = 0; i < aSuffix.Length(); i++) {
+    if (aText[start + i] != CharT(uint8_t(aSuffix[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename CharT>
+bool FollowsSeparator(Span<const CharT> aText, size_t aBegin,
+                      const net::ReflectionCandidate& aCandidate,
+                      const nsLiteralCString& aSeparator) {
+  if (!EndsWithBytes(aText, aBegin, aSeparator)) {
+    return false;
+  }
+  if (aCandidate.prevRaw().IsEmpty()) {
+    return true;
+  }
+  size_t before = aBegin - aSeparator.Length();
+  return EndsWithBytes(aText, before, aCandidate.prevRaw()) ||
+         EndsWithBytes(aText, before, aCandidate.prevDecoded());
+}
+
+template <typename CharT>
+bool UrlEcho(Span<const CharT> aText, size_t aBegin,
+             const net::ReflectionCandidate& aCandidate, bool aEntities) {
+  if (!aCandidate.path()) {
+    return false;
+  }
+  for (const nsLiteralCString& separator : kPathSeparators) {
+    if (FollowsSeparator(aText, aBegin, aCandidate, separator)) {
+      return true;
+    }
+  }
+  if (aEntities) {
+    for (const nsLiteralCString& separator : kEntitySeparators) {
+      if (FollowsSeparator(aText, aBegin, aCandidate, separator)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+bool IsReflectionUrlEcho(Span<const char16_t> aText, size_t aBegin,
+                         const net::ReflectionCandidate& aCandidate,
+                         bool aEntities) {
+  return UrlEcho(aText, aBegin, aCandidate, aEntities);
+}
+
+bool IsReflectionUrlEcho(Span<const char> aText, size_t aBegin,
+                         const net::ReflectionCandidate& aCandidate,
+                         bool aEntities) {
+  return UrlEcho(aText, aBegin, aCandidate, aEntities);
 }
 
 void CutReflectionUrl(nsACString& aUrl) { CutUTF8(aUrl, kReflectionUrlCut); }

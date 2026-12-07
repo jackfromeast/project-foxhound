@@ -37,6 +37,8 @@ struct ReflectionRecord {
   // As the parent sent it; cut for the receiving document when recorded.
   nsCString mInputUrl;
   bool mTainted = false;
+  // A path segment that came back as part of a copy of the request URL.
+  bool mUrlEcho = false;
 };
 
 // Records into aDoc's window, or keeps the record until aDoc releases its
@@ -75,6 +77,9 @@ class ReflectionScanner final {
 
   bool HasCandidates() const;
   uint32_t MaxLength16();
+  // How many units before a match the URL echo test of a path candidate
+  // reads.
+  uint32_t EchoContext16();
 
   // Records the matches that end after aMinEnd, and appends them to aMatches
   // when it is not null.
@@ -87,16 +92,19 @@ class ReflectionScanner final {
 
   // Appends a server.reflection span for each match of a candidate the
   // parent marked for taint, aOffset units into the text. A value that
-  // several keys carried gets one span per key.
+  // several keys carried gets one span per key. With aText, the scanned text,
+  // a path candidate's match that is a URL echo gets none.
   void TaintSpans(Document* aDoc,
                   const nsTArray<ReflectionMatcher::Match>& aMatches,
                   uint32_t aOffset, ReflectionWhere aWhere,
-                  nsTArray<ReflectionTaintSpan>& aOut);
+                  nsTArray<ReflectionTaintSpan>& aOut,
+                  Span<const char16_t> aText = {});
 
   // Overlays those spans on aTaint. Returns whether it added taint.
   bool Overlay(Document* aDoc,
                const nsTArray<ReflectionMatcher::Match>& aMatches,
-               uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint);
+               uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint,
+               Span<const char16_t> aText = {});
 
  private:
   const ReflectionMatcher& Matcher();

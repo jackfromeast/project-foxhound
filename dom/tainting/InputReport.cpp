@@ -238,6 +238,7 @@ struct InputReportRecord {
   const char* mWhere = nullptr;
   nsString mCanary;
   bool mCanaryCut = false;
+  bool mUrlEcho = false;
 
   size_t Bytes() const {
     size_t bytes = sizeof(*this) +
@@ -496,7 +497,8 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
     if (!DefineNull(aCx, obj, "site") || !DefineNull(aCx, obj, "tier") ||
         !DefineAscii(aCx, obj, "where", aRecord.mWhere) ||
         !DefineString(aCx, obj, "canary", aRecord.mCanary) ||
-        (aRecord.mCanaryCut && !DefineBool(aCx, obj, "canary_cut", true))) {
+        (aRecord.mCanaryCut && !DefineBool(aCx, obj, "canary_cut", true)) ||
+        (aRecord.mUrlEcho && !DefineBool(aCx, obj, "url_echo", true))) {
       return false;
     }
   } else if (!DefineSite(aCx, aRecord, obj)) {
@@ -899,6 +901,7 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   CutTo(record.mKey, kKeyCut, &record.mKeyCut);
   CopyUntaintedUTF8(aReflection.mCanary, record.mCanary);
   CutTo(record.mCanary, kCanaryCut, &record.mCanaryCut);
+  record.mUrlEcho = aReflection.mUrlEcho;
   if (aReflection.mTainted && StaticPrefs::tainting_active() &&
       StaticPrefs::tainting_source_server_reflection()) {
     record.mTaintSources.AppendElement("server.reflection"_ns);
@@ -915,6 +918,9 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   AppendUTF16toUTF8(record.mKey, key);
   key.AppendPrintf("|%s|%u:", record.mWhere, record.mCanary.Length());
   AppendUTF16toUTF8(record.mCanary, key);
+  if (record.mUrlEcho) {
+    key.AppendLiteral("|url_echo");
+  }
 
   if (auto entry = mDedup.Lookup(key)) {
     entry.Data().second += aCount;

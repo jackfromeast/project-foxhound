@@ -241,6 +241,11 @@ struct ReflectionCandidate
   nsCString subToken;
   uint32_t url;
   bool taint;
+  // A path segment, with the previous segment as written and decoded, which
+  // tell a copy of the URL from a reflected value.
+  bool path;
+  nsCString prevRaw;
+  nsCString prevDecoded;
 };
 
 // Foxhound: a parameter that a response header of the redirect chain reflected.
@@ -251,6 +256,7 @@ struct PendingReflection
   nsCString canary;
   ReflectionWhere where;
   uint32_t url;
+  bool urlEcho;
 };
 
 struct ReflectionLoadData

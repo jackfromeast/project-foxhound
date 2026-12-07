@@ -14,6 +14,7 @@
 
 #include <utility>
 
+#include "mozilla/Span.h"
 #include "nsString.h"
 #include "nsTArray.h"
 
@@ -34,6 +35,7 @@ inline constexpr uint32_t kReflectionMaxPairsPerUrl = 256;
 inline constexpr uint32_t kReflectionUrlCut = 2048;
 inline constexpr uint32_t kReflectionKeyCut16 = 256;
 inline constexpr uint32_t kReflectionKeyCutBytes = 768;
+inline constexpr uint32_t kReflectionMaxPathCandidatesPerUrl = 16;
 
 // The current min_length pref, clamped.
 uint32_t ReflectionMinLength();
@@ -55,6 +57,23 @@ void ReflectionSubToken(const nsACString& aValue, nsACString& aOut);
 // kReflectionMaxCandidatesPerUrl, each pointing at URL index aUrlIndex.
 void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
                            nsTArray<net::ReflectionCandidate>& aOut);
+
+// Appends the candidates of aURI's path segments, at most aMax and
+// kReflectionMaxPathCandidatesPerUrl, each pointing at URL index aUrlIndex.
+void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
+                          nsTArray<net::ReflectionCandidate>& aOut);
+
+// Whether a match of aCandidate that starts at aBegin in aText continues a
+// copy of the request URL rather than reflecting a value: it follows a path
+// separator, which for a candidate with a previous segment follows that
+// segment. aEntities also accepts the character references of '/', which
+// script text keeps undecoded.
+bool IsReflectionUrlEcho(Span<const char16_t> aText, size_t aBegin,
+                         const net::ReflectionCandidate& aCandidate,
+                         bool aEntities);
+bool IsReflectionUrlEcho(Span<const char> aText, size_t aBegin,
+                         const net::ReflectionCandidate& aCandidate,
+                         bool aEntities);
 
 // Cuts aUrl to kReflectionUrlCut bytes without splitting a UTF-8 sequence.
 void CutReflectionUrl(nsACString& aUrl);

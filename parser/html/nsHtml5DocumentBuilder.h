@@ -89,6 +89,11 @@ class nsHtml5DocumentBuilder : public nsContentSink {
 
   inline bool IsInDocUpdate() { return mFlushState == eInDocUpdate; }
 
+  // Foxhound: whether the tree ops now running came from the network parse,
+  // so that Wave 4 scans them for reflected request parameters.
+  inline bool ScanReflections() const { return mScanReflections; }
+  inline void SetScanReflections(bool aScan) { mScanReflections = aScan; }
+
   inline bool IsInFlush() { return mFlushState == eInFlush; }
 
   /**
@@ -122,6 +127,8 @@ class nsHtml5DocumentBuilder : public nsContentSink {
    */
   nsresult mBroken;
   eHtml5FlushState mFlushState;
+
+  bool mScanReflections = false;
 };
 
 #endif  // nsHtml5DocumentBuilder_h

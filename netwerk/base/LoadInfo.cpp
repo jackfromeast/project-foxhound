@@ -15,6 +15,7 @@
 #include "mozilla/dom/DOMTypes.h"
 #include "mozilla/dom/Performance.h"
 #include "mozilla/dom/PerformanceStorage.h"
+#include "mozilla/dom/ReflectionData.h"
 #include "mozilla/dom/PolicyContainer.h"
 #include "mozilla/dom/BrowserChild.h"
 #include "mozilla/dom/ToJSValue.h"
@@ -719,6 +720,7 @@ LoadInfo::LoadInfo(const LoadInfo& rhs)
       // mInitialClientInfo must be handled specially during redirect
       mController(rhs.mController),
       mPerformanceStorage(rhs.mPerformanceStorage),
+      mReflectionData(rhs.mReflectionData),
       mLoadingContext(rhs.mLoadingContext),
       mContextForTopLevelLoad(rhs.mContextForTopLevelLoad),
       mSecurityFlags(rhs.mSecurityFlags),
@@ -915,6 +917,7 @@ already_AddRefed<nsILoadInfo> LoadInfo::CloneForNewRequest() const {
   copy->mRedirectChainIncludingInternalRedirects.Clear();
   copy->mRedirectChain.Clear();
   copy->mResultPrincipalURI = nullptr;
+  copy->mReflectionData = nullptr;
   return copy.forget();
 }
 
@@ -1892,6 +1895,12 @@ const Maybe<ServiceWorkerDescriptor>& LoadInfo::GetController() {
 
 void LoadInfo::SetPerformanceStorage(PerformanceStorage* aPerformanceStorage) {
   mPerformanceStorage = aPerformanceStorage;
+}
+
+ReflectionData* LoadInfo::GetReflectionData() { return mReflectionData; }
+
+void LoadInfo::SetReflectionData(ReflectionData* aData) {
+  mReflectionData = aData;
 }
 
 PerformanceStorage* LoadInfo::GetPerformanceStorage() {

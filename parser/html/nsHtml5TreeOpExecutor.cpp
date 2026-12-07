@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include "mozilla/AutoRestore.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/Likely.h"
 #include "mozilla/dom/BrowsingContext.h"
@@ -832,6 +833,10 @@ nsresult nsHtml5TreeOpExecutor::FlushDocumentWrite() {
 
   MOZ_RELEASE_ASSERT(!mReadingFromStage,
                      "Got doc write flush when reading from stage");
+
+  // Foxhound: the batch this document.write() interrupts continues with the
+  // source it had.
+  mozilla::AutoRestore<bool> restoreScanReflections(mScanReflections);
 
 #ifdef DEBUG
   mStage.AssertEmpty();

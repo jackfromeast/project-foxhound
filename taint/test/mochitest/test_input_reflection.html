@@ -1,0 +1,332 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Wave 4: reflection records</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <script src="input_report_utils.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    const SJS = "input_reflection.sjs";
+
+    SimpleTest.requestFlakyTimeout("Waits for frames to load and to flush their records.");
+
+    // Header reflections of a document are delivered right after its document
+    // element is inserted, before any of its scripts runs, so a test listens
+    // from the document-element-inserted observer, as Playwright's init
+    // script does from the chrome event that follows it.
+    function captureFromInsertion(match) {
+      const state = {records: []};
+      const observer = {
+        observe(subject) {
+          const doc = SpecialPowers.unwrap(subject);
+          if (!doc || !doc.defaultView || !String(doc.URL).includes(match)) {
+            return;
+          }
+          doc.defaultView.addEventListener("__inputreport", e => {
+            if (!e.isTrusted) {
+              return;
+            }
+            for (const r of e.detail.records) {
+              if (r.kind === "reflection") {
+                state.records.push(r);
+              }
+            }
+          }, true);
+        },
+      };
+      SpecialPowers.addObserver(observer, "document-element-inserted");
+      state.stop = () => SpecialPowers.removeObserver(observer, "document-element-inserted");
+      return state;
+    }
+
+    async function headerReflectionsOf(query, match) {
+      const capture = captureFromInsertion(match);
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?${query}`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentWindow && frame.contentWindow.fxLoaded),
+         `${query}: loaded`);
+      await settle(100);
+      capture.stop();
+      info(`${query}: ${JSON.stringify(capture.records)}`);
+      frame.remove();
+      return capture.records;
+    }
+
+    async function until(test, ms = 5000) {
+      const start = Date.now();
+      while (!test()) {
+        if (Date.now() - start > ms) {
+          return false;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return true;
+    }
+
+    // Loads |query| of the responder in a frame and returns the reflection
+    // records the frame's own capture script collected.
+    async function reflectionsOf(query, ready = "fxLoaded") {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?${query}`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentWindow && frame.contentWindow[ready]),
+         `${query}: ${ready}`);
+      await settle(100);
+      const records = Array.from(frame.contentWindow.fxRecords || []);
+      info(`${query}: ${JSON.stringify(records)}`);
+      frame.remove();
+      return records;
+    }
+
+    function matching(records, key, where, canary) {
+      return records.filter(r => r.key === key && r.where === where &&
+                                 (canary === undefined || r.canary === canary));
+    }
+
+    function expectOne(records, key, where, canary, what) {
+      const found = matching(records, key, where, canary);
+      is(found.length, 1, `${what}: one ${where} record for ${key}`);
+      const r = found[0];
+      if (r) {
+        is(r.source, "server.reflection", `${what}: source`);
+        is(r.operation, where, `${what}: operation`);
+        is(r.present, true, `${what}: present`);
+        is(r.site, null, `${what}: no site`);
+        is(r.tier, null, `${what}: no tier`);
+        is(r.excerpt, null, `${what}: no excerpt`);
+        is(Object.getPrototypeOf(r), null, `${what}: null prototype`);
+      }
+      return r;
+    }
+
+    function expectNone(records, key, what) {
+      is(records.filter(r => r.key === key).length, 0, `${what}: nothing for ${key}`);
+    }
+
+    add_task(async function setup() {
+      await setInputPrefs();
+    });
+
+    add_task(async function test_text() {
+      const records = await reflectionsOf(
+        "mode=text&q=fxtextaa01&h=fxentity02&t=fxtextarea3&ti=fxtitle04&fxdecoy=1");
+      expectOne(records, "q", "text", "fxtextaa01", "text");
+      expectOne(records, "h", "text", "fxentity02", "character references");
+      expectOne(records, "t", "text", "fxtextarea3", "textarea");
+      expectOne(records, "ti", "text", "fxtitle04", "title");
+      expectNone(records, "fxdecoy", "a short value");
+      const r = matching(records, "q", "text")[0];
+      ok(r && r.input_url.includes("mode=text&q=fxtextaa01"), "input_url is the request");
+    });
+
+    add_task(async function test_attributes() {
+      const records = await reflectionsOf(
+        "mode=attributes&a=fxhrefaa01&v=fxvalue002&s=fxsvghref3&r=fxrefresh4&u=fxpercent5");
+      expectOne(records, "a", "attribute", "fxhrefaa01", "href");
+      expectOne(records, "v", "attribute", "fxvalue002", "input value");
+      expectOne(records, "s", "attribute", "fxsvghref3", "SVG href");
+      expectOne(records, "r", "Refresh", "fxrefresh4", "meta refresh");
+      expectNone(records, "u", "a percent-encoded value");
+    });
+
+    add_task(async function test_scripts() {
+      const records = await reflectionsOf(
+        "mode=scripts&s=fxscript01&j=fxisland02&c=fxcomment3&y=fxstyle004");
+      expectOne(records, "s", "inline script", "fxscript01", "classic script");
+      expectOne(records, "j", "inline script", "fxisland02", "JSON island");
+      expectNone(records, "c", "a comment");
+      expectNone(records, "y", "a style element");
+    });
+
+    add_task(async function test_headers() {
+      const records = await headerReflectionsOf(
+        "mode=headers&c=fxcookie01&r=fxrefresh2", "mode=headers");
+      expectOne(records, "c", "Set-Cookie", "fxcookie01", "Set-Cookie");
+      expectOne(records, "r", "Refresh", "fxrefresh2", "Refresh header");
+    });
+
+    add_task(async function test_redirect() {
+      const records = await headerReflectionsOf(
+        "mode=redirect&to=fxredirect1", "mode=landing&ref=fxredirect1");
+      const r = expectOne(records, "to", "Location", "fxredirect1", "302");
+      ok(r && r.input_url.includes("mode=redirect"), "input_url is the redirecting request");
+    });
+
+    add_task(async function test_cached_document() {
+      const query = `mode=cached&q=fxcached${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+      const canary = query.split("q=")[1];
+      const first = await reflectionsOf(query);
+      const second = await reflectionsOf(query);
+      const hits = await (await fetch(`${SJS}?mode=hits&q=${canary}`)).text();
+      is(hits, "1", "the second load came from the cache");
+      is(matching(first, "q", "text", canary).length, 1, "a network load reflects");
+      is(matching(second, "q", "text", canary).length, 1, "a cached load reflects too");
+    });
+
+    add_task(async function test_redirect_chain() {
+      const records = await headerReflectionsOf(
+        "mode=hop&a=fxhopaaa01&b=fxhopbbb02", "mode=landing&ref=fxhopbbb02");
+      expectOne(records, "a", "Location", "fxhopaaa01", "301");
+      expectOne(records, "b", "Location", "fxhopbbb02", "301 then 307");
+    });
+
+    add_task(async function test_xhr_read_while_loading() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=landing`;
+      document.body.appendChild(frame);
+      await new Promise(resolve => { frame.onload = resolve; });
+      const win = frame.contentWindow;
+      const reads = await win.eval(`new Promise(resolve => {
+        const reads = [];
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "${SJS}?mode=slowtext&q=fxslowtxt1");
+        xhr.onprogress = () => reads.push(xhr.responseText);
+        xhr.onload = () => { reads.push(xhr.responseText); resolve(reads); };
+        xhr.send();
+      })`);
+      info(JSON.stringify(reads));
+      await settle(100);
+      const records = Array.from(win.fxRecords);
+      is(matching(records, "q", "response body", "fxslowtxt1").length, 1,
+         "a canary that arrives across reads is found once");
+      frame.remove();
+    });
+
+    add_task(async function test_cross_origin_redirect() {
+      // A fetch that a redirect sends to another origin, which answers with
+      // CORS. The redirect hop's Location reflection is dropped by default.
+      async function fetchRecords(to) {
+        const frame = document.createElement("iframe");
+        frame.src = `${SJS}?mode=landing&to=${to}`;
+        document.body.appendChild(frame);
+        await new Promise(resolve => { frame.onload = resolve; });
+        const win = frame.contentWindow;
+        await win.eval(`(async () => {
+          const res = await fetch("${SJS}?mode=crossapiredirect&to=${to}");
+          window.fxCrossed = await res.json();
+        })()`);
+        await settle(100);
+        const records = Array.from(win.fxRecords);
+        info(JSON.stringify(records));
+        frame.remove();
+        return records;
+      }
+      let records = await fetchRecords("fxcrossrd1");
+      expectNone(records, "to", "a cross-origin redirect by default");
+      await SpecialPowers.pushPrefEnv({
+        set: [["tainting.input_reflection.cross_origin_redirects", true]],
+      });
+      records = await fetchRecords("fxcrossrd2");
+      const r = expectOne(records, "to", "Location", "fxcrossrd2", "the pref keeps it");
+      ok(r && !r.input_url.includes("?"), "its input_url has no query");
+      await SpecialPowers.popPrefEnv();
+    });
+
+    add_task(async function test_split_text() {
+      const records = await reflectionsOf("mode=split&q=fxsplit001");
+      is(matching(records, "q", "text", "fxsplit001").length, 1,
+         "a canary split across two chunks of one text node is found once");
+    });
+
+    add_task(async function test_script_written_markup() {
+      const records = await reflectionsOf(
+        "mode=docwrite&w=fxdocwrit1&i=fxinnerht2&n=fxnetwork3");
+      expectNone(records, "w", "document.write() after a blocking script");
+      expectNone(records, "i", "innerHTML");
+      expectOne(records, "n", "text", "fxnetwork3", "network text after document.write()");
+    });
+
+    add_task(async function test_stored() {
+      await reflectionsOf("mode=store&note=fxstored01");
+      const records = await reflectionsOf("mode=show");
+      const r = expectOne(records, "note", "text", "fxstored01", "stored");
+      ok(r && r.input_url.includes("mode=store&note=fxstored01"),
+         "input_url is the earlier request");
+    });
+
+    add_task(async function test_jsonp() {
+      const records = await reflectionsOf(
+        "mode=jsonppage&cb=fxcallbk01&q=fxjsonpq02", "fxDone");
+      expectOne(records, "callback", "response body", "fxcallbk01", "JSONP callback");
+      const q = expectOne(records, "q", "response body", "fxjsonpq02", "JSONP data");
+      ok(q && q.input_url.includes("mode=jsonp&"), "input_url is the script request");
+    });
+
+    add_task(async function test_fetch_and_xhr() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=landing&q=fxfetchq01&x=fxxhrval02&to=fxfetchto3`;
+      document.body.appendChild(frame);
+      await new Promise(resolve => { frame.onload = resolve; });
+      const win = frame.contentWindow;
+      await win.eval(`(async () => {
+        const res = await fetch("${SJS}?mode=api&q=fxfetchq01");
+        window.fxFetched = await res.json();
+        window.fxXhr = await new Promise(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET", "${SJS}?mode=api&q=fxxhrval02");
+          xhr.responseType = "json";
+          xhr.onload = () => resolve(xhr.response);
+          xhr.send();
+        });
+        window.fxText = await new Promise(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET", "${SJS}?mode=api&q=fxxhrtext3");
+          xhr.onload = () => resolve(xhr.responseText);
+          xhr.send();
+        });
+        const redirected = await fetch("${SJS}?mode=apiredirect&to=fxfetchto3");
+        window.fxRedirected = await redirected.json();
+        const unread = await fetch("${SJS}?mode=api&q=fxunread04");
+        window.fxUnread = unread.status;
+      })()`);
+      await settle(100);
+      const records = Array.from(win.fxRecords);
+      info(JSON.stringify(records));
+      expectOne(records, "q", "response body", "fxfetchq01", "fetch().json()");
+      expectOne(records, "q", "response body", "fxxhrval02", "XHR json");
+      expectOne(records, "q", "response body", "fxxhrtext3", "XHR responseText");
+      expectOne(records, "to", "Location", "fxfetchto3", "fetch redirect");
+      expectOne(records, "q", "response body", "fxfetchto3", "redirected fetch body");
+      is(matching(records, "q", "response body", "fxunread04").length, 0,
+         "an unread body gives no record");
+      frame.remove();
+    });
+
+    add_task(async function test_opaque_and_failed() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=landing&c=fxopaque01&d=fxcorsxhr2`;
+      document.body.appendChild(frame);
+      await new Promise(resolve => { frame.onload = resolve; });
+      const win = frame.contentWindow;
+      await win.eval(`(async () => {
+        await fetch("http://example.org/tests/taint/test/mochitest/${SJS}?mode=apicookie&c=fxopaque01",
+                    {mode: "no-cors"});
+        await new Promise(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("GET", "http://example.org/tests/taint/test/mochitest/${SJS}?mode=api&q=fxcorsxhr2");
+          xhr.onloadend = resolve;
+          xhr.send();
+        });
+      })()`);
+      await settle(100);
+      const records = Array.from(win.fxRecords);
+      expectNone(records, "c", "an opaque fetch");
+      expectNone(records, "q", "a CORS-blocked XHR");
+      frame.remove();
+    });
+
+    add_task(async function test_pref_off() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.input_reflection.enabled", false]]});
+      const records = await reflectionsOf("mode=text&q=fxprefoff1");
+      is(records.length, 0, "no reflection records with the pref off");
+      await SpecialPowers.popPrefEnv();
+    });
+  </script>
+</head>
+<body>
+</body>
+</html>

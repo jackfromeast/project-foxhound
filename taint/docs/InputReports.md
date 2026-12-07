@@ -9,6 +9,9 @@ An input report records a read of an attacker-controllable input by page script:
 | `tainting.input_report.enabled` | `false` | Turns input reports on. Off, each report point costs one load and one branch |
 | `tainting.input_objects.enabled` | `true` | Marks attacker-derived plain objects, `Map`, and `Set` instances and reports their lookups when input reports are on |
 | `tainting.input_comparisons.enabled` | `true` | Reports comparisons and searches on attacker-tainted strings as `compare` records when input reports are on |
+| `tainting.input_reflection.enabled` | `true` | Records request parameters that a response writes back, as `reflection` records, when input reports are on |
+| `tainting.input_reflection.min_length` | `8` | The shortest parameter value, in UTF-8 bytes, that reflection records look for, clamped to 4 to 256 |
+| `tainting.input_reflection.cross_origin_redirects` | `false` | Keeps the `Location` reflection of a redirect to another origin, with its `input_url` cut to origin and path |
 | `tainting.input_report.tier_in_key` | `false` | For tests only. Adds the tier of the reading frame to the dedup key |
 
 Input reports need `tainting.active`. Object marking and property records need all three of `tainting.active`, `tainting.input_report.enabled` and `tainting.input_objects.enabled`, and compare records `tainting.input_comparisons.enabled` in place of the last. Changes to these prefs take effect at runtime. Enabling object marking or compare records flushes JIT code and caches on the main thread and in dedicated workers so warmed paths use the recording hooks. Disabling them stops subsequent object marking, property records and compare records.
@@ -32,7 +35,7 @@ Records still pending when a document is hidden, as when its frame is removed, a
 | `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
 | `subframe` | true on the copy dispatched on the parent |
 
-A record holds `kind` (`read`, `enumerate`, `property` or `compare`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources. A `compare` record is described in [Comparisons](#comparisons).
+A record holds `kind` (`read`, `enumerate`, `property`, `compare` or `reflection`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources. A `compare` record is described in [Comparisons](#comparisons), and a `reflection` record in [Reflections](#reflections).
 
 `site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
 
@@ -79,6 +82,30 @@ A `compare` record is made when page script compares or searches two strings of 
 | `Array` | `includes`, `indexOf`, `lastIndexOf` | each string element the search compares with a string search element, in the search's order and up to the element it stops at. When the engine reads the elements as dense storage, which includes plain array-likes and `arguments`, a search whose needle is the search element records one miss, and one whose input is the search element records at most 256 elements. Proxies and objects with sparse or accessor elements record every pair |
 
 Comparisons inside self-hosted code make no record, except where a page method uses them as listed above. A site, the reading frame's script position whatever the tier, keeps its first 32 distinct needles; later ones count as `compare_site_cap`.
+
+## Reflections
+
+A `reflection` record says that a response wrote a request parameter back. It holds `source` `server.reflection`, `key` (the parameter name), `canary` (what was found), `where`, the same string as `operation`, `present` true, `taint_sources` empty, `excerpt`, `site` and `tier` null, `input_url` (the request that sent the parameter) and `seq`. `where` is one of:
+
+| `where` | Found in |
+|---|---|
+| `Location` | the `Location` header of a redirect response |
+| `Refresh` | the `Refresh` header, or the `content` of `<meta http-equiv="refresh">` |
+| `Set-Cookie` | a `Set-Cookie` header |
+| `text` | network-parsed HTML text outside `<script>` and `<style>`, including `<title>`, `<textarea>` and a `text/plain` document |
+| `attribute` | any other attribute value of network-parsed HTML, SVG or MathML |
+| `inline script` | the text of a network-parsed HTML or SVG `<script>` of any type |
+| `response body` | the text of an external script, or the text or JSON body of a `fetch()` or `XMLHttpRequest` when page script reads it |
+
+Candidates. Only query parameters of `http` and `https` requests for documents, frames, scripts, `fetch`, `XMLHttpRequest` and beacons count. A value qualifies when it is 8 to 512 UTF-8 bytes long, has at least 5 distinct bytes, and has at least two of lowercase letters, uppercase letters, digits and other bytes, or at least 16 bytes with 6 distinct ones, and is not the request's own origin. Words, numbers and short values never qualify. A value with punctuation also gives its longest run of letters, digits, `-` and `_` when that run is at least 16 bytes long with 6 distinct bytes and holds a digit and a letter, or is at least 24 bytes long with 8 distinct bytes and no `-` or `_`. When only that run comes back, `canary` is the run. Values are matched as the parsers deliver them: HTML character references are decoded, while percent escapes, JS escapes and base64 are not.
+
+Stored reflections. The parent process keeps the candidates of earlier requests for two hours, per origin attributes (so per container, private browsing and partition) and site (the eTLD+1, or host and port for IP addresses and hosts without a public suffix). A document, and a script, `fetch` or `XMLHttpRequest` whose requester has the same site, is also scanned for those, and their record's `input_url` is the earlier request. A container's candidates go when its data is cleared, as when Playwright closes a context, and all go when a pref turns reflections off.
+
+Delivery. A document's records wait until its document element was inserted and `DOMDocElementInserted` was dispatched, so that listeners installed then receive them. Header reflections of earlier redirect hops reach the landing document. A redirect to another origin drops `Set-Cookie` and `Refresh` reflections, and drops `Location` ones unless `tainting.input_reflection.cross_origin_redirects` is on. A `fetch()` reports nothing for opaque, opaque-redirect and error responses, and no `Set-Cookie` for CORS responses. A failed `XMLHttpRequest` reports nothing. Header reflections of a script, and `Set-Cookie` of an `XMLHttpRequest`, are reported only when the response has the document's origin. A script that redirected to a URL of another origin than the document is not scanned, because the page does not see that URL. Only the first 256 parameters of a URL are looked at. `input_url` keeps its query only when it has the receiving document's origin.
+
+While reflections are on, scripts are fetched as source, so the disk cache never hands back a compiled script in place of its text.
+
+Not scanned: workers and their `fetch`, `XMLHttpRequest` and `importScripts()`, responses a service worker answers, `keepalive` fetches, request bodies, paths, fragments and headers, HTML comments and `<style>`, `document.write()` and `innerHTML`, standalone XML, SVG and XHTML documents, `view-source:`, `XMLHttpRequest` `document`, `blob` and `arraybuffer` responses, `fetch()` bodies read as streams, blobs or buffers, `204` responses and network error pages, and the headers of cached responses.
 
 ## What is not recorded
 

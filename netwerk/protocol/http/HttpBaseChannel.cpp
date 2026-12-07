@@ -49,6 +49,8 @@
 #include "mozilla/dom/PerformanceStorage.h"
 #include "mozilla/dom/PolicyContainer.h"
 #include "mozilla/dom/ProcessIsolation.h"
+#include "mozilla/dom/ReflectionChannel.h"
+#include "mozilla/dom/ReflectionTypes.h"
 #include "mozilla/dom/RequestBinding.h"
 #include "mozilla/dom/WindowGlobalParent.h"
 #include "mozilla/net/OpaqueResponseUtils.h"
@@ -4700,6 +4702,10 @@ already_AddRefed<nsILoadInfo> HttpBaseChannel::CloneLoadInfoForRedirect(
   }
 
   newLoadInfo->AppendRedirectHistoryEntry(this, isInternalRedirect);
+
+  if (MOZ_UNLIKELY(dom::InputReflectionsEnabled())) {
+    dom::ReflectionOnRedirect(mURI, aNewURI, aRedirectFlags, newLoadInfo);
+  }
 
   return newLoadInfo.forget();
 }

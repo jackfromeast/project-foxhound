@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "ScriptLoader.h"
+#include "mozilla/dom/ReflectionTypes.h"
 
 #include "GeckoProfiler.h"
 #include "ModuleLoader.h"
@@ -824,7 +825,8 @@ void ScriptLoader::PrepareCacheInfoChannel(nsIChannel* aChannel,
   if (cic && StaticPrefs::dom_script_loader_bytecode_cache_enabled()) {
     MOZ_ASSERT(!IsWebExtensionRequest(aRequest),
                "Web extension scripts are not compatible with the disk cache");
-    if (!aRequest->mFetchSourceOnly) {
+    if (!aRequest->mFetchSourceOnly &&
+        !MOZ_UNLIKELY(InputReflectionsEnabled())) {
       // Inform the HTTP cache that we prefer to have information coming from
       // the serialized stencil disk cache instead of the sources, if such entry
       // is already registered.
@@ -1286,7 +1288,8 @@ void ScriptLoader::TryUseCache(ReferrerPolicy aReferrerPolicy,
     return;
   }
 
-  if (!mCache) {
+  // Foxhound: a cached stencil skips the source, and so Wave 4's scan of it.
+  if (!mCache || MOZ_UNLIKELY(InputReflectionsEnabled())) {
     aRequest->NoCacheEntryFound(aReferrerPolicy, aFetchOptions, aURI);
     LOG(
         ("ScriptLoader (%p): Created LoadedScript (%p) for "

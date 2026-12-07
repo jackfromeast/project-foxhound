@@ -31,6 +31,7 @@
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/DebuggerUtilsBinding.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReflection.h"
 #include "mozilla/Vector.h"
 #include "nsContentSink.h"
 #include "nsContentUtils.h"
@@ -1088,6 +1089,17 @@ nsresult nsHtml5StreamParser::OnStartRequest(nsIRequest* aRequest) {
   bool scriptingEnabled =
       mMode == LOAD_AS_DATA ? false : mExecutor->IsScriptEnabled();
   mOwner->StartTokenizer(scriptingEnabled);
+
+  if (MOZ_UNLIKELY(mozilla::dom::InputReflectionsEnabled()) &&
+      (mMode == NORMAL || mMode == PLAIN_TEXT)) {
+    mozilla::dom::Document* doc = mExecutor->GetDocument();
+    mozilla::dom::DocumentReflectionState* state =
+        doc ? doc->GetReflectionState() : nullptr;
+    if (state && state->HasCandidates()) {
+      mTreeBuilder->SetReflectionMarker(true);
+      mOwner->EnableReflectionMarkers();
+    }
+  }
 
   MOZ_ASSERT(!mDecodingLocalFileWithoutTokenizing);
   bool isSrcdoc = false;

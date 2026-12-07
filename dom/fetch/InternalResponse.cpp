@@ -4,6 +4,8 @@
 
 #include "InternalResponse.h"
 
+#include "mozilla/dom/ReflectionData.h"
+
 #include "mozilla/Assertions.h"
 #include "mozilla/RandomNum.h"
 #include "mozilla/RefPtr.h"
@@ -234,6 +236,10 @@ InternalResponse::ToParentToChildInternalResponse() {
   return result;
 }
 
+void InternalResponse::SetReflectionData(ReflectionData* aData) {
+  mReflectionData = aData;
+}
+
 SafeRefPtr<InternalResponse> InternalResponse::Clone(CloneType aCloneType) {
   SafeRefPtr<InternalResponse> clone = CreateIncompleteCopy();
   clone->mCloned = (mCloned = true);
@@ -246,6 +252,7 @@ SafeRefPtr<InternalResponse> InternalResponse::Clone(CloneType aCloneType) {
 
   clone->mCacheInfoChannel = mCacheInfoChannel;
   clone->mCredentialsMode = mCredentialsMode;
+  clone->mReflectionData = mReflectionData;
 
   if (mWrappedResponse) {
     clone->mWrappedResponse = mWrappedResponse->Clone(aCloneType);

@@ -83,6 +83,9 @@ class ScriptLoadHandler final : public nsIIncrementalStreamLoaderObserver,
  private:
   virtual ~ScriptLoadHandler();
 
+  // Foxhound: Wave 4, records request parameters the script text reflects.
+  void ScanReflections(nsIChannel* aChannel);
+
   nsresult DoOnStreamComplete(nsIChannel* aChannel, nsresult aStatus,
                               uint32_t aDataLength, const uint8_t* aData,
                               const StringTaint* aTaint = nullptr);

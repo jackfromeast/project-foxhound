@@ -4,6 +4,9 @@
 
 #include "BodyConsumer.h"
 
+#include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/ReflectionData.h"
+
 #include "mozilla/ScopeExit.h"
 #include "mozilla/TaskQueue.h"
 #include "mozilla/dom/BlobBinding.h"
@@ -278,7 +281,8 @@ NS_IMPL_ISUPPORTS(ConsumeBodyDoneObserver, nsIStreamLoaderObserver)
     ConsumeType aType, BlobImpl* aBodyBlobImpl, const nsAString& aBodyLocalPath,
     const nsACString& aBodyMimeType, const nsACString& aMixedCaseMimeType,
     MutableBlobStorage::MutableBlobStorageType aBlobStorageType,
-    const nsACString& aInitialURL, ErrorResult& aRv) {
+    const nsACString& aInitialURL, ErrorResult& aRv,
+    ReflectionData* aReflectionData) {
   MOZ_ASSERT(aBodyStream);
   MOZ_ASSERT(aMainThreadEventTarget);
 
@@ -293,6 +297,9 @@ NS_IMPL_ISUPPORTS(ConsumeBodyDoneObserver, nsIStreamLoaderObserver)
       aMainThreadEventTarget, aGlobal, aBodyStream, promise, aType,
       aBodyBlobImpl, aBodyLocalPath, aBodyMimeType, aMixedCaseMimeType,
       aBlobStorageType, aInitialURL, taintLocation);
+  if (NS_IsMainThread()) {
+    consumer->mReflectionData = aReflectionData;
+  }
 
   RefPtr<ThreadSafeWorkerRef> workerRef;
 
@@ -615,6 +622,17 @@ void BodyConsumer::DispatchContinueConsumeBlobBody(
   (void)NS_WARN_IF(!r->Dispatch(aWorkerRef->Private()));
 }
 
+void BodyConsumer::ScanReflections(nsAString& aText) {
+  nsPIDOMWindowInner* inner = mGlobal ? mGlobal->GetAsInnerWindow() : nullptr;
+  if (!inner || !InputReflectionsEnabled()) {
+    return;
+  }
+  ReflectionScanner scanner(mReflectionData);
+  scanner.Scan(inner->GetExtantDoc(),
+               Span(aText.BeginReading(), aText.Length()), 0,
+               ReflectionWhere::ResponseBody);
+}
+
 /*
  * ContinueConsumeBody() is to be called on the target thread whenever the
  * final result of the fetch is known. The fetch promise is resolved or
@@ -721,10 +739,16 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
         if (mConsumeType == ConsumeType::Text) {
           MarkTaintSource(decoded, "fetch.text()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
+          if (MOZ_UNLIKELY(mReflectionData)) {
+            ScanReflections(decoded);
+          }
           localPromise->MaybeResolve(decoded);
         } else {
           MarkTaintSource(decoded, "fetch.json()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
+          if (MOZ_UNLIKELY(mReflectionData)) {
+            ScanReflections(decoded);
+          }
           JS::Rooted<JS::Value> json(cx);
           BodyUtil::ConsumeJson(cx, &json, decoded, error);
           if (!error.Failed()) {

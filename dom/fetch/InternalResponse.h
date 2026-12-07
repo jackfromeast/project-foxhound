@@ -28,6 +28,7 @@ namespace dom {
 
 class ChildToParentInternalResponse;
 class InternalHeaders;
+class ReflectionData;
 class ParentToChildInternalResponse;
 class ParentToParentInternalResponse;
 
@@ -343,6 +344,15 @@ class InternalResponse final : public AtomicSafeRefCounted<InternalResponse> {
     return mCredentialsMode;
   }
 
+  // Foxhound: Wave 4, see dom/tainting/InputReflection.h.
+  ReflectionData* GetReflectionData() const {
+    if (mWrappedResponse) {
+      return mWrappedResponse->GetReflectionData();
+    }
+    return mReflectionData;
+  }
+  void SetReflectionData(ReflectionData* aData);
+
   ~InternalResponse();
 
   explicit InternalResponse(const InternalResponse& aOther) = delete;
@@ -398,6 +408,8 @@ class InternalResponse final : public AtomicSafeRefCounted<InternalResponse> {
   // unfiltered headers and when deserializing, create an InternalResponse
   // with the unfiltered headers followed by wrapping it.
   SafeRefPtr<InternalResponse> mWrappedResponse;
+
+  RefPtr<ReflectionData> mReflectionData;
 };
 
 ParentToChildInternalResponse ToParentToChild(

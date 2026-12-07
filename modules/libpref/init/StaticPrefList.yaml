@@ -19121,6 +19121,27 @@
   value: true
   mirror: always
 
+# Foxhound: record request parameters that a response writes back, as kind
+# "reflection" in __inputreport when input reports are enabled.
+- name: tainting.input_reflection.enabled
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+# Foxhound: the shortest parameter value, in UTF-8 bytes, that reflection
+# records look for. Clamped to [4, 256].
+- name: tainting.input_reflection.min_length
+  type: RelaxedAtomicUint32
+  value: 8
+  mirror: always
+
+# Foxhound: keep the Location reflection of a redirect to another origin, with
+# its input URL cut to origin and path. Its record reaches the landing page.
+- name: tainting.input_reflection.cross_origin_redirects
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
 # Foxhound: for tests only. Puts the tier of the reading frame into the dedup
 # key of input reports, so that every tier that reads an input reports it.
 - name: tainting.input_report.tier_in_key

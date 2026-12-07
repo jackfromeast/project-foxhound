@@ -16,6 +16,7 @@ class nsIThread;
 namespace mozilla::dom {
 
 class Promise;
+class ReflectionData;
 class ThreadSafeWorkerRef;
 
 // In order to keep alive the object all the time, we use a ThreadSafeWorkerRef,
@@ -64,9 +65,13 @@ class BodyConsumer final : public AbortFollower,
       const nsAString& aBodyLocalPath, const nsACString& aBodyMimeType,
       const nsACString& aMixedCaseMimeType,
       MutableBlobStorage::MutableBlobStorageType aBlobStorageType,
-      const nsACString& aInitialURL, ErrorResult& aRv);
+      const nsACString& aInitialURL, ErrorResult& aRv,
+      ReflectionData* aReflectionData = nullptr);
 
   void ReleaseObject();
+
+  // Foxhound: records the request parameters aText reflects.
+  void ScanReflections(nsAString& aText);
 
   void BeginConsumeBodyMainThread(ThreadSafeWorkerRef* aWorkerRef);
 
@@ -143,6 +148,9 @@ class BodyConsumer final : public AbortFollower,
   nsCString mInitialURL;
 
   TaintLocation mTaintLocation;
+
+  // Foxhound: Wave 4, the request parameters a text or JSON body may reflect.
+  RefPtr<ReflectionData> mReflectionData;
 
   // touched only on the target thread.
   bool mBodyConsumed;

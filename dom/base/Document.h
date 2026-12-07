@@ -231,6 +231,7 @@ class Comment;
 class CSSImportRule;
 class DocumentL10n;
 class DocumentFragment;
+class DocumentReflectionState;
 class DocumentTimeline;
 class DocumentType;
 class DOMImplementation;
@@ -4218,6 +4219,16 @@ class Document : public nsINode,
   // Set whether NotifyFetchOrXHRSuccess should dispatch an event.
   void SetNotifyFetchSuccess(bool aShouldNotify);
 
+  // Foxhound: Wave 4 reflection records, see dom/tainting/InputReflection.h.
+  // Records wait in the state until the document element was inserted and the
+  // chrome event that installs page listeners has run.
+  DocumentReflectionState* GetReflectionState() const {
+    return mReflectionState.get();
+  }
+  DocumentReflectionState& EnsureReflectionState();
+  bool ReflectionRecordsReleased() const { return mReflectionRecordsReleased; }
+  void ReleaseReflectionRecords();
+
   // When this is set, removing a form or a password field from DOM
   // sends a Chrome-only event. This is now only used by the password manager
   // and formautofill.
@@ -5903,6 +5914,9 @@ class Document : public nsINode,
 
   RefPtr<class FragmentDirective> mFragmentDirective;
   UniquePtr<RadioGroupContainer> mRadioGroupContainer;
+
+  UniquePtr<DocumentReflectionState> mReflectionState;
+  bool mReflectionRecordsReleased = false;
 
   nsCOMPtr<nsIURI> mTLSCertificateBindingURI;
 

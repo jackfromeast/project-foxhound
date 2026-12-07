@@ -961,6 +961,7 @@ void nsContentSink::WillBuildModelImpl() {
 /* static */
 void nsContentSink::NotifyDocElementCreated(Document* aDoc) {
   MOZ_ASSERT(nsContentUtils::IsSafeToRunScript());
+  RefPtr<Document> doc(aDoc);
 
   nsCOMPtr<nsIObserverService> observerService =
       mozilla::services::GetObserverService();
@@ -980,6 +981,10 @@ void nsContentSink::NotifyDocElementCreated(Document* aDoc) {
 
   nsContentUtils::DispatchChromeEvent(aDoc, aDoc, u"DOMDocElementInserted"_ns,
                                       CanBubble::eYes, Cancelable::eNo);
+
+  // Foxhound: page listeners that Playwright installs in the event above can
+  // now receive the reflections held since the document's response arrived.
+  doc->ReleaseReflectionRecords();
 }
 
 NS_IMETHODIMP

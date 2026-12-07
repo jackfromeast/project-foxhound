@@ -183,6 +183,9 @@ class nsHtml5Parser final : public nsIParser,
    */
   void MarkAsNotScriptCreated(const char* aCommand);
 
+  // Foxhound: makes document.write() batches say they are not network ops.
+  void EnableReflectionMarkers();
+
   /**
    * True if this is a script-created HTML5 parser.
    */

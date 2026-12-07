@@ -7,6 +7,9 @@
 
 #include "XMLHttpRequestMainThread.h"
 
+#include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/ReflectionData.h"
+
 #include <algorithm>
 #ifndef XP_WIN
 #  include <unistd.h>
@@ -406,6 +409,42 @@ void XMLHttpRequestMainThread::ResetResponse() {
   mLoadTransferred = 0;
   mResponseBodyDecodedPos = 0;
   mEofDecoded = false;
+  mReflectionScanner = nullptr;
+  mReflectionScanned = 0;
+}
+
+void XMLHttpRequestMainThread::StartReflections(nsIChannel* aChannel) {
+  nsCOMPtr<nsPIDOMWindowInner> inner = GetOwnerWindow();
+  Document* doc = inner ? inner->GetExtantDoc() : nullptr;
+  nsCOMPtr<nsILoadInfo> loadInfo = aChannel->LoadInfo();
+  RefPtr<ReflectionData> data = loadInfo->GetReflectionData();
+  if (!doc || !data) {
+    return;
+  }
+  nsCOMPtr<nsIURI> uri;
+  aChannel->GetURI(getter_AddRefs(uri));
+  RecordPendingReflections(doc, data,
+                           uri && doc->NodePrincipal()->IsSameOrigin(uri));
+  if (data->HasCandidates()) {
+    mReflectionScanner = MakeUnique<ReflectionScanner>(data);
+  }
+}
+
+void XMLHttpRequestMainThread::ScanReflections(nsAString& aText) {
+  uint32_t length = aText.Length();
+  if (length <= mReflectionScanned) {
+    return;
+  }
+  nsCOMPtr<nsPIDOMWindowInner> inner = GetOwnerWindow();
+  Document* doc = inner ? inner->GetExtantDoc() : nullptr;
+  uint32_t maxLength = mReflectionScanner->MaxLength16();
+  uint32_t overlap =
+      std::min(mReflectionScanned, maxLength > 0 ? maxLength - 1 : 0);
+  uint32_t start = mReflectionScanned - overlap;
+  mReflectionScanned = length;
+  mReflectionScanner->Scan(
+      doc, Span(aText.BeginReading() + start, length - start), overlap,
+      ReflectionWhere::ResponseBody);
 }
 
 NS_IMPL_CYCLE_COLLECTION_CLASS(XMLHttpRequestMainThread)
@@ -690,6 +729,9 @@ void XMLHttpRequestMainThread::GetResponseText(DOMString& aResponseText,
   args.AppendElement(NS_ConvertUTF8toUTF16(responseHeaders));
 
   MarkTaintSource(aResponseText, "XMLHttpRequest.response", args);
+  if (MOZ_UNLIKELY(mReflectionScanner)) {
+    ScanReflections(aResponseText);
+  }
 }
 
 void XMLHttpRequestMainThread::GetResponseText(
@@ -769,6 +811,9 @@ nsresult XMLHttpRequestMainThread::CreateResponseParsedJSON(JSContext* aCx) {
   args.AppendElement(url);
   
   MarkTaintSource(string, "XMLHttpRequest.response(json)", args);
+  if (MOZ_UNLIKELY(mReflectionScanner)) {
+    ScanReflections(string);
+  }
 
   // The Unicode converter has already zapped the BOM if there was one
   JS::Rooted<JS::Value> value(aCx);
@@ -2142,6 +2187,11 @@ XMLHttpRequestMainThread::OnStartRequest(nsIRequest* request) {
   }
 
   ResetResponse();
+
+  if (MOZ_UNLIKELY(InputReflectionsEnabled()) && !mForWorker &&
+      mErrorLoad == ErrorType::eOK) {
+    StartReflections(channel);
+  }
 
   if (!mOverrideMimeType.IsEmpty()) {
     channel->SetContentType(NS_ConvertUTF16toUTF8(mOverrideMimeType));

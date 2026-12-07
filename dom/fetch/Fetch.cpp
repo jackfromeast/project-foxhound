@@ -7,6 +7,11 @@
 
 #include "Fetch.h"
 
+#include <type_traits>
+
+#include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/ReflectionData.h"
+
 #include "BodyExtractor.h"
 #include "FetchChild.h"
 #include "FetchObserver.h"
@@ -884,9 +889,18 @@ void MainThreadFetchResolver::OnResponseAvailableInternal(
     // used by the password manager as a hint to observe DOM mutations.
     // Call this prior to setting state to Complete so we can set up the
     // observer before mutations occurs.
-    Document* doc = inner ? inner->GetExtantDoc() : nullptr;
+    RefPtr<Document> doc = inner ? inner->GetExtantDoc() : nullptr;
     if (doc) {
       doc->NotifyFetchOrXHRSuccess();
+    }
+
+    // Foxhound: Wave 4. Opaque responses report nothing, and Fetch never
+    // exposes Set-Cookie of a CORS response.
+    if (MOZ_UNLIKELY(InputReflectionsEnabled()) && doc &&
+        (aResponse->Type() == ResponseType::Basic ||
+         aResponse->Type() == ResponseType::Cors)) {
+      RecordPendingReflections(doc, aResponse->GetReflectionData(),
+                               aResponse->Type() == ResponseType::Basic);
     }
 
     if (mFetchObserver) {
@@ -1518,10 +1532,21 @@ already_AddRefed<Promise> FetchBody<Derived>::ConsumeBody(
   nsCString initialURL;
   GetInitialURL(initialURL);
 
+  RefPtr<ReflectionData> reflectionData;
+  if constexpr (std::is_same_v<Derived, Response>) {
+    if (MOZ_UNLIKELY(InputReflectionsEnabled()) &&
+        (DerivedClass()->Type() == ResponseType::Basic ||
+         DerivedClass()->Type() == ResponseType::Cors)) {
+      SafeRefPtr<InternalResponse> internal =
+          DerivedClass()->GetInternalResponse();
+      reflectionData = internal->GetReflectionData();
+    }
+  }
+
   RefPtr<Promise> promise = BodyConsumer::Create(
       global, mMainThreadEventTarget, bodyStream, signalImpl, aType,
       BodyBlobImpl(), BodyLocalPath(), mimeType, mixedCaseMimeType,
-      blobStorageType, initialURL, aRv);
+      blobStorageType, initialURL, aRv, reflectionData);
   if (NS_WARN_IF(aRv.Failed())) {
     return nullptr;
   }

@@ -1,0 +1,292 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "gtest/gtest.h"
+
+#include "mozilla/dom/ReflectionCandidates.h"
+#include "mozilla/dom/ReflectionMatcher.h"
+#include "mozilla/dom/ReflectionStore.h"
+#include "mozilla/net/NeckoChannelParams.h"
+#include "nsIURI.h"
+#include "nsNetUtil.h"
+#include "nsString.h"
+
+using namespace mozilla;
+using namespace mozilla::dom;
+using mozilla::net::ReflectionCandidate;
+
+namespace {
+
+nsCOMPtr<nsIURI> Uri(const char* aSpec) {
+  nsCOMPtr<nsIURI> uri;
+  EXPECT_TRUE(NS_SUCCEEDED(NS_NewURI(getter_AddRefs(uri), aSpec)));
+  return uri;
+}
+
+bool Qualifies(const char* aValue,
+               const char* aRequest = "https://site.example/page") {
+  return IsReflectionCandidateValue(nsDependentCString(aValue),
+                                    Uri(aRequest).get(), 8);
+}
+
+nsTArray<ReflectionCandidate> CandidatesOf(const char* aSpec) {
+  nsTArray<ReflectionCandidate> out;
+  AppendQueryCandidates(Uri(aSpec).get(), 0, out);
+  return out;
+}
+
+ReflectionCandidate Candidate(const char* aKey, const char* aValue) {
+  nsAutoCString subToken;
+  ReflectionSubToken(nsDependentCString(aValue), subToken);
+  return ReflectionCandidate(nsCString(aKey), false, nsCString(aValue),
+                             subToken, 0, false);
+}
+
+struct Found {
+  nsCString mNeedle;
+  uint32_t mBegin;
+  uint32_t mEnd;
+  bool operator==(const Found& aOther) const {
+    return mNeedle == aOther.mNeedle && mBegin == aOther.mBegin &&
+           mEnd == aOther.mEnd;
+  }
+};
+
+nsTArray<Found> Scan16(const nsTArray<ReflectionCandidate>& aCandidates,
+                       const char16_t* aText, uint32_t aMinEnd = 0) {
+  ReflectionMatcher matcher(aCandidates);
+  nsDependentString text(aText);
+  nsTArray<ReflectionMatcher::Match> matches;
+  matcher.Scan(Span(text.BeginReading(), text.Length()), aMinEnd, matches);
+  nsTArray<Found> out;
+  for (const auto& match : matches) {
+    out.AppendElement(Found{NS_ConvertUTF16toUTF8(Substring(
+                                text, match.mBegin, match.mEnd - match.mBegin)),
+                            match.mBegin, match.mEnd});
+  }
+  return out;
+}
+
+nsTArray<Found> Scan8(const nsTArray<ReflectionCandidate>& aCandidates,
+                      const char* aText) {
+  ReflectionMatcher matcher(aCandidates);
+  nsDependentCString text(aText);
+  nsTArray<ReflectionMatcher::Match> matches;
+  matcher.Scan(Span(text.BeginReading(), text.Length()), 0, matches);
+  nsTArray<Found> out;
+  for (const auto& match : matches) {
+    out.AppendElement(Found{
+        nsCString(Substring(text, match.mBegin, match.mEnd - match.mBegin)),
+        match.mBegin, match.mEnd});
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST(Reflection, RejectsWordsNumbersAndShortValues)
+{
+  for (const char* value :
+       {"", "1", "receive", "callback", "enabled", "12345678", "20261207",
+        "aaaaaaa1", "abababab", "en-US", "dashboard", "localhost"}) {
+    EXPECT_FALSE(Qualifies(value)) << value;
+  }
+}
+
+TEST(Reflection, AcceptsCanariesTokensAndUrls)
+{
+  for (const char* value :
+       {"fxcanary1", "fxcanary9", "fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5",
+        "fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'\"<x>", "https://evil.example/cb",
+        "abcdefghijklmnopqrstuvwxyz"}) {
+    EXPECT_TRUE(Qualifies(value)) << value;
+  }
+}
+
+TEST(Reflection, RejectsTheRequestsOwnOrigin)
+{
+  EXPECT_FALSE(Qualifies("https://site.example/"));
+  EXPECT_FALSE(Qualifies("https://site.example:443"));
+  EXPECT_FALSE(Qualifies("http://127.0.0.1:4123/", "http://127.0.0.1:4123/x"));
+  EXPECT_TRUE(Qualifies("https://site.example/fxcanary1"));
+  EXPECT_TRUE(Qualifies("http://127.0.0.1:4124/", "http://127.0.0.1:4123/x"));
+}
+
+TEST(Reflection, SubTokens)
+{
+  nsAutoCString subToken;
+  ReflectionSubToken("fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'\"<x>"_ns, subToken);
+  EXPECT_TRUE(subToken.EqualsLiteral("fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5"));
+  ReflectionSubToken("https://site.example/reset-your-password"_ns, subToken);
+  EXPECT_TRUE(subToken.IsEmpty());
+  ReflectionSubToken("application/x-www-form-urlencoded"_ns, subToken);
+  EXPECT_TRUE(subToken.IsEmpty());
+  ReflectionSubToken("fxcanary1"_ns, subToken);
+  EXPECT_TRUE(subToken.IsEmpty());
+}
+
+TEST(Reflection, ParsesQueries)
+{
+  nsTArray<ReflectionCandidate> candidates = CandidatesOf(
+      "https://site.example/p?a=fxcanary1&a=fxcanary1&b=fxcanary1&c=fx%63anary2"
+      "&d=x+y+z+w+v&fxdecoy=1&e=%FFfxcanary3#h=fxcanary4");
+  ASSERT_EQ(candidates.Length(), 5u);
+  EXPECT_TRUE(candidates[0].key().EqualsLiteral("a"));
+  EXPECT_TRUE(candidates[1].key().EqualsLiteral("b"));
+  EXPECT_TRUE(candidates[1].value().EqualsLiteral("fxcanary1"));
+  EXPECT_TRUE(candidates[2].value().EqualsLiteral("fxcanary2"));
+  EXPECT_TRUE(candidates[3].value().EqualsLiteral("x y z w v"));
+  EXPECT_TRUE(
+      candidates[4].value().Equals("\xEF\xBF\xBD"
+                                   "fxcanary3"_ns));
+}
+
+TEST(Reflection, CutsLongKeys)
+{
+  nsAutoCString spec("https://site.example/p?");
+  for (int i = 0; i < 300; i++) {
+    spec.Append('k');
+  }
+  spec.AppendLiteral("=fxcanary1");
+  nsTArray<ReflectionCandidate> candidates = CandidatesOf(spec.get());
+  ASSERT_EQ(candidates.Length(), 1u);
+  EXPECT_TRUE(candidates[0].keyCut());
+  EXPECT_EQ(candidates[0].key().Length(), 300u);
+}
+
+TEST(Reflection, LongestMatchFirst)
+{
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(Candidate("a", "fxcanary1"));
+  candidates.AppendElement(Candidate("b", "fxcanary10"));
+  EXPECT_EQ(Scan16(candidates, u"<p>fxcanary10</p>"),
+            nsTArray<Found>({{"fxcanary10"_ns, 3, 13}}));
+  EXPECT_EQ(
+      Scan16(candidates, u"xfxcanary1y fxcanary10"),
+      nsTArray<Found>({{"fxcanary1"_ns, 1, 10}, {"fxcanary10"_ns, 12, 22}}));
+}
+
+TEST(Reflection, ValueBeatsItsSubToken)
+{
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(
+      Candidate("q", "fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'\"<x>"));
+  EXPECT_EQ(
+      Scan16(candidates, u"[fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'\"<x>]"),
+      nsTArray<Found>({{"fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5'\"<x>"_ns, 1, 38}}));
+  EXPECT_EQ(Scan16(candidates, u"\"fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5\\u0027\""),
+            nsTArray<Found>({{"fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5"_ns, 1, 33}}));
+}
+
+TEST(Reflection, NeverMatchesAPrefix)
+{
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(Candidate("id", "fxcanary1"));
+  candidates.AppendElement(Candidate("q", "fxcanary2"));
+  candidates.AppendElement(Candidate("r", "fxcanary3"));
+  EXPECT_EQ(Scan16(candidates, u"Try another fxcanary search. fxcanary3"),
+            nsTArray<Found>({{"fxcanary3"_ns, 29, 38}}));
+}
+
+TEST(Reflection, Utf8AndUtf16Agree)
+{
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(Candidate("q", "fx\xC3\xA9tag12345"));
+  EXPECT_EQ(Scan8(candidates, "a \xE2\x82\xAC fx\xC3\xA9tag12345;"),
+            nsTArray<Found>({{"fx\xC3\xA9tag12345"_ns, 6, 18}}));
+  EXPECT_EQ(Scan16(candidates, u"a € fxétag12345;"),
+            nsTArray<Found>({{"fx\xC3\xA9tag12345"_ns, 4, 15}}));
+}
+
+TEST(Reflection, OverlapScanFindsASplitCanaryOnce)
+{
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(Candidate("q", "fxcanary1"));
+  // The second chunk is "ary1 fxcanary1", scanned with the 8 units before it.
+  EXPECT_EQ(Scan16(candidates, u"x fxcanary1 fxcanary1", 13),
+            nsTArray<Found>({{"fxcanary1"_ns, 12, 21}}));
+  EXPECT_EQ(Scan16(candidates, u"p fxcanary1", 5),
+            nsTArray<Found>({{"fxcanary1"_ns, 2, 11}}));
+}
+
+TEST(Reflection, SiteKeys)
+{
+  nsAutoCString site;
+  ReflectionSiteKey(Uri("https://auth.example.com/x").get(), site);
+  EXPECT_TRUE(site.EqualsLiteral("example.com"));
+  ReflectionSiteKey(Uri("http://127.0.0.1:4123/x").get(), site);
+  EXPECT_TRUE(site.EqualsLiteral("127.0.0.1:4123"));
+  ReflectionSiteKey(Uri("http://localhost/x").get(), site);
+  EXPECT_TRUE(site.EqualsLiteral("localhost:80"));
+}
+
+TEST(Reflection, OriginAndPath)
+{
+  nsAutoCString url;
+  ReflectionOriginAndPath(
+      Uri("https://u:p@site.example/a/b?code=secret#f").get(), url);
+  EXPECT_TRUE(url.EqualsLiteral("https://site.example/a/b"));
+}
+
+TEST(Reflection, StoreSeparatesContextsAndSites)
+{
+  RefPtr<ReflectionStore> store = ReflectionStore::GetOrCreate();
+  ASSERT_TRUE(store);
+  store->ClearAll();
+  OriginAttributes first;
+  first.mUserContextId = 41;
+  OriginAttributes second;
+  second.mUserContextId = 42;
+  nsTArray<ReflectionCandidate> candidates;
+  candidates.AppendElement(Candidate("note", "fxstored01"));
+  store->Add(first, "127.0.0.1:4000"_ns, candidates,
+             "http://127.0.0.1:4000/store?note=fxstored01"_ns);
+
+  auto stored = [&](const OriginAttributes& aAttrs, const char* aSite,
+                    const nsTArray<nsCString>& aSkip) {
+    nsTArray<nsCString> urls;
+    nsTArray<ReflectionCandidate> out;
+    store->AppendStored(aAttrs, nsDependentCString(aSite), aSkip, 32, urls,
+                        out);
+    return out.Length();
+  };
+  EXPECT_EQ(stored(first, "127.0.0.1:4000", {}), 1u);
+  EXPECT_EQ(stored(second, "127.0.0.1:4000", {}), 0u);
+  EXPECT_EQ(stored(first, "127.0.0.1:4001", {}), 0u);
+  EXPECT_EQ(stored(first, "127.0.0.1:4000", {"fxstored01"_ns}), 0u);
+
+  store->AddNavigationValues(first, {"fxnavigat1"_ns});
+  EXPECT_TRUE(store->WasNavigated(first, "fxnavigat1"_ns));
+  EXPECT_FALSE(store->WasNavigated(second, "fxnavigat1"_ns));
+
+  store->Observe(nullptr, "clear-origin-attributes-data",
+                 u"{\"userContextId\":41}");
+  EXPECT_EQ(stored(first, "127.0.0.1:4000", {}), 0u);
+  EXPECT_FALSE(store->WasNavigated(first, "fxnavigat1"_ns));
+}
+
+TEST(Reflection, StoreBoundsABucket)
+{
+  RefPtr<ReflectionStore> store = ReflectionStore::GetOrCreate();
+  ASSERT_TRUE(store);
+  store->ClearAll();
+  OriginAttributes attrs;
+  for (int i = 0; i < 200; i++) {
+    nsAutoCString value("fxbound");
+    value.AppendInt(10000 + i);
+    nsTArray<ReflectionCandidate> candidates;
+    candidates.AppendElement(Candidate("k", value.get()));
+    store->Add(attrs, "example.com"_ns, candidates,
+               "https://example.com/"_ns);
+  }
+  nsTArray<nsCString> urls;
+  nsTArray<ReflectionCandidate> out;
+  store->AppendStored(attrs, "example.com"_ns, {}, 1000, urls, out);
+  EXPECT_EQ(out.Length(), ReflectionStore::kMaxEntriesPerBucket);
+  EXPECT_TRUE(out[0].value().EqualsLiteral("fxbound10199"));
+  EXPECT_EQ(urls.Length(), 1u);
+  store->ClearAll();
+}

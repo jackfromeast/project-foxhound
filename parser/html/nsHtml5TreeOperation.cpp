@@ -6,6 +6,7 @@
  */
 
 #include "nsHtml5TreeOperation.h"
+#include "mozilla/dom/InputReflection.h"
 #include "mozAutoDocUpdate.h"
 #include "mozilla/CycleCollectedJSContext.h"
 #include "mozilla/Likely.h"
@@ -220,12 +221,44 @@ nsHtml5TreeOperation::~nsHtml5TreeOperation() {
 
     void operator()(const opMicrotaskCheckpoint& aOperation) {}
 
+    void operator()(const opSetReflectionScan& aOperation) {}
+
     void operator()(const uninitialized& aOperation) {
       NS_WARNING("Uninitialized tree op.");
     }
   };
 
   mOperation.match(TreeOperationMatcher());
+}
+
+// Foxhound: Wave 4 scans of network-parsed text and attribute values for
+// reflected request parameters. See dom/tainting/InputReflection.h.
+static void ScanReflectedText(nsHtml5DocumentBuilder* aBuilder, Text* aNode,
+                              uint32_t aOldLength) {
+  mozilla::dom::ScanNetworkText(aBuilder->GetDocument(), aNode, aOldLength);
+}
+
+static void ScanReflectedAttributes(nsHtml5DocumentBuilder* aBuilder,
+                                    nsIContent* aElement,
+                                    nsHtml5HtmlAttributes* aAttributes) {
+  if (!aAttributes) {
+    return;
+  }
+  bool refresh = false;
+  if (aElement->IsHTMLElement(nsGkAtoms::meta)) {
+    nsHtml5String httpEquiv =
+        aAttributes->getValue(nsHtml5AttributeName::ATTR_HTTP_EQUIV);
+    refresh = httpEquiv && httpEquiv.LowerCaseEqualsASCII("refresh");
+  }
+  for (nsHtml5AttributeEntry& entry : *aAttributes) {
+    nsAutoString value;
+    entry.ValueRef().ToString(value);
+    bool content = refresh && entry.NameHTML() == nsGkAtoms::content;
+    mozilla::dom::ScanNetworkValue(
+        aBuilder->GetDocument(), value,
+        content ? mozilla::dom::ReflectionWhere::Refresh
+                : mozilla::dom::ReflectionWhere::Attribute);
+  }
 }
 
 nsresult nsHtml5TreeOperation::AppendTextToTextNode(
@@ -243,6 +276,9 @@ nsresult nsHtml5TreeOperation::AppendTextToTextNode(
   NS_ENSURE_SUCCESS(rv, rv);
 
   MutationObservers::NotifyCharacterDataChanged(aTextNode, info);
+  if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+    ScanReflectedText(aBuilder, aTextNode, oldLength);
+  }
   return rv;
 }
 
@@ -268,7 +304,11 @@ nsHtml5TreeOperation::AppendText(const char16_t* aBuffer,
   rv = text->SetText(aBuffer, aLength, false, taint);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  return Append(text, aParent, aBuilder);
+  rv = Append(text, aParent, aBuilder);
+  if (NS_SUCCEEDED(rv) && MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+    ScanReflectedText(aBuilder, text, 0);
+  }
+  return rv;
 }
 
 nsresult nsHtml5TreeOperation::Append(nsIContent* aNode, nsIContent* aParent,
@@ -483,6 +523,12 @@ nsresult nsHtml5TreeOperation::AddAttributes(nsIContent* aNode,
     nsAtom* localName = entry.NameHTML();
     if (!node->HasAttr(kNameSpaceID_None, localName) &&
         (localName != nsGkAtoms::nonce)) {
+      if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+        nsAutoString value;
+        val.ToString(value);
+        mozilla::dom::ScanNetworkValue(aBuilder->GetDocument(), value,
+                                       mozilla::dom::ReflectionWhere::Attribute);
+      }
       // If value is already an atom, use it directly to avoid string
       // allocation.
       nsAtom* valAtom = val.MaybeAsUntaintedAtom();
@@ -621,6 +667,10 @@ nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
       return element;
     }
 
+    if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+      ScanReflectedAttributes(aBuilder, element, aAttributes);
+    }
+
     // aCreator is nullptr iff this is a custom element. We can use
     // the fast path when we have a non-custom (HTML) element.
     if (aCreator) {
@@ -696,6 +746,10 @@ nsIContent* nsHtml5TreeOperation::CreateSVGElement(
     newContent->SetParserHadDuplicateAttributeError();
   }
 
+  if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+    ScanReflectedAttributes(aBuilder, newContent, aAttributes);
+  }
+
   for (nsHtml5AttributeEntry& entry : *aAttributes) {
     nsHtml5String& val = entry.ValueRef();
     auto triple = entry.NameSVG();
@@ -765,6 +819,10 @@ nsIContent* nsHtml5TreeOperation::CreateMathMLElement(
 
   if (aAttributes->getDuplicateAttributeError()) {
     newContent->SetParserHadDuplicateAttributeError();
+  }
+
+  if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+    ScanReflectedAttributes(aBuilder, newContent, aAttributes);
   }
 
   for (nsHtml5AttributeEntry& entry : *aAttributes) {
@@ -854,6 +912,9 @@ nsresult nsHtml5TreeOperation::FosterParentText(
 
     MutationObservers::NotifyContentInserted(
         foster, text, {MutationEffectOnScript::KeepTrustWorthiness});
+    if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
+      ScanReflectedText(aBuilder, text, 0);
+    }
     return rv;
   }
 
@@ -1445,6 +1506,11 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
     nsresult operator()(const opMicrotaskCheckpoint& aOperation) {
       nsHtml5AutoPauseUpdate autoPauseContentUpdate(mBuilder);
       nsAutoMicroTask mt;
+      return NS_OK;
+    }
+
+    nsresult operator()(const opSetReflectionScan& aOperation) {
+      mBuilder->SetScanReflections(aOperation.mNetwork);
       return NS_OK;
     }
 

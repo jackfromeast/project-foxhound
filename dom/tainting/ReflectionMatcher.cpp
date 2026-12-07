@@ -142,9 +142,14 @@ void ReflectionMatcher::KeepOutermost(nsTArray<Match>& aMatches, size_t aFrom) {
 }
 
 void ReflectionMatcher::Scan(Span<const char16_t> aText, uint32_t aMinEnd,
-                             nsTArray<Match>& aOut) const {
+                             nsTArray<Match>& aOut, uint32_t aMinBegin) const {
   size_t from = aOut.Length();
   mUtf16.Scan(aText, aMinEnd, aOut);
+  for (size_t i = aOut.Length(); i > from; i--) {
+    if (aOut[i - 1].mBegin < aMinBegin) {
+      aOut.RemoveElementAt(i - 1);
+    }
+  }
   KeepOutermost(aOut, from);
 }
 

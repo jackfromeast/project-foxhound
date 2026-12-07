@@ -54,6 +54,9 @@ constexpr uint32_t kDistinctKeysPerKind = 4096;
 constexpr uint32_t kMaxRepeatRecordsPerObject = 256;
 constexpr uint32_t kRepeatRecords = 4096;
 constexpr uint32_t kMaxNeedlesPerCompareSite = 32;
+// An Array search site compares one input with a whole allowlist, which a
+// reader needs in full.
+constexpr uint32_t kMaxNeedlesPerArraySearchSite = 96;
 constexpr uint32_t kKeylessSitesPerSource = 256;
 constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
@@ -238,6 +241,7 @@ struct InputReportRecord {
   const char* mWhere = nullptr;
   nsString mCanary;
   bool mCanaryCut = false;
+  bool mUrlEcho = false;
 
   size_t Bytes() const {
     size_t bytes = sizeof(*this) +
@@ -496,7 +500,8 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
     if (!DefineNull(aCx, obj, "site") || !DefineNull(aCx, obj, "tier") ||
         !DefineAscii(aCx, obj, "where", aRecord.mWhere) ||
         !DefineString(aCx, obj, "canary", aRecord.mCanary) ||
-        (aRecord.mCanaryCut && !DefineBool(aCx, obj, "canary_cut", true))) {
+        (aRecord.mCanaryCut && !DefineBool(aCx, obj, "canary_cut", true)) ||
+        (aRecord.mUrlEcho && !DefineBool(aCx, obj, "url_echo", true))) {
       return false;
     }
   } else if (!DefineSite(aCx, aRecord, obj)) {
@@ -771,9 +776,11 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
   }
   // A site that compares one input with a long list keeps its first needles.
   if (aRecord.mKind == InputReportKind::Compare) {
+    uint32_t cap = strcmp(aRecord.mSource, "Array") == 0
+                       ? kMaxNeedlesPerArraySearchSite
+                       : kMaxNeedlesPerCompareSite;
     if (auto needles = mCompareSiteNeedles.Lookup(aCompareSite)) {
-      if (needles->Count() >= kMaxNeedlesPerCompareSite &&
-          !needles->Contains(aRecord.mKey)) {
+      if (needles->Count() >= cap && !needles->Contains(aRecord.mKey)) {
         return drop(mDropped.mCompareSiteCap);
       }
     }
@@ -899,6 +906,7 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   CutTo(record.mKey, kKeyCut, &record.mKeyCut);
   CopyUntaintedUTF8(aReflection.mCanary, record.mCanary);
   CutTo(record.mCanary, kCanaryCut, &record.mCanaryCut);
+  record.mUrlEcho = aReflection.mUrlEcho;
   if (aReflection.mTainted && StaticPrefs::tainting_active() &&
       StaticPrefs::tainting_source_server_reflection()) {
     record.mTaintSources.AppendElement("server.reflection"_ns);
@@ -915,6 +923,9 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   AppendUTF16toUTF8(record.mKey, key);
   key.AppendPrintf("|%s|%u:", record.mWhere, record.mCanary.Length());
   AppendUTF16toUTF8(record.mCanary, key);
+  if (record.mUrlEcho) {
+    key.AppendLiteral("|url_echo");
+  }
 
   if (auto entry = mDedup.Lookup(key)) {
     entry.Data().second += aCount;

@@ -217,9 +217,9 @@ void ReflectionStore::AppendStored(const OriginAttributes& aAttrs,
       url = aUrls.Length();
       aUrls.AppendElement(entry.mUrl);
     }
-    aOut.AppendElement(net::ReflectionCandidate(entry.mKey, entry.mKeyCut,
-                                                entry.mValue, entry.mSubToken,
-                                                uint32_t(url), false));
+    aOut.AppendElement(net::ReflectionCandidate(
+        entry.mKey, entry.mKeyCut, entry.mValue, entry.mSubToken,
+        uint32_t(url), false, false, EmptyCString(), EmptyCString()));
     added++;
   }
 }

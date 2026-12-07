@@ -189,6 +189,33 @@ add_task(async function test_site_cap() {
   }
 });
 
+add_task(async function test_array_site_cap() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const allowed = [];
+  for (let i = 1; i <= 100; i++) {
+    allowed.push("event" + String(i).padStart(3, "0"));
+  }
+  function allowedEvent(k) {
+    return allowed.includes(k);
+  }
+  const report = collect();
+  try {
+    await withQuery("?fxdecoy=1", async () => {
+      is(allowedEvent(firstKey()), false, "the search still answers");
+      await tick();
+    });
+    const keys = new Set(report.compares()
+      .filter(r => r.site.function === "allowedEvent").map(r => r.key));
+    is(keys.size, 96, "an Array search site keeps 96 needles");
+    ok(keys.has("event096") && !keys.has("event097"), "the first 96 are kept");
+    const capped = Math.max(...report.dropped.map(d => d.compare_site_cap));
+    ok(capped >= 4, "the other 4 are dropped as compare_site_cap");
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_prefs() {
   await SpecialPowers.pushPrefEnv({set: PREFS});
   const report = collect();

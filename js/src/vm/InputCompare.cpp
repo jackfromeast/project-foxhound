@@ -48,7 +48,7 @@ constexpr size_t kKeyCopyLimit = 257;
 constexpr size_t kExcerptCopyLimit = 128;
 
 // Array searches report at most this many pairs whose needle is an element,
-// beyond the 32 needles per site that Gecko keeps.
+// beyond the 96 needles per Array search site that Gecko keeps.
 constexpr uint32_t kMaxArrayElementNeedles = 256;
 
 struct OpInfo {

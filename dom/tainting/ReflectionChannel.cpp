@@ -141,6 +141,12 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
   RequestUrl(aScope.mURI, url);
   aOut.urls().AppendElement(url);
   AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
+  if (aScope.mNavigation && StaticPrefs::tainting_input_reflection_path()) {
+    AppendPathCandidates(
+        aScope.mURI, 0,
+        kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
+        aOut.candidates());
+  }
   uint32_t own = aOut.candidates().Length();
   nsAutoCString site;
   ReflectionSiteKey(aScope.mURI, site);
@@ -184,7 +190,8 @@ void SetTaintFlags(nsIChannel* aChannel, const Scope& aScope,
     if (i >= aOwnCandidates) {
       candidate.taint() = taintStored;
     } else if (aScope.mNavigation) {
-      candidate.taint() = true;
+      candidate.taint() = !candidate.path() ||
+                          StaticPrefs::tainting_input_reflection_path_taint();
     } else {
       candidate.taint() =
           store && (store->WasNavigated(attrs, candidate.value()) ||
@@ -238,16 +245,24 @@ void ScanHeader(const ReflectionMatcher& aMatcher,
   for (const ReflectionMatcher::Match& match : matches) {
     nsDependentCSubstring canary(aHeader, match.mBegin,
                                  match.mEnd - match.mBegin);
+    bool matchEcho = false;
+    for (const ReflectionMatcher::Owner& owner :
+         aMatcher.Owners(match.mNeedle)) {
+      matchEcho |= IsReflectionUrlEcho(
+          Span(aHeader.BeginReading(), aHeader.Length()), match.mBegin,
+          aCandidates.candidates()[owner.mCandidate], false);
+    }
     for (const ReflectionMatcher::Owner& owner :
          aMatcher.Owners(match.mNeedle)) {
       const net::ReflectionCandidate& candidate =
           aCandidates.candidates()[owner.mCandidate];
       uint32_t url = UrlIndex(aOut.urls(), aCandidates.urls()[candidate.url()]);
+      bool urlEcho = candidate.path() && matchEcho;
       bool duplicate = false;
       for (const net::PendingReflection& pending : aOut.pending()) {
         duplicate |= pending.key() == candidate.key() &&
                      pending.canary() == canary && pending.where() == aWhere &&
-                     pending.url() == url;
+                     pending.url() == url && pending.urlEcho() == urlEcho;
       }
       if (duplicate) {
         continue;
@@ -259,7 +274,7 @@ void ScanHeader(const ReflectionMatcher& aMatcher,
       nsCString copy(canary);
       copy.Taint().clear();
       aOut.pending().AppendElement(net::PendingReflection(
-          candidate.key(), candidate.keyCut(), copy, aWhere, url));
+          candidate.key(), candidate.keyCut(), copy, aWhere, url, urlEcho));
     }
   }
 }
@@ -291,6 +306,15 @@ void ReflectionOnOpen(nsIChannel* aChannel) {
       AddValueAndSubToken(candidate.value(), values);
     }
     AppendFragmentValues(scope.mURI, values);
+    if (StaticPrefs::tainting_input_reflection_path() &&
+        StaticPrefs::tainting_input_reflection_path_taint()) {
+      nsTArray<net::ReflectionCandidate> path;
+      AppendPathCandidates(scope.mURI, 0, kReflectionMaxPathCandidatesPerUrl,
+                           path);
+      for (const net::ReflectionCandidate& candidate : path) {
+        AddValueAndSubToken(candidate.value(), values);
+      }
+    }
     store->AddNavigationValues(attrs, values);
   }
 }

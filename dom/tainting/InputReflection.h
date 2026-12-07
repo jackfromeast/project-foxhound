@@ -37,6 +37,8 @@ struct ReflectionRecord {
   // As the parent sent it; cut for the receiving document when recorded.
   nsCString mInputUrl;
   bool mTainted = false;
+  // A path segment that came back as part of a copy of the request URL.
+  bool mUrlEcho = false;
 };
 
 // Records into aDoc's window, or keeps the record until aDoc releases its
@@ -75,35 +77,47 @@ class ReflectionScanner final {
 
   bool HasCandidates() const;
   uint32_t MaxLength16();
+  // How many units before a match the URL echo test of a path candidate
+  // reads.
+  uint32_t EchoContext16();
 
-  // Records the matches that end after aMinEnd, and appends them to aMatches
-  // when it is not null.
+  // Records the matches that end after aMinEnd and start at or after
+  // aMinBegin, and appends them to aMatches when it is not null.
   void Scan(Document* aDoc, Span<const char16_t> aText, uint32_t aMinEnd,
             ReflectionWhere aWhere,
-            nsTArray<ReflectionMatcher::Match>* aMatches = nullptr);
+            nsTArray<ReflectionMatcher::Match>* aMatches = nullptr,
+            uint32_t aMinBegin = 0);
   void Scan(Document* aDoc, Span<const char> aText, uint32_t aMinEnd,
             ReflectionWhere aWhere,
             nsTArray<ReflectionMatcher::Match>* aMatches = nullptr);
 
   // Appends a server.reflection span for each match of a candidate the
   // parent marked for taint, aOffset units into the text. A value that
-  // several keys carried gets one span per key.
+  // several keys carried gets one span per key. With aText, the scanned text,
+  // a path candidate's match that is a URL echo gets none.
   void TaintSpans(Document* aDoc,
                   const nsTArray<ReflectionMatcher::Match>& aMatches,
                   uint32_t aOffset, ReflectionWhere aWhere,
-                  nsTArray<ReflectionTaintSpan>& aOut);
+                  nsTArray<ReflectionTaintSpan>& aOut,
+                  Span<const char16_t> aText = {});
 
   // Overlays those spans on aTaint. Returns whether it added taint.
   bool Overlay(Document* aDoc,
                const nsTArray<ReflectionMatcher::Match>& aMatches,
-               uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint);
+               uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint,
+               Span<const char16_t> aText = {});
 
  private:
   const ReflectionMatcher& Matcher();
   template <typename CharT>
   void ScanImpl(Document* aDoc, Span<const CharT> aText, uint32_t aMinEnd,
                 ReflectionWhere aWhere,
-                nsTArray<ReflectionMatcher::Match>* aMatches);
+                nsTArray<ReflectionMatcher::Match>* aMatches,
+                uint32_t aMinBegin);
+  // Whether the match is a URL echo for any path candidate it belongs to.
+  template <typename CharT>
+  bool UrlEcho(Span<const CharT> aText, const ReflectionMatcher::Match& aMatch,
+               ReflectionWhere aWhere);
   template <typename CharT>
   void RecordMatch(Document* aDoc, Span<const CharT> aText,
                    const ReflectionMatcher::Match& aMatch,

@@ -42,7 +42,7 @@ ReflectionCandidate Candidate(const char* aKey, const char* aValue) {
   nsAutoCString subToken;
   ReflectionSubToken(nsDependentCString(aValue), subToken);
   return ReflectionCandidate(nsCString(aKey), false, nsCString(aValue),
-                             subToken, 0, false);
+                             subToken, 0, false, false, ""_ns, ""_ns);
 }
 
 struct Found {
@@ -289,4 +289,129 @@ TEST(Reflection, StoreBoundsABucket)
   EXPECT_TRUE(out[0].value().EqualsLiteral("fxbound10199"));
   EXPECT_EQ(urls.Length(), 1u);
   store->ClearAll();
+}
+
+TEST(Reflection, PathCandidates)
+{
+  nsTArray<ReflectionCandidate> out;
+  AppendPathCandidates(
+      Uri("https://site.example/a;jsessionid=AbC123xyZ9/post-registration/"
+          "item12345abc/%E5%95%86%E5%93%81/x9y8z7w6v5;v=2/")
+          .get(),
+      3, 16, out);
+  ASSERT_EQ(out.Length(), 2u);
+  EXPECT_TRUE(out[0].key().EqualsLiteral("path:2"));
+  EXPECT_TRUE(out[0].value().EqualsLiteral("item12345abc"));
+  EXPECT_TRUE(out[0].path());
+  EXPECT_EQ(out[0].url(), 3u);
+  EXPECT_TRUE(out[0].prevRaw().EqualsLiteral("post-registration"));
+  EXPECT_TRUE(out[1].key().EqualsLiteral("path:4"));
+  EXPECT_TRUE(out[1].value().EqualsLiteral("x9y8z7w6v5"));
+  EXPECT_TRUE(out[1].prevRaw().EqualsLiteral("%E5%95%86%E5%93%81"));
+  EXPECT_TRUE(out[1].prevDecoded().Equals("\xE5\x95\x86\xE5\x93\x81"_ns));
+
+  out.Clear();
+  AppendPathCandidates(Uri("https://site.example/a//item12345abc").get(), 0,
+                       16, out);
+  ASSERT_EQ(out.Length(), 1u);
+  EXPECT_TRUE(out[0].key().EqualsLiteral("path:2"));
+  EXPECT_TRUE(out[0].prevRaw().IsEmpty());
+}
+
+TEST(Reflection, PathCandidatesAreBounded)
+{
+  nsAutoCString spec("https://site.example");
+  for (int i = 0; i < 20; i++) {
+    spec.AppendPrintf("/s%04dabcd", i);
+  }
+  nsTArray<ReflectionCandidate> out;
+  AppendPathCandidates(Uri(spec.get()).get(), 0, 32, out);
+  ASSERT_EQ(out.Length(), kReflectionMaxPathCandidatesPerUrl);
+  EXPECT_TRUE(out[15].key().EqualsLiteral("path:15"));
+  out.Clear();
+  AppendPathCandidates(Uri(spec.get()).get(), 0, 3, out);
+  EXPECT_EQ(out.Length(), 3u);
+
+  nsAutoCString longPrev("https://site.example/");
+  for (int i = 0; i < 200; i++) {
+    longPrev.Append('a');
+  }
+  longPrev.AppendLiteral("/item12345abc");
+  out.Clear();
+  AppendPathCandidates(Uri(longPrev.get()).get(), 0, 16, out);
+  ASSERT_EQ(out.Length(), 1u);
+  EXPECT_EQ(out[0].prevRaw().Length(), kReflectionMaxPrevSegmentBytes);
+  EXPECT_EQ(out[0].prevDecoded().Length(), kReflectionMaxPrevSegmentBytes);
+}
+
+namespace {
+
+ReflectionCandidate PathCandidate(const char* aValue, const char* aPrevRaw,
+                                  const char* aPrevDecoded) {
+  return ReflectionCandidate("path:1"_ns, false, nsCString(aValue), ""_ns, 0,
+                             false, true, nsCString(aPrevRaw),
+                             nsCString(aPrevDecoded));
+}
+
+bool Echo16(const ReflectionCandidate& aCandidate, const char16_t* aText,
+            bool aInlineScript = false) {
+  nsDependentString text(aText);
+  int32_t begin = text.Find(NS_ConvertUTF8toUTF16(aCandidate.value()));
+  EXPECT_GE(begin, 0);
+  return IsReflectionUrlEcho(Span(text.BeginReading(), text.Length()),
+                             size_t(begin), aCandidate, aInlineScript);
+}
+
+bool Echo8(const ReflectionCandidate& aCandidate, const char* aText) {
+  nsDependentCString text(aText);
+  int32_t begin = text.Find(aCandidate.value());
+  EXPECT_GE(begin, 0);
+  return IsReflectionUrlEcho(Span(text.BeginReading(), text.Length()),
+                             size_t(begin), aCandidate, false);
+}
+
+}  // namespace
+
+TEST(Reflection, UrlEchoes)
+{
+  ReflectionCandidate shop = PathCandidate("abc12345xyz", "shop", "shop");
+  EXPECT_TRUE(Echo16(shop, u"https://h.example/shop/abc12345xyz"));
+  EXPECT_TRUE(Echo16(shop, u"<a href=\"/SHOP/abc12345xyz\">"));
+  EXPECT_TRUE(Echo16(shop, u"\\/shop\\/abc12345xyz"));
+  EXPECT_TRUE(Echo16(shop, u"%2Fshop%2fabc12345xyz"));
+  EXPECT_TRUE(Echo8(shop, "Location: /shop/abc12345xyz"));
+  EXPECT_FALSE(Echo16(shop, u"abc12345xyz"));
+  EXPECT_FALSE(Echo16(shop, u"/abc12345xyz"));
+  EXPECT_FALSE(Echo16(shop, u"shop abc12345xyz"));
+  EXPECT_FALSE(Echo16(shop, u"/other/abc12345xyz"));
+
+  for (const char16_t* text :
+       {u"\"\\u002Fshop\\u002Fabc12345xyz\"", u"'\\x2fshop\\x2Fabc12345xyz'",
+        u"&#x2F;shop&#47;abc12345xyz"}) {
+    EXPECT_TRUE(Echo16(shop, text, true));
+    EXPECT_FALSE(Echo16(shop, text, false));
+  }
+
+  ReflectionCandidate wide = PathCandidate(
+      "item12345", "%E5%95%86%E5%93%81", "\xE5\x95\x86\xE5\x93\x81");
+  EXPECT_TRUE(Echo16(wide, u"/商品/item12345"));
+  EXPECT_TRUE(Echo16(wide, u"/%e5%95%86%e5%93%81/item12345"));
+  EXPECT_TRUE(Echo8(wide, "/\xE5\x95\x86\xE5\x93\x81/item12345"));
+  EXPECT_FALSE(Echo16(wide, u"/商/item12345"));
+
+  ReflectionCandidate params = PathCandidate("abc12345xyz", "a;v=2", "a");
+  EXPECT_TRUE(Echo16(params, u"/a;v=2/abc12345xyz"));
+  EXPECT_TRUE(Echo16(params, u"/a/abc12345xyz"));
+  ReflectionCandidate shoes =
+      PathCandidate("abc12345xyz", "red%20shoes;v=2", "red shoes");
+  EXPECT_TRUE(Echo16(shoes, u"/red%20shoes;v=2/abc12345xyz"));
+  EXPECT_TRUE(Echo16(shoes, u"/red%20shoes/abc12345xyz"));
+  EXPECT_TRUE(Echo16(shoes, u"/red shoes/abc12345xyz"));
+
+  ReflectionCandidate first = PathCandidate("abc12345xyz", "", "");
+  EXPECT_TRUE(Echo16(first, u"https://h.example/abc12345xyz"));
+  EXPECT_FALSE(Echo16(first, u" abc12345xyz"));
+
+  ReflectionCandidate query = Candidate("q", "abc12345xyz");
+  EXPECT_FALSE(Echo16(query, u"/shop/abc12345xyz"));
 }

@@ -6,6 +6,7 @@
 
 #include "mozilla/dom/InputReflection.h"
 
+#include <algorithm>
 #include <type_traits>
 
 #include "mozilla/BasePrincipal.h"
@@ -63,7 +64,8 @@ bool ReflectionTaintActive() {
 
 bool SameRecord(const ReflectionRecord& aA, const ReflectionRecord& aB) {
   return aA.mWhere == aB.mWhere && aA.mKey == aB.mKey &&
-         aA.mCanary == aB.mCanary && aA.mInputUrl == aB.mInputUrl;
+         aA.mCanary == aB.mCanary && aA.mInputUrl == aB.mInputUrl &&
+         aA.mUrlEcho == aB.mUrlEcho;
 }
 
 }  // namespace
@@ -101,6 +103,7 @@ void RecordPendingReflections(Document* aDoc, const ReflectionData* aData,
     record.mCanary = pending.canary();
     record.mWhere = pending.where();
     record.mInputUrl = aData->Url(pending.url());
+    record.mUrlEcho = pending.urlEcho();
     RecordReflection(aDoc, record);
   }
 }
@@ -154,6 +157,23 @@ uint32_t ReflectionScanner::MaxLength16() {
   return HasCandidates() ? Matcher().MaxLength16() : 0;
 }
 
+uint32_t ReflectionScanner::EchoContext16() {
+  if (!HasCandidates()) {
+    return 0;
+  }
+  uint32_t context = 0;
+  for (const net::ReflectionCandidate& candidate :
+       mData->Data().candidates()) {
+    if (candidate.path()) {
+      // The longest separator, "&#x2F;", is 6 units.
+      context = std::max<uint32_t>(
+          context, 6 + std::max(candidate.prevRaw().Length(),
+                                candidate.prevDecoded().Length()));
+    }
+  }
+  return context;
+}
+
 template <typename CharT>
 void ReflectionScanner::RecordMatch(Document* aDoc, Span<const CharT> aText,
                                     const ReflectionMatcher::Match& aMatch,
@@ -168,6 +188,7 @@ void ReflectionScanner::RecordMatch(Document* aDoc, Span<const CharT> aText,
     canary.Assign(found.Elements(), found.Length());
   }
   canary.Taint().clear();
+  bool urlEcho = UrlEcho(aText, aMatch, aWhere);
   for (const ReflectionMatcher::Owner& owner :
        Matcher().Owners(aMatch.mNeedle)) {
     const net::ReflectionCandidate& candidate =
@@ -178,20 +199,42 @@ void ReflectionScanner::RecordMatch(Document* aDoc, Span<const CharT> aText,
     record.mCanary = canary;
     record.mWhere = aWhere;
     record.mInputUrl = mData->Url(candidate.url());
-    record.mTainted = candidate.taint();
+    record.mUrlEcho = candidate.path() && urlEcho;
+    record.mTainted = candidate.taint() && !record.mUrlEcho;
     RecordReflection(aDoc, record);
   }
 }
 
 template <typename CharT>
+bool ReflectionScanner::UrlEcho(Span<const CharT> aText,
+                                const ReflectionMatcher::Match& aMatch,
+                                ReflectionWhere aWhere) {
+  for (const ReflectionMatcher::Owner& owner :
+       Matcher().Owners(aMatch.mNeedle)) {
+    if (IsReflectionUrlEcho(aText, aMatch.mBegin,
+                            mData->Data().candidates()[owner.mCandidate],
+                            aWhere == ReflectionWhere::InlineScript)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <typename CharT>
 void ReflectionScanner::ScanImpl(Document* aDoc, Span<const CharT> aText,
                                  uint32_t aMinEnd, ReflectionWhere aWhere,
-                                 nsTArray<ReflectionMatcher::Match>* aMatches) {
+                                 nsTArray<ReflectionMatcher::Match>* aMatches,
+                                 uint32_t aMinBegin) {
   if (!HasCandidates() || aText.IsEmpty()) {
     return;
   }
   nsTArray<ReflectionMatcher::Match> matches;
-  Matcher().Scan(aText, aMinEnd, matches);
+  if constexpr (std::is_same_v<CharT, char16_t>) {
+    Matcher().Scan(aText, aMinEnd, matches, aMinBegin);
+  } else {
+    MOZ_ASSERT(aMinBegin == 0);
+    Matcher().Scan(aText, aMinEnd, matches);
+  }
   for (const ReflectionMatcher::Match& match : matches) {
     RecordMatch(aDoc, aText, match, aWhere);
   }
@@ -202,14 +245,15 @@ void ReflectionScanner::ScanImpl(Document* aDoc, Span<const CharT> aText,
 
 void ReflectionScanner::Scan(Document* aDoc, Span<const char16_t> aText,
                              uint32_t aMinEnd, ReflectionWhere aWhere,
-                             nsTArray<ReflectionMatcher::Match>* aMatches) {
-  ScanImpl(aDoc, aText, aMinEnd, aWhere, aMatches);
+                             nsTArray<ReflectionMatcher::Match>* aMatches,
+                             uint32_t aMinBegin) {
+  ScanImpl(aDoc, aText, aMinEnd, aWhere, aMatches, aMinBegin);
 }
 
 void ReflectionScanner::Scan(Document* aDoc, Span<const char> aText,
                              uint32_t aMinEnd, ReflectionWhere aWhere,
                              nsTArray<ReflectionMatcher::Match>* aMatches) {
-  ScanImpl(aDoc, aText, aMinEnd, aWhere, aMatches);
+  ScanImpl(aDoc, aText, aMinEnd, aWhere, aMatches, 0);
 }
 
 TaintFlow ReflectionScanner::FlowFor(Document* aDoc, uint32_t aCandidate,
@@ -242,14 +286,20 @@ TaintFlow ReflectionScanner::FlowFor(Document* aDoc, uint32_t aCandidate,
 void ReflectionScanner::TaintSpans(
     Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
     uint32_t aOffset, ReflectionWhere aWhere,
-    nsTArray<ReflectionTaintSpan>& aOut) {
+    nsTArray<ReflectionTaintSpan>& aOut, Span<const char16_t> aText) {
   if (!ReflectionTaintActive() || !HasCandidates()) {
     return;
   }
   for (const ReflectionMatcher::Match& match : aMatches) {
+    bool urlEcho = aText.IsEmpty() || UrlEcho(aText, match, aWhere);
     for (const ReflectionMatcher::Owner& owner :
          Matcher().Owners(match.mNeedle)) {
-      if (mData->Data().candidates()[owner.mCandidate].taint()) {
+      const net::ReflectionCandidate& candidate =
+          mData->Data().candidates()[owner.mCandidate];
+      if (candidate.path() && urlEcho) {
+        continue;
+      }
+      if (candidate.taint()) {
         aOut.AppendElement(ReflectionTaintSpan{
             match.mBegin + aOffset, match.mEnd + aOffset,
             FlowFor(aDoc, owner.mCandidate, aWhere)});
@@ -260,9 +310,10 @@ void ReflectionScanner::TaintSpans(
 
 bool ReflectionScanner::Overlay(
     Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
-    uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint) {
+    uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint,
+    Span<const char16_t> aText) {
   nsTArray<ReflectionTaintSpan> spans;
-  TaintSpans(aDoc, aMatches, aOffset, aWhere, spans);
+  TaintSpans(aDoc, aMatches, aOffset, aWhere, spans, aText);
   for (const ReflectionTaintSpan& span : spans) {
     aTaint.overlay(span.mBegin, span.mEnd, span.mFlow);
   }
@@ -334,16 +385,19 @@ void DocumentReflectionState::ScanText(Document* aDoc, Text* aNode,
     overlap = std::min(aOldLength, maxLength > 0 ? maxLength - 1 : 0);
   }
   uint32_t start = aOldLength - overlap;
+  // The URL echo test of a path candidate reads the text before a match.
+  uint32_t context = std::min(start, mScanner->EchoContext16());
+  start -= context;
   if (!Budget(newLength - start)) {
     return;
   }
   nsAutoString text;
   aNode->GetCharacterDataBuffer()->AppendTo(text, start, newLength - start);
+  Span<const char16_t> span(text.BeginReading(), text.Length());
   nsTArray<ReflectionMatcher::Match> matches;
-  mScanner->Scan(aDoc, Span(text.BeginReading(), text.Length()), overlap,
-                 aWhere, &matches);
+  mScanner->Scan(aDoc, span, overlap + context, aWhere, &matches, context);
   nsTArray<ReflectionTaintSpan> spans;
-  mScanner->TaintSpans(aDoc, matches, start, aWhere, spans);
+  mScanner->TaintSpans(aDoc, matches, start, aWhere, spans, span);
   for (const ReflectionTaintSpan& span : spans) {
     aNode->OverlayTaint(span.mBegin, span.mEnd, span.mFlow);
   }
@@ -354,11 +408,11 @@ bool DocumentReflectionState::ScanValue(Document* aDoc, nsAString& aValue,
   if (!HasCandidates() || !Budget(aValue.Length())) {
     return false;
   }
+  Span<const char16_t> span(aValue.BeginReading(), aValue.Length());
   nsTArray<ReflectionMatcher::Match> matches;
-  mScanner->Scan(aDoc, Span(aValue.BeginReading(), aValue.Length()), 0, aWhere,
-                 &matches);
+  mScanner->Scan(aDoc, span, 0, aWhere, &matches);
   return !matches.IsEmpty() &&
-         mScanner->Overlay(aDoc, matches, 0, aWhere, aValue.Taint());
+         mScanner->Overlay(aDoc, matches, 0, aWhere, aValue.Taint(), span);
 }
 
 }  // namespace mozilla::dom

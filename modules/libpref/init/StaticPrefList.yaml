@@ -19149,6 +19149,20 @@
   value: false
   mirror: always
 
+# Foxhound: path segments of a navigation are reflection candidates too, with
+# the key path:<index>.
+- name: tainting.input_reflection.path
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+# Foxhound: a reflected path segment that is not part of a copy of the URL
+# carries the server.reflection source, under the rules of query values.
+- name: tainting.input_reflection.path_taint
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: for tests only. Puts the tier of the reading frame into the dedup
 # key of input reports, so that every tier that reads an input reports it.
 - name: tainting.input_report.tier_in_key

@@ -46,10 +46,11 @@ class ReflectionMatcher final {
     return mOwners[aNeedle];
   }
 
-  // Appends the matches that end after aMinEnd, sorted by start. A match that
-  // lies inside a longer accepted match is dropped.
+  // Appends the matches that end after aMinEnd and start at or after
+  // aMinBegin, sorted by start. A match that lies inside a longer accepted
+  // match is dropped.
   void Scan(Span<const char16_t> aText, uint32_t aMinEnd,
-            nsTArray<Match>& aOut) const;
+            nsTArray<Match>& aOut, uint32_t aMinBegin = 0) const;
   void Scan(Span<const char> aText, uint32_t aMinEnd,
             nsTArray<Match>& aOut) const;
 

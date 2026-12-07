@@ -1,0 +1,221 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Attribute writes as element.setAttribute sinks</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    const TOKEN = "fxw1r2i3t4e5s6a7b8c9d0e1f2g3h4i5";
+
+    let reports = [];
+    let onReport = null;
+    addEventListener("__taintreport", e => {
+      reports.push(e.detail);
+      if (onReport) {
+        onReport(e.detail);
+      }
+    }, true);
+
+    // A string tainted by location.hash, an attacker source.
+    function attacker(text) {
+      location.hash = text;
+      return location.hash.slice(1);
+    }
+
+    function writes(sink = "element.setAttribute") {
+      return reports.filter(r => r.sink === sink);
+    }
+
+    function sinkArgs(report) {
+      for (const range of report.str.taint) {
+        for (const op of range.flow) {
+          if (op.operation === report.sink) {
+            return Array.from(op.arguments);
+          }
+        }
+      }
+      return [];
+    }
+
+    function hasSource(report, name) {
+      return report.str.taint.some(range => range.flow.some(op => op.operation === name));
+    }
+
+    function expectWrite(what, name, value, sink = "element.setAttribute") {
+      const found = writes(sink);
+      is(found.length, 1, `${what}: one ${sink} report`);
+      const report = found[0];
+      if (!report) {
+        return;
+      }
+      is(report.str, sink === "element.setAttribute" ? value : name, `${what}: the reported string`);
+      is(sinkArgs(report)[0], name, `${what}: the first argument is the name`);
+      ok(String(sinkArgs(report)[1]).length > 0, `${what}: the second describes the element`);
+      ok(hasSource(report, "location.hash"), `${what}: the attacker source`);
+    }
+
+    add_task(async function setup() {
+      await SpecialPowers.pushPrefEnv({set: [
+        ["tainting.active", true],
+        ["tainting.sink.element.setAttribute", true],
+        ["tainting.sink.element.setAttribute.name", true],
+      ]});
+    });
+
+    add_task(async function test_entry_points() {
+      const value = attacker("fxvalue01");
+      const el = document.createElement("div");
+
+      reports = [];
+      el.setAttribute("data-a", value);
+      expectWrite("setAttribute", "data-a", value);
+
+      reports = [];
+      el.setAttributeNS(null, "data-b", value);
+      expectWrite("setAttributeNS", "data-b", value);
+
+      reports = [];
+      el.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:title", value);
+      expectWrite("setAttributeNS with a prefix", "xlink:title", value);
+
+      el.setAttribute("data-c", "x");
+      const attr = el.getAttributeNode("data-c");
+      reports = [];
+      attr.value = value;
+      expectWrite("Attr.value", "data-c", value);
+      reports = [];
+      attr.nodeValue = value;
+      expectWrite("Attr.nodeValue", "data-c", value);
+      reports = [];
+      attr.textContent = value;
+      expectWrite("Attr.textContent", "data-c", value);
+
+      const detached = document.createAttribute("data-d");
+      reports = [];
+      detached.value = value;
+      is(writes().length, 0, "a detached Attr reports nothing yet");
+      el.setAttributeNode(detached);
+      expectWrite("setAttributeNode", "data-d", value);
+
+      const named = document.createAttribute("data-e");
+      named.value = value;
+      reports = [];
+      el.attributes.setNamedItem(named);
+      expectWrite("NamedNodeMap.setNamedItem", "data-e", value);
+    });
+
+    add_task(async function test_name() {
+      const name = attacker("data-fxname");
+      const el = document.createElement("div");
+      reports = [];
+      el.setAttribute(name, "v");
+      expectWrite("a tainted name", name, "v", "element.setAttribute(name)");
+      is(writes().length, 0, "the untainted value is not reported");
+    });
+
+    add_task(async function test_event_handlers() {
+      for (const name of ["onclick", "ONCLICK"]) {
+        const el = document.createElement("button");
+        const value = attacker("fxhandler" + name.length);
+        reports = [];
+        el.setAttribute(name, value);
+        is(writes("eventHandler").length, 1, `${name}: eventHandler reports`);
+        is(writes().length, 0, `${name}: element.setAttribute does not`);
+      }
+    });
+
+    add_task(async function test_beside_attribute_sinks() {
+      const a = document.createElement("a");
+      const value = attacker("fxhref01");
+      reports = [];
+      a.setAttribute("href", value);
+      is(writes("a.href").length, 1, "a.href reports");
+      is(writes().length, 1, "and element.setAttribute too");
+    });
+
+    add_task(async function test_non_attacker_value() {
+      const json = await (await fetch("canary_echo.sjs?v=fxnotattacker")).json();
+      const el = document.createElement("div");
+      reports = [];
+      el.setAttribute("data-f", json.v);
+      is(writes().length, 0, "a fetch.json() value reports nothing");
+    });
+
+    add_task(async function test_token() {
+      const el = document.createElement("div");
+      reports = [];
+      el.setAttribute("data-g", TOKEN + "'\"<x>");
+      const found = writes();
+      is(found.length, 1, "an untainted token reports");
+      ok(found[0] && found[0].str.taint.some(range => range.flow.some(
+           op => op.operation === "canary" && op.arguments[0] === TOKEN)),
+         "with the canary operation");
+    });
+
+    add_task(async function test_failed_write() {
+      const el = document.createElement("div");
+      const name = attacker("bad=name");
+      reports = [];
+      try {
+        el.setAttribute(name, attacker("fxvalue02"));
+        ok(false, "an invalid name throws");
+      } catch (e) {
+        ok(true, "an invalid name throws");
+      }
+      is(writes().length + writes("element.setAttribute(name)").length, 0,
+         "a write that throws reports nothing");
+    });
+
+    add_task(async function test_listener_sees_the_write() {
+      const el = document.createElement("div");
+      const value = attacker("fxvalue03");
+      let seen = null;
+      onReport = report => {
+        if (report.sink === "element.setAttribute") {
+          seen = el.getAttribute("data-h");
+        }
+      };
+      reports = [];
+      el.setAttribute("data-h", value);
+      onReport = null;
+      is(seen, value, "the attribute holds the value when the listener runs");
+    });
+
+    add_task(async function test_nested_writes() {
+      const el = document.createElement("div");
+      const value = attacker("fxvalue04");
+      let nested = false;
+      onReport = report => {
+        if (report.sink === "element.setAttribute" && !nested) {
+          nested = true;
+          el.setAttribute("data-j", value);
+        }
+      };
+      reports = [];
+      el.setAttribute("data-i", value);
+      onReport = null;
+      const names = writes().map(r => sinkArgs(r)[0]).sort();
+      is(JSON.stringify(names), JSON.stringify(["data-i", "data-j"]),
+         "each nested write reports once");
+    });
+
+    add_task(async function test_prefs_off() {
+      await SpecialPowers.pushPrefEnv({set: [
+        ["tainting.sink.element.setAttribute", false],
+        ["tainting.sink.element.setAttribute.name", false],
+      ]});
+      const el = document.createElement("div");
+      reports = [];
+      el.setAttribute(attacker("data-fxoff"), attacker("fxvalue05"));
+      is(writes().length + writes("element.setAttribute(name)").length, 0,
+         "nothing with both prefs off");
+      await SpecialPowers.popPrefEnv();
+    });
+  </script>
+</head>
+<body>
+</body>
+</html>

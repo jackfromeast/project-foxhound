@@ -1,0 +1,210 @@
+"use strict";
+
+// Answers the Wave 4 reflection mochitests. Each mode writes named query
+// parameters back into one place of the response. Every HTML page starts
+// with a script that collects the frame's reflection records.
+
+const CAPTURE = `<script>
+window.fxRecords = [];
+addEventListener("__inputreport", e => {
+  if (!e.isTrusted) {
+    return;
+  }
+  for (const r of e.detail.records) {
+    if (r.kind === "reflection") {
+      window.fxRecords.push(r);
+    }
+  }
+}, true);
+</script>`;
+
+function parseQuery(query) {
+  const params = {};
+  for (const pair of query.split("&")) {
+    if (!pair) {
+      continue;
+    }
+    const eq = pair.indexOf("=");
+    const key = decodeURIComponent((eq < 0 ? pair : pair.slice(0, eq)).replace(/\+/g, " "));
+    const value = eq < 0 ? "" : decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, " "));
+    params[key] = value;
+  }
+  return params;
+}
+
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+
+function entities(text) {
+  return [...text].map(c => `&#${c.codePointAt(0)};`).join("");
+}
+
+function scriptJson(value) {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function send(response, type, body, headers = {}) {
+  response.setHeader("Content-Type", type, false);
+  response.setHeader("Cache-Control", "no-store", false);
+  for (const [name, value] of Object.entries(headers)) {
+    response.setHeader(name, value, false);
+  }
+  response.write(body);
+}
+
+function page(response, body, headers = {}, head = "") {
+  send(
+    response,
+    "text/html; charset=utf-8",
+    `<!doctype html><html><head>${CAPTURE}${head}</head><body>${body}<script>window.fxLoaded = true;</script></body></html>`,
+    headers
+  );
+}
+
+function redirect(response, status, location) {
+  response.setStatusLine("1.1", status, "Redirect");
+  response.setHeader("Location", location, false);
+  response.setHeader("Cache-Control", "no-store", false);
+}
+
+const MODES = {
+  text(p, response) {
+    page(
+      response,
+      `<p>Results for ${escapeHtml(p.q || "")}</p><p>${entities(p.h || "")}</p><textarea>${escapeHtml(p.t || "")}</textarea>`,
+      {},
+      `<title>${escapeHtml(p.ti || "")}</title>`
+    );
+  },
+  attributes(p, response) {
+    page(
+      response,
+      `<a href="/x?next=${encodeURIComponent(p.a || "")}">x</a>` +
+        `<input value="${escapeHtml(p.v || "")}">` +
+        `<svg><a href="/x?s=${encodeURIComponent(p.s || "")}"></a></svg>` +
+        `<a href="/x?u=${[...(p.u || "")].map(c => "%" + c.charCodeAt(0).toString(16)).join("")}">u</a>`,
+      {},
+      `<meta http-equiv="Refresh" content="300; url=/x?to=${encodeURIComponent(p.r || "")}">`
+    );
+  },
+  scripts(p, response) {
+    page(
+      response,
+      `<script>var fxS = ${scriptJson(p.s || "")};</script>` +
+        `<script type="application/json" id="island">${scriptJson({ q: p.j || "" })}</script>` +
+        `<!-- ${(p.c || "").replace(/-/g, "")} -->` +
+        `<style>/* ${(p.y || "").replace(/[<*/]/g, "")} */</style>`
+    );
+  },
+  headers(p, response) {
+    const headers = {};
+    if (p.c) {
+      headers["Set-Cookie"] = `fxc=${encodeURIComponent(p.c)}; Path=/`;
+    }
+    if (p.r) {
+      headers.Refresh = `300; url=/x?to=${encodeURIComponent(p.r)}`;
+    }
+    page(response, "<p>Headers.</p>", headers);
+  },
+  redirect(p, response) {
+    redirect(response, 302, `input_reflection.sjs?mode=landing&ref=${encodeURIComponent(p.to || "")}`);
+  },
+  landing(p, response) {
+    page(response, "<p>Landing.</p>");
+  },
+  plain(p, response) {
+    response.setStatusLine("1.1", 404, "Not Found");
+    send(response, "text/plain", "Not found");
+  },
+  split(p, response) {
+    const q = p.q || "";
+    response.processAsync();
+    send(
+      response,
+      "text/html; charset=utf-8",
+      `<!doctype html><html><head>${CAPTURE}</head><body><p id="t">${q.slice(0, 5)}`
+    );
+    const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback(
+      () => {
+        response.write(`${q.slice(5)} ${q}</p><script>window.fxLoaded = true;</script></body></html>`);
+        response.finish();
+      },
+      300,
+      Ci.nsITimer.TYPE_ONE_SHOT
+    );
+  },
+  docwrite(p, response) {
+    const w = p.w || "";
+    const i = p.i || "";
+    page(
+      response,
+      `<script>document.write('<script src="input_reflection.sjs?mode=slowjs"><\\/script><p id="w">' + ${scriptJson(w.slice(0, 4))} + ${scriptJson(w.slice(4))} + '</p>');</script>` +
+        `<div id="d"></div><script>document.getElementById("d").innerHTML = "<p>" + ${scriptJson(i.slice(0, 4))} + ${scriptJson(i.slice(4))} + "</p>";</script>` +
+        `<p id="n">${escapeHtml(p.n || "")}</p>`
+    );
+  },
+  slowjs(p, response) {
+    response.processAsync();
+    const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback(
+      () => {
+        send(response, "text/javascript", "window.fxSlow = true;");
+        response.finish();
+      },
+      200,
+      Ci.nsITimer.TYPE_ONE_SHOT
+    );
+  },
+  jsonp(p, response) {
+    const callback = /^[A-Za-z_$][\w$]*$/.test(p.callback || "") ? p.callback : "fxCallback";
+    send(response, "text/javascript; charset=utf-8", `${callback}(${scriptJson({ q: p.q || "" })});`);
+  },
+  jsonppage(p, response) {
+    const callback = p.cb || "fxCallback";
+    page(
+      response,
+      `<script>window[${scriptJson(callback)}] = data => { window.fxData = data; window.fxDone = true; };</script>` +
+        `<script src="input_reflection.sjs?mode=jsonp&callback=${encodeURIComponent(callback)}&q=${encodeURIComponent(p.q || "")}"></script>`
+    );
+  },
+  api(p, response) {
+    send(response, "application/json; charset=utf-8", JSON.stringify({ q: p.q || "", items: [] }));
+  },
+  apiredirect(p, response) {
+    redirect(response, 302, `input_reflection.sjs?mode=api&q=${encodeURIComponent(p.to || "")}`);
+  },
+  apicors(p, response) {
+    send(response, "application/json; charset=utf-8", JSON.stringify({ q: p.q || "" }), {
+      "Access-Control-Allow-Origin": "http://mochi.test:8888",
+    });
+  },
+  crossapiredirect(p, response) {
+    redirect(
+      response,
+      302,
+      `http://example.org/tests/taint/test/mochitest/input_reflection.sjs?mode=apicors&q=${encodeURIComponent(p.to || "")}`
+    );
+  },
+  apicookie(p, response) {
+    send(response, "application/json", "{}", {
+      "Set-Cookie": `fxapi=${encodeURIComponent(p.c || "")}; Path=/`,
+      "Access-Control-Allow-Origin": "http://mochi.test:8888",
+    });
+  },
+  store(p, response) {
+    if (p.note) {
+      setSharedState("fxNote", p.note);
+    }
+    page(response, "<p>Saved.</p>");
+  },
+  show(p, response) {
+    page(response, `<p id="note">Your note: ${escapeHtml(getSharedState("fxNote"))}</p>`);
+  },
+};
+
+function handleRequest(request, response) {
+  const p = parseQuery(request.queryString);
+  (MODES[p.mode] || MODES.landing)(p, response);
+}

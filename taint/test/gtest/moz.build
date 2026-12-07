@@ -9,4 +9,11 @@ UNIFIED_SOURCES += [
     "TestStringTaint.cpp",
 ]
 
+# Not unified: the IPDL headers it needs declare names the other tests use.
+SOURCES += [
+    "TestReflection.cpp",
+]
+
+include("/ipc/chromium/chromium-config.mozbuild")
+
 FINAL_LIBRARY = "xul-gtest"

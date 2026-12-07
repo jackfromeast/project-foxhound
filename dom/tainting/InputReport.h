@@ -67,6 +67,9 @@ struct InputRead {
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // A derived object is an input only when it carries an attacker source.
   bool mNeedsAttackerSource = false;
+  // A compare record whose input carries no attacker source but cookie and
+  // storage ones.
+  bool mCookieInput = false;
   // MessageEvent only.
   const char* mChannel = nullptr;
   const nsAString* mOrigin = nullptr;

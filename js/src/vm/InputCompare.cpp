@@ -484,7 +484,9 @@ void js::RecordInputCompareRegExp(JSContext* cx, HandleString input,
     return;
   }
   uint32_t mask = DirectedInputMask(input, nullptr);
-  if (mask == 0u) {
+  // A RegExp's source carries no taint and can be built from a cookie value,
+  // so a cookie input makes no RegExp record.
+  if ((mask & kInputSourceMask) == 0u) {
     return;
   }
   const RegExpOp* op = RegExpOperation(cx);

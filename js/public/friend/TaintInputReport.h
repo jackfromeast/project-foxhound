@@ -139,8 +139,9 @@ extern JS_PUBLIC_API bool GetInputObjectsEnabled();
 extern JS_PUBLIC_API void SetInputComparisonsEnabled(bool enabled);
 extern JS_PUBLIC_API bool GetInputComparisonsEnabled();
 
-// Mirrors tainting.input_comparisons.cookies: a comparison whose input carries
-// only cookie taint is recorded too. A cookie value never becomes a key.
+// Mirrors tainting.input_comparisons.cookies: a comparison or string search
+// whose input carries only cookie taint is recorded too. A RegExp run is not,
+// because its source carries no taint.
 extern JS_PUBLIC_API void SetInputCompareCookies(bool enabled);
 extern JS_PUBLIC_API bool GetInputCompareCookies();
 

@@ -6,6 +6,8 @@
 
 #include "mozilla/HashFunctions.h"
 
+#include "jstaint.h"
+
 #include "jit/CompileInfo.h"
 #include "jit/InlineScriptTree.h"
 #include "jit/IonOptimizationLevels.h"
@@ -44,6 +46,7 @@ MIRGenerator::MIRGenerator(CompileRealm* realm,
                                    : false),
       bigIntsCanBeInNursery_(realm ? realm->zone()->canNurseryAllocateBigInts()
                                    : false),
+      inputComparisons_(realm && InputComparisonsEnabled()),
       options(options),
       jitSpewer_(alloc, wasmCodeMeta) {}
 

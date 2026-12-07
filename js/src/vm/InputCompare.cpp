@@ -1,0 +1,332 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
+ * vim: set ts=8 sts=2 et sw=2 tw=80:
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "vm/InputCompare.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "js/friend/TaintInputReport.h"
+#include "vm/FrameIter.h"
+#include "vm/JSContext.h"
+#include "vm/JSFunction.h"
+#include "vm/NativeObject.h"
+#include "vm/Realm.h"
+#include "vm/SelfHosting.h"
+#include "vm/StringType.h"
+
+#include "vm/NativeObject-inl.h"
+
+using namespace js;
+
+namespace {
+
+// Comparisons on storage and cookie values compare names that the page's own
+// storage or cookie code knows, so they are not recorded.
+constexpr uint32_t kStorageAttackerSourceMask =
+    AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
+    AttackerSourceBit("document.cookie") |
+    AttackerSourceBit("localStorage.getItem") |
+    AttackerSourceBit("sessionStorage.getItem");
+static_assert(AttackerSourceBit("StorageEvent") != 0u &&
+                  AttackerSourceBit("cookieStore.get") != 0u &&
+                  AttackerSourceBit("document.cookie") != 0u &&
+                  AttackerSourceBit("localStorage.getItem") != 0u &&
+                  AttackerSourceBit("sessionStorage.getItem") != 0u,
+              "storage attacker sources must be in kAttackerSources");
+
+constexpr uint32_t kCompareSourceMask =
+    kValidAttackerSourceMask & ~kStorageAttackerSourceMask;
+
+// Gecko cuts keys at 256 UTF-16 units and marks the cut, so one more unit is
+// copied. Excerpts are cut at 128.
+constexpr size_t kKeyCopyLimit = 257;
+constexpr size_t kExcerptCopyLimit = 128;
+
+// Array searches report at most this many pairs whose needle is an element,
+// beyond the 32 needles per site that Gecko keeps.
+constexpr uint32_t kMaxArrayElementNeedles = 256;
+
+struct OpInfo {
+  const char* source;
+  const char* operation;
+};
+
+OpInfo InfoOf(InputCompareOp op) {
+  switch (op) {
+    case InputCompareOp::StrictEq:
+      return {"string", "StrictEq"};
+    case InputCompareOp::StrictNe:
+      return {"string", "StrictNe"};
+    case InputCompareOp::Eq:
+      return {"string", "Eq"};
+    case InputCompareOp::Ne:
+      return {"string", "Ne"};
+    case InputCompareOp::ObjectIs:
+      return {"string", "Object.is"};
+    case InputCompareOp::ArrayIncludes:
+      return {"Array", "includes"};
+    case InputCompareOp::ArrayIndexOf:
+      return {"Array", "indexOf"};
+    case InputCompareOp::ArrayLastIndexOf:
+      return {"Array", "lastIndexOf"};
+  }
+  MOZ_CRASH("Unexpected input compare op");
+}
+
+bool RecordGateOpen(JSContext* cx) {
+  MOZ_ASSERT(cx);
+  return InputComparisonsEnabled() &&
+         cx->suppressInputCompareRecordDepth_ == 0 &&
+         cx->taintReportDispatchDepth == 0 && cx->inputReportCallbacks &&
+         cx->realm() && !cx->realm()->isSystem();
+}
+
+uint32_t AttackerMask(const JSString* str) {
+  return str->isTainted() ? CollectAttackerSourceMask(str->taint()) : 0u;
+}
+
+// Walks the self-hosted frames between the record point and the page frame,
+// innermost first, and calls |visit| with the name of each. Reflect_apply is
+// skipped. Returns false when there is no page frame or a self-hosted frame
+// has no name.
+template <typename Visit>
+bool WalkSelfHostedFrames(JSContext* cx, Visit visit) {
+  JS::AutoSuppressGCAnalysis nogc(cx);
+  for (AllFramesIter iter(cx); !iter.done(); ++iter) {
+    if (!iter.hasScript() || !iter.script()->selfHosted()) {
+      return true;
+    }
+    if (!iter.isFunctionFrame()) {
+      return false;
+    }
+    PropertyName* name = GetClonedSelfHostedFunctionName(iter.calleeTemplate());
+    if (!name) {
+      return false;
+    }
+    if (StringEqualsLiteral(name, "Reflect_apply")) {
+      continue;
+    }
+    visit(name);
+  }
+  return false;
+}
+
+bool IsPageLevel(JSContext* cx) {
+  uint32_t count = 0;
+  return WalkSelfHostedFrames(cx, [&count](PropertyName*) { count++; }) &&
+         count == 0;
+}
+
+// Copies the first min(Cap, length) units of |root| without flattening it.
+// A rope is walked from its root keeping (node, units still needed) pairs.
+// Every child of a rope is non-empty, so each pending entry needs at least one
+// unit and the stack never holds more than Cap - 1 entries.
+template <size_t Cap>
+size_t CopyStringPrefix(JSString* root, char16_t (&dst)[Cap]) {
+  JS::AutoCheckCannotGC nogc;
+  size_t total = std::min(Cap, size_t(root->length()));
+  if (total == 0) {
+    return 0;
+  }
+  struct Entry {
+    JSString* node;
+    size_t needed;
+  };
+  Entry stack[Cap - 1];
+  size_t depth = 0;
+  size_t written = 0;
+  JSString* cur = root;
+  size_t needed = total;
+  for (;;) {
+    while (cur->isRope()) {
+      JSRope& rope = cur->asRope();
+      JSString* left = rope.leftChild();
+      size_t leftLength = left->length();
+      if (leftLength < needed) {
+        MOZ_RELEASE_ASSERT(depth < Cap - 1);
+        stack[depth++] = {rope.rightChild(), needed - leftLength};
+        needed = leftLength;
+      }
+      cur = left;
+    }
+    JSLinearString& linear = cur->asLinear();
+    if (linear.hasLatin1Chars()) {
+      const JS::Latin1Char* chars = linear.latin1Chars(nogc);
+      for (size_t i = 0; i < needed; i++) {
+        dst[written + i] = char16_t(chars[i]);
+      }
+    } else {
+      std::memcpy(dst + written, linear.twoByteChars(nogc),
+                  needed * sizeof(char16_t));
+    }
+    written += needed;
+    if (depth == 0) {
+      break;
+    }
+    Entry next = stack[--depth];
+    cur = next.node;
+    needed = next.needed;
+  }
+  MOZ_ASSERT(written == total);
+  return written;
+}
+
+void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
+            JSString* needle, bool present, InputCompareOp op) {
+  char16_t key[kKeyCopyLimit];
+  char16_t excerpt[kExcerptCopyLimit];
+  size_t keyLength = CopyStringPrefix(needle, key);
+  size_t excerptLength = CopyStringPrefix(haystack, excerpt);
+
+  OpInfo info = InfoOf(op);
+  JS::InputRecord record;
+  record.kind = "compare";
+  record.source = info.source;
+  record.operation = info.operation;
+  record.key = key;
+  record.keyLength = keyLength;
+  record.hasKey = true;
+  record.present = present;
+  record.taintSourceMask = haystackMask;
+  record.value = excerpt;
+  record.valueLength = excerptLength;
+  JS::ReportInputRecord(cx, record);
+}
+
+// A symmetric pair: exactly one side carries an attacker source, which must
+// be one whose comparisons are recorded. Returns whether it was reported.
+bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
+                InputCompareOp op) {
+  if (lhs == rhs || !RecordGateOpen(cx)) {
+    return false;
+  }
+  uint32_t lhsMask = AttackerMask(lhs);
+  uint32_t rhsMask = AttackerMask(rhs);
+  if ((lhsMask != 0u) == (rhsMask != 0u)) {
+    return false;
+  }
+  JSString* haystack = lhsMask != 0u ? lhs : rhs;
+  JSString* needle = lhsMask != 0u ? rhs : lhs;
+  uint32_t mask = lhsMask | rhsMask;
+  if ((mask & kCompareSourceMask) == 0u || needle->empty() ||
+      !IsPageLevel(cx)) {
+    return false;
+  }
+  Report(cx, haystack, mask, needle, equal, op);
+  return true;
+}
+
+}  // namespace
+
+InputCompareOp js::InputCompareOpForJSOp(JSOp op) {
+  switch (op) {
+    case JSOp::StrictEq:
+      return InputCompareOp::StrictEq;
+    case JSOp::StrictNe:
+      return InputCompareOp::StrictNe;
+    case JSOp::Eq:
+      return InputCompareOp::Eq;
+    case JSOp::Ne:
+      return InputCompareOp::Ne;
+    default:
+      MOZ_CRASH("Unexpected equality op");
+  }
+}
+
+void js::RecordInputCompareEquality(JSContext* cx, HandleString lhs,
+                                    HandleString rhs, bool equal,
+                                    InputCompareOp op) {
+  RecordPair(cx, lhs, rhs, equal, op);
+}
+
+void js::RecordInputCompareValues(JSContext* cx, HandleValue lhs,
+                                  HandleValue rhs, bool equal,
+                                  InputCompareOp op) {
+  if (lhs.isString() && rhs.isString()) {
+    RecordPair(cx, lhs.toString(), rhs.toString(), equal, op);
+  }
+}
+
+void js::RecordInputCompareArray(JSContext* cx, HandleString element,
+                                 HandleString searchElement, bool equal,
+                                 InputCompareOp op) {
+  RecordPair(cx, element, searchElement, equal, op);
+}
+
+void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
+                                       HandleValue searchElement,
+                                       uint32_t start, uint32_t end,
+                                       InputCompareOp op) {
+  if (!searchElement.isString() || !array->is<NativeObject>() ||
+      !RecordGateOpen(cx)) {
+    return;
+  }
+  const bool forward = start <= end;
+  auto next = [forward](uint32_t i) { return forward ? i + 1 : i - 1; };
+  auto inRange = [forward, end](uint32_t i) {
+    return forward ? i <= end : i >= end;
+  };
+
+  RootedString search(cx, searchElement.toString());
+  const bool searchIsInput = AttackerMask(search) != 0u;
+  if (!searchIsInput) {
+    // Most searches touch no input at all, so look before rooting anything.
+    JS::AutoCheckCannotGC nogc;
+    NativeObject* nobj = &array->as<NativeObject>();
+    bool anyInput = false;
+    for (uint32_t i = start;; i = next(i)) {
+      if (i >= nobj->getDenseInitializedLength()) {
+        break;
+      }
+      const Value& v = nobj->getDenseElement(i);
+      if (v.isString() && AttackerMask(v.toString()) != 0u) {
+        anyInput = true;
+        break;
+      }
+      if (i == end) {
+        break;
+      }
+    }
+    if (!anyInput) {
+      return;
+    }
+  }
+
+  RootedString element(cx);
+  uint32_t recorded = 0;
+  bool recordedMiss = false;
+  for (uint32_t i = start;; i = next(i)) {
+    NativeObject* nobj = &array->as<NativeObject>();
+    if (i >= nobj->getDenseInitializedLength()) {
+      break;
+    }
+    const Value& v = nobj->getDenseElement(i);
+    if (v.isString()) {
+      element = v.toString();
+      bool equal = false;
+      if (!EqualStrings(cx, element, search, &equal)) {
+        cx->clearPendingException();
+        return;
+      }
+      // When the needle is the search element, one miss tells as much as
+      // many.
+      bool skip = !searchIsInput && !equal && recordedMiss;
+      if (!skip && RecordPair(cx, element, search, equal, op)) {
+        recordedMiss = recordedMiss || !equal;
+        if (searchIsInput && ++recorded >= kMaxArrayElementNeedles) {
+          return;
+        }
+      }
+      if (equal) {
+        return;
+      }
+    }
+    if (i == end || !inRange(next(i))) {
+      break;
+    }
+  }
+}

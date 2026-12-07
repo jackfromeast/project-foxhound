@@ -1431,7 +1431,8 @@ bool IonCacheIRCompiler::emitLoadConstantStringResult(uint32_t strOffset) {
 }
 
 bool IonCacheIRCompiler::emitCompareStringResult(JSOp op, StringOperandId lhsId,
-                                                 StringOperandId rhsId) {
+                                                 StringOperandId rhsId,
+                                                 bool recordInput) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
   AutoSaveLiveRegisters save(*this);
   AutoOutputRegister output(*this);
@@ -1441,14 +1442,21 @@ bool IonCacheIRCompiler::emitCompareStringResult(JSOp op, StringOperandId lhsId,
 
   allocator.discardStack(masm);
 
+  bool record = recordInput && IsEqualityOp(op);
+
   Label slow, done;
   MOZ_ASSERT(!output.hasValue());
-  masm.compareStrings(op, left, right, output.typedReg().gpr(), &slow);
+  masm.compareStrings(op, left, right, output.typedReg().gpr(), &slow,
+                      record);
 
   masm.jump(&done);
   masm.bind(&slow);
 
   enterStubFrame(masm, save);
+
+  if (record) {
+    masm.Push(Imm32(int32_t(op)));
+  }
 
   // Push the operands in reverse order for JSOp::Le and JSOp::Gt:
   // - |left <= right| is implemented as |right >= left|.
@@ -1462,7 +1470,11 @@ bool IonCacheIRCompiler::emitCompareStringResult(JSOp op, StringOperandId lhsId,
   }
 
   using Fn = bool (*)(JSContext*, HandleString, HandleString, bool*);
-  if (op == JSOp::Eq || op == JSOp::StrictEq) {
+  if (record) {
+    using RecordFn =
+        bool (*)(JSContext*, HandleString, HandleString, int32_t, bool*);
+    callVM<RecordFn, jit::StringsEqualAndRecord>(masm);
+  } else if (op == JSOp::Eq || op == JSOp::StrictEq) {
     callVM<Fn, jit::StringsEqual<EqualityKind::Equal>>(masm);
   } else if (op == JSOp::Ne || op == JSOp::StrictNe) {
     callVM<Fn, jit::StringsEqual<EqualityKind::NotEqual>>(masm);

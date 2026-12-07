@@ -10276,9 +10276,15 @@ AttachDecision InlinableNativeIRGenerator::tryAttachObjectIs() {
         break;
       }
       case JS::ValueType::String: {
+        // Foxhound: SameValueResult records the comparison as Object.is.
+        if (InputComparisonsEnabled()) {
+          writer.sameValueResult(lhsId, rhsId);
+          break;
+        }
         StringOperandId lhsStrId = writer.guardToString(lhsId);
         StringOperandId rhsStrId = writer.guardToString(rhsId);
-        writer.compareStringResult(JSOp::StrictEq, lhsStrId, rhsStrId);
+        writer.compareStringResult(JSOp::StrictEq, lhsStrId, rhsStrId,
+                                   false);
         break;
       }
       case JS::ValueType::Symbol: {
@@ -14704,7 +14710,8 @@ AttachDecision CompareIRGenerator::tryAttachString(ValOperandId lhsId,
 
   StringOperandId lhsStrId = writer.guardToString(lhsId);
   StringOperandId rhsStrId = writer.guardToString(rhsId);
-  writer.compareStringResult(op_, lhsStrId, rhsStrId);
+  writer.compareStringResult(op_, lhsStrId, rhsStrId,
+                             IsEqualityOp(op_) && InputComparisonsEnabled());
 
   trackAttached("Compare.String");
   return AttachDecision::Attach;

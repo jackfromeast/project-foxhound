@@ -29,6 +29,7 @@
 #include "vm/DateObject.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/ErrorObject.h"
+#include "vm/InputCompare.h"
 #include "vm/InputObject.h"
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
@@ -2069,6 +2070,10 @@ bool js::obj_is(JSContext* cx, unsigned argc, Value* vp) {
   bool same;
   if (!SameValue(cx, args.get(0), args.get(1), &same)) {
     return false;
+  }
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareValues(cx, args.get(0), args.get(1), same,
+                             InputCompareOp::ObjectIs);
   }
 
   args.rval().setBoolean(same);

@@ -572,7 +572,7 @@
     right: Value
   result_type: Boolean
   movable: true
-  congruent_to: if_operands_equal
+  congruent_to: custom
   alias_set: none
   folds_to: custom
   clone: true

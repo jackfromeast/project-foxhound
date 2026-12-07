@@ -418,6 +418,12 @@ class WarpBuilderShared {
 
   [[nodiscard]] bool resumeAfter(MInstruction* ins, BytecodeLocation loc);
 
+  // Foxhound: a resume point after a pure instruction that records a
+  // comparison (vm/InputCompare.h), so that its VM call sees the
+  // instruction's own pc instead of the last resume point's.
+  [[nodiscard]] bool resumeAfterInputRecord(MInstruction* ins,
+                                            BytecodeLocation loc);
+
   MConstant* constant(const JS::Value& v);
   void pushConstant(const JS::Value& v);
 

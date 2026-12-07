@@ -3396,6 +3396,8 @@ uint64_t ICInterpretOps(uint64_t arg0, uint64_t arg1, ICStub* stub,
         JSOp op = cacheIRReader.jsop();
         StringOperandId lhsId = cacheIRReader.stringOperandId();
         StringOperandId rhsId = cacheIRReader.stringOperandId();
+        // Foxhound: comparison records are not made in this interpreter.
+        (void)cacheIRReader.readBool();
         {
           PUSH_IC_FRAME();
           ReservedRooted<JSString*> lhs(

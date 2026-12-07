@@ -838,7 +838,8 @@ bool BaselineCacheIRCompiler::emitLoadConstantStringResult(uint32_t strOffset) {
 
 bool BaselineCacheIRCompiler::emitCompareStringResult(JSOp op,
                                                       StringOperandId lhsId,
-                                                      StringOperandId rhsId) {
+                                                      StringOperandId rhsId,
+                                                      bool recordInput) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
   AutoOutputRegister output(*this);
 
@@ -849,13 +850,19 @@ bool BaselineCacheIRCompiler::emitCompareStringResult(JSOp op,
 
   allocator.discardStack(masm);
 
+  bool record = recordInput && IsEqualityOp(op);
+
   Label slow, done;
-  masm.compareStrings(op, left, right, scratch, &slow);
+  masm.compareStrings(op, left, right, scratch, &slow, record);
   masm.jump(&done);
   masm.bind(&slow);
   {
     AutoStubFrame stubFrame(*this);
     stubFrame.enter(masm, scratch);
+
+    if (record) {
+      masm.Push(Imm32(int32_t(op)));
+    }
 
     // Push the operands in reverse order for JSOp::Le and JSOp::Gt:
     // - |left <= right| is implemented as |right >= left|.
@@ -869,7 +876,11 @@ bool BaselineCacheIRCompiler::emitCompareStringResult(JSOp op,
     }
 
     using Fn = bool (*)(JSContext*, HandleString, HandleString, bool*);
-    if (op == JSOp::Eq || op == JSOp::StrictEq) {
+    if (record) {
+      using RecordFn =
+          bool (*)(JSContext*, HandleString, HandleString, int32_t, bool*);
+      callVM<RecordFn, jit::StringsEqualAndRecord>(masm);
+    } else if (op == JSOp::Eq || op == JSOp::StrictEq) {
       callVM<Fn, jit::StringsEqual<EqualityKind::Equal>>(masm);
     } else if (op == JSOp::Ne || op == JSOp::StrictNe) {
       callVM<Fn, jit::StringsEqual<EqualityKind::NotEqual>>(masm);
@@ -925,8 +936,8 @@ bool BaselineCacheIRCompiler::emitSameValueResult(ValOperandId lhsId,
     masm.pushValue(lhs);
     masm.pushValue(rhs);
 
-    using Fn = bool (*)(JSContext*, const Value&, const Value&, bool*);
-    callVM<Fn, SameValue>(masm);
+    using Fn = bool (*)(JSContext*, HandleValue, HandleValue, bool*);
+    callVM<Fn, jit::SameValueAndRecord>(masm);
 
     stubFrame.leave(masm);
     masm.tagValue(JSVAL_TYPE_BOOLEAN, ReturnReg, output.valueReg());

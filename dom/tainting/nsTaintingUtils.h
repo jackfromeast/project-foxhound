@@ -102,6 +102,38 @@ bool NeedsTaintSinkCheck(const nsACString& aStr);
 // Foxhound: tainting.active and tainting.source.canary, on the main thread.
 bool CanaryFallbackActive();
 
+// Foxhound: an attribute write a page makes through setAttribute,
+// setAttributeNS, an Attr node or setAttributeNode, for the
+// element.setAttribute sinks. The eventHandler report of the write marks the
+// innermost one, so that the write does not report its value again. Writes
+// nest when a report listener or a Trusted Types policy writes.
+class MOZ_RAII AutoTaintAttributeWrite final {
+ public:
+  AutoTaintAttributeWrite();
+  ~AutoTaintAttributeWrite();
+  AutoTaintAttributeWrite(const AutoTaintAttributeWrite&) = delete;
+  AutoTaintAttributeWrite& operator=(const AutoTaintAttributeWrite&) = delete;
+
+  bool IsActive() const { return mActive; }
+  bool HandlerReported() const { return mHandlerReported; }
+
+  static void NoteHandlerReported();
+
+ private:
+  AutoTaintAttributeWrite* mOuter;
+  bool mActive;
+  bool mHandlerReported = false;
+};
+
+// Foxhound: reports a successful attribute write as element.setAttribute
+// (the value, unless eventHandler reported it) and element.setAttribute(name)
+// when the value or the name carries an attacker source or a canary token.
+// The sink operation's arguments are aName, as the page passed it, and the
+// element's description.
+void ReportTaintAttributeWrite(mozilla::dom::Element& aElement,
+                               const nsAString& aName, const nsAString& aValue,
+                               const AutoTaintAttributeWrite& aWrite);
+
 nsresult ReportTaintSink(const nsACString &str, const char* name);
 
 nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, const nsAString &arg);

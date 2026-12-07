@@ -22,6 +22,7 @@
 #include "nsIContentInlines.h"
 #include "nsNameSpaceManager.h"
 #include "nsNodeInfoManager.h"
+#include "nsTaintingUtils.h"
 #include "nsUnicharUtils.h"
 #include "nsWrapperCacheInlines.h"
 
@@ -262,6 +263,8 @@ already_AddRefed<Attr> nsDOMAttributeMap::SetNamedItemNS(
   mAttributeCache.InsertOrUpdate(attrkey, RefPtr{&aAttr});
   aAttr.SetMap(this);
 
+  // Foxhound: a write that succeeded reports as element.setAttribute.
+  AutoTaintAttributeWrite write;
   rv = mContent->SetAttr(ni->NamespaceID(), ni->NameAtom(), ni->GetPrefixAtom(),
                          *compliantString, true);
   if (NS_FAILED(rv)) {
@@ -269,6 +272,8 @@ already_AddRefed<Attr> nsDOMAttributeMap::SetNamedItemNS(
     aError.Throw(rv);
     return nullptr;
   }
+  ReportTaintAttributeWrite(*element, ni->QualifiedName(), *compliantString,
+                            write);
 
   return oldAttr.forget();
 }

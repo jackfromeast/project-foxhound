@@ -19484,6 +19484,19 @@
   value: true
   mirror: always
 
+# Foxhound: attribute writes through setAttribute, setAttributeNS, Attr nodes
+# and setAttributeNode whose value (or name) carries an attacker source or a
+# canary token. See taint/docs/Sinks.md.
+- name: tainting.sink.element.setAttribute
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.element.setAttribute.name
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.element.style
   type: RelaxedAtomicBool
   value: true

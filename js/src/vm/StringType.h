@@ -726,7 +726,8 @@ class JSString : public js::gc::CellWithLengthAndFlags {
   static void sweepAfterMinorGC(JS::GCContext* gcx, JSString* str);
 
   /* Foxhound: register string in nursery */
-  static inline void registerNurseryString(JSContext* cx, JSString* str);
+  [[nodiscard]] static inline bool registerNurseryString(JSContext* cx,
+                                                         JSString* str);
 
  private:
   // To help avoid writing Spectre-unsafe code, we only allow MacroAssembler

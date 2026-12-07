@@ -974,21 +974,11 @@ inline void JSExternalString::finalize(JS::GCContext* gcx) {
 }
 
 /* static */
-void JSString::registerNurseryString(JSContext* cx, JSString* str) {
-  if (!str) {
-    return;
+bool JSString::registerNurseryString(JSContext* cx, JSString* str) {
+  if (!str || !IsInsideNursery(str)) {
+    return true;
   }
-
-  if (!IsInsideNursery(str)) {
-    return;
-  }
-
-  if (!cx->nursery().addStringWithNurseryMemory(str)) {
-    ReportOutOfMemory(cx);
-    return;
-  }
-
-  return;
+  return cx->nursery().addStringWithNurseryMemory(str);
 }
 
 

@@ -1469,6 +1469,19 @@ static bool intrinsic_ConstructorForTypedArray(JSContext* cx, unsigned argc,
   return true;
 }
 
+// Foxhound: a self-hosted taint operation converts its arguments only to
+// record them, so an exception of a page's toString, which the operation
+// itself never calls, is dropped. Out of memory, over-recursion and
+// uncatchable errors still fail the operation.
+static bool ClearTaintArgError(JSContext* cx) {
+  if (!cx->isExceptionPending() || cx->isThrowingOutOfMemory() ||
+      cx->isThrowingOverRecursed()) {
+    return false;
+  }
+  cx->clearPendingException();
+  return true;
+}
+
 // Foxhound: Add taint operation to JSString.
 static bool
 taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp)
@@ -1503,8 +1516,11 @@ taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp)
         JSString* argStr = ToString<NoGC>(cx, args[i]);
         if (!argStr) {
             argStr = ToString<CanGC>(cx, args[i]);
-            if (!argStr) {
+            if (!argStr && !ClearTaintArgError(cx)) {
                 return false;
+            }
+            if (!argStr) {
+                taint_args.push_back(taintarg(cx, u""));
             } else {
                 RootedString rs(cx, argStr);
                 taint_args.push_back(taintarg(cx, rs));
@@ -1553,8 +1569,11 @@ taint_addTaintOperation_native_full(JSContext* cx, unsigned argc, Value* vp)
         JSString* argStr = ToString<NoGC>(cx, args[i]);
         if (!argStr) {
             argStr = ToString<CanGC>(cx, args[i]);
-            if (!argStr) {
+            if (!argStr && !ClearTaintArgError(cx)) {
                 return false;
+            }
+            if (!argStr) {
+                taint_args.push_back(taintarg(cx, u""));
             } else {
                 RootedString rs(cx, argStr);
                 taint_args.push_back(taintarg_full(cx, rs));
@@ -1603,8 +1622,11 @@ taint_addTaintOperation_native(JSContext* cx, unsigned argc, Value* vp)
         JSString* argStr = ToString<NoGC>(cx, args[i]);
         if (!argStr) {
             argStr = ToString<CanGC>(cx, args[i]);
-            if (!argStr) {
+            if (!argStr && !ClearTaintArgError(cx)) {
                 return false;
+            }
+            if (!argStr) {
+                taint_args.push_back(taintarg(cx, u""));
             } else {
                 RootedString rs(cx, argStr);
                 taint_args.push_back(taintarg(cx, rs));

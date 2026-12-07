@@ -2376,7 +2376,9 @@ static bool str_charAt(JSContext* cx, unsigned argc, Value* vp) {
     if (!str) {
       return false;
     }
-    str->taint().extend(TaintOperation("charAt", TaintLocationFromContext(cx), { taintarg(cx, index.value()) }));
+    TaintOperation op("charAt", TaintLocationFromContext(cx),
+                      { taintarg(cx, index.value()) });
+    str->taint().extend(std::move(op));
     args.rval().setString(str);
   } else { // Foxhound: only use static string if not tainted
     // Step 6.
@@ -4492,8 +4494,9 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
     if(sub->isTainted()) {
       // Foxhound: extend taint flow
-      sub->taint().extend(TaintOperation("split", TaintLocationFromContext(cx),
-                                        { taintarg(cx, sep), taintarg(cx, count++) }));
+      TaintOperation op("split", TaintLocationFromContext(cx),
+                        { taintarg(cx, sep), taintarg(cx, count++) });
+      sub->taint().extend(std::move(op));
     }
 
     // Step 14.c.ii.5.
@@ -4519,7 +4522,9 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
   // Foxhound: extend taint flow
   if(sub->isTainted()) {
-    sub->taint().extend(TaintOperation("split", TaintLocationFromContext(cx), { taintarg(cx, sep), taintarg(cx, count++) }));
+    TaintOperation op("split", TaintLocationFromContext(cx),
+                      { taintarg(cx, sep), taintarg(cx, count++) });
+    sub->taint().extend(std::move(op));
   }
 
   // Step 18.
@@ -4561,7 +4566,9 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
     }
     // Foxhound: extend taint flow
     if(sub->isTainted()) {
-      sub->taint().extend(TaintOperation("split", TaintLocationFromContext(cx), { taintarg(cx, u""), taintarg(cx, count++) }));
+      TaintOperation op("split", TaintLocationFromContext(cx),
+                        { taintarg(cx, u""), taintarg(cx, count++) });
+      sub->taint().extend(std::move(op));
     }
 
     splits->initDenseElement(i, StringValue(sub));

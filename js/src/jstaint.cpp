@@ -55,7 +55,6 @@ const size_t max_length = SIZE_MAX;
 #else
 const size_t max_length = 128;
 #endif
-const size_t copy_length = (max_length >> 1) - 2;
 
 static std::u16string utf8ToUtf16(const char* str) {
   size_t len = strlen(str);
@@ -136,22 +135,33 @@ std::u16string JS::taintarg_jsstring_full(JSContext* cx, JSString* const& str) {
   return CopyArgChars(linear, SIZE_MAX);
 }
 
+// A taint argument that cannot be converted is left empty: its error, an
+// out-of-memory error or an exception of a page's toString, would otherwise
+// stay pending after an operation that went on.
+static JSString* ArgToStringOrClear(JSContext* cx, HandleValue val) {
+  JSString* str = ToString(cx, val);
+  if (!str) {
+    cx->clearPendingException();
+  }
+  return str;
+}
+
 std::u16string JS::taintarg(JSContext* cx, HandleObject obj) {
   RootedValue val(cx, ObjectValue(*obj));
-  RootedString str(cx, ToString(cx, val));
+  RootedString str(cx, ArgToStringOrClear(cx, val));
   if (!str) return std::u16string();
   return taintarg(cx, str);
 }
 
 std::u16string JS::taintarg(JSContext* cx, HandleValue val, bool fullArgs) {
-  RootedString str(cx, ToString(cx, val));
+  RootedString str(cx, ArgToStringOrClear(cx, val));
   if (!str) return std::u16string();
   return fullArgs ? taintarg_full(cx, str) : taintarg(cx, str);
 }
 
 std::u16string JS::taintarg(JSContext* cx, int32_t num) {
-  RootedValue val(cx, Int32Value(num));
-  return taintarg(cx, val);
+  std::string digits = std::to_string(num);
+  return std::u16string(digits.begin(), digits.end());
 }
 
 std::vector<std::u16string> JS::taintargs(JSContext* cx, HandleValue val,
@@ -159,7 +169,9 @@ std::vector<std::u16string> JS::taintargs(JSContext* cx, HandleValue val,
   std::vector<std::u16string> args;
   bool isArray;
 
+  // As for ArgToStringOrClear, a failure leaves the argument out.
   if (!IsArrayObject(cx, val, &isArray)) {
+    cx->clearPendingException();
     return args;
   }
 
@@ -167,11 +179,13 @@ std::vector<std::u16string> JS::taintargs(JSContext* cx, HandleValue val,
     RootedObject array(cx, &val.toObject());
     uint32_t length;
     if (!GetArrayLength(cx, array, &length)) {
+      cx->clearPendingException();
       return args;
     }
     for (uint32_t i = 0; i < length; ++i) {
       RootedValue v(cx);
       if (!JS_GetElement(cx, array, i, &v)) {
+        cx->clearPendingException();
         continue;
       }
       args.push_back(taintarg(cx, v, fullArgs));
@@ -388,7 +402,9 @@ static bool HasTaintedStringArgument(const CallArgs& args) {
 // tainted, and otherwise neither delazifies the callee nor reports an error.
 void JS::MarkTaintedFunctionArguments(JSContext* cx, JSFunction* function,
                                       const CallArgs& args) {
-  if (!function || !HasTaintedStringArgument(args)) return;
+  if (!function || !HasTaintedStringArgument(args)) {
+    return;
+  }
 
   RootedString name(cx, function->maybePartialDisplayAtom());
   if (!name) {

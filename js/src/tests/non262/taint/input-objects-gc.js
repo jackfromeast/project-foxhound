@@ -39,11 +39,12 @@ function checkIncrementalSweepNurseryMark() {
   if (typeof startgc === "function" && typeof gcslice === "function" &&
       typeof gcstate === "function") {
     gc();
-    // A zeal mode may already have started the next incremental GC.
+    // A zeal mode may already have started the next incremental GC, and
+    // one may start again as soon as the last finishes.
     if (gcstate() === "NotActive") {
       startgc(1);
     }
-    while (gcstate() !== "NotActive") {
+    for (let slices = 0; slices < 1000 && gcstate() !== "NotActive"; slices++) {
       const nurseryMarked = {a: input};
       assertEq(isInputObject(nurseryMarked), true);
       gcslice(500);

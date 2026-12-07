@@ -181,6 +181,17 @@ function originAsNeedle() {
                   key: "https://evil.example", present: false,
                   value: "https://parent.example",
                   sources: ["location.search"]}], "[params].includes(origin)");
+
+  // A miss with the origin as the input does not hide a later pair whose
+  // needle is the origin.
+  assertRecords(warm(arrayHas, ["https://a.example", parent], origin()),
+                [{source: "Array", operation: "includes",
+                  key: "https://a.example", present: false},
+                 {source: "Array", operation: "includes",
+                  key: "https://evil.example", present: false,
+                  value: "https://parent.example",
+                  sources: ["location.search"]}],
+                "[literal, param].includes(origin)");
 }
 
 // Array searches for a literal over origins take the element pre-scan.

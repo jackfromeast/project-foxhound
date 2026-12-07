@@ -564,7 +564,7 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
           !searchIsInput || NeedleMask(searchMask, SourceMask(element)) == 0u;
       bool skip = searchIsNeedle && !equal && recordedMiss;
       if (!skip && RecordPair(cx, element, search, equal, op)) {
-        recordedMiss = recordedMiss || !equal;
+        recordedMiss = recordedMiss || (searchIsNeedle && !equal);
         if (!searchIsNeedle && ++recorded >= kMaxArrayElementNeedles) {
           return;
         }

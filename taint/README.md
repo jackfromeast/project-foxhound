@@ -102,6 +102,12 @@ arguments of its sink operation are the element and the attribute name.
 Handlers that the parser creates from tainted markup are reported by the
 markup sink that parsed it, such as innerHTML.
 
+In dom/base/Element.cpp, dom/base/Attr.cpp and dom/base/nsDOMAttributeMap.cpp,
+for attribute writes whose value or name carries an attacker source or a
+canary token (see [docs/Sinks.md](docs/Sinks.md))
+* element.setAttribute
+* element.setAttribute(name)
+
 In dom/base/FragmentOrElement.cpp
 * innerHTML
 

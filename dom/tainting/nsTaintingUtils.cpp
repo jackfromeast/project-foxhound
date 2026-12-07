@@ -95,6 +95,7 @@ constexpr TaintPref kSourcePrefs[] = {
     {"location.protocol", StaticPrefs::tainting_source_location_protocol},
     {"location.search", StaticPrefs::tainting_source_location_search},
     {"script.innerHTML", StaticPrefs::tainting_source_script_innerHTML},
+    {"server.reflection", StaticPrefs::tainting_source_server_reflection},
     {"sessionStorage.getItem", StaticPrefs::tainting_source_sessionStorage_getItem},
     {"textarea.value", StaticPrefs::tainting_source_textarea_value},
     {"window.name", StaticPrefs::tainting_source_window_name},
@@ -816,8 +817,6 @@ constexpr std::string_view kAttributeSinks[] = {
     "img.src",      "img.srcset",  "media.src",     "object.data",
     "script.src",   "source.src",  "source.srcset", "track.src"};
 
-static bool HasRunOrLoadAttributeTaint(const Element& aElement);
-
 // The element's other attributes were not reported, so it is only marked
 // when none of them carries run-or-load taint.
 static void MarkAttributeSinkReported(const char* name, nsINode* node) {
@@ -954,6 +953,26 @@ static nsAtom* TaintReportedProperty() {
   return sProperty;
 }
 
+static uint32_t sParserAttrSinkSuppression = 0;
+
+AutoSuppressParserAttrSinks::AutoSuppressParserAttrSinks(bool aActive)
+    : mActive(aActive) {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mActive) {
+    sParserAttrSinkSuppression++;
+  }
+}
+
+AutoSuppressParserAttrSinks::~AutoSuppressParserAttrSinks() {
+  if (mActive) {
+    sParserAttrSinkSuppression--;
+  }
+}
+
+bool ParserAttrSinksSuppressed() {
+  return sParserAttrSinkSuppression > 0 && NS_IsMainThread();
+}
+
 void MarkTaintReported(nsINode& aNode) {
   MOZ_ASSERT(NS_IsMainThread());
   if (aNode.OwnerDoc()->IsLoadedAsData()) {
@@ -969,7 +988,7 @@ void ClearTaintReported(nsINode& aNode) {
   }
 }
 
-static bool IsTaintReported(const nsINode& aNode) {
+bool IsTaintReported(const nsINode& aNode) {
   return aNode.HasProperties() && aNode.GetProperty(TaintReportedProperty());
 }
 
@@ -1020,7 +1039,7 @@ void ClearTaintReportedForAttribute(Element& aElement, const nsAtom* aName) {
   }
 }
 
-static bool HasRunOrLoadAttributeTaint(const Element& aElement) {
+bool HasRunOrLoadAttributeTaint(const Element& aElement) {
   for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
     BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
     if (IsAttrValueTainted(*attr.mValue) &&

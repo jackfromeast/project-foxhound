@@ -6,15 +6,27 @@
 
 const CAPTURE = `<script>
 window.fxRecords = [];
+window.fxAll = [];
+window.fxSinks = [];
 addEventListener("__inputreport", e => {
   if (!e.isTrusted) {
     return;
   }
   for (const r of e.detail.records) {
+    window.fxAll.push(r);
     if (r.kind === "reflection") {
       window.fxRecords.push(r);
     }
   }
+}, true);
+addEventListener("__taintreport", e => {
+  const ops = [];
+  for (const range of e.detail.str.taint || []) {
+    for (const op of range.flow) {
+      ops.push(op.operation);
+    }
+  }
+  window.fxSinks.push({sink: e.detail.sink, ops});
 }, true);
 </script>`;
 
@@ -44,13 +56,19 @@ function scriptJson(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
+// response.write() sends one byte per UTF-16 unit, so non-ASCII text is
+// encoded to UTF-8 bytes first.
+function utf8(text) {
+  return String.fromCharCode(...new TextEncoder().encode(text));
+}
+
 function send(response, type, body, headers = {}) {
   response.setHeader("Content-Type", type, false);
   response.setHeader("Cache-Control", "no-store", false);
   for (const [name, value] of Object.entries(headers)) {
     response.setHeader(name, value, false);
   }
-  response.write(body);
+  response.write(utf8(body));
 }
 
 function page(response, body, headers = {}, head = "") {
@@ -78,23 +96,32 @@ const MODES = {
     );
   },
   attributes(p, response) {
+    const ids = p.i
+      ? `<div id="panel-${escapeHtml(p.i)}" class="tab tab-${escapeHtml(p.i)} active">x</div>`
+      : "";
+    const style = p.i ? "<style>.active { color: rgb(1, 2, 3); }</style>" : "";
     page(
       response,
+      ids +
       `<a href="/x?next=${encodeURIComponent(p.a || "")}">x</a>` +
         `<input value="${escapeHtml(p.v || "")}">` +
         `<svg><a href="/x?s=${encodeURIComponent(p.s || "")}"></a></svg>` +
         `<a href="/x?u=${[...(p.u || "")].map(c => "%" + c.charCodeAt(0).toString(16)).join("")}">u</a>`,
       {},
-      `<meta http-equiv="Refresh" content="300; url=/x?to=${encodeURIComponent(p.r || "")}">`
+      `<meta http-equiv="Refresh" content="300; url=/x?to=${encodeURIComponent(p.r || "")}">${style}`
     );
   },
   scripts(p, response) {
+    const island = p.e ? { q: p.j || "", e: p.e } : { q: p.j || "" };
     page(
       response,
-      `<script>var fxS = ${scriptJson(p.s || "")};</script>` +
-        `<script type="application/json" id="island">${scriptJson({ q: p.j || "" })}</script>` +
+      `<script id="fxs">var fxS = ${scriptJson(p.s || "")}; var fxO = {s: ${scriptJson(p.s || "")}};` +
+        (p.e ? ` var fxE = ${scriptJson(p.e)};` : "") +
+        `</script>` +
+        `<script type="application/json" id="island">${scriptJson(island)}</script>` +
         `<!-- ${(p.c || "").replace(/-/g, "")} -->` +
-        `<style>/* ${(p.y || "").replace(/[<*/]/g, "")} */</style>`
+        `<style>/* ${(p.y || "").replace(/[<*/]/g, "")} */</style>` +
+        (p.euro ? `<p id="euro">&#8364; ${escapeHtml(p.j || "")}</p>` : "")
     );
   },
   headers(p, response) {
@@ -191,14 +218,64 @@ const MODES = {
   },
   jsonp(p, response) {
     const callback = /^[A-Za-z_$][\w$]*$/.test(p.callback || "") ? p.callback : "fxCallback";
-    send(response, "text/javascript; charset=utf-8", `${callback}(${scriptJson({ q: p.q || "" })});`);
+    const data = p.e ? { q: p.q || "", e: p.e } : { q: p.q || "" };
+    send(response, "text/javascript; charset=utf-8", `${callback}(${scriptJson(data)});`);
   },
   jsonppage(p, response) {
     const callback = p.cb || "fxCallback";
     page(
       response,
       `<script>window[${scriptJson(callback)}] = data => { window.fxData = data; window.fxDone = true; };</script>` +
-        `<script src="input_reflection.sjs?mode=jsonp&callback=${encodeURIComponent(callback)}&q=${encodeURIComponent(p.q || "")}"></script>`
+        `<script src="input_reflection.sjs?mode=jsonp&callback=${encodeURIComponent(callback)}&q=${encodeURIComponent(p.q || "")}&e=${encodeURIComponent(p.e || "")}"></script>`
+    );
+  },
+  custom(p, response) {
+    page(
+      response,
+      `<x-ref id="ce" onclick="${escapeHtml(`fxGo(${scriptJson(p.o || "")})`)}"></x-ref>`,
+      {},
+      `<script>customElements.define("x-ref", class extends HTMLElement {});</script>`
+    );
+  },
+  splitscript(p, response) {
+    response.processAsync();
+    send(
+      response,
+      "text/html; charset=utf-8",
+      `<!doctype html><html><head>${CAPTURE}</head><body><script id="fxs2">var fxS2 = ${scriptJson(p.s || "")};\n`
+    );
+    const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback(
+      () => {
+        response.write(`var fxT2 = 1;\n</script><script>window.fxLoaded = true;</script></body></html>`);
+        response.finish();
+      },
+      Number(p.delay || 300),
+      Ci.nsITimer.TYPE_ONE_SHOT
+    );
+  },
+  e2epage(p, response) {
+    page(response, `<script src="input_reflection.sjs?mode=e2escript&chunks=${p.chunks || 2}"></script>`);
+  },
+  e2escript(p, response) {
+    const first = `var fxA = "e2eplain01";\n`;
+    const second = `var fxB = "e2etaint01";\n`;
+    const begin = first.length + second.indexOf("e2etaint01");
+    const headers = { "X-Taint": `[{"begin": ${begin}, "end": ${begin + 10}, "source": "e2e"}]` };
+    if (p.chunks === "1") {
+      send(response, "text/javascript", first + second, headers);
+      return;
+    }
+    response.processAsync();
+    send(response, "text/javascript", first, headers);
+    const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback(
+      () => {
+        response.write(second);
+        response.finish();
+      },
+      300,
+      Ci.nsITimer.TYPE_ONE_SHOT
     );
   },
   api(p, response) {

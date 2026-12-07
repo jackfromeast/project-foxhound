@@ -109,6 +109,8 @@ nsresult ScriptDecoder::DecodeRawDataHelper(
       Span(scriptText.begin() + haveRead, needed.value()), aEndOfStream);
   MOZ_ASSERT(written <= needed.value());
 
+  // Foxhound: the incoming chunk's taint starts where the chunk's text does.
+  uint32_t chunkStart = haveRead;
   haveRead += written;
   MOZ_ASSERT(haveRead <= capacity.value(),
              "mDecoder produced more data than expected");
@@ -118,7 +120,7 @@ nsresult ScriptDecoder::DecodeRawDataHelper(
   // Foxhound: Append Taint
   // Foxhound(David): Check if this really matches the prior semantics
   SafeStringTaint taint(aRequest->Taint());
-  taint.concat(aTaint, aRequest->ReceivedScriptTextLength());
+  taint.concat(aTaint, chunkStart);
   aRequest->SetReceivedScriptTaint(taint);
 
   return NS_OK;
@@ -534,16 +536,24 @@ void ScriptLoadHandler::ScanReflections(nsIChannel* aChannel) {
     return;
   }
   ReflectionScanner scanner(data);
+  nsTArray<ReflectionMatcher::Match> matches;
   if (mRequest->IsUTF16Text()) {
     const auto& text = mRequest->ScriptText<char16_t>();
     scanner.Scan(doc, Span(text.begin(), text.length()), 0,
-                 ReflectionWhere::ResponseBody);
+                 ReflectionWhere::ResponseBody, &matches);
   } else {
     const auto& text = mRequest->ScriptText<Utf8Unit>();
     scanner.Scan(doc,
                  Span(reinterpret_cast<const char*>(text.begin()),
                       text.length()),
-                 0, ReflectionWhere::ResponseBody);
+                 0, ReflectionWhere::ResponseBody, &matches);
+  }
+  // Script taint is indexed in the code units of the decoded text, bytes for
+  // UTF-8 scripts, as the tokenizer reads it.
+  SafeStringTaint taint(mRequest->Taint());
+  if (!matches.IsEmpty() &&
+      scanner.Overlay(doc, matches, 0, ReflectionWhere::ResponseBody, taint)) {
+    mRequest->SetReceivedScriptTaint(taint);
   }
 }
 

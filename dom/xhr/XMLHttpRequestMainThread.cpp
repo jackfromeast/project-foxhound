@@ -411,6 +411,7 @@ void XMLHttpRequestMainThread::ResetResponse() {
   mEofDecoded = false;
   mReflectionScanner = nullptr;
   mReflectionScanned = 0;
+  mReflectionSpans.Clear();
 }
 
 void XMLHttpRequestMainThread::StartReflections(nsIChannel* aChannel) {
@@ -430,21 +431,41 @@ void XMLHttpRequestMainThread::StartReflections(nsIChannel* aChannel) {
   }
 }
 
+// Each read returns a string whose taint MarkTaintSource rebuilt, so the spans
+// found so far are overlaid again on every read.
 void XMLHttpRequestMainThread::ScanReflections(nsAString& aText) {
   uint32_t length = aText.Length();
-  if (length <= mReflectionScanned) {
-    return;
-  }
   nsCOMPtr<nsPIDOMWindowInner> inner = GetOwnerWindow();
   Document* doc = inner ? inner->GetExtantDoc() : nullptr;
-  uint32_t maxLength = mReflectionScanner->MaxLength16();
-  uint32_t overlap =
-      std::min(mReflectionScanned, maxLength > 0 ? maxLength - 1 : 0);
-  uint32_t start = mReflectionScanned - overlap;
-  mReflectionScanned = length;
-  mReflectionScanner->Scan(
-      doc, Span(aText.BeginReading() + start, length - start), overlap,
-      ReflectionWhere::ResponseBody);
+  if (length > mReflectionScanned) {
+    uint32_t maxLength = mReflectionScanner->MaxLength16();
+    uint32_t overlap =
+        std::min(mReflectionScanned, maxLength > 0 ? maxLength - 1 : 0);
+    uint32_t start = mReflectionScanned - overlap;
+    mReflectionScanned = length;
+    nsTArray<ReflectionMatcher::Match> matches;
+    mReflectionScanner->Scan(
+        doc, Span(aText.BeginReading() + start, length - start), overlap,
+        ReflectionWhere::ResponseBody, &matches);
+    for (ReflectionMatcher::Match& match : matches) {
+      if (mReflectionSpans.Length() >= ReflectionMatcher::kMaxMatches) {
+        break;
+      }
+      match.mBegin += start;
+      match.mEnd += start;
+      mReflectionSpans.AppendElement(match);
+    }
+  }
+  nsTArray<ReflectionMatcher::Match> spans;
+  for (const ReflectionMatcher::Match& span : mReflectionSpans) {
+    if (span.mEnd <= length) {
+      spans.AppendElement(span);
+    }
+  }
+  if (!spans.IsEmpty()) {
+    mReflectionScanner->Overlay(doc, spans, 0, ReflectionWhere::ResponseBody,
+                                aText.Taint());
+  }
 }
 
 NS_IMPL_CYCLE_COLLECTION_CLASS(XMLHttpRequestMainThread)

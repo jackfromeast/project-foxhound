@@ -300,6 +300,30 @@ TEST(StringTaint, CopyAndMovePreserveRanges)
   EXPECT_EQ(expected, RangesOf(moved));
 }
 
+TEST(StringTaint, SafeStringTaintMovesTakeTheRanges)
+{
+  SafeStringTaint source = MultiRange(3, 4);
+  const Ranges expected = RangesOf(source);
+
+  SafeStringTaint assigned;
+  assigned = std::move(source);
+  EXPECT_EQ(expected, RangesOf(assigned));
+  EXPECT_FALSE(source.hasTaint());
+
+  // A plain StringTaint has a trivial destructor, so a SafeStringTaint made
+  // from it must take its ranges rather than copy them.
+  StringTaint plain(assigned);
+  SafeStringTaint adopted(std::move(plain));
+  EXPECT_FALSE(plain.hasTaint());
+  EXPECT_EQ(expected, RangesOf(adopted));
+
+  StringTaint other(adopted);
+  SafeStringTaint reassigned;
+  reassigned = std::move(other);
+  EXPECT_FALSE(other.hasTaint());
+  EXPECT_EQ(expected, RangesOf(reassigned));
+}
+
 TEST(StringTaint, ConcatOffsetsTheAppendedRanges)
 {
   SafeStringTaint piece = Tainted("document.cookie", 0, 4);

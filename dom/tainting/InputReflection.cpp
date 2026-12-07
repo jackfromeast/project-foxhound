@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "mozilla/BasePrincipal.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CharacterDataBuffer.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/InputReport.h"
@@ -18,6 +19,7 @@
 #include "nsGkAtoms.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIPrincipal.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -52,6 +54,11 @@ void RecordNow(Document* aDoc, const ReflectionRecord& aRecord,
   ReflectionRecord record(aRecord);
   ReflectionUrlFor(aRecord.mInputUrl, aDoc->NodePrincipal(), record.mInputUrl);
   AddReflectionRecord(window, record, aCount);
+}
+
+bool ReflectionTaintActive() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_source_server_reflection();
 }
 
 bool SameRecord(const ReflectionRecord& aA, const ReflectionRecord& aB) {
@@ -98,7 +105,8 @@ void RecordPendingReflections(Document* aDoc, const ReflectionData* aData,
   }
 }
 
-void ScanNetworkText(Document* aDoc, Text* aNode, uint32_t aOldLength) {
+void ScanNetworkText(Document* aDoc, Text* aNode, uint32_t aOldLength,
+                     bool aHadUnreportedTaint) {
   DocumentReflectionState* state = aDoc ? aDoc->GetReflectionState() : nullptr;
   if (!state) {
     return;
@@ -113,14 +121,18 @@ void ScanNetworkText(Document* aDoc, Text* aNode, uint32_t aOldLength) {
   state->ScanText(
       aDoc, aNode, aOldLength,
       script ? ReflectionWhere::InlineScript : ReflectionWhere::Text);
+  // An append clears the node's reported mark. Reflected script text must
+  // not report again when script moves the element.
+  if (script && !aHadUnreportedTaint &&
+      aNode->GetCharacterDataBuffer()->isTainted()) {
+    MarkTaintReported(*aNode);
+  }
 }
 
-void ScanNetworkValue(Document* aDoc, const nsAString& aValue,
+bool ScanNetworkValue(Document* aDoc, nsAString& aValue,
                       ReflectionWhere aWhere) {
-  if (DocumentReflectionState* state =
-          aDoc ? aDoc->GetReflectionState() : nullptr) {
-    state->ScanValue(aDoc, aValue, aWhere);
-  }
+  DocumentReflectionState* state = aDoc ? aDoc->GetReflectionState() : nullptr;
+  return state && state->ScanValue(aDoc, aValue, aWhere);
 }
 
 ReflectionScanner::ReflectionScanner(ReflectionData* aData) : mData(aData) {}
@@ -200,6 +212,63 @@ void ReflectionScanner::Scan(Document* aDoc, Span<const char> aText,
   ScanImpl(aDoc, aText, aMinEnd, aWhere, aMatches);
 }
 
+TaintFlow ReflectionScanner::FlowFor(Document* aDoc, uint32_t aCandidate,
+                                     ReflectionWhere aWhere) {
+  uint32_t key = aCandidate * 8 + uint32_t(aWhere);
+  for (const auto& [flowKey, flow] : mFlows) {
+    if (flowKey == key) {
+      return flow;
+    }
+  }
+  const net::ReflectionCandidate& candidate =
+      mData->Data().candidates()[aCandidate];
+  nsAutoCString url;
+  ReflectionUrlFor(mData->Url(candidate.url()),
+                   aDoc ? aDoc->NodePrincipal() : nullptr, url);
+  NS_ConvertUTF8toUTF16 key16(candidate.key());
+  NS_ConvertASCIItoUTF16 where16(ReflectionWhereName(aWhere));
+  NS_ConvertUTF8toUTF16 url16(url);
+  TaintOperation op(
+      "server.reflection",
+      {std::u16string(key16.BeginReading(), key16.Length()),
+       std::u16string(where16.BeginReading(), where16.Length()),
+       std::u16string(url16.BeginReading(), url16.Length())});
+  op.setSource();
+  TaintFlow flow(op);
+  mFlows.AppendElement(std::make_pair(key, flow));
+  return flow;
+}
+
+void ReflectionScanner::TaintSpans(
+    Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
+    uint32_t aOffset, ReflectionWhere aWhere,
+    nsTArray<ReflectionTaintSpan>& aOut) {
+  if (!ReflectionTaintActive() || !HasCandidates()) {
+    return;
+  }
+  for (const ReflectionMatcher::Match& match : aMatches) {
+    for (const ReflectionMatcher::Owner& owner :
+         Matcher().Owners(match.mNeedle)) {
+      if (mData->Data().candidates()[owner.mCandidate].taint()) {
+        aOut.AppendElement(ReflectionTaintSpan{
+            match.mBegin + aOffset, match.mEnd + aOffset,
+            FlowFor(aDoc, owner.mCandidate, aWhere)});
+      }
+    }
+  }
+}
+
+bool ReflectionScanner::Overlay(
+    Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
+    uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint) {
+  nsTArray<ReflectionTaintSpan> spans;
+  TaintSpans(aDoc, aMatches, aOffset, aWhere, spans);
+  for (const ReflectionTaintSpan& span : spans) {
+    aTaint.overlay(span.mBegin, span.mEnd, span.mFlow);
+  }
+  return !spans.IsEmpty();
+}
+
 DocumentReflectionState::DocumentReflectionState() = default;
 
 DocumentReflectionState::~DocumentReflectionState() = default;
@@ -270,16 +339,26 @@ void DocumentReflectionState::ScanText(Document* aDoc, Text* aNode,
   }
   nsAutoString text;
   aNode->GetCharacterDataBuffer()->AppendTo(text, start, newLength - start);
+  nsTArray<ReflectionMatcher::Match> matches;
   mScanner->Scan(aDoc, Span(text.BeginReading(), text.Length()), overlap,
-                 aWhere);
+                 aWhere, &matches);
+  nsTArray<ReflectionTaintSpan> spans;
+  mScanner->TaintSpans(aDoc, matches, start, aWhere, spans);
+  for (const ReflectionTaintSpan& span : spans) {
+    aNode->OverlayTaint(span.mBegin, span.mEnd, span.mFlow);
+  }
 }
 
-void DocumentReflectionState::ScanValue(Document* aDoc, const nsAString& aValue,
+bool DocumentReflectionState::ScanValue(Document* aDoc, nsAString& aValue,
                                         ReflectionWhere aWhere) {
   if (!HasCandidates() || !Budget(aValue.Length())) {
-    return;
+    return false;
   }
-  mScanner->Scan(aDoc, Span(aValue.BeginReading(), aValue.Length()), 0, aWhere);
+  nsTArray<ReflectionMatcher::Match> matches;
+  mScanner->Scan(aDoc, Span(aValue.BeginReading(), aValue.Length()), 0, aWhere,
+                 &matches);
+  return !matches.IsEmpty() &&
+         mScanner->Overlay(aDoc, matches, 0, aWhere, aValue.Taint());
 }
 
 }  // namespace mozilla::dom

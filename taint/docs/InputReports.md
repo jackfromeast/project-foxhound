@@ -12,6 +12,7 @@ An input report records a read of an attacker-controllable input by page script:
 | `tainting.input_reflection.enabled` | `true` | Records request parameters that a response writes back, as `reflection` records, when input reports are on |
 | `tainting.input_reflection.min_length` | `8` | The shortest parameter value, in UTF-8 bytes, that reflection records look for, clamped to 4 to 256 |
 | `tainting.input_reflection.cross_origin_redirects` | `false` | Keeps the `Location` reflection of a redirect to another origin, with its `input_url` cut to origin and path |
+| `tainting.input_reflection.taint_stored` | `false` | Also taints stored reflections, whose value came in an earlier request |
 | `tainting.input_report.tier_in_key` | `false` | For tests only. Adds the tier of the reading frame to the dedup key |
 
 Input reports need `tainting.active`. Object marking and property records need all three of `tainting.active`, `tainting.input_report.enabled` and `tainting.input_objects.enabled`, and compare records `tainting.input_comparisons.enabled` in place of the last. Changes to these prefs take effect at runtime. Enabling object marking or compare records flushes JIT code and caches on the main thread and in dedicated workers so warmed paths use the recording hooks. Disabling them stops subsequent object marking, property records and compare records.
@@ -85,7 +86,7 @@ Comparisons inside self-hosted code make no record, except where a page method u
 
 ## Reflections
 
-A `reflection` record says that a response wrote a request parameter back. It holds `source` `server.reflection`, `key` (the parameter name), `canary` (what was found), `where`, the same string as `operation`, `present` true, `taint_sources` empty, `excerpt`, `site` and `tier` null, `input_url` (the request that sent the parameter) and `seq`. `where` is one of:
+A `reflection` record says that a response wrote a request parameter back. It holds `source` `server.reflection`, `key` (the parameter name), `canary` (what was found), `where`, the same string as `operation`, `present` true, `taint_sources` (`server.reflection` when the reflected characters were tainted, below, else empty), `excerpt`, `site` and `tier` null, `input_url` (the request that sent the parameter) and `seq`. `where` is one of:
 
 | `where` | Found in |
 |---|---|
@@ -103,7 +104,11 @@ Stored reflections. The parent process keeps the candidates of earlier requests 
 
 Delivery. A document's records wait until its document element was inserted and `DOMDocElementInserted` was dispatched, so that listeners installed then receive them. Header reflections of earlier redirect hops reach the landing document. A redirect to another origin drops `Set-Cookie` and `Refresh` reflections, and drops `Location` ones unless `tainting.input_reflection.cross_origin_redirects` is on. A `fetch()` reports nothing for opaque, opaque-redirect and error responses, and no `Set-Cookie` for CORS responses. A failed `XMLHttpRequest` reports nothing. Header reflections of a script, and `Set-Cookie` of an `XMLHttpRequest`, are reported only when the response has the document's origin. A script that redirected to a URL of another origin than the document is not scanned, because the page does not see that URL. Only the first 256 parameters of a URL are looked at. `input_url` keeps its query only when it has the receiving document's origin.
 
-While reflections are on, scripts are fetched as source, so the disk cache never hands back a compiled script in place of its text.
+Taint. The reflected characters of HTML text, attribute values, inline and external scripts and `fetch()` and `XMLHttpRequest` text and JSON carry the attacker source `server.reflection` (pref `tainting.source.server.reflection`), with one operation per key that carried the value, whose arguments are the key, `where` and `input_url`. They carry it when the value came in a link an attacker can hand over: the document's own query, or for a script, `fetch` or `XMLHttpRequest` a value that a navigation URL with the same origin attributes (container, private browsing and partition) also carried in its query or fragment. Stored reflections are tainted only with `tainting.input_reflection.taint_stored`. So `JSON.parse` of a reflected island or response, and an object literal of a reflected script, give marked objects, and comparing a reflected string makes `compare` records, except with another attacker-tainted string (see [Comparisons](#comparisons)).
+
+Parsing reports no sink for an element with a reflected attribute or for reflected script text, which also hides any other taint they carry, and removing and inserting the same node again reports none either. A clone of such a node reports when it is inserted, including the contents of a `<template>`, and so does an element after page script set one of its run-or-load attributes. Script that passes a reflected value to a sink is reported. String literals in lazily compiled functions, a string literal with the characters of an identifier of the same script, which shares its parser atom, and object-literal keys keep no taint.
+
+While reflections are on, scripts are fetched as source, so the disk cache never hands back a compiled script in place of its text, and a script whose text carries taint is never cached for another document.
 
 Not scanned: workers and their `fetch`, `XMLHttpRequest` and `importScripts()`, responses a service worker answers, `keepalive` fetches, request bodies, paths, fragments and headers, HTML comments and `<style>`, `document.write()` and `innerHTML`, standalone XML, SVG and XHTML documents, `view-source:`, `XMLHttpRequest` `document`, `blob` and `arraybuffer` responses, `fetch()` bodies read as streams, blobs or buffers, `204` responses and network error pages, and the headers of cached responses.
 

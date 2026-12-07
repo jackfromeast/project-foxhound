@@ -127,6 +127,20 @@ void CollectAttackerSources(const StringTaint& aTaint,
 // node: a reported node is marked, and changing its attributes or its text
 // clears the mark. Nodes in documents loaded as data are never marked.
 void MarkTaintReported(nsINode& aNode);
+bool IsTaintReported(const nsINode& aNode);
+bool HasRunOrLoadAttributeTaint(const mozilla::dom::Element& aElement);
+
+// Foxhound: while one lives, attributes that the network HTML parse sets with
+// Wave 4 reflection taint report no sink. See dom/tainting/InputReflection.h.
+class MOZ_RAII AutoSuppressParserAttrSinks final {
+ public:
+  explicit AutoSuppressParserAttrSinks(bool aActive);
+  ~AutoSuppressParserAttrSinks();
+
+ private:
+  bool mActive;
+};
+bool ParserAttrSinksSuppressed();
 void ClearTaintReported(nsINode& aNode);
 
 // Foxhound: ClearTaintReported, for an element whose attribute aName is about

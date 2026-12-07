@@ -3270,6 +3270,17 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
   // put them back immediately, we can use getCodeUnit().
   int32_t unit;
   const TaintFlow* taintFlow = nullptr;
+  // Foxhound: the flow of the unit that started a character applies to the
+  // one or two UTF-16 units it appends.
+  auto appendTaint = [&](uint32_t aUnits) {
+    if (taintFlow) {
+      taintBuffer.concat(SafeStringTaint(TaintFlow(taintFlow), aUnits),
+                         this->charBuffer.length());
+    }
+  };
+  auto unitsOf = [](char32_t aCodePoint) -> uint32_t {
+    return aCodePoint >= unicode::NonBMPMin ? 2 : 1;
+  };
   while ((unit = getCodeUnit()) != untilChar) {
     taintFlow = this->previousTaintFlow();
     if (unit == EOF) {
@@ -3300,6 +3311,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
         MOZ_ASSERT(!IsLineTerminator(cp));
       }
 
+      appendTaint(unitsOf(cp));
       if (!AppendCodePointToCharBuffer(this->charBuffer, cp)) {
         return false;
       }
@@ -3330,6 +3342,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
         // LineContinuation represents no code points, so don't append
         // in this case.
         if (codePoint != '\n') {
+          appendTaint(unitsOf(codePoint));
           if (!AppendCodePointToCharBuffer(this->charBuffer, codePoint)) {
             return false;
           }
@@ -3457,6 +3470,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
             }
 
             MOZ_ASSERT(code <= unicode::NonBMPMax);
+            appendTaint(unitsOf(code));
             if (!AppendCodePointToCharBuffer(this->charBuffer, code)) {
               return false;
             }
@@ -3597,6 +3611,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
         }  // default
       }  // switch (AssertedCast<uint8_t>(CodeUnitValue(toUnit(unit))))
 
+      appendTaint(1);
       if (!this->charBuffer.append(unit)) {
         return false;
       }
@@ -3628,9 +3643,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
     }
 
     // Foxhound: if the incoming Unit is tainted, append the corresponding taint flow to the end
-    if (taintFlow) {
-      taintBuffer.concat(SafeStringTaint(TaintFlow(taintFlow), 1), this->charBuffer.length());
-    }
+    appendTaint(1);
 
     if (!this->charBuffer.append(unit)) {
       return false;

@@ -266,6 +266,7 @@ inline constexpr std::string_view kAttackerSources[] = {
     "location.href",
     "location.pathname",
     "location.search",
+    "server.reflection",
     "sessionStorage.getItem",
     "window.name",
 };
@@ -783,7 +784,7 @@ class SafeStringTaint : public StringTaint {
     return *this;
   }
   SafeStringTaint& operator=(SafeStringTaint&& other) noexcept {
-    StringTaint::operator=(other);
+    StringTaint::operator=(std::move(other));
     return *this;
   }
 
@@ -794,13 +795,14 @@ class SafeStringTaint : public StringTaint {
       : StringTaint(other, index) {}
 
   explicit SafeStringTaint(const StringTaint& other) : StringTaint(other) {}
-  explicit SafeStringTaint(StringTaint&& other) noexcept : StringTaint(other) {}
+  explicit SafeStringTaint(StringTaint&& other) noexcept
+      : StringTaint(std::move(other)) {}
   SafeStringTaint& operator=(const StringTaint& other) {
     StringTaint::operator=(other);
     return *this;
   }
   SafeStringTaint& operator=(StringTaint&& other) noexcept {
-    StringTaint::operator=(other);
+    StringTaint::operator=(std::move(other));
     return *this;
   }
 };

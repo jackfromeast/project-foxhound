@@ -113,8 +113,11 @@ template <typename CharT, typename SeqCharT>
 
   constexpr size_t HeaderSize = sizeof(ParserAtom);
 
-  std::string taintData = SerializeStringTaint(taint);
-  uint32_t taintDataSize = taint.hasTaint() ? taintData.size() : 0;
+  std::string taintData;
+  if (taint.hasTaint()) {
+    taintData = SerializeStringTaint(taint);
+  }
+  uint32_t taintDataSize = taintData.size();
 
   void* raw = alloc.alloc(HeaderSize + (sizeof(CharT) * length) + taintDataSize);
   if (!raw) {
@@ -168,12 +171,13 @@ JSString* ParserAtom::instantiateString(JSContext* cx, FrontendContext* fc,
     str = NewStringCopyNDontDeflateNonStaticValidLength<CanGC>(
         cx, twoByteChars(), length(), gc::Heap::Tenured);
   }
-  if (taintDataSize_ > 0) {
-    std::string taintData(taint(), taintDataSize_);
-    str->setTaint(cx, ParseStringTaint(taintData));
-  }
   if (!str) {
     return nullptr;
+  }
+  if (taintDataSize_ > 0) {
+    std::string taintData(taint(), taintDataSize_);
+    SafeStringTaint parsed(ParseStringTaint(taintData));
+    str->setTaint(cx, parsed);
   }
   if (!atomCache.setAtomAt(fc, index, str)) {
     return nullptr;

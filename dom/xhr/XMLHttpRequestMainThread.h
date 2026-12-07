@@ -23,6 +23,7 @@
 #include "mozilla/dom/BodyExtractor.h"
 #include "mozilla/dom/ClientInfo.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/ReflectionMatcher.h"
 #include "mozilla/dom/File.h"
 #include "mozilla/dom/FormData.h"
 #include "mozilla/dom/MimeType.h"
@@ -628,6 +629,7 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   // text has been scanned.
   UniquePtr<ReflectionScanner> mReflectionScanner;
   uint32_t mReflectionScanned = 0;
+  nsTArray<ReflectionMatcher::Match> mReflectionSpans;
 
   // For DEFAULT responseType we use this to keep track of how far we've
   // lazily decoded from mResponseBody to mResponseText

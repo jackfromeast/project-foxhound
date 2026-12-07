@@ -175,14 +175,18 @@ class CharacterDataBuffer final : public TaintableString {
    */
   [[nodiscard]] bool AppendTo(nsAString& aString,
                               const mozilla::fallible_t& aFallible) const {
+    if (mState.mIs2b && aString.IsEmpty()) {
+      // Assign takes the buffer's own taint, which never holds the text's,
+      // so the text's taint is set after it.
+      aString.Assign(m2b, mState.mLength);
+      aString.AssignTaint(Taint());
+      return true;
+    }
+
     // Foxhound: propagate taint when accessing text fragments.
     aString.AppendTaint(Taint());
 
     if (mState.mIs2b) {
-      if (aString.IsEmpty()) {
-        aString.Assign(m2b, mState.mLength);
-        return true;
-      }
       return aString.Append(Get2b(), mState.mLength, aFallible);
     }
     return AppendASCIItoUTF16(Substring(m1b, mState.mLength), aString,

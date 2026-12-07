@@ -198,13 +198,13 @@ function testMalformedWireValidation() {
     0, SCTAG_END_OF_KEYS,
   ]), "invalid input object mark", "zero mask");
 
-  // Bit 22 (above 22-entry kAttackerSources).
+  // Bit 23 (above 23-entry kAttackerSources).
   assertRawFails(new Uint32Array([
     DIFFERENT_PROCESS, SCTAG_HEADER,
-    1 << 22, SCTAG_INPUT_OBJECT_MARK,
+    1 << 23, SCTAG_INPUT_OBJECT_MARK,
     0, SCTAG_OBJECT_OBJECT,
     0, SCTAG_END_OF_KEYS,
-  ]), "invalid input object mark", "bit 22 mask");
+  ]), "invalid input object mark", "bit 23 mask");
 
   // All-ones mask.
   assertRawFails(new Uint32Array([

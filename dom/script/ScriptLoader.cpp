@@ -2977,6 +2977,17 @@ void ScriptLoader::CalculateCacheFlag(ScriptLoadRequest* aRequest) {
     return;
   }
 
+  // Foxhound: a stencil compiled from reflection taint must not serve
+  // another document. A request served from the memory cache keeps the
+  // condition it was cached under.
+  if (!aRequest->IsRetrievedFromMemoryCache() && aRequest->Taint().hasTaint()) {
+    LOG(("ScriptLoadRequest (%p): Bytecode-cache: Skip all: tainted",
+         aRequest));
+    aRequest->MarkNotCacheable();
+    aRequest->getLoadedScript()->DropDiskCacheReferenceAndSRI();
+    return;
+  }
+
   if (aRequest->IsModuleRequest()) {
     ModuleLoadRequest* moduleLoadRequest = aRequest->AsModuleRequest();
     if (moduleLoadRequest->mModuleType == JS::ModuleType::JavaScriptOrWasm) {

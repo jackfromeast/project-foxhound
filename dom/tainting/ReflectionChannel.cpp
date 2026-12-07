@@ -133,20 +133,23 @@ void AppendFragmentValues(nsIURI* aURI, nsTArray<nsCString>& aOut) {
 }
 
 // Tier 0 and, where allowed, Tier 2 of a response. urls[0] is the request.
-void BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
-                     net::ReflectionLoadData& aOut) {
+// Returns the number of Tier 0 candidates, which come first. A stored
+// candidate can share URL index 0, so the index does not tell the tiers apart.
+uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
+                         net::ReflectionLoadData& aOut) {
   nsAutoCString url;
   RequestUrl(aScope.mURI, url);
   aOut.urls().AppendElement(url);
   AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
+  uint32_t own = aOut.candidates().Length();
   nsAutoCString site;
   ReflectionSiteKey(aScope.mURI, site);
   if (!aScope.mNavigation && !RequesterIsSameSite(aScope.mLoadInfo, site)) {
-    return;
+    return own;
   }
   ReflectionStore* store = ReflectionStore::GetOrCreate();
   if (!store) {
-    return;
+    return own;
   }
   nsTArray<nsCString> skip;
   for (const net::ReflectionCandidate& candidate : aOut.candidates()) {
@@ -163,6 +166,30 @@ void BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
       } else {
         aOut.urls()[i].Truncate();
       }
+    }
+  }
+  return own;
+}
+
+// Taint is for values an attacker can hand over in a link: the response's
+// own query when it is a navigation, a subresource value that a navigation
+// URL also carried, and stored values only when taint_stored is on.
+void SetTaintFlags(nsIChannel* aChannel, const Scope& aScope,
+                   uint32_t aOwnCandidates, net::ReflectionLoadData& aData) {
+  ReflectionStore* store = ReflectionStore::GetOrCreate();
+  OriginAttributes attrs = NetworkAttributes(aChannel);
+  bool taintStored = StaticPrefs::tainting_input_reflection_taint_stored();
+  for (uint32_t i = 0; i < aData.candidates().Length(); i++) {
+    net::ReflectionCandidate& candidate = aData.candidates()[i];
+    if (i >= aOwnCandidates) {
+      candidate.taint() = taintStored;
+    } else if (aScope.mNavigation) {
+      candidate.taint() = true;
+    } else {
+      candidate.taint() =
+          store && (store->WasNavigated(attrs, candidate.value()) ||
+                    (!candidate.subToken().IsEmpty() &&
+                     store->WasNavigated(attrs, candidate.subToken())));
     }
   }
 }
@@ -337,9 +364,8 @@ void ReflectionOnStartRequest(nsIChannel* aChannel,
                StringBeginsWith(aContentType, "audio/"_ns) ||
                StringBeginsWith(aContentType, "video/"_ns) ||
                StringBeginsWith(aContentType, "font/"_ns);
-  if (!media) {
-    BuildCandidates(aChannel, scope, data);
-  }
+  uint32_t own = media ? 0 : BuildCandidates(aChannel, scope, data);
+  SetTaintFlags(aChannel, scope, own, data);
   RefPtr<ReflectionData> existing = scope.mLoadInfo->GetReflectionData();
   CopyPending(existing, data);
   SetData(scope.mLoadInfo, std::move(data));

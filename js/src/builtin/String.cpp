@@ -148,8 +148,14 @@ js::str_tainted(JSContext* cx, unsigned argc, Value* vp)
   std::string source("manual taint source");
   if(args.length() >= 2 && args.hasDefined(1)) {
     RootedString src_str(cx, ArgToLinearString(cx, args, 1));
-    if (src_str && src_str->length() > 0) {
+    if (!src_str) {
+      return false;
+    }
+    if (src_str->length() > 0) {
       UniqueChars src = JS_EncodeStringToLatin1(cx, src_str);
+      if (!src) {
+        return false;
+      }
       source = std::string(src.get());
     }
   }
@@ -1833,7 +1839,7 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
 
   JSLinearString* res = newChars.mapNonEmpty(toString);
   // Foxhound: Add taint operation to all taint ranges of the input string.
-  if(taint.hasTaint()) {
+  if (res && taint.hasTaint()) {
     res->setTaint(cx, taint);
   }
 
@@ -2367,7 +2373,12 @@ static bool str_charAt(JSContext* cx, unsigned argc, Value* vp) {
   // Foxhound: avoid atoms here if the base string is tainted. TODO(samuel)
   if (str->isTainted() && index.isSome()) {
     str = NewDependentString(cx, str, index.value(), 1);
-    str->taint().extend(TaintOperation("charAt", TaintLocationFromContext(cx), { taintarg(cx, index.value()) }));
+    if (!str) {
+      return false;
+    }
+    TaintOperation op("charAt", TaintLocationFromContext(cx),
+                      { taintarg(cx, index.value()) });
+    str->taint().extend(std::move(op));
     args.rval().setString(str);
   } else { // Foxhound: only use static string if not tainted
     // Step 6.
@@ -4483,8 +4494,9 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
     if(sub->isTainted()) {
       // Foxhound: extend taint flow
-      sub->taint().extend(TaintOperation("split", TaintLocationFromContext(cx),
-                                        { taintarg(cx, sep), taintarg(cx, count++) }));
+      TaintOperation op("split", TaintLocationFromContext(cx),
+                        { taintarg(cx, sep), taintarg(cx, count++) });
+      sub->taint().extend(std::move(op));
     }
 
     // Step 14.c.ii.5.
@@ -4510,7 +4522,9 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
   // Foxhound: extend taint flow
   if(sub->isTainted()) {
-    sub->taint().extend(TaintOperation("split", TaintLocationFromContext(cx), { taintarg(cx, sep), taintarg(cx, count++) }));
+    TaintOperation op("split", TaintLocationFromContext(cx),
+                      { taintarg(cx, sep), taintarg(cx, count++) });
+    sub->taint().extend(std::move(op));
   }
 
   // Step 18.
@@ -4552,7 +4566,9 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
     }
     // Foxhound: extend taint flow
     if(sub->isTainted()) {
-      sub->taint().extend(TaintOperation("split", TaintLocationFromContext(cx), { taintarg(cx, u""), taintarg(cx, count++) }));
+      TaintOperation op("split", TaintLocationFromContext(cx),
+                        { taintarg(cx, u""), taintarg(cx, count++) });
+      sub->taint().extend(std::move(op));
     }
 
     splits->initDenseElement(i, StringValue(sub));

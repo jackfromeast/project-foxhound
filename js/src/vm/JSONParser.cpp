@@ -842,7 +842,7 @@ JSString* JSONFullParseHandlerAnyChar::CurrentJsonPath(const Vector<StackEntry, 
       }
       size_t l = elem.elements().length();  // JS::GCVector<JS::Value, 20>;
       JSString* str = js::IndexToString(cx, l);
-      if (!builder.append(str)) {
+      if (!str || !builder.append(str)) {
         return nullptr;
       }
       if (!builder.append(u']')) {
@@ -882,6 +882,9 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
   // Foxhound: propagate taint.
   if (ST != JSONStringType::PropertyName && taint.hasTaint()) {
     JSString* path = parser->CurrentJsonPath();
+    if (!path) {
+      return false;
+    }
     RootedString jsonPath(cx, path);
     op = TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath);
   }
@@ -916,6 +919,9 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
   // Foxhound: propagate taint.
   if (ST != JSONStringType::PropertyName && builder.buffer.taint()) {
     JSString* path = parser->CurrentJsonPath();
+    if (!path) {
+      return false;
+    }
     RootedString jsonPath(cx, path);
     op = TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath);
   }

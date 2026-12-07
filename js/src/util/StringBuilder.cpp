@@ -133,6 +133,9 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
   if (JSInlineString::lengthFits<CharT>(len)) {
     mozilla::Range<const CharT> range(begin<CharT>(), len);
     JSLinearString* str = NewInlineString<CanGC>(cx, range);
+    if (!str) {
+      return nullptr;
+    }
 
     // Foxhound: Propagate taint to newly created string.
     str->setTaint(cx, taint);
@@ -156,7 +159,10 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
   //      the nursery.
   if (len < JSString::MIN_BYTES_FOR_BUFFER / sizeof(CharT)) {
     JSLinearString* str = NewStringCopyNDontDeflate<CanGC>(cx, begin<CharT>(), len, heap);
-    
+    if (!str) {
+      return nullptr;
+    }
+
     // Foxhound: Propagate taint to newly created string.
     str->setTaint(cx, taint);
     // Foxhound: clear the stringbuffer taint information
@@ -195,6 +201,9 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
 
   Rooted<JSString::OwnedChars<CharT>> owned(cx, std::move(buffer), len);
   JSLinearString* str = JSLinearString::new_<CanGC, CharT>(cx, &owned, heap);
+  if (!str) {
+    return nullptr;
+  }
 
   // Foxhound: Propagate taint to newly created string.
   str->setTaint(cx, taint);

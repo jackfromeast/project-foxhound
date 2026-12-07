@@ -55,7 +55,6 @@ const size_t max_length = SIZE_MAX;
 #else
 const size_t max_length = 128;
 #endif
-const size_t copy_length = (max_length >> 1) - 2;
 
 static std::u16string utf8ToUtf16(const char* str) {
   size_t len = strlen(str);
@@ -63,6 +62,20 @@ static std::u16string utf8ToUtf16(const char* str) {
   res.resize(mozilla::ConvertUtf8toUtf16(mozilla::Span(str, len),
                                          mozilla::Span(res.data(), res.size())));
   return res;
+}
+
+// Copies at most |limit| characters. Taint arguments are best effort and
+// their callers go on after them, so neither this nor the linearization before
+// it may report an out-of-memory error, which would stay pending.
+static std::u16string CopyArgChars(const JSLinearString* str, size_t limit) {
+  std::u16string result(std::min(str->length(), limit), u'\0');
+  JS::AutoCheckCannotGC nogc;
+  if (str->hasLatin1Chars()) {
+    std::copy_n(str->latin1Chars(nogc), result.length(), result.begin());
+  } else {
+    std::copy_n(str->twoByteChars(nogc), result.length(), result.begin());
+  }
+  return result;
 }
 
 std::u16string JS::taintarg_char(JSContext* cx, const char16_t ch) {
@@ -77,42 +90,22 @@ std::u16string JS::taintarg_full(JSContext* cx, HandleString str) {
   if (!str) {
     return std::u16string();
   }
-  JSLinearString* linear = str->ensureLinear(cx);
-  if (!linear) return std::u16string();
-
-  js::UniquePtr<char16_t, JS::FreePolicy> buf(
-      cx->pod_malloc<char16_t>(linear->length()));
-  js::CopyChars(buf.get(), *linear);
-  return std::u16string(buf.get(), linear->length());
+  JSLinearString* linear = str->ensureLinear(nullptr);
+  if (!linear) {
+    return std::u16string();
+  }
+  return CopyArgChars(linear, SIZE_MAX);
 }
 
 std::u16string JS::taintarg(JSContext* cx, HandleString str) {
   if (!str) {
     return std::u16string();
   }
-
-  size_t len = str->length();
-  JSLinearString* linear = str->ensureLinear(cx);
-  if (!linear) return std::u16string();
-
-  js::UniquePtr<char16_t, JS::FreePolicy> buf(cx->pod_malloc<char16_t>(len));
-  js::CopyChars(buf.get(), *linear);
-  if (len > max_length) {
-    // Foxhound was crashing after startup after copying start and end
-    // of the long strings, so disable copying here
-    // TODO: work out why windows doesn't like this...
-    // Update: this also caused issues with some URLs causing crashes
-    // I have a feeling there are some encoding/length issues
-#if 1  // defined(_WIN32)
-    return std::u16string(buf.get(), max_length);
-#else
-    std::u16string result(buf.get(), copy_length);
-    result.append(u"....");
-    result.append(std::u16string(buf.get(), len - copy_length, copy_length));
-    return result;
-#endif
+  JSLinearString* linear = str->ensureLinear(nullptr);
+  if (!linear) {
+    return std::u16string();
   }
-  return std::u16string(buf.get(), len);
+  return CopyArgChars(linear, max_length);
 }
 
 std::u16string JS::taintarg_jsstring(JSContext* cx,
@@ -120,34 +113,14 @@ std::u16string JS::taintarg_jsstring(JSContext* cx,
   if (!str) {
     return std::u16string();
   }
-
-  size_t len = str->length();
-
-  js::UniquePtr<char16_t, JS::FreePolicy> buf(cx->pod_malloc<char16_t>(len));
-  js::CopyChars(buf.get(), *str);
-  if (len > max_length) {
-    // Foxhound was crashing after startup after copying start and end
-    // of the long strings, so disable copying here
-    // TODO: work out why windows doesn't like this...
-    // Update: this also caused issues with some URLs causing crashes
-    // I have a feeling there are some encoding/length issues
-#if 1  // defined(_WIN32)
-    return std::u16string(buf.get(), max_length);
-#else
-    std::u16string result(buf.get(), copy_length);
-    result.append(u"....");
-    result.append(std::u16string(buf.get(), len - copy_length, copy_length));
-    return result;
-#endif
-  }
-  return std::u16string(buf.get(), len);
+  return CopyArgChars(str, max_length);
 }
 
 std::u16string JS::taintarg_jsstring(JSContext* cx, JSString* const& str) {
   if (!str) {
     return std::u16string();
   }
-  JSLinearString* linear = str->ensureLinear(cx);
+  JSLinearString* linear = str->ensureLinear(nullptr);
   return taintarg_jsstring(cx, linear);
 }
 
@@ -155,31 +128,40 @@ std::u16string JS::taintarg_jsstring_full(JSContext* cx, JSString* const& str) {
   if (!str) {
     return std::u16string();
   }
-  JSLinearString* linear = str->ensureLinear(cx);
-  if (!linear) return std::u16string();
+  JSLinearString* linear = str->ensureLinear(nullptr);
+  if (!linear) {
+    return std::u16string();
+  }
+  return CopyArgChars(linear, SIZE_MAX);
+}
 
-  js::UniquePtr<char16_t, JS::FreePolicy> buf(
-      cx->pod_malloc<char16_t>(linear->length()));
-  js::CopyChars(buf.get(), *linear);
-  return std::u16string(buf.get(), linear->length());
+// A taint argument that cannot be converted is left empty: its error, an
+// out-of-memory error or an exception of a page's toString, would otherwise
+// stay pending after an operation that went on.
+static JSString* ArgToStringOrClear(JSContext* cx, HandleValue val) {
+  JSString* str = ToString(cx, val);
+  if (!str) {
+    cx->clearPendingException();
+  }
+  return str;
 }
 
 std::u16string JS::taintarg(JSContext* cx, HandleObject obj) {
   RootedValue val(cx, ObjectValue(*obj));
-  RootedString str(cx, ToString(cx, val));
+  RootedString str(cx, ArgToStringOrClear(cx, val));
   if (!str) return std::u16string();
   return taintarg(cx, str);
 }
 
 std::u16string JS::taintarg(JSContext* cx, HandleValue val, bool fullArgs) {
-  RootedString str(cx, ToString(cx, val));
+  RootedString str(cx, ArgToStringOrClear(cx, val));
   if (!str) return std::u16string();
   return fullArgs ? taintarg_full(cx, str) : taintarg(cx, str);
 }
 
 std::u16string JS::taintarg(JSContext* cx, int32_t num) {
-  RootedValue val(cx, Int32Value(num));
-  return taintarg(cx, val);
+  std::string digits = std::to_string(num);
+  return std::u16string(digits.begin(), digits.end());
 }
 
 std::vector<std::u16string> JS::taintargs(JSContext* cx, HandleValue val,
@@ -187,7 +169,9 @@ std::vector<std::u16string> JS::taintargs(JSContext* cx, HandleValue val,
   std::vector<std::u16string> args;
   bool isArray;
 
+  // As for ArgToStringOrClear, a failure leaves the argument out.
   if (!IsArrayObject(cx, val, &isArray)) {
+    cx->clearPendingException();
     return args;
   }
 
@@ -195,11 +179,13 @@ std::vector<std::u16string> JS::taintargs(JSContext* cx, HandleValue val,
     RootedObject array(cx, &val.toObject());
     uint32_t length;
     if (!GetArrayLength(cx, array, &length)) {
+      cx->clearPendingException();
       return args;
     }
     for (uint32_t i = 0; i < length; ++i) {
       RootedValue v(cx);
       if (!JS_GetElement(cx, array, i, &v)) {
+        cx->clearPendingException();
         continue;
       }
       args.push_back(taintarg(cx, v, fullArgs));
@@ -403,33 +389,35 @@ TaintOperation JS::TaintOperationFromContext(JSContext* cx, const char* name) {
   return TaintOperation(name, TaintLocationFromContext(cx));
 }
 
+static bool HasTaintedStringArgument(const CallArgs& args) {
+  for (unsigned i = 0; i < args.length(); i++) {
+    if (args[i].isString() && args[i].toString()->isTainted()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Runs on every call into script, so it allocates nothing when no argument is
+// tainted, and otherwise neither delazifies the callee nor reports an error.
 void JS::MarkTaintedFunctionArguments(JSContext* cx, JSFunction* function,
                                       const CallArgs& args) {
-  if (!function) return;
-
-  RootedValue name(cx);
-
-  JS::Rooted<JSAtom*> atom(cx);
-  JSAtom* ma = function->maybePartialDisplayAtom();
-  if (ma != nullptr) {
-    atom = ma;
-  } else {
-    atom = Atomize(cx, "", 0);
+  if (!function || !HasTaintedStringArgument(args)) {
+    return;
   }
-  name = StringValue(atom);
 
-  RootedFunction fun(cx, function);
+  RootedString name(cx, function->maybePartialDisplayAtom());
+  if (!name) {
+    name = cx->names().empty_;
+  }
 
   std::u16string sourceinfo(u"unknown");
-  if (fun->isInterpreted() && fun->hasBaseScript()) {
-    RootedScript script(cx, JSFunction::getOrCreateScript(cx, fun));
-    if (script) {
-      int lineno = script->lineno();
-      js::ScriptSource* source = script->scriptSource();
-      if (source && source->filename()) {
-        sourceinfo = utf8ToUtf16(source->filename()) + u":" +
-                     utf8ToUtf16(std::to_string(lineno).c_str());
-      }
+  if (function->isInterpreted() && function->hasBaseScript()) {
+    BaseScript* script = function->baseScript();
+    js::ScriptSource* source = script->scriptSource();
+    if (source && source->filename()) {
+      sourceinfo = utf8ToUtf16(source->filename()) + u":" +
+                   utf8ToUtf16(std::to_string(script->lineno()).c_str());
     }
   }
 

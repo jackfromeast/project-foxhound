@@ -91,7 +91,14 @@ T* CellAllocator::NewString(JSContext* cx, gc::Heap heap, Args&&... args) {
   }
 
   JSString* str = reinterpret_cast<JSString*>(ptr);
-  JSString::registerNurseryString(cx, str);
+  // Foxhound: a nursery string that cannot be registered for the cleanup of
+  // its taint fails to allocate, like any other cell allocation.
+  if (MOZ_UNLIKELY(!JSString::registerNurseryString(cx, str))) {
+    if constexpr (allowGC) {
+      ReportOutOfMemory(cx);
+    }
+    return nullptr;
+  }
   T* string = new (mozilla::KnownNotNull, ptr) T(std::forward<Args>(args)...);
   MemoryReleaseFence(cx->zone());  // See note above.
   return string;

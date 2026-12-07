@@ -113,6 +113,18 @@ const MODES = {
   landing(p, response) {
     page(response, "<p>Landing.</p>");
   },
+  cached(p, response) {
+    const counter = `fxCachedHits:${p.q || ""}`;
+    setSharedState(counter, String(Number(getSharedState(counter) || "0") + 1));
+    response.setHeader("Content-Type", "text/html; charset=utf-8", false);
+    response.setHeader("Cache-Control", "max-age=3600", false);
+    response.write(
+      `<!doctype html><html><head>${CAPTURE}</head><body><p>Cached ${escapeHtml(p.q || "")}</p><script>window.fxLoaded = true;</script></body></html>`
+    );
+  },
+  hits(p, response) {
+    send(response, "text/plain", getSharedState(`fxCachedHits:${p.q || ""}`) || "0");
+  },
   hop(p, response) {
     redirect(
       response,

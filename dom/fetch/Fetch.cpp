@@ -889,7 +889,7 @@ void MainThreadFetchResolver::OnResponseAvailableInternal(
     // used by the password manager as a hint to observe DOM mutations.
     // Call this prior to setting state to Complete so we can set up the
     // observer before mutations occurs.
-    Document* doc = inner ? inner->GetExtantDoc() : nullptr;
+    RefPtr<Document> doc = inner ? inner->GetExtantDoc() : nullptr;
     if (doc) {
       doc->NotifyFetchOrXHRSuccess();
     }
@@ -899,8 +899,7 @@ void MainThreadFetchResolver::OnResponseAvailableInternal(
     if (MOZ_UNLIKELY(InputReflectionsEnabled()) && doc &&
         (aResponse->Type() == ResponseType::Basic ||
          aResponse->Type() == ResponseType::Cors)) {
-      RefPtr<Document> reader(doc);
-      RecordPendingReflections(reader, aResponse->GetReflectionData(),
+      RecordPendingReflections(doc, aResponse->GetReflectionData(),
                                aResponse->Type() == ResponseType::Basic);
     }
 

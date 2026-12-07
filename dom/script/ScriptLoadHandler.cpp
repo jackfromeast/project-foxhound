@@ -523,9 +523,14 @@ void ScriptLoadHandler::ScanReflections(nsIChannel* aChannel) {
   if (uri && doc->NodePrincipal()->IsSameOrigin(uri)) {
     RecordPendingReflections(doc, data, true);
   }
-  // A script that redirected to another origin does not show the page the
-  // final URL, whose query the candidates would reveal.
-  if (!ReflectionSameOrigin(mRequest->URI(), uri)) {
+  // The page does not see the final URL of a script that redirected, and
+  // the candidates of a cross-origin one would reveal its query.
+  bool redirected = false;
+  if (!uri || NS_FAILED(uri->Equals(mRequest->URI(), &redirected))) {
+    return;
+  }
+  redirected = !redirected;
+  if (redirected && !doc->NodePrincipal()->IsSameOrigin(uri)) {
     return;
   }
   ReflectionScanner scanner(data);

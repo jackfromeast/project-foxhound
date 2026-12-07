@@ -156,6 +156,17 @@
       ok(r && r.input_url.includes("mode=redirect"), "input_url is the redirecting request");
     });
 
+    add_task(async function test_cached_document() {
+      const query = `mode=cached&q=fxcached${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+      const canary = query.split("q=")[1];
+      const first = await reflectionsOf(query);
+      const second = await reflectionsOf(query);
+      const hits = await (await fetch(`${SJS}?mode=hits&q=${canary}`)).text();
+      is(hits, "1", "the second load came from the cache");
+      is(matching(first, "q", "text", canary).length, 1, "a network load reflects");
+      is(matching(second, "q", "text", canary).length, 1, "a cached load reflects too");
+    });
+
     add_task(async function test_redirect_chain() {
       const records = await headerReflectionsOf(
         "mode=hop&a=fxhopaaa01&b=fxhopbbb02", "mode=landing&ref=fxhopbbb02");

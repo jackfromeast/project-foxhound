@@ -19666,12 +19666,12 @@
   value: true
   mirror: always
 
-- name: tainting.sink.source
+- name: tainting.sink.source.src
   type: RelaxedAtomicBool
   value: true
   mirror: always
 
-- name: tainting.sink.srcset
+- name: tainting.sink.source.srcset
   type: RelaxedAtomicBool
   value: true
   mirror: always

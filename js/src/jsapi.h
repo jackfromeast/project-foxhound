@@ -1014,16 +1014,18 @@ JS_MarkTaintSource(JSContext* cx, JSString* str, const TaintOperation& operation
 // Foxhound: Report tainted flows into a sink.
 //
 // This will print to stdout and trigger a custom JavaScript event on the current page.
-extern JS_PUBLIC_API void
+// A string whose canary token carries no attacker source is reported too (see
+// js/friend/TaintCanary.h). Returns whether a report was dispatched.
+extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue args);
 
-extern JS_PUBLIC_API void
+extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue value, const char* sink, JS::HandleValue args);
 
-extern JS_PUBLIC_API void
+extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink);
 
-extern JS_PUBLIC_API void
+extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue val, const char* sink);
 
 namespace JS {

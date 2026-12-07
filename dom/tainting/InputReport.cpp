@@ -13,6 +13,7 @@
 #include "js/HeapAPI.h"
 #include "js/PropertyAndElement.h"
 #include "js/String.h"
+#include "js/friend/TaintCanary.h"
 #include "js/friend/TaintInputReport.h"
 #include "jsapi.h"
 #include "mozilla/BasePrincipal.h"
@@ -1572,6 +1573,16 @@ void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   }
 }
 
+constexpr const char* kCanaryPrefs[] = {
+    "tainting.active",
+    "tainting.source.canary",
+};
+
+void OnCanaryPrefChanged(const char* /* aPref */, void* /* aClosure */) {
+  JS::SetTaintCanaryFallback(StaticPrefs::tainting_active() &&
+                             StaticPrefs::tainting_source_canary());
+}
+
 }  // namespace
 
 void InstallInputReportCallbacks(JSContext* aCx) {
@@ -1583,6 +1594,13 @@ void InstallInputReportCallbacks(JSContext* aCx) {
       Preferences::RegisterCallback(OnInputObjectsPrefChanged,
                                     nsDependentCString(pref), aCx);
     }
+    // Set before any worker starts, as the main context comes first.
+    JS::SetTaintSinkActiveCallback(IsTaintSinkActive);
+    OnCanaryPrefChanged(nullptr, nullptr);
+    for (const char* pref : kCanaryPrefs) {
+      Preferences::RegisterCallback(OnCanaryPrefChanged,
+                                    nsDependentCString(pref));
+    }
   }
 }
 
@@ -1591,6 +1609,10 @@ void UninstallInputReportCallbacks(JSContext* aCx) {
     for (const char* pref : kInputObjectsPrefs) {
       Preferences::UnregisterCallback(OnInputObjectsPrefChanged,
                                       nsDependentCString(pref), aCx);
+    }
+    for (const char* pref : kCanaryPrefs) {
+      Preferences::UnregisterCallback(OnCanaryPrefChanged,
+                                      nsDependentCString(pref));
     }
   }
 }

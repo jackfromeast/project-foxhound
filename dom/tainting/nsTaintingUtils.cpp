@@ -14,6 +14,7 @@
 #include <string_view>
 #include <utility>
 #include "jsfriendapi.h"
+#include "js/friend/TaintCanary.h"
 #include "mozilla/dom/ToJSValue.h"
 #include "XPathGenerator.h"
 #include "nsContentUtils.h"
@@ -66,6 +67,7 @@ constexpr TaintPref kSourcePrefs[] = {
     {"WorkerLocation.search", StaticPrefs::tainting_source_WorkerLocation},
     {"XMLHttpRequest.response", StaticPrefs::tainting_source_XMLHttpRequest_response},
     {"XMLHttpRequest.response(json)", StaticPrefs::tainting_source_XMLHttpRequest_response_json},
+    {"canary", StaticPrefs::tainting_source_canary},
     {"cookieStore.get", StaticPrefs::tainting_source_cookieStore},
     {"document.baseURI", StaticPrefs::tainting_source_document_baseURI},
     {"document.cookie", StaticPrefs::tainting_source_document_cookie},
@@ -675,37 +677,79 @@ nsresult MarkTaintSourceAttribute(mozilla::dom::DOMString &str, const char* name
   return NS_OK;
 }
 
+bool CanaryFallbackActive() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_source_canary() && NS_IsMainThread();
+}
+
+template <typename CharT>
+static bool MayHoldCanary(mozilla::Span<const CharT> aChars) {
+  return aChars.Length() >= JS::kTaintCanaryLength && CanaryFallbackActive() &&
+         JS::HasTaintCanary(aChars);
+}
+
+bool NeedsTaintSinkCheck(const nsAString& aStr) {
+  return aStr.isTainted() ||
+         MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length()));
+}
+
+bool NeedsTaintSinkCheck(const nsACString& aStr) {
+  return aStr.isTainted() ||
+         MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length()));
+}
+
+// Foxhound: converts and reports a string that needs a sink check, and stores
+// in *aReported whether a report went out, which the reported marks follow.
+template <typename Str, typename Arg>
+static nsresult DispatchSinkString(JSContext* cx, const Str& str,
+                                   const char* name, const Arg* arg,
+                                   bool* aReported) {
+  JS::Rooted<JS::Value> argval(cx, JS::NullValue());
+  if (arg && !mozilla::dom::ToJSValue(cx, *arg, &argval)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  JS::Rooted<JS::Value> strval(cx);
+  if (!mozilla::dom::ToJSValue(cx, str, &strval)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  *aReported = JS_ReportTaintSink(cx, strval, name, argval);
+  return NS_OK;
+}
+
+// NS_ERROR_FAILURE where a report could not go out, NS_OK otherwise.
+static nsresult CheckReportable(JSContext* cx, const char* name) {
+  if (!cx) {
+    return NS_ERROR_FAILURE;
+  }
+  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
+    return NS_ERROR_FAILURE;
+  }
+  return NS_OK;
+}
+
+template <typename Str, typename Arg>
+static nsresult ReportSinkString(JSContext* cx, const Str& str,
+                                 const char* name, const Arg* arg,
+                                 bool* aReported) {
+  *aReported = false;
+  if (!NeedsTaintSinkCheck(str)) {
+    return NS_OK;
+  }
+  nsresult rv = CheckReportable(cx, name);
+  if (NS_FAILED(rv) || !isSinkActive(name)) {
+    return rv;
+  }
+  return DispatchSinkString(cx, str, name, arg, aReported);
+}
+
 template <typename Arg>
 static nsresult ReportTaintSinkWithArg(JSContext* cx, const nsAString& str,
                                        const char* name, const Arg& arg)
 {
-  if (!str.isTainted()) {
-    return NS_OK;
-  }
-
-  if (!cx) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!isSinkActive(name)) {
-    return NS_OK;
-  }
-
-  JS::Rooted<JS::Value> argval(cx);
-  if (!mozilla::dom::ToJSValue(cx, arg, &argval))
-    return NS_ERROR_FAILURE;
-
-  JS::Rooted<JS::Value> strval(cx);
-  if (!mozilla::dom::ToJSValue(cx, str, &strval))
-    return NS_ERROR_FAILURE;
-
-  JS_ReportTaintSink(cx, strval, name, argval);
-
-  return NS_OK;
+  bool reported;
+  return ReportSinkString(cx, str, name, &arg, &reported);
 }
 
 nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, const nsAString &arg)
@@ -715,89 +759,22 @@ nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name, 
 
 nsresult ReportTaintSink(JSContext *cx, const nsACString &str, const char* name, const nsAString &arg)
 {
-  if (!str.isTainted()) {
-    return NS_OK;
-  }
-
-  if (!cx) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!isSinkActive(name)) {
-    return NS_OK;
-  }
-
-  JS::Rooted<JS::Value> argval(cx);
-  if (!mozilla::dom::ToJSValue(cx, arg, &argval))
-    return NS_ERROR_FAILURE;
-
-  JS::Rooted<JS::Value> strval(cx);
-  if (!mozilla::dom::ToJSValue(cx, str, &strval))
-    return NS_ERROR_FAILURE;
-
-  JS_ReportTaintSink(cx, strval, name, argval);
-
-  return NS_OK;
+  bool reported;
+  return ReportSinkString(cx, str, name, &arg, &reported);
 }
 
 nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name)
 {
-  if (!str.isTainted()) {
-    return NS_OK;
-  }
-
-  if (!cx) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!isSinkActive(name)) {
-    return NS_OK;
-  }
-
-  JS::Rooted<JS::Value> strval(cx);
-  if (!mozilla::dom::ToJSValue(cx, str, &strval)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  JS_ReportTaintSink(cx, strval, name);
-
-  return NS_OK;
+  bool reported;
+  return ReportSinkString(cx, str, name, static_cast<const nsAString*>(nullptr),
+                          &reported);
 }
 
 nsresult ReportTaintSink(JSContext *cx, const nsACString &str, const char* name)
 {
-  if (!str.isTainted()) {
-    return NS_OK;
-  }
-
-  if (!cx) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!isSinkActive(name)) {
-    return NS_OK;
-  }
-
-  JS::Rooted<JS::Value> strval(cx);
-  if (!mozilla::dom::ToJSValue(cx, str, &strval)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  JS_ReportTaintSink(cx, strval, name);
-
-  return NS_OK;
+  bool reported;
+  return ReportSinkString(cx, str, name, static_cast<const nsAString*>(nullptr),
+                          &reported);
 }
 
 nsresult ReportTaintSink(const nsAString &str, const char* name, const nsAString &arg)
@@ -829,10 +806,17 @@ static void MarkAttributeSinkReported(const char* name, nsINode* node) {
   }
 }
 
-nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
-{
-  if (!str.isTainted()) {
+// Describes the element, an XPath, only once a report can go out.
+static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
+                                      nsINode* node, bool* aReported) {
+  *aReported = false;
+  if (!NeedsTaintSinkCheck(str)) {
     return NS_OK;
+  }
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  nsresult rv = CheckReportable(cx, name);
+  if (NS_FAILED(rv) || !isSinkActive(name)) {
+    return rv;
   }
 
   nsAutoString elementDesc;
@@ -840,39 +824,58 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
     DescribeElement(node, elementDesc);
   }
 
-  nsresult rv = ReportTaintSink(str, name, elementDesc);
-  if (NS_SUCCEEDED(rv)) {
+  rv = DispatchSinkString(cx, str, name, &elementDesc, aReported);
+  if (*aReported) {
     MarkAttributeSinkReported(name, node);
   }
   return rv;
 }
 
+nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
+{
+  bool reported;
+  return ReportTaintSinkAtNode(str, name, node, &reported);
+}
+
 nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
-                                  Element* element, const nsAString& attr) {
-  if (!str.isTainted() || !isSinkActive(name)) {
+                                  Element* element, const nsAString& attr,
+                                  bool* aReported) {
+  bool ignored;
+  bool* reported = aReported ? aReported : &ignored;
+  *reported = false;
+  if (!isSinkActive(name) || !NeedsTaintSinkCheck(str)) {
     return NS_OK;
   }
   // The parser and cloneNode set attributes while scripts are blocked, where
   // no report can go out, so skip describing the element there.
-  if (!nsContentUtils::IsSafeToRunScript()) {
-    return NS_ERROR_FAILURE;
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  nsresult rv = CheckReportable(cx, name);
+  if (NS_FAILED(rv)) {
+    return rv;
   }
 
   nsTArray<nsString> args;
   DescribeElement(element, *args.AppendElement());
   args.AppendElement(attr);
 
-  nsresult rv = ReportTaintSinkWithArg(nsContentUtils::GetCurrentJSContext(),
-                                       str, name, args);
-  if (NS_SUCCEEDED(rv)) {
+  rv = DispatchSinkString(cx, str, name, &args, reported);
+  if (*reported) {
     MarkAttributeSinkReported(name, element);
   }
   return rv;
 }
 
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node) {
-  return str.isTainted() && isSinkActive(name) &&
-         NS_SUCCEEDED(ReportTaintSink(str, name, node));
+  bool reported;
+  ReportTaintSinkAtNode(str, name, node, &reported);
+  return reported;
+}
+
+bool ReportedTaintSink(const nsAString& str, const char* name) {
+  bool reported;
+  ReportSinkString(nsContentUtils::GetCurrentJSContext(), str, name,
+                   static_cast<const nsAString*>(nullptr), &reported);
+  return reported;
 }
 
 nsresult ReportTaintSink(const nsAString &str, const char* name)
@@ -1056,14 +1059,50 @@ static bool IsScriptOrStyle(const nsINode* aNode) {
           aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
 }
 
-// Whether aNode itself holds tainted data where it can run code or load
-// something: a run-or-load attribute, or its text inside a script or style.
+// A value kept as a string or an atom, read without serializing it.
+static bool AttrValueMayHoldCanary(const nsAttrValue& aValue) {
+  if (mozilla::StringBuffer* buffer = aValue.GetStoredStringBuffer()) {
+    return MayHoldCanary(
+        mozilla::Span(static_cast<const char16_t*>(buffer->Data()),
+                      buffer->StorageSize() / sizeof(char16_t) - 1));
+  }
+  if (aValue.Type() == nsAttrValue::eAtom) {
+    nsAtom* atom = aValue.GetAtomValue();
+    return MayHoldCanary(
+        mozilla::Span(atom->GetUTF16String(), atom->GetLength()));
+  }
+  return false;
+}
+
+static bool HasRunOrLoadAttributeData(const Element& aElement) {
+  for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
+    BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
+    if (IsRunOrLoadAttribute(aElement, attr.mName->LocalName()) &&
+        (IsAttrValueTainted(*attr.mValue) ||
+         AttrValueMayHoldCanary(*attr.mValue))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether aNode itself holds tainted data, or a canary token the canary
+// fallback reports, where it can run code or load something: a run-or-load
+// attribute, or its text inside a script or style.
 static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
   if (const Element* element = Element::FromNode(aNode)) {
-    return HasRunOrLoadAttributeTaint(*element);
+    return HasRunOrLoadAttributeData(*element);
   }
-  return aNode.IsText() && IsScriptOrStyle(aNode.GetParentNode()) &&
-         aNode.AsContent()->GetCharacterDataBuffer()->isTainted();
+  if (!aNode.IsText() || !IsScriptOrStyle(aNode.GetParentNode())) {
+    return false;
+  }
+  const CharacterDataBuffer* text = aNode.AsContent()->GetCharacterDataBuffer();
+  if (text->isTainted()) {
+    return true;
+  }
+  return text->Is2b()
+             ? MayHoldCanary(mozilla::Span(text->Get2b(), text->GetLength()))
+             : MayHoldCanary(mozilla::Span(text->Get1b(), text->GetLength()));
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,

@@ -4163,8 +4163,8 @@ nsresult Element::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
   // here. Like SetEventHandler, documents loaded as data are skipped: no
   // handler compiles there, and adopting the element into a document reports
   // it.
-  if (aNamespaceID == kNameSpaceID_None && aValue.isTainted() &&
-      IsEventAttributeName(aName) && !OwnerDoc()->IsLoadedAsData()) {
+  if (aNamespaceID == kNameSpaceID_None && IsEventAttributeName(aName) &&
+      !OwnerDoc()->IsLoadedAsData() && NeedsTaintSinkCheck(aValue)) {
     ReportTaintSinkAttribute(aValue, "eventHandler", this,
                              nsDependentAtomString(aName));
   }

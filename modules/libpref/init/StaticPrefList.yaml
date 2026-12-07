@@ -19348,6 +19348,14 @@
   value: true
   mirror: always
 
+# Foxhound: report a sink string whose Foxtrot canary token ("fx" and 30
+# characters of [a-z0-9]) carries no attacker source, with a "canary" source
+# operation on the token. See taint/docs/Sinks.md.
+- name: tainting.source.canary
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 # Foxhound: the cookie values that cookieStore.get and getAll return.
 - name: tainting.source.cookieStore
   type: RelaxedAtomicBool

@@ -14727,11 +14727,9 @@ CompareIRGenerator::CompareIRGenerator(JSContext* cx, HandleScript script,
     : IRGenerator(cx, script, pc, CacheKind::Compare, state),
       op_(op),
       lhsVal_(lhsVal),
-      rhsVal_(rhsVal) {}
-
-bool CompareIRGenerator::recordsInputComparisons() const {
-  return InputComparisonsEnabled() && !script_->selfHosted();
-}
+      rhsVal_(rhsVal),
+      recordInputComparisons_(InputComparisonsEnabled() &&
+                              !script->selfHosted()) {}
 
 AttachDecision CompareIRGenerator::tryAttachString(ValOperandId lhsId,
                                                    ValOperandId rhsId) {

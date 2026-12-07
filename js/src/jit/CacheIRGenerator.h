@@ -1037,8 +1037,10 @@ class MOZ_RAII CompareIRGenerator : public IRGenerator {
                                            ValOperandId rhsId);
   AttachDecision tryAttachNullUndefined(ValOperandId lhsId, ValOperandId rhsId);
   AttachDecision tryAttachStringNumber(ValOperandId lhsId, ValOperandId rhsId);
-  // Foxhound: whether equality stubs keep tainted strings out.
-  bool recordsInputComparisons() const;
+  // Foxhound: whether equality stubs keep tainted strings out, read once per
+  // attach so that a pref change on another thread cannot split the decision.
+  bool recordsInputComparisons() const { return recordInputComparisons_; }
+  bool recordInputComparisons_;
   AttachDecision tryAttachPrimitiveSymbol(ValOperandId lhsId,
                                           ValOperandId rhsId);
   AttachDecision tryAttachBigIntInt32(ValOperandId lhsId, ValOperandId rhsId);

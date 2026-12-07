@@ -114,7 +114,8 @@ void RecordInputCompareTableSwitch(JSContext* cx, JS::HandleScript script,
 
 // Replays the dense search of an Array search native over the elements it
 // visited, from |start| towards |end| (inclusive, either direction), and
-// records each string pair it compares. Stops after the first equal pair.
+// records each string pair it compares and each number element compared with
+// a search element that is an input. Stops after the first equal pair.
 void RecordInputCompareArraySearch(JSContext* cx, JS::HandleObject array,
                                    JS::HandleValue searchElement,
                                    uint32_t start, uint32_t end,

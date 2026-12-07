@@ -4630,7 +4630,7 @@ static bool array_indexOf(JSContext* cx, unsigned argc, Value* vp) {
     }
     if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
       RecordInputCompareArrayElement(cx, v, searchElement, equal,
-                               InputCompareOp::ArrayIndexOf);
+                                     InputCompareOp::ArrayIndexOf);
     }
     if (equal) {
       args.rval().setNumber(k);
@@ -4755,7 +4755,7 @@ static bool array_lastIndexOf(JSContext* cx, unsigned argc, Value* vp) {
     }
     if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
       RecordInputCompareArrayElement(cx, v, searchElement, equal,
-                               InputCompareOp::ArrayLastIndexOf);
+                                     InputCompareOp::ArrayLastIndexOf);
     }
     if (equal) {
       args.rval().setNumber(uint64_t(i));
@@ -4883,7 +4883,7 @@ static bool array_includes(JSContext* cx, unsigned argc, Value* vp) {
     }
     if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
       RecordInputCompareArrayElement(cx, v, searchElement, equal,
-                               InputCompareOp::ArrayIncludes);
+                                     InputCompareOp::ArrayIncludes);
     }
     if (equal) {
       args.rval().setBoolean(true);

@@ -144,6 +144,43 @@ function switchTest() {
   assertEq(dense(attacker("5")), "z", "a string goes to the default");
 }
 
+function sparseSwitchTest() {
+  // Too sparse for a table, so each label is its own StrictEq.
+  function sparse(k) {
+    switch (k) {
+      case 1: return "a";
+      case 1000: return "b";
+      case 50000: return "c";
+      default: return "z";
+    }
+  }
+  const records = warm(sparse, attacker("fx1000"));
+  for (const key of ["1", "1000", "50000"]) {
+    const found = records.filter(r => r.key === key);
+    assertEq(found.length, WARMUP, "sparse case " + key);
+    assertEq(found.every(r => r.operation === "StrictEq" &&
+                              r.needle_type === "number"), true,
+             "sparse case " + key + " fields");
+  }
+}
+
+function inlinedSwitchTest() {
+  function route(k) {
+    switch (k) {
+      case 10: return 1;
+      case 11: return 2;
+      case 12: return 3;
+      default: return 0;
+    }
+  }
+  function caller(k) { return route(k) + route(k); }
+  const records = warm(caller, attacker("fx11"));
+  for (const key of ["10", "11", "12"]) {
+    assertEq(records.filter(r => r.key === key).length >= 2 * WARMUP, true,
+             "inlined case " + key);
+  }
+}
+
 function objectIsTest() {
   function isFirst(k) { return Object.is(k, 5665); }
   function isSecond(k) { return Object.is(-1, k); }
@@ -190,6 +227,31 @@ function arrayTest() {
            "number elements");
   assertEq(mixed.filter(r => r.key === "two" && !("needle_type" in r)).length,
            WARMUP, "string elements keep their records");
+  function lastPosition(k) { return [7, 8].lastIndexOf(k); }
+  const last = warm(lastPosition, id);
+  assertEq(last.length, WARMUP * 2, "lastIndexOf");
+  assertEq(last[0].key + "," + last[1].key, "8,7", "lastIndexOf order");
+  const proxy = new Proxy([5665, 7], {});
+  function proxied(k) { return proxy.includes(k); }
+  const slow = warm(proxied, id);
+  assertEq(slow.length, WARMUP * 2, "proxy includes");
+  assertEq(slow.every(r => r.needle_type === "number"), true, "proxy fields");
+}
+
+function cookieTest() {
+  if (typeof setInputCompareCookies !== "function") {
+    return;
+  }
+  function strictEq(k) { return k === 5665; }
+  const cookie = String.tainted("fx5665", "document.cookie");
+  setInputCompareCookies(true);
+  try {
+    assertEveryCall(warm(strictEq, cookie), {key: "5665"},
+                    "a cookie input with the cookie pref on");
+  } finally {
+    setInputCompareCookies(false);
+  }
+  assertSilent(warm(strictEq, cookie), "a cookie input with the pref off");
 }
 
 function silentTest() {
@@ -233,9 +295,12 @@ if (typeof setInputComparisonsEnabled === "function") {
     operatorTest();
     variableTest();
     switchTest();
+    sparseSwitchTest();
+    inlinedSwitchTest();
     objectIsTest();
     polymorphicTest();
     arrayTest();
+    cookieTest();
     silentTest();
     prefOffTest();
   } finally {

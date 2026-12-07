@@ -189,6 +189,25 @@
       is(writes().length, 1, "and element.setAttribute too");
     });
 
+    add_task(async function test_attr_adopted_by_a_listener() {
+      const el = document.createElement("div");
+      el.setAttribute("data-m", "x");
+      const attr = el.getAttributeNode("data-m");
+      const other = document.implementation.createHTMLDocument("");
+      onReport = report => {
+        if (report.sink === "element.setAttribute" && attr.ownerDocument !== other) {
+          other.adoptNode(attr);
+          SpecialPowers.forceCC();
+        }
+      };
+      reports = [];
+      attr.value = attacker("fxvalue09");
+      onReport = null;
+      const names = writes().map(r => sinkArgs(r)[0]);
+      is(JSON.stringify(names), JSON.stringify(["data-m"]),
+         "the write reports once when a listener adopts the Attr");
+    });
+
     add_task(async function test_non_attacker_value() {
       const json = await (await fetch("canary_echo.sjs?v=fxnotattacker")).json();
       ok(json.v.taint.length > 0, "the fetch.json() value is tainted");

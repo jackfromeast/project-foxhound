@@ -172,7 +172,10 @@ void Attr::SetValue(const nsAString& aValue, nsIPrincipal* aTriggeringPrincipal,
   // here; a write that succeeded reports as element.setAttribute.
   if (!aRv.Failed()) {
     if (nsCOMPtr<Element> owner = GetElement()) {
-      ReportTaintAttributeWrite(*owner, mNodeInfo->QualifiedName(),
+      // A report listener can adopt this Attr, which releases mNodeInfo
+      // before the name is reported.
+      RefPtr<mozilla::dom::NodeInfo> nodeInfo = mNodeInfo;
+      ReportTaintAttributeWrite(*owner, nodeInfo->QualifiedName(),
                                 *compliantString, write);
     }
   }

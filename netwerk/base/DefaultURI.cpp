@@ -395,7 +395,8 @@ NS_IMETHODIMP DefaultURI::Mutator::SetSpec(const nsACString& aSpec,
   }
   mMutator = Some(result.unwrap());
   if (aSpec.isTainted()) {
-    mTaintedInput = aSpec;
+    // MozURL drops the same whitespace before it parses.
+    net_FilterURIString(aSpec, mTaintedInput);
   } else {
     mTaintedInput.Truncate();
   }

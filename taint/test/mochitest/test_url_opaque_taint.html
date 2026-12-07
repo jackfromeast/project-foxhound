@@ -97,6 +97,22 @@
         }
       });
 
+      // Without a base URL the input reaches the URL parser untrimmed.
+      add_task(function test_no_base() {
+        let cases = [
+          [" foo:" + T("abc"), "foo:abc", runs([".", 4], ["x", 3])],
+          ["foo:a\tb" + T("abc"), "foo:ababc", runs([".", 6], ["x", 3])],
+          [" mailto:" + T("abc") + " ", "mailto:abc", runs([".", 7], ["x", 3])],
+          [" javascript:" + T("abc"), "javascript:abc", runs([".", 11], ["x", 3])],
+        ];
+        for (let [input, href, expected] of cases) {
+          for (let url of [new URL(input), URL.parse(input)]) {
+            is(url.href, href, `${JSON.stringify(input)}: href`);
+            is(taintMap(url.href), expected, `${JSON.stringify(input)}: taint of href`);
+          }
+        }
+      });
+
       add_task(function test_opaque_components() {
         // search and hash start with a separator that URL adds itself.
         let url = new URL(T("javascript:alert(1)?q=fx#hfx"));
@@ -123,6 +139,8 @@
            "data:text/plain,x?abc#hashhash", runs([".", 22], ["x", 8])],
           ["javascript:x", url => { url.hash = T("abc"); },
            "javascript:x#abc", runs([".", 13], ["x", 3])],
+          ["data:text/plain,x", url => { url.search = T("qq"); },
+           "data:text/plain,x?qq", runs([".", 18], ["x", 2])],
         ];
         for (let [input, set, href, expected] of cases) {
           let url = new URL(input);

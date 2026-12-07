@@ -1504,7 +1504,7 @@ taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp)
         if (!argStr) {
             argStr = ToString<CanGC>(cx, args[i]);
             if (!argStr) {
-                taint_args.push_back(taintarg(cx, u""));
+                return false;
             } else {
                 RootedString rs(cx, argStr);
                 taint_args.push_back(taintarg(cx, rs));
@@ -1554,7 +1554,7 @@ taint_addTaintOperation_native_full(JSContext* cx, unsigned argc, Value* vp)
         if (!argStr) {
             argStr = ToString<CanGC>(cx, args[i]);
             if (!argStr) {
-                taint_args.push_back(taintarg(cx, u""));
+                return false;
             } else {
                 RootedString rs(cx, argStr);
                 taint_args.push_back(taintarg_full(cx, rs));
@@ -1604,7 +1604,7 @@ taint_addTaintOperation_native(JSContext* cx, unsigned argc, Value* vp)
         if (!argStr) {
             argStr = ToString<CanGC>(cx, args[i]);
             if (!argStr) {
-                taint_args.push_back(taintarg(cx, u""));
+                return false;
             } else {
                 RootedString rs(cx, argStr);
                 taint_args.push_back(taintarg(cx, rs));
@@ -1633,6 +1633,9 @@ taint_copyString(JSContext* cx, unsigned argc, Value* vp)
     }
 
     JSString* res = NewDependentString(cx, str, 0, str->length());
+    if (!res) {
+        return false;
+    }
     args.rval().setString(res);
 
     return true;

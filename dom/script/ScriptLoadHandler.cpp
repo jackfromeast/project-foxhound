@@ -109,6 +109,8 @@ nsresult ScriptDecoder::DecodeRawDataHelper(
       Span(scriptText.begin() + haveRead, needed.value()), aEndOfStream);
   MOZ_ASSERT(written <= needed.value());
 
+  // Foxhound: the incoming chunk's taint starts where the chunk's text does.
+  uint32_t chunkStart = haveRead;
   haveRead += written;
   MOZ_ASSERT(haveRead <= capacity.value(),
              "mDecoder produced more data than expected");
@@ -118,7 +120,7 @@ nsresult ScriptDecoder::DecodeRawDataHelper(
   // Foxhound: Append Taint
   // Foxhound(David): Check if this really matches the prior semantics
   SafeStringTaint taint(aRequest->Taint());
-  taint.concat(aTaint, aRequest->ReceivedScriptTextLength());
+  taint.concat(aTaint, chunkStart);
   aRequest->SetReceivedScriptTaint(taint);
 
   return NS_OK;

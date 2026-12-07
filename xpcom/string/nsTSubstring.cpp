@@ -744,8 +744,8 @@ bool nsTSubstring<T>::Replace(index_type aCutStart, size_type aCutLength,
 
   if (tupleLength > 0) {
     aTuple.WriteTo(this->mData + aCutStart, tupleLength);
-    // Foxhound: propagate taint.
-    this->mTaint.replace(aCutStart, aCutStart + aCutLength, tupleLength, aTuple.Taint());
+    // Foxhound: ReplacePrep already moved the taint after the cut.
+    this->mTaint.insert(aCutStart, aTuple.Taint());
   }
   return true;
 }
@@ -1049,9 +1049,12 @@ void nsTSubstring<T>::StripChar(char_type aChar) {
     if (aChar != theChar) {
       *to++ = theChar;
     } else {
-      // Foxhound: remove taint information for the removed character.
+      // Foxhound: cut out the removed character's taint, so that later ranges
+      // shift with their characters. Earlier removals already shifted it to
+      // the write position.
       if (this->isTainted()) {
-        this->mTaint.clearAt(from - this->mData - 1);
+        uint32_t index = to - this->mData;
+        this->mTaint.replace(index, index + 1, 0, EmptyTaint);
       }
     }
   }
@@ -1085,9 +1088,12 @@ void nsTSubstring<T>::StripChars(const char_type* aChars) {
       // Not stripped, copy this char.
       *to++ = theChar;
     } else {
-      // Foxhound: remove taint information for the removed character.
+      // Foxhound: cut out the removed character's taint, so that later ranges
+      // shift with their characters. Earlier removals already shifted it to
+      // the write position.
       if (this->isTainted()) {
-        this->mTaint.clearAt(from - this->mData - 1);
+        uint32_t index = to - this->mData;
+        this->mTaint.replace(index, index + 1, 0, EmptyTaint);
       }
     }
   }
@@ -1129,9 +1135,12 @@ void nsTSubstring<T>::StripTaggedASCII(const ASCIIMaskArray& aToStrip) {
       // Not stripped, copy this char.
       *to++ = (char_type)theChar;
     } else {
-      // Foxhound: remove taint information for the removed character.
+      // Foxhound: cut out the removed character's taint, so that later ranges
+      // shift with their characters. Earlier removals already shifted it to
+      // the write position.
       if (this->isTainted()) {
-        this->mTaint.clearAt(from - this->mData - 1);
+        uint32_t index = to - this->mData;
+        this->mTaint.replace(index, index + 1, 0, EmptyTaint);
       }
     }
   }

@@ -381,6 +381,10 @@ static nsresult T_EscapeURL(const typename T::char_type* aPart, size_t aPartLen,
          (c >= 0x20 && c < 0x7f && ignoreAscii)) &&
         !(c == ':' && colon) && !(c == ' ' && spaces)) {
       if (writing) {
+        // Foxhound: a copied character keeps its taint.
+        if (const TaintFlow* flow = aTaint.at(i)) {
+          tempTaint.append(TaintRange(tempBufferPos, tempBufferPos + 1, *flow));
+        }
         tempBuffer[tempBufferPos++] = c;
       }
     } else { /* do the escape magic */

@@ -171,6 +171,79 @@ bool nsJSUtils::DumpEnabled() {
 #endif
 }
 
+namespace {
+
+// The UTF-8 length of the code unit at aIndex, counting a surrogate pair as 4
+// bytes on its first unit and 0 on its second, and a lone surrogate as the 3
+// bytes of U+FFFD.
+uint32_t UTF8Length(const char16_t* aChars, size_t aLength, size_t aIndex) {
+  char16_t c = aChars[aIndex];
+  if (c < 0x80) {
+    return 1;
+  }
+  if (c < 0x800) {
+    return 2;
+  }
+  if (NS_IS_HIGH_SURROGATE(c) && aIndex + 1 < aLength &&
+      NS_IS_LOW_SURROGATE(aChars[aIndex + 1])) {
+    return 4;
+  }
+  if (NS_IS_LOW_SURROGATE(c) && aIndex > 0 &&
+      NS_IS_HIGH_SURROGATE(aChars[aIndex - 1])) {
+    return 0;
+  }
+  return 3;
+}
+
+uint32_t UTF8Length(const JS::Latin1Char* aChars, size_t, size_t aIndex) {
+  return aChars[aIndex] < 0x80 ? 1 : 2;
+}
+
+template <typename CharT>
+SafeStringTaint UTF8Taint(const CharT* aChars, size_t aLength,
+                          const StringTaint& aTaint) {
+  SafeStringTaint result;
+  size_t index = 0;
+  uint32_t offset = 0;
+  for (const TaintRange& range : aTaint) {
+    for (; index < range.begin() && index < aLength; index++) {
+      offset += UTF8Length(aChars, aLength, index);
+    }
+    uint32_t begin = offset;
+    for (; index < range.end() && index < aLength; index++) {
+      offset += UTF8Length(aChars, aLength, index);
+    }
+    result.append(TaintRange(begin, offset, range.flow()));
+  }
+  return result;
+}
+
+}  // namespace
+
+bool nsJSUtils::AssignUTF8Taint(JSContext* aCx, JSString* aSource,
+                                nsACString& aDest) {
+  const StringTaint& taint = JS_GetStringTaint(aSource);
+  if (!taint.hasTaint() || aDest.Length() == JS::GetStringLength(aSource)) {
+    aDest.AssignTaint(taint);
+    return true;
+  }
+  JS::Rooted<JSString*> source(aCx, aSource);
+  JSLinearString* linear = JS_EnsureLinearString(aCx, source);
+  if (!linear) {
+    return false;
+  }
+  JS::AutoCheckCannotGC nogc;
+  size_t length = JS::GetLinearStringLength(linear);
+  if (JS::LinearStringHasLatin1Chars(linear)) {
+    aDest.AssignTaint(UTF8Taint(JS::GetLatin1LinearStringChars(nogc, linear),
+                                length, JS_GetStringTaint(linear)));
+  } else {
+    aDest.AssignTaint(UTF8Taint(JS::GetTwoByteLinearStringChars(nogc, linear),
+                                length, JS_GetStringTaint(linear)));
+  }
+  return true;
+}
+
 JSObject* nsJSUtils::MoveBufferAsUint8Array(
     JSContext* aCx, size_t aSize,
     UniquePtr<uint8_t[], JS::FreePolicy> aBuffer) {

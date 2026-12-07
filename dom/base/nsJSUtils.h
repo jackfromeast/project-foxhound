@@ -87,6 +87,11 @@ class nsJSUtils {
   // Note that the buffer needs to be created by JS_malloc (or at least can be
   // freed by JS_free), as the resulting Uint8Array takes the ownership of the
   // buffer.
+  // Foxhound: gives aDest, the UTF-8 encoding of aSource, the taint of
+  // aSource at the byte offsets of its characters.
+  static bool AssignUTF8Taint(JSContext* aCx, JSString* aSource,
+                              nsACString& aDest);
+
   static JSObject* MoveBufferAsUint8Array(
       JSContext* aCx, size_t aSize,
       mozilla::UniquePtr<uint8_t[], JS::FreePolicy> aBuffer);
@@ -128,8 +133,7 @@ inline bool AssignJSString(JSContext* cx, T& dest, JSString* s) {
 
   if (XPCStringConvert::MaybeAssignUTF8StringChars(s, bufLen.value(), dest)) {
     // Foxhound: copy taint when converting between JavaScript and Gecko strings.
-    dest.AssignTaint(JS_GetStringTaint(s));
-    return true;
+    return nsJSUtils::AssignUTF8Taint(cx, s, dest);
   }
 
   // From the contract for JS_EncodeStringToUTF8BufferPartial, to guarantee that
@@ -170,9 +174,7 @@ inline bool AssignJSString(JSContext* cx, T& dest, JSString* s) {
   handle.Finish(written, kAllowShrinking);
 
   // Foxhound: copy taint when converting between JavaScript and Gecko strings.
-  dest.AssignTaint(JS_GetStringTaint(s));
-
-  return true;
+  return nsJSUtils::AssignUTF8Taint(cx, s, dest);
 }
 
 inline void AssignJSLinearString(nsAString& dest, JSLinearString* s) {

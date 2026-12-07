@@ -576,10 +576,13 @@ class nsTSubstring : public mozilla::detail::nsTStringRepr<T> {
   [[nodiscard]] bool Replace(index_type aCutStart, size_type aCutLength,
                              const self_type& aStr,
                              const fallible_t& aFallible) {
-    return Replace(aCutStart, aCutLength, aStr.Data(), aStr.Length(),
-                   aFallible);
+    if (!Replace(aCutStart, aCutLength, aStr.Data(), aStr.Length(),
+                 aFallible)) {
+      return false;
+    }
     // Foxhound: copy taint from replacement string.
     base_string_type::mTaint.insert(aCutStart, aStr.Taint());
+    return true;
   }
   void NS_FASTCALL Replace(index_type aCutStart, size_type aCutLength,
                            const substring_tuple_type& aTuple);

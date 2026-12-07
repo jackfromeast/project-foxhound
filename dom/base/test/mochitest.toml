@@ -487,6 +487,8 @@ skip-if = [
 
 ["test_innersize_scrollport.html"]
 
+["test_input_compare_records.html"]
+
 ["test_input_objects_budgets.html"]
 
 ["test_input_objects_collections.html"]

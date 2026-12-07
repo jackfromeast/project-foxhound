@@ -1,0 +1,236 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>MessageEvent.origin as a compare-only source</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    const SENDER = "http://example.org";
+    const TOKEN = "fxo1r2i3g4i5n6a7b8c9d0e1f2g3h4i5";
+    const ALLOWED = ["https://a.example", "http://example.org"];
+
+    let inputRecords = [];
+    let taintReports = [];
+    addEventListener("__inputreport", e => inputRecords.push(...e.detail.records));
+    addEventListener("__taintreport", e => taintReports.push(e.detail));
+
+    function tick() {
+      return new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    async function waitFor(condition) {
+      for (let i = 0; i < 200 && !condition(); i++) {
+        await tick();
+      }
+      return condition();
+    }
+
+    function comparesAt(name) {
+      return inputRecords.filter(r => r.kind === "compare" && r.site &&
+                                      r.site.function === name);
+    }
+
+    function reportsOf(sink) {
+      return taintReports.filter(r => r.sink === sink);
+    }
+
+    function rootSources(report) {
+      return report.str.taint.map(range => range.flow[range.flow.length - 1].operation);
+    }
+
+    function receive(frame) {
+      return new Promise(resolve => {
+        const onMessage = e => {
+          if (e.source !== frame.contentWindow) {
+            return;
+          }
+          removeEventListener("message", onMessage);
+          resolve(e);
+        };
+        addEventListener("message", onMessage);
+      });
+    }
+
+    async function messageFrom(setup) {
+      const frame = document.createElement("iframe");
+      setup(frame);
+      const received = receive(frame);
+      document.body.appendChild(frame);
+      const event = await received;
+      return {event, frame};
+    }
+
+    function checkStrict(o) { return o === "https://trusted.example"; }
+    function checkStrictHit(o) { return o === "http://example.org"; }
+    function checkNot(o) { return o !== "https://trusted.example"; }
+    function checkLoose(o) { return o == "https://trusted.example"; }
+    function checkIncludes(o) { return ALLOWED.includes(o); }
+    function checkIndexOf(o) { return ALLOWED.indexOf(o) !== -1; }
+    function checkEndsWith(o) { return o.endsWith(".trusted.example"); }
+    function checkRegExp(o) { return /^https:\/\/(.+\.)?trusted\.example$/.test(o); }
+    function checkURL(o) { return new URL(o).hostname === "trusted.example"; }
+    function checkLower(o) { return o.toLowerCase() === "https://trusted.example"; }
+    function checkSlice(o) { return o.slice(7) === "trusted.example"; }
+    function checkCookie(o, cookie) { return o === cookie; }
+    function checkData(o, data) { return o === data; }
+    function checkNull(o) { return o === "null"; }
+    function checkSentinel(o) { return o === "https://sentinel.example"; }
+    function checkAfterSink(o) { return o === "https://after.example"; }
+
+    function expectCompare(name, expected) {
+      const records = comparesAt(name);
+      is(records.length, expected.length, `${name}: ${expected.length} record(s)`);
+      for (let i = 0; i < expected.length && i < records.length; i++) {
+        const r = records[i];
+        is(r.operation, expected[i].operation, `${name}: operation`);
+        is(r.key, expected[i].key, `${name}: the accepted origin is the key`);
+        is(r.present, expected[i].present, `${name}: present`);
+        is(r.excerpt, expected[i].excerpt ?? SENDER, `${name}: the origin is the excerpt`);
+        is(JSON.stringify(r.taint_sources), '["MessageEvent.origin"]',
+           `${name}: the compare-only source`);
+      }
+    }
+
+    add_task(async function setup() {
+      await SpecialPowers.pushPrefEnv({set: [
+        ["tainting.active", true],
+        ["tainting.input_report.enabled", true],
+        ["tainting.input_comparisons.enabled", true],
+        ["tainting.source.MessageEvent.origin", true],
+        ["tainting.source.canary", true],
+      ]});
+    });
+
+    add_task(async function test_origin_checks() {
+      const {event, frame} = await messageFrom(f => {
+        f.src = SENDER + "/tests/taint/test/mochitest/file_message_origin_sender.html";
+      });
+      const o = event.origin;
+      is(o, SENDER, "the origin of the cross-origin frame");
+      ok(o.taint.length > 0, "the origin is tainted");
+      is(o.taint[0].flow[o.taint[0].flow.length - 1].operation, "MessageEvent.origin",
+         "with the compare-only source");
+
+      document.cookie = "fxorigin=" + SENDER;
+      const cookie = document.cookie.split("; ").find(c => c.startsWith("fxorigin="))
+        .slice("fxorigin=".length);
+      inputRecords = [];
+      checkStrict(o);
+      checkStrictHit(o);
+      checkNot(o);
+      checkLoose(o);
+      checkIncludes(o);
+      checkIndexOf(o);
+      checkEndsWith(o);
+      checkRegExp(o);
+      checkURL(o);
+      checkLower(o);
+      checkSlice(o);
+      checkCookie(o, cookie);
+      checkData(o, event.data);
+      checkSentinel(o);
+      ok(await waitFor(() => comparesAt("checkSentinel").length > 0), "records arrived");
+      document.cookie = "fxorigin=; max-age=0";
+
+      expectCompare("checkStrict", [{operation: "StrictEq", key: "https://trusted.example", present: false}]);
+      expectCompare("checkStrictHit", [{operation: "StrictEq", key: SENDER, present: true}]);
+      expectCompare("checkNot", [{operation: "StrictNe", key: "https://trusted.example", present: false}]);
+      expectCompare("checkLoose", [{operation: "Eq", key: "https://trusted.example", present: false}]);
+      expectCompare("checkIncludes", [
+        {operation: "includes", key: "https://a.example", present: false},
+        {operation: "includes", key: SENDER, present: true},
+      ]);
+      expectCompare("checkIndexOf", [
+        {operation: "indexOf", key: "https://a.example", present: false},
+        {operation: "indexOf", key: SENDER, present: true},
+      ]);
+      expectCompare("checkEndsWith", [{operation: "endsWith", key: ".trusted.example", present: false}]);
+      expectCompare("checkRegExp", [{operation: "test",
+                                     key: "^https:\\/\\/(.+\\.)?trusted\\.example$",
+                                     present: false}]);
+      expectCompare("checkURL", [{operation: "StrictEq", key: "trusted.example",
+                                  present: false, excerpt: "example.org"}]);
+      expectCompare("checkLower", [{operation: "StrictEq", key: "https://trusted.example", present: false}]);
+      expectCompare("checkSlice", [{operation: "StrictEq", key: "trusted.example",
+                                    present: false, excerpt: "example.org"}]);
+      expectCompare("checkCookie", []);
+      expectCompare("checkData", []);
+      frame.remove();
+    });
+
+    add_task(async function test_null_origin() {
+      const {event, frame} = await messageFrom(f => {
+        f.sandbox = "allow-scripts";
+        f.srcdoc = '<script>parent.postMessage("x", "*")</' + 'script>';
+      });
+      is(event.origin, "null", "a sandboxed srcdoc frame has the null origin");
+      inputRecords = [];
+      checkNull(event.origin);
+      await waitFor(() => comparesAt("checkNull").length > 0);
+      expectCompare("checkNull", [{operation: "StrictEq", key: "null", present: true,
+                                   excerpt: "null"}]);
+      frame.remove();
+    });
+
+    add_task(async function test_no_sink_noise() {
+      const {event, frame} = await messageFrom(f => {
+        f.src = SENDER + "/tests/taint/test/mochitest/file_message_origin_sender.html";
+      });
+      const o = event.origin;
+      const div = document.createElement("div");
+      const target = document.createElement("iframe");
+
+      taintReports = [];
+      target.src = o + "/x";
+      div.innerHTML = o;
+      div.innerHTML = new URL(o).hostname;
+      div.innerHTML = o.toLowerCase();
+      div.innerHTML = o.slice(7);
+      is(reportsOf("iframe.src").length, 0, "an origin URL reports nothing");
+      is(reportsOf("innerHTML").length, 0, "nor an origin or a string derived from it");
+
+      inputRecords = [];
+      checkAfterSink(o);
+      await waitFor(() => comparesAt("checkAfterSink").length > 0);
+      is(comparesAt("checkAfterSink").length, 1, "an origin that reached a sink still records");
+
+      taintReports = [];
+      div.innerHTML = o + event.data;
+      const mixed = reportsOf("innerHTML");
+      is(mixed.length, 1, "the message data reports");
+      if (mixed[0]) {
+        is(JSON.stringify(rootSources(mixed[0])), '["MessageEvent"]', "with the data ranges only");
+        is(mixed[0].str.taint[0].begin, o.length, "which start after the origin");
+      }
+
+      taintReports = [];
+      div.innerHTML = o + "/" + TOKEN;
+      const canary = reportsOf("innerHTML");
+      is(canary.length, 1, "a canary token after an origin reports");
+      if (canary[0]) {
+        const ops = canary[0].str.taint.flatMap(range => range.flow)
+          .filter(op => op.operation === "canary");
+        is(ops.length, 1, "with the canary operation");
+        is(ops[0] && ops[0].arguments[1], "untainted", "as an untainted token");
+        is(JSON.stringify(rootSources(canary[0])), '["canary"]', "and no origin range");
+      }
+      frame.remove();
+    });
+
+    add_task(async function test_source_off() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.source.MessageEvent.origin", false]]});
+      const {event, frame} = await messageFrom(f => {
+        f.src = SENDER + "/tests/taint/test/mochitest/file_message_origin_sender.html";
+      });
+      is(event.origin.taint.length, 0, "the origin is untainted with its source off");
+      frame.remove();
+      await SpecialPowers.popPrefEnv();
+    });
+  </script>
+</head>
+<body>
+</body>
+</html>

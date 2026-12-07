@@ -14380,12 +14380,6 @@ void CodeGenerator::visitLinearizeString(LLinearizeString* lir) {
   auto* ool = oolCallVM<Fn, jit::LinearizeForCharAccess>(
       lir, ArgList(str), StoreRegisterTo(output));
 
-  // Foxhound: if we detect a tainted string argument we bail out to the interpreter.
-  masm.branchPtr(Assembler::NotEqual,
-                 Address(str, JSString::offsetOfTaint()),
-                 ImmPtr(nullptr),
-                 ool->entry());
-
   masm.branchIfRope(str, ool->entry());
 
   if (str != output) {

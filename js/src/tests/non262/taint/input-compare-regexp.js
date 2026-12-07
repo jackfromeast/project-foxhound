@@ -7,7 +7,7 @@
 // every tier, once per run and at one site. Run this under every tier
 // configuration: jstests.py --jitflags=all non262/taint
 
-const WARMUP = 2000;
+const WARMUP = 3000;
 
 function attacker(value) {
   return String.tainted(value, "location.search");
@@ -82,6 +82,7 @@ function replaceSticky(s) {
 }
 function replaceAllRegExp(s) { return s.replaceAll(/guest\d=[^&]*/g, ""); }
 function splitRegExp(s) { return s.split(/[&;]/).length; }
+function splitSlow(s) { return s.split(/&/, "9").length; }
 function symbolReplace(s) { return /admin=/[Symbol.replace](s, "x"); }
 function viaReflect(s) {
   return Reflect.apply(RegExp.prototype.test, /admin=/, [s]);
@@ -148,15 +149,17 @@ function stringMethodTest() {
 }
 
 function splitTest() {
-  const recs = records(splitRegExp, INPUT);
-  assertEq(recs.length > 0, true, "split records");
-  assertEq(recs.length % WARMUP, 0, "split records the same in every call");
-  for (const r of recs) {
-    assertEq(r.operation, "split", "split");
-    assertEq(r.key, "[&;]", "split");
-  }
-  assertEq(recs.filter(r => !r.present).length, 0,
-           "the splitter's own last miss is not recorded");
+  // The splitter's own last miss is not recorded.
+  const hit = ["split", "[&;]", "", true];
+  assertPerCall(records(splitRegExp, INPUT), [hit, hit, hit, hit, hit],
+                "split");
+  // A limit that is no number takes the slow path, which runs a sticky copy
+  // at every position and records its miss at position 0.
+  const slowHit = ["split", "&", "y", true];
+  assertPerCall(records(splitSlow, INPUT),
+                [["split", "&", "y", false],
+                 slowHit, slowHit, slowHit, slowHit, slowHit],
+                "split on the slow path");
 }
 
 function silentTest() {
@@ -174,6 +177,31 @@ function silentTest() {
   assertPerCall(records(trimmed, INPUT), [], "no RegExp");
 }
 
+// Code and RegExp stubs warmed with the pref off record nothing, and record
+// once the pref is turned on.
+function prefTest() {
+  function testOff(s) { return /[?&]admin=/.test(s); }
+  function execOff(s) { return /[?&]lang=([^&]*)/.exec(s) !== null; }
+  function matchOff(s) { return s.match(/[?&]admin=([^&]*)/) !== null; }
+  function searchOff(s) { return s.search(/[?&]admin=/); }
+  setInputComparisonsEnabled(false);
+  assertPerCall(records(testOff, INPUT), [], "test, pref off");
+  assertPerCall(records(execOff, INPUT), [], "exec, pref off");
+  assertPerCall(records(matchOff, INPUT), [], "match, pref off");
+  assertPerCall(records(searchOff, INPUT), [], "search, pref off");
+  setInputComparisonsEnabled(true);
+  assertPerCall(records(testOff, INPUT), [["test", "[?&]admin=", "", true]],
+                "test, pref on again");
+  assertPerCall(records(execOff, INPUT),
+                [["exec", "[?&]lang=([^&]*)", "", true]],
+                "exec, pref on again");
+  assertPerCall(records(matchOff, INPUT),
+                [["match", "[?&]admin=([^&]*)", "", true]],
+                "match, pref on again");
+  assertPerCall(records(searchOff, INPUT),
+                [["search", "[?&]admin=", "", true]], "search, pref on again");
+}
+
 if (typeof setInputComparisonsEnabled === "function") {
   setInputComparisonsEnabled(true);
   try {
@@ -181,6 +209,7 @@ if (typeof setInputComparisonsEnabled === "function") {
     stringMethodTest();
     splitTest();
     silentTest();
+    prefTest();
   } finally {
     setInputRecording(false);
     setInputComparisonsEnabled(false);

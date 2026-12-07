@@ -405,16 +405,19 @@ void js::RecordInputCompareValues(JSContext* cx, HandleValue lhs,
   }
 }
 
+bool js::MayRecordInputCompareSearch(JSContext* cx, JSString* haystack,
+                                     JSString* needle) {
+  return haystack != needle && !needle->empty() && RecordGateOpen(cx) &&
+         DirectedInputMask(haystack, needle) != 0u;
+}
+
 void js::RecordInputCompareSearch(JSContext* cx, HandleString haystack,
                                   HandleString needle, bool present,
                                   InputSearch search, bool fromPosition) {
-  if (haystack == needle || needle->empty() || !RecordGateOpen(cx)) {
+  if (!MayRecordInputCompareSearch(cx, haystack, needle)) {
     return;
   }
   uint32_t mask = DirectedInputMask(haystack, needle);
-  if (mask == 0u) {
-    return;
-  }
   const char* operation = SearchOperation(cx, search, present, fromPosition);
   if (!operation) {
     return;

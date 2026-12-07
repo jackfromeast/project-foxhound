@@ -2971,8 +2971,6 @@ static bool StringIncludesImpl(JSContext* cx, HandleString string,
   return true;
 }
 
-// ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
-// 22.1.3.9 String.prototype.indexOf ( searchString [ , position ] )
 bool js::StringIncludes(JSContext* cx, HandleString string,
                         HandleString searchString, bool* result) {
   if (!StringIncludesImpl(cx, string, searchString, result)) {
@@ -2985,6 +2983,8 @@ bool js::StringIncludes(JSContext* cx, HandleString string,
   return true;
 }
 
+// ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
+// 22.1.3.9 String.prototype.indexOf ( searchString [ , position ] )
 static bool StrIndexOfImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "indexOf");
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -3252,8 +3252,6 @@ static bool StringLastIndexOfImpl(JSContext* cx, HandleString string,
   return true;
 }
 
-// ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
-// 22.1.3.24 String.prototype.startsWith ( searchString [ , position ] )
 bool js::StringLastIndexOf(JSContext* cx, HandleString string,
                            HandleString searchString, int32_t* result) {
   if (!StringLastIndexOfImpl(cx, string, searchString, result)) {
@@ -3266,6 +3264,8 @@ bool js::StringLastIndexOf(JSContext* cx, HandleString string,
   return true;
 }
 
+// ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
+// 22.1.3.24 String.prototype.startsWith ( searchString [ , position ] )
 static bool StrStartsWithImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "startsWith");
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -3350,8 +3350,6 @@ static bool StringStartsWithImpl(JSContext* cx, HandleString string,
   return true;
 }
 
-// ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
-// 22.1.3.7 String.prototype.endsWith ( searchString [ , endPosition ] )
 bool js::StringStartsWith(JSContext* cx, HandleString string,
                           HandleString searchString, bool* result) {
   if (!StringStartsWithImpl(cx, string, searchString, result)) {
@@ -3364,6 +3362,8 @@ bool js::StringStartsWith(JSContext* cx, HandleString string,
   return true;
 }
 
+// ES2026 draft rev a562082b031d89d00ee667181ce8a6158656bd4b
+// 22.1.3.7 String.prototype.endsWith ( searchString [ , endPosition ] )
 static bool StrEndsWithImpl(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "endsWith");
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -4322,8 +4322,8 @@ JSString* js::str_replaceAll_string_raw(JSContext* cx, HandleString string,
   const size_t searchLength = searchString->length();
 
   // Foxhound: records the search (vm/InputCompare.h).
-  if (MOZ_UNLIKELY(InputComparisonsEnabled()) && searchLength > 0 &&
-      string->isTainted()) {
+  if (MOZ_UNLIKELY(InputComparisonsEnabled()) &&
+      MayRecordInputCompareSearch(cx, string, searchString)) {
     bool found = false;
     if (searchLength <= stringLength) {
       if (!string->ensureLinear(cx) || !searchString->ensureLinear(cx)) {
@@ -4656,8 +4656,8 @@ ArrayObject* js::StringSplitString(JSContext* cx, HandleString str,
 
   // Foxhound: records the search (vm/InputCompare.h). Present is whether the
   // separator occurs, also when a limit stops the split early.
-  if (MOZ_UNLIKELY(InputComparisonsEnabled()) && linearSep->length() > 0 &&
-      linearStr->isTainted()) {
+  if (MOZ_UNLIKELY(InputComparisonsEnabled()) &&
+      MayRecordInputCompareSearch(cx, linearStr, linearSep)) {
     RecordInputCompareSearch(cx, linearStr, linearSep,
                              StringMatch(linearStr, linearSep, 0) != -1,
                              InputSearch::Split);
@@ -5687,8 +5687,8 @@ static bool str_foxhound(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
-static bool FlatStringMatchHelper(JSContext* cx, JSString* str,
-                                  JSString* pattern, bool* isFlat,
+static bool FlatStringMatchHelper(JSContext* cx, HandleString str,
+                                  HandleString pattern, bool* isFlat,
                                   int32_t* match) {
   JSLinearString* linearPattern = pattern->ensureLinear(cx);
   if (!linearPattern) {

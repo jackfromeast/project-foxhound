@@ -109,11 +109,33 @@ function silentTest() {
                 "a search string that is not flat runs as a RegExp");
 }
 
+// Code warmed with the pref off records nothing, and records once the pref
+// is turned on.
+function prefTest() {
+  function splitOff(s) { return s.split("&").length; }
+  function replaceAllOff(s) { return s.replaceAll("+", " "); }
+  function replaceOff(s) { return s.replace("radius=", "r="); }
+  setInputComparisonsEnabled(false);
+  assertPerCall(records(splitOff, INPUT), [], "split, pref off");
+  assertPerCall(records(replaceAllOff, INPUT), [], "replaceAll, pref off");
+  assertPerCall(records(replaceOff, INPUT), [], "replace, pref off");
+  setInputComparisonsEnabled(true);
+  assertPerCall(records(splitOff, INPUT), [["string", "split", "&", true]],
+                "split, pref on again");
+  assertPerCall(records(replaceAllOff, INPUT),
+                [["string", "replaceAll", "+", false]],
+                "replaceAll, pref on again");
+  assertPerCall(records(replaceOff, INPUT),
+                [["string", "replace", "radius=", true]],
+                "replace, pref on again");
+}
+
 if (typeof setInputComparisonsEnabled === "function") {
   setInputComparisonsEnabled(true);
   try {
     stringNeedleTest();
     silentTest();
+    prefTest();
   } finally {
     setInputRecording(false);
     setInputComparisonsEnabled(false);

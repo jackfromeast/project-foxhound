@@ -79,6 +79,11 @@ void RecordInputCompareSearch(JSContext* cx, JS::HandleString haystack,
                               JS::HandleString needle, bool present,
                               InputSearch search, bool fromPosition = false);
 
+// Whether a search of |needle| in |haystack| can be recorded, for a caller
+// that would search only to record it.
+bool MayRecordInputCompareSearch(JSContext* cx, JSString* haystack,
+                                 JSString* needle);
+
 // A String.prototype search native that has returned: its receiver and first
 // argument as it left them, and its result in rval.
 void RecordInputCompareSearchNative(JSContext* cx, const JS::CallArgs& args,

@@ -119,7 +119,7 @@ class MOZ_RAII WarpCacheIRTranspiler : public WarpBuilderShared {
   }
   [[nodiscard]] bool markInputRecord(MInstruction* ins) {
     ins->setGuard();
-    ins->setNotMovable();
+    ins->setNotMovableUnchecked();
     return resumeAfterInputRecord(ins, loc_);
   }
 

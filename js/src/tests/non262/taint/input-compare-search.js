@@ -52,17 +52,20 @@ function assertPerCall(recs, expected, name) {
 
 function includesAdmin(s) { return s.includes("admin"); }
 function includesAmp(s) { return s.includes("&"); }
-function includesFrom(s) { return s.includes("lang=", 1); }
+function includesFrom(s) { return s.includes("?view", 1); }
 function indexOfDebug(s) { return s.indexOf("debug="); }
 function indexOfQ(s) { return s.indexOf("?v"); }
-function indexOfFrom(s) { return s.indexOf("sort=", 1); }
+function indexOfFrom(s) { return s.indexOf("?view", 1); }
 function lastIndexOfPage(s) { return s.lastIndexOf("page="); }
+function lastIndexOfBefore(s) { return s.lastIndexOf("page=", 2); }
 function startsWithUtm(s) { return s.startsWith("utm_"); }
-function startsAt(s) { return s.startsWith("tab=", 1); }
+function startsAt(s) { return s.startsWith("view=", 1); }
 function endsWithUrl(s) { return s.endsWith("_url"); }
-function endsBefore(s) { return s.endsWith("=1", s.length); }
+function endsBefore(s) { return s.endsWith("=1", 7); }
 function startsAtZero(s) { return s.indexOf("?v") === 0; }
 function longNeedle(s) { return s.startsWith("a_needle_longer_than_the_input"); }
+function longLast(s) { return s.lastIndexOf("a_needle_longer_than_the_input"); }
+function longEnd(s) { return s.endsWith("a_needle_longer_than_the_input"); }
 
 function hitsAndMissesTest() {
   const input = attacker("?view=1&admin=2&debug=3&page=4&utm_x=5&tab=6");
@@ -70,29 +73,39 @@ function hitsAndMissesTest() {
                 "includes");
   assertPerCall(records(includesAmp, input), [["includes", "&", true]],
                 "one-character includes");
-  assertPerCall(records(includesFrom, input), [["includes", "lang=", false]],
+  // Each position case gives the other result when the position is ignored.
+  assertPerCall(records(includesFrom, input), [["includes", "?view", false]],
                 "includes from a position");
   assertPerCall(records(indexOfDebug, input), [["indexOf", "debug=", true]],
                 "indexOf");
   assertPerCall(records(indexOfQ, input), [["indexOf", "?v", true]],
                 "two-character indexOf");
-  assertPerCall(records(indexOfFrom, input), [["indexOf", "sort=", false]],
+  assertPerCall(records(indexOfFrom, input), [["indexOf", "?view", false]],
                 "indexOf from a position");
   assertPerCall(records(lastIndexOfPage, input),
                 [["lastIndexOf", "page=", true]], "lastIndexOf");
+  assertPerCall(records(lastIndexOfBefore, input),
+                [["lastIndexOf", "page=", false]],
+                "lastIndexOf before a position");
   assertPerCall(records(startsWithUtm, attacker("utm_source")),
                 [["startsWith", "utm_", true]], "startsWith");
-  assertPerCall(records(startsAt, input), [["startsWith", "tab=", false]],
+  assertPerCall(records(startsAt, input), [["startsWith", "view=", true]],
                 "startsWith from a position");
   assertPerCall(records(endsWithUrl, attacker("redirect_url")),
                 [["endsWith", "_url", true]], "endsWith");
-  assertPerCall(records(endsBefore, input), [["endsWith", "=1", false]],
+  assertPerCall(records(endsBefore, input), [["endsWith", "=1", true]],
                 "endsWith before a position");
   assertPerCall(records(startsAtZero, input), [["indexOf", "?v", true]],
                 "indexOf === 0 stays an indexOf");
   assertPerCall(records(longNeedle, attacker("short")),
                 [["startsWith", "a_needle_longer_than_the_input", false]],
                 "needle longer than the input");
+  assertPerCall(records(longLast, attacker("short")),
+                [["lastIndexOf", "a_needle_longer_than_the_input", false]],
+                "lastIndexOf with a needle longer than the input");
+  assertPerCall(records(longEnd, attacker("short")),
+                [["endsWith", "a_needle_longer_than_the_input", false]],
+                "endsWith with a needle longer than the input");
 }
 
 function silentTest() {
@@ -120,12 +133,33 @@ function selfHostedTest() {
   assertPerCall(records(flags, attacker("abc")), [], "flags");
 }
 
+// Code warmed with the pref off records nothing, and records once the pref
+// is turned on.
+function prefTest() {
+  function includesOff(s) { return s.includes("admin"); }
+  function indexOfOff(s) { return s.indexOf("&"); }
+  function startsWithOff(s) { return s.startsWith("?view"); }
+  const input = attacker("?view=1&admin=2");
+  setInputComparisonsEnabled(false);
+  assertPerCall(records(includesOff, input), [], "includes, pref off");
+  assertPerCall(records(indexOfOff, input), [], "indexOf, pref off");
+  assertPerCall(records(startsWithOff, input), [], "startsWith, pref off");
+  setInputComparisonsEnabled(true);
+  assertPerCall(records(includesOff, input), [["includes", "admin", true]],
+                "includes, pref on again");
+  assertPerCall(records(indexOfOff, input), [["indexOf", "&", true]],
+                "indexOf, pref on again");
+  assertPerCall(records(startsWithOff, input),
+                [["startsWith", "?view", true]], "startsWith, pref on again");
+}
+
 if (typeof setInputComparisonsEnabled === "function") {
   setInputComparisonsEnabled(true);
   try {
     hitsAndMissesTest();
     silentTest();
     selfHostedTest();
+    prefTest();
   } finally {
     setInputRecording(false);
     setInputComparisonsEnabled(false);

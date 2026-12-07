@@ -5408,12 +5408,12 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     return false;
   }
   // Foxhound: compare-only taint, such as MessageEvent.origin, is for compare
-  // records only. The report starts from a copy without it, and everything
-  // below but the in-place step on the page's string works on that copy. A
-  // copy that cannot be made drops the report rather than send those ranges.
+  // records only. The report starts from a copy without its ranges, and
+  // everything below but the in-place step on the page's string works on that
+  // copy. A copy that cannot be made drops the report rather than send those
+  // ranges.
   JS::RootedString base(cx, str);
-  bool compareOnly =
-      str->isTainted() && CollectCompareOnlySourceMask(str->taint()) != 0u;
+  bool compareOnly = str->isTainted() && HasCompareOnlyRange(str->taint());
   if (compareOnly) {
     if (!js::IsTaintSinkActive(sink)) {
       return false;

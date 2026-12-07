@@ -297,7 +297,7 @@ constexpr uint32_t AttackerSourceBit(std::string_view name) noexcept {
   return uint32_t{1} << static_cast<uint32_t>(it - begin);
 }
 
-// Foxhound: sources that only make compare records. They are no attacker
+// Foxhound: sources that only make compare records. They are not attacker
 // sources, and sink reports drop the ranges that carry only them. All of them
 // set bit 31 of a TaintNode's mask. Must remain sorted.
 inline constexpr std::string_view kCompareOnlySources[] = {
@@ -790,6 +790,21 @@ uint32_t CollectAttackerSourceMask(const StringTaint& taint,
 // Foxhound: kCompareOnlySourceMask when a range of |taint| carries a
 // compare-only source, else 0.
 uint32_t CollectCompareOnlySourceMask(const StringTaint& taint);
+
+// Foxhound: the attacker bits and the compare-only bit of every range of
+// |taint|, in one pass.
+uint32_t CollectSourceMask(const StringTaint& taint);
+
+// Foxhound: whether |range| carries a compare-only source and no attacker
+// source. Sink reports leave such a range out.
+bool IsCompareOnlyRange(const TaintRange& range);
+
+// Foxhound: whether some range of |taint| is compare-only.
+bool HasCompareOnlyRange(const StringTaint& taint);
+
+// Foxhound: whether some range of |taint| is not compare-only, so that a sink
+// report would keep it.
+bool HasSinkTaint(const StringTaint& taint);
 
 /*
  * A version of StringTaint which deletes the taint range pointer when

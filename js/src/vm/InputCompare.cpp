@@ -43,7 +43,8 @@ constexpr uint32_t kCompareSourceMask =
     kValidAttackerSourceMask & ~kStorageAttackerSourceMask;
 
 // A string is an input when it carries one of these sources. A needle carries
-// no source of SourceMask at all, so a cookie or storage value is never a key.
+// no source of SourceMask at all, so a cookie or storage value is never a key,
+// with one exception: see NeedleMask.
 constexpr uint32_t kInputSourceMask =
     kCompareSourceMask | kCompareOnlySourceMask;
 
@@ -93,11 +94,19 @@ bool RecordGateOpen(JSContext* cx) {
 
 // The attacker sources and the compare-only bit of str's taint.
 uint32_t SourceMask(const JSString* str) {
-  if (!str->isTainted()) {
+  return str->isTainted() ? CollectSourceMask(str->taint()) : 0u;
+}
+
+// The mask that decides whether a string can be the needle against an input
+// with inputMask. A string with only a compare-only source, a message origin,
+// is the needle of an attacker input, as it was before the origin carried a
+// source: `e.origin !== params.get("parentOrigin")` keys the origin.
+uint32_t NeedleMask(uint32_t needleMask, uint32_t inputMask) {
+  if (needleMask == kCompareOnlySourceMask &&
+      (inputMask & kCompareSourceMask) != 0u) {
     return 0u;
   }
-  return CollectAttackerSourceMask(str->taint()) |
-         CollectCompareOnlySourceMask(str->taint());
+  return needleMask;
 }
 
 // Walks the self-hosted frames between the record point and the page frame,
@@ -219,6 +228,11 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
   }
   uint32_t lhsMask = SourceMask(lhs);
   uint32_t rhsMask = SourceMask(rhs);
+  if (lhsMask != 0u && rhsMask != 0u) {
+    uint32_t lhsAsNeedle = NeedleMask(lhsMask, rhsMask);
+    rhsMask = NeedleMask(rhsMask, lhsMask);
+    lhsMask = lhsAsNeedle;
+  }
   if ((lhsMask != 0u) == (rhsMask != 0u)) {
     return false;
   }
@@ -238,7 +252,7 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
 uint32_t DirectedInputMask(JSString* input, JSString* needle) {
   uint32_t mask = SourceMask(input);
   if ((mask & kInputSourceMask) == 0u ||
-      (needle && SourceMask(needle) != 0u)) {
+      (needle && NeedleMask(SourceMask(needle), mask) != 0u)) {
     return 0u;
   }
   return mask;

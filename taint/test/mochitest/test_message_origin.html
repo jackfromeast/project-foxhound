@@ -76,6 +76,10 @@
     function checkSlice(o) { return o.slice(7) === "trusted.example"; }
     function checkCookie(o, cookie) { return o === cookie; }
     function checkData(o, data) { return o === data; }
+    function checkLocationOrigin(o) { return o === location.origin; }
+    function checkParentParam(o) {
+      return o !== new URLSearchParams(location.search).get("parentOrigin");
+    }
     function checkNull(o) { return o === "null"; }
     function checkSentinel(o) { return o === "https://sentinel.example"; }
     function checkAfterSink(o) { return o === "https://after.example"; }
@@ -88,9 +92,10 @@
         is(r.operation, expected[i].operation, `${name}: operation`);
         is(r.key, expected[i].key, `${name}: the accepted origin is the key`);
         is(r.present, expected[i].present, `${name}: present`);
-        is(r.excerpt, expected[i].excerpt ?? SENDER, `${name}: the origin is the excerpt`);
-        is(JSON.stringify(r.taint_sources), '["MessageEvent.origin"]',
-           `${name}: the compare-only source`);
+        is(r.excerpt, expected[i].excerpt ?? SENDER, `${name}: the excerpt`);
+        is(JSON.stringify(r.taint_sources),
+           JSON.stringify(expected[i].sources ?? ["MessageEvent.origin"]),
+           `${name}: the sources`);
       }
     }
 
@@ -131,6 +136,11 @@
       checkSlice(o);
       checkCookie(o, cookie);
       checkData(o, event.data);
+      checkLocationOrigin(o);
+      const originalURL = location.href;
+      history.replaceState(null, "", "?parentOrigin=" + encodeURIComponent(SENDER));
+      checkParentParam(o);
+      history.replaceState(null, "", originalURL);
       checkSentinel(o);
       ok(await waitFor(() => comparesAt("checkSentinel").length > 0), "records arrived");
       document.cookie = "fxorigin=; max-age=0";
@@ -157,7 +167,12 @@
       expectCompare("checkSlice", [{operation: "StrictEq", key: "trusted.example",
                                     present: false, excerpt: "example.org"}]);
       expectCompare("checkCookie", []);
-      expectCompare("checkData", []);
+      expectCompare("checkData", [{operation: "StrictEq", key: SENDER, present: false,
+                                   excerpt: "<i>fxdata</i>", sources: ["MessageEvent"]}]);
+      expectCompare("checkLocationOrigin", [{operation: "StrictEq", key: location.origin,
+                                             present: false}]);
+      expectCompare("checkParentParam", [{operation: "StrictNe", key: SENDER, present: true,
+                                          sources: ["location.search"]}]);
       frame.remove();
     });
 
@@ -182,6 +197,10 @@
       const o = event.origin;
       const div = document.createElement("div");
       const target = document.createElement("iframe");
+
+      taintReports = [];
+      target.src = event.data;
+      is(reportsOf("iframe.src").length, 1, "message data in a frame URL reports");
 
       taintReports = [];
       target.src = o + "/x";
@@ -218,6 +237,50 @@
         is(JSON.stringify(rootSources(canary[0])), '["canary"]', "and no origin range");
       }
       frame.remove();
+    });
+
+    // An origin in a link or frame URL is no unreported run-or-load taint, so
+    // inserting its element does not report flows already reported.
+    add_task(async function test_no_duplicate_insertion_reports() {
+      const {event, frame} = await messageFrom(f => {
+        f.src = SENDER + "/tests/taint/test/mochitest/file_message_origin_sender.html";
+      });
+      const o = event.origin;
+
+      taintReports = [];
+      const box = document.createElement("div");
+      box.innerHTML = '<img src="' + event.data + '">';
+      const home = document.createElement("a");
+      home.href = o + "/home";
+      box.append(home);
+      document.body.append(box);
+      is(reportsOf("innerHTML").length, 1, "the markup reports once");
+      is(reportsOf("a.href").length, 0, "the origin link reports nothing");
+      is(reportsOf("element.append").length, 0, "and its insertion reports nothing");
+      box.remove();
+
+      taintReports = [];
+      const framed = document.createElement("iframe");
+      framed.src = o + "/blank";
+      framed.srcdoc = event.data;
+      document.body.appendChild(framed);
+      is(reportsOf("iframe.srcdoc").length, 1, "srcdoc reports once");
+      is(reportsOf("element.appendChild").length, 0,
+         "and the frame's insertion does not report it again");
+      framed.remove();
+      frame.remove();
+    });
+
+    add_task(async function test_broadcast_channel_origin() {
+      const sender = new BroadcastChannel("fx-origin");
+      const receiver = new BroadcastChannel("fx-origin");
+      const received = new Promise(resolve => { receiver.onmessage = resolve; });
+      sender.postMessage("x");
+      const event = await received;
+      is(event.origin, location.origin, "a BroadcastChannel message has the page origin");
+      ok(event.origin.taint.length > 0, "and it is marked");
+      sender.close();
+      receiver.close();
     });
 
     add_task(async function test_source_off() {

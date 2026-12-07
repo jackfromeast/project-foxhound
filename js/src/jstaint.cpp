@@ -649,17 +649,14 @@ void JS::TaintFoxReport(JSContext* cx, const char* msg) {
 }
 
 void JS::StripCompareOnlyTaint(StringTaint& taint) {
-  if (CollectCompareOnlySourceMask(taint) == 0u) {
+  if (!HasCompareOnlyRange(taint)) {
     return;
   }
   SafeStringTaint kept;
   for (const TaintRange& range : taint) {
-    const TaintNode* head = range.flow().head();
-    if (head && head->compareOnlySourceMask() != 0u &&
-        head->attackerSourceMask() == 0u) {
-      continue;
+    if (!IsCompareOnlyRange(range)) {
+      kept.append(range);
     }
-    kept.append(range);
   }
   taint = std::move(kept);
 }

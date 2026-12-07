@@ -105,6 +105,30 @@ TEST(TaintNode, CollectMasksKeepAttackerAndCompareOnlyApart)
   EXPECT_EQ(0u, CollectCompareOnlySourceMask(SafeStringTaint()));
 }
 
+TEST(TaintNode, SinkTaintLeavesOutOnlyCompareOnlyRanges)
+{
+  TaintFlow forwarded(Source("MessageEvent.origin"));
+  forwarded.extend(Source("MessageEvent"));
+  SafeStringTaint taint;
+  taint.append(TaintRange(0, 4, TaintFlow(Source("MessageEvent.origin"))));
+  taint.append(TaintRange(4, 8, forwarded));
+  EXPECT_TRUE(IsCompareOnlyRange(*taint.begin()));
+  EXPECT_FALSE(IsCompareOnlyRange(*(taint.begin() + 1)));
+  EXPECT_TRUE(HasCompareOnlyRange(taint));
+  EXPECT_TRUE(HasSinkTaint(taint));
+  EXPECT_EQ(kCompareOnlySourceMask | AttackerSourceBit("MessageEvent"),
+            CollectSourceMask(taint));
+
+  SafeStringTaint originOnly = Tainted("MessageEvent.origin", 0, 4);
+  EXPECT_TRUE(HasCompareOnlyRange(originOnly));
+  EXPECT_FALSE(HasSinkTaint(originOnly));
+
+  SafeStringTaint attacker = Tainted("location.hash", 0, 4);
+  EXPECT_FALSE(HasCompareOnlyRange(attacker));
+  EXPECT_TRUE(HasSinkTaint(attacker));
+  EXPECT_FALSE(HasSinkTaint(SafeStringTaint()));
+}
+
 TEST(StringTaint, EmptyByDefault)
 {
   SafeStringTaint taint;

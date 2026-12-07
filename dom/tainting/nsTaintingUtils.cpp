@@ -196,6 +196,9 @@ constexpr bool IsSourceName(std::string_view aName) {
 static_assert(std::all_of(std::begin(kAttackerSources),
                           std::end(kAttackerSources), IsSourceName),
               "every attacker source must be a source with a pref");
+static_assert(std::all_of(std::begin(kCompareOnlySources),
+                          std::end(kCompareOnlySources), IsSourceName),
+              "every compare-only source must be a source with a pref");
 
 // Names without a pref are always enabled.
 template <size_t N>
@@ -255,6 +258,8 @@ static TaintOperation GetTaintOperation(JSContext *cx, const char* name, const n
     if (mozilla::dom::ToJSValue(cx, arg, &argval)) {
       return JS_GetTaintOperationFullArgs(cx, name, argval);
     }
+    // Foxhound: a source is marked inside getters that do not throw.
+    JS_ClearPendingException(cx);
   }
 
   return TaintOperation(name);
@@ -702,13 +707,15 @@ static bool MayHoldCanary(mozilla::Span<const CharT> aChars) {
          JS::HasTaintCanary(aChars);
 }
 
+// Compare-only taint, a message origin, is no sink taint: JS_ReportTaintSink
+// leaves it out, so it neither reports nor blocks a reported mark.
 bool NeedsTaintSinkCheck(const nsAString& aStr) {
-  return aStr.isTainted() ||
+  return (aStr.isTainted() && HasSinkTaint(aStr.Taint())) ||
          MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length()));
 }
 
 bool NeedsTaintSinkCheck(const nsACString& aStr) {
-  return aStr.isTainted() ||
+  return (aStr.isTainted() && HasSinkTaint(aStr.Taint())) ||
          MayHoldCanary(mozilla::Span(aStr.BeginReading(), aStr.Length()));
 }
 
@@ -1102,11 +1109,11 @@ static bool IsRunOrLoadAttribute(const Element& aElement, const nsAtom* aName) {
 // kept the string they were parsed from, keep it in their StringBuffer. A
 // style set through CSSOM has neither and is not serialized.
 static bool IsAttrValueTainted(const nsAttrValue& aValue) {
-  if (aValue.GetAtomTaint().hasTaint()) {
+  if (HasSinkTaint(aValue.GetAtomTaint())) {
     return true;
   }
   mozilla::StringBuffer* buffer = aValue.GetStoredStringBuffer();
-  return buffer && buffer->isTainted();
+  return buffer && buffer->isTainted() && HasSinkTaint(buffer->Taint());
 }
 
 void ClearTaintReportedForAttribute(Element& aElement, const nsAtom* aName) {
@@ -1159,7 +1166,7 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
     return false;
   }
   const CharacterDataBuffer* text = aNode.AsContent()->GetCharacterDataBuffer();
-  if (text->isTainted()) {
+  if (text->isTainted() && HasSinkTaint(text->Taint())) {
     return true;
   }
   return text->Is2b()

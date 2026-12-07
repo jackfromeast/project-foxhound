@@ -225,6 +225,49 @@ uint32_t CollectCompareOnlySourceMask(const StringTaint& taint) {
   return 0u;
 }
 
+uint32_t CollectSourceMask(const StringTaint& taint) {
+  if (!taint.hasTaint()) {
+    return 0u;
+  }
+  uint32_t mask = 0u;
+  for (const TaintRange& range : taint) {
+    if (const TaintNode* head = range.flow().head()) {
+      mask |= head->sourceMask();
+    }
+  }
+  return mask;
+}
+
+bool IsCompareOnlyRange(const TaintRange& range) {
+  const TaintNode* head = range.flow().head();
+  return head && head->compareOnlySourceMask() != 0u &&
+         head->attackerSourceMask() == 0u;
+}
+
+bool HasCompareOnlyRange(const StringTaint& taint) {
+  if (!taint.hasTaint()) {
+    return false;
+  }
+  for (const TaintRange& range : taint) {
+    if (IsCompareOnlyRange(range)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HasSinkTaint(const StringTaint& taint) {
+  if (!taint.hasTaint()) {
+    return false;
+  }
+  for (const TaintRange& range : taint) {
+    if (!IsCompareOnlyRange(range)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 uint32_t CollectAttackerSourceMask(const StringTaint& taint,
                                    TaintFlow* outFlow) {
   if (!taint.hasTaint()) {

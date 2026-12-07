@@ -54,6 +54,9 @@ constexpr uint32_t kDistinctKeysPerKind = 4096;
 constexpr uint32_t kMaxRepeatRecordsPerObject = 256;
 constexpr uint32_t kRepeatRecords = 4096;
 constexpr uint32_t kMaxNeedlesPerCompareSite = 32;
+// An Array search site compares one input with a whole allowlist, which a
+// reader needs in full.
+constexpr uint32_t kMaxNeedlesPerArraySearchSite = 96;
 constexpr uint32_t kKeylessSitesPerSource = 256;
 constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
@@ -773,9 +776,11 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
   }
   // A site that compares one input with a long list keeps its first needles.
   if (aRecord.mKind == InputReportKind::Compare) {
+    uint32_t cap = strcmp(aRecord.mSource, "Array") == 0
+                       ? kMaxNeedlesPerArraySearchSite
+                       : kMaxNeedlesPerCompareSite;
     if (auto needles = mCompareSiteNeedles.Lookup(aCompareSite)) {
-      if (needles->Count() >= kMaxNeedlesPerCompareSite &&
-          !needles->Contains(aRecord.mKey)) {
+      if (needles->Count() >= cap && !needles->Contains(aRecord.mKey)) {
         return drop(mDropped.mCompareSiteCap);
       }
     }

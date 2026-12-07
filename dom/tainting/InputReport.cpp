@@ -64,6 +64,10 @@ constexpr uint32_t kCookieAndStorageSourceMask =
     kSecretAttackerSourceMask | AttackerSourceBit("StorageEvent") |
     AttackerSourceBit("localStorage.getItem") |
     AttackerSourceBit("sessionStorage.getItem");
+static_assert(AttackerSourceBit("StorageEvent") != 0u &&
+                  AttackerSourceBit("localStorage.getItem") != 0u &&
+                  AttackerSourceBit("sessionStorage.getItem") != 0u,
+              "storage attacker sources must be in kAttackerSources");
 constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
 constexpr size_t kByteCap = 4 * 1024 * 1024;

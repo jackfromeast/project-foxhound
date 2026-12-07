@@ -35,7 +35,7 @@ function oomTests() {
     () => tainted.match(/(o)/),
     () => JSON.stringify({name: tainted}),
     () => String.tainted("q", "location.search"),
-    () => String.tainted("q", "location.search", 1, {}),
+    () => String.tainted("q", "location.search", 12345.25, 1.5),
     () => long.charAt(299),
     () => long.at(299),
     () => long.split(""),

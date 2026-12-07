@@ -1745,6 +1745,9 @@ bool js::Stringify(JSContext* cx, MutableHandleValue vp, JSObject* replacer_,
 
   // For StringBehavior::Compare, when the fast path succeeded.
   if (MOZ_UNLIKELY(fastJSON)) {
+    // Foxhound: atoms carry no taint, so the slow path's taint is kept aside
+    // and put back with its characters.
+    SafeStringTaint slowTaint = scx.sb.taint().safeCopy();
     JSAtom* slowJSON = scx.sb.finishAtom();
     if (!slowJSON) {
       return false;
@@ -1756,6 +1759,7 @@ bool js::Stringify(JSContext* cx, MutableHandleValue vp, JSObject* replacer_,
     if (!sb.append(slowJSON)) {
       return false;
     }
+    sb.taint().concat(slowTaint, 0);
   }
 
   return true;

@@ -76,7 +76,7 @@ A `compare` record is made when page script compares or searches two strings of 
 |---|---|---|
 | `string` | `StrictEq`, `StrictNe`, `Eq`, `Ne` | `===`, `!==`, `==`, `!=` with two strings, in either order, a string `case` label (as `StrictEq`), and `==` with an object after `ToPrimitive` |
 | `string` | `Object.is` | `Object.is` with two strings |
-| `Array` | `includes`, `indexOf`, `lastIndexOf` | each string element the search compares with a string search element, in the search's order and up to the element it stops at. With the needle as the search element, one miss per search |
+| `Array` | `includes`, `indexOf`, `lastIndexOf` | each string element the search compares with a string search element, in the search's order and up to the element it stops at. When the engine reads the elements as dense storage, which includes plain array-likes and `arguments`, a search whose needle is the search element records one miss, and one whose input is the search element records at most 256 elements. Proxies and objects with sparse or accessor elements record every pair |
 
 Comparisons inside self-hosted code make no record, except where a page method uses them as listed above. A site, the reading frame's script position whatever the tier, keeps its first 32 distinct needles; later ones count as `compare_site_cap`.
 

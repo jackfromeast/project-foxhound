@@ -251,12 +251,6 @@ void js::RecordInputCompareValues(JSContext* cx, HandleValue lhs,
   }
 }
 
-void js::RecordInputCompareArray(JSContext* cx, HandleString element,
-                                 HandleString searchElement, bool equal,
-                                 InputCompareOp op) {
-  RecordPair(cx, element, searchElement, equal, op);
-}
-
 void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
                                        HandleValue searchElement,
                                        uint32_t start, uint32_t end,

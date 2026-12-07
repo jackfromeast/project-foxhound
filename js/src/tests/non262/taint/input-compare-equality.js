@@ -149,6 +149,35 @@ function toPrimitiveTest() {
                    present: false}, "== after ToPrimitive");
 }
 
+function polymorphicTest() {
+  // A site that sees strings, numbers and null compiles to an Ion IC in Ion,
+  // whose fallback and string stub record too.
+  function poly(k) { return k === "poly"; }
+  const decoy = attacker("fxdecoy");
+  const inputs = [decoy, 7, null, {}, decoy, 1.5];
+  setInputRecording(true);
+  let strings = 0;
+  try {
+    for (let i = 0; i < WARMUP; i++) {
+      const input = inputs[i % inputs.length];
+      if (typeof input === "string") {
+        strings++;
+      }
+      poly(input);
+    }
+    const records = drainInputRecords().filter(r => r.kind === "compare");
+    assertEq(records.length, strings, "one record per string comparison");
+    const site = siteOf(records[0]);
+    for (const r of records) {
+      assertEq(r.key, "poly");
+      assertEq(r.present, false);
+      assertEq(siteOf(r), site, "site of tier " + r.tier);
+    }
+  } finally {
+    setInputRecording(false);
+  }
+}
+
 function callbackTest() {
   const records = warm(inCallback, attacker("next"));
   assertEveryCall(records.filter(r => r.key === "back"),
@@ -211,6 +240,7 @@ if (typeof setInputComparisonsEnabled === "function") {
     objectIsTest();
     switchTest();
     toPrimitiveTest();
+    polymorphicTest();
     callbackTest();
     silentTest();
     cookieInNeedleTest();

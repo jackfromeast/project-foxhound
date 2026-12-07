@@ -63,6 +63,12 @@ function foldTest() {
   assertEq(warm(isEmpty, present).length, 0, "empty needle");
 }
 
+// Reading .taint is slow in the interpreter, so the warm loops check a
+// sample of their iterations, the last ones included.
+function checked(i) {
+  return i % 97 === 0 || i >= WARMUP - 3;
+}
+
 function charTaintTest() {
   function first(s) { return s[0]; }
   function second(s) { return s.charAt(1); }
@@ -70,9 +76,14 @@ function charTaintTest() {
   function code(s) { return s.charCodeAt(0); }
   const input = attacker("?view=1");
   for (let i = 0; i < WARMUP; i++) {
-    assertTainted(first(input));
-    assertTainted(second(input));
-    assertTainted(last(input));
+    const a = first(input);
+    const b = second(input);
+    const c = last(input);
+    if (checked(i)) {
+      assertTainted(a);
+      assertTainted(b);
+      assertTainted(c);
+    }
     assertEq(code(input), 63);
     assertEq(first("abc"), "a");
     assertEq(second("abc"), "b");
@@ -87,7 +98,10 @@ function mixedSiteTest() {
   }
   const input = attacker("xyz");
   for (let i = 0; i < WARMUP; i++) {
-    assertTainted(first(input));
+    const a = first(input);
+    if (checked(i)) {
+      assertTainted(a);
+    }
     assertEq(first("abc"), "a");
   }
 }

@@ -55,11 +55,6 @@ void RecordInputCompareValues(JSContext* cx, JS::HandleValue lhs,
                               JS::HandleValue rhs, bool equal,
                               InputCompareOp op);
 
-// An element and the search element of an Array search.
-void RecordInputCompareArray(JSContext* cx, JS::HandleString element,
-                             JS::HandleString searchElement, bool equal,
-                             InputCompareOp op);
-
 // Replays the dense search of an Array search native over the elements it
 // visited, from |start| towards |end| (inclusive, either direction), and
 // records each string pair it compares. Stops after the first equal pair.

@@ -211,7 +211,7 @@ add_task(async function test_prefs() {
       await tick();
     });
     ok(report.compares().some(r => r.key === "prefon"),
-       "records after the pref is on again, in warm code too");
+       "records after the pref is on again, at a site warmed while it was off");
 
     await SpecialPowers.pushPrefEnv({set: [
       ["tainting.input_report.enabled", false],

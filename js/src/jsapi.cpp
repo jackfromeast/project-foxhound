@@ -57,6 +57,7 @@
 #include "js/experimental/JitInfo.h"  // JSJitInfo
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"    // js::AutoCheckRecursionLimit
+#include "js/friend/TaintCanary.h"
 #include "js/friend/TaintInputReport.h"  // JS::TaintReportTargets
 #include "js/GlobalObject.h"
 #include "js/Initialization.h"
@@ -5252,56 +5253,202 @@ JS_SetFallbackTaintLocation(JSContext* cx, const TaintLocation& taintLocation) {
   cx->setFallbackTaintLocation(taintLocation);
 }
 
-JS_PUBLIC_API void
+JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue val, const char* sink)
 {
   RootedValue arg(cx);
   arg.setNull();
-  JS_ReportTaintSink(cx, val, sink, arg);
+  return JS_ReportTaintSink(cx, val, sink, arg);
 }
 
-JS_PUBLIC_API void
+JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink)
 {
   RootedValue arg(cx);
   arg.setNull();
-  JS_ReportTaintSink(cx, str, sink, arg);
+  return JS_ReportTaintSink(cx, str, sink, arg);
 }
 
-JS_PUBLIC_API void
+JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue value, const char* sink, JS::HandleValue arg)
 {
   if (value.isString()) {
     JSString *str = value.toString();
     if (str) {
       JS::RootedString strobj(cx, str);
-      JS_ReportTaintSink(cx, strobj, sink, arg);
+      return JS_ReportTaintSink(cx, strobj, sink, arg);
     }
   }
+  return false;
 }
 
-JS_PUBLIC_API void
+// The reason a token gets the canary operation, or nullptr when an attacker
+// source reaches one of its characters.
+static const char16_t* CanaryReason(const StringTaint& taint, uint32_t begin) {
+  uint32_t end = begin + JS::kTaintCanaryLength;
+  bool tainted = false;
+  for (const TaintRange& range : taint) {
+    if (range.end() <= begin || range.begin() >= end) {
+      continue;
+    }
+    tainted = true;
+    if (range.flow().head() && range.flow().head()->attackerSourceMask()) {
+      return nullptr;
+    }
+  }
+  return tainted ? u"no attacker source" : u"untainted";
+}
+
+// A copy of str whose tokens without an attacker source carry the canary
+// operation, or nullptr when no token needs it or on failure, which leaves an
+// exception pending.
+static JSString* CanaryReportCopy(JSContext* cx, JS::HandleString str) {
+  JS::Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
+  if (!linear) {
+    return nullptr;
+  }
+  uint32_t begins[JS::kMaxCanariesPerSink];
+  const char16_t* reasons[JS::kMaxCanariesPerSink];
+  std::u16string tokens[JS::kMaxCanariesPerSink];
+  size_t needed = 0;
+  {
+    JS::AutoCheckCannotGC nogc;
+    size_t count =
+        linear->hasLatin1Chars()
+            ? JS::FindTaintCanaries(
+                  mozilla::Span(linear->latin1Chars(nogc), linear->length()),
+                  begins)
+            : JS::FindTaintCanaries(
+                  mozilla::Span(linear->twoByteChars(nogc), linear->length()),
+                  begins);
+    for (size_t i = 0; i < count; i++) {
+      const char16_t* reason = CanaryReason(linear->taint(), begins[i]);
+      if (!reason) {
+        continue;
+      }
+      begins[needed] = begins[i];
+      reasons[needed] = reason;
+      for (uint32_t j = 0; j < JS::kTaintCanaryLength; j++) {
+        tokens[needed].push_back(linear->latin1OrTwoByteChar(begins[i] + j));
+      }
+      needed++;
+    }
+  }
+  if (!needed) {
+    return nullptr;
+  }
+  SafeStringTaint taint(linear->taint());
+  TaintLocation location = TaintLocationFromContext(cx);
+  for (size_t i = 0; i < needed; i++) {
+    TaintOperation op("canary", location,
+                      {tokens[i], std::u16string(reasons[i])});
+    op.setSource();
+    taint.overlay(begins[i], begins[i] + JS::kTaintCanaryLength, TaintFlow(op));
+  }
+  JS::AutoStableStringChars stable(cx);
+  if (!stable.init(cx, linear)) {
+    return nullptr;
+  }
+  JSString* copy =
+      stable.isLatin1()
+          ? NewStringCopyN<CanGC>(cx, stable.latin1Range().begin().get(),
+                                  linear->length())
+          : NewStringCopyN<CanGC>(cx, stable.twoByteRange().begin().get(),
+                                  linear->length());
+  if (!copy) {
+    return nullptr;
+  }
+  copy->setTaint(cx, taint);
+  return copy;
+}
+
+// Whether str holds a canary token. A rope is flattened first; a failure
+// counts as no token.
+static bool HoldsCanary(JSContext* cx, JS::HandleString str) {
+  JSLinearString* linear = str->ensureLinear(cx);
+  if (!linear) {
+    JS_ClearPendingException(cx);
+    return false;
+  }
+  JS::AutoCheckCannotGC nogc;
+  return linear->hasLatin1Chars()
+             ? JS::HasTaintCanary(mozilla::Span(
+                   reinterpret_cast<const char*>(linear->latin1Chars(nogc)),
+                   linear->length()))
+             : JS::HasTaintCanary(
+                   mozilla::Span(linear->twoByteChars(nogc), linear->length()));
+}
+
+JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
 {
   const unsigned TAINT_REPORT_FUNCTION_SLOT = 5;
 
-  if (!str->isTainted()) {
-    return;
+  MOZ_ASSERT(!cx->isExceptionPending());
+  if (!sink || !str) {
+    return false;
+  }
+  bool tainted = str->isTainted();
+  // Foxhound: the canary fallback runs in the main runtime only, which
+  // workers' runtimes are not.
+  bool maybeCanary = JS::GetTaintCanaryFallback() &&
+                     cx->runtime()->isMainRuntime() &&
+                     str->length() >= JS::kTaintCanaryLength &&
+                     HoldsCanary(cx, str);
+  if (!tainted && !maybeCanary) {
+    return false;
+  }
+  if (!js::IsTaintSinkActive(sink)) {
+    return false;
   }
 
-  MOZ_ASSERT(!cx->isExceptionPending());
+  JS::RootedString reportStr(cx, str);
+  if (maybeCanary && JS::IsTaintCanaryPageCaller(cx)) {
+    if (JSString* copy = CanaryReportCopy(cx, str)) {
+      reportStr = copy;
+    } else if (cx->isExceptionPending()) {
+      // Foxhound: a failed copy falls back to the report the string gets
+      // without the canary operation.
+      JS_ClearPendingException(cx);
+    }
+  }
+  if (!reportStr->isTainted()) {
+    return false;
+  }
+
+  // Foxhound: the sink operation is built first, since its arguments can run
+  // page code and GC. Every failure from here on clears its exception and
+  // drops the report, which must never throw into the page.
+  auto dropReport = [cx]() {
+    JS_ClearPendingException(cx);
+    return false;
+  };
+  TaintOperation sinkOperation = TaintOperationFromContext(cx, sink, arg, true);
+  if (cx->isExceptionPending()) {
+    return dropReport();
+  }
 
   // Print a message to stdout. Also include the current JS backtrace.
-  auto& firstRange = *str->taint().begin();
+  std::string sourceName = reportStr->taint().begin()->flow().source().name();
 
-  std::cerr << "!!! Tainted flow into " << sink << " from " << firstRange.flow().source().name() << " !!!" << std::endl;
+  std::cerr << "!!! Tainted flow into " << sink << " from " << sourceName << " !!!" << std::endl;
   // DumpBacktrace(cx);
 
   // Report a warning to show up on the web console
-  JS_ReportWarningUTF8(cx, "Tainted flow from %s into %s!", firstRange.flow().source().name(), sink);
+  JS_ReportWarningUTF8(cx, "Tainted flow from %s into %s!", sourceName.c_str(),
+                       sink);
+  if (cx->isExceptionPending()) {
+    return dropReport();
+  }
 
-  // Extend the taint flow to include the sink function
-  str->taint().extend(TaintOperationFromContext(cx, sink, arg, true));
+  // Extend the taint flow to include the sink function. A tainted page
+  // string keeps the step, as eval and Function compile it afterwards.
+  if (tainted) {
+    str->taint().extend(sinkOperation);
+  }
+  if (reportStr != str) {
+    reportStr->taint().extend(sinkOperation);
+  }
 
   // Trigger a custom event that can be caught by an extension.
   // Foxhound: the report and its parent copy are object literals with a null
@@ -5406,7 +5553,9 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     report = CompileFunctionUtf8(cx, emptyChain,
                                  options, "ReportTaintSink", 6,
                                  argnames, funbody, strlen(funbody));
-    MOZ_ASSERT(report);
+    if (!report) {
+      return dropReport();
+    }
 
     // Store the compiled function into the current global object.
     JS_SetReservedSlot(global, TAINT_REPORT_FUNCTION_SLOT, ObjectValue(*report));
@@ -5417,13 +5566,16 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   RootedObject stack(cx);
   if (!JS::CaptureCurrentStack(cx, &stack,
                                JS::StackCapture(JS::AllFrames()))) {
-    JS_ReportErrorUTF8(cx, "Invalid stack object in CaptureCurrentStack!");
-    return;
+    return dropReport();
   }
 
   JS::RootedValueArray<6> arguments(cx);
-  arguments[0].setString(str);
-  arguments[1].setString(NewStringCopyZ<CanGC>(cx, sink));
+  arguments[0].setString(reportStr);
+  JSString* sinkName = NewStringCopyZ<CanGC>(cx, sink);
+  if (!sinkName) {
+    return dropReport();
+  }
+  arguments[1].setString(sinkName);
   if (stack) {
     arguments[2].setObject(*stack);
   } else {
@@ -5434,8 +5586,7 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     JS::Rooted<JS::Value> doc(cx, JS::NumberValue(targets.doc));
     JSString* docString = JS::ToString(cx, doc);
     if (!docString) {
-      JS_ClearPendingException(cx);
-      return;
+      return dropReport();
     }
     arguments[4].setString(docString);
   }
@@ -5454,13 +5605,15 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 
 // Enable this with ac_add_options --enable-taintspew
 #if defined(JS_TAINTSPEW)
-  WriteTaintToFile(cx, str, retVal);
+  WriteTaintToFile(cx, reportStr, retVal);
 #endif
 
 // Enable with ac_add_options --enable-jitspew
 #if defined (JS_JITSPEW)
-  MaybeSpewStringTaint(cx, str, retVal);
+  MaybeSpewStringTaint(cx, reportStr, retVal);
 #endif
+
+  return retVal.isObject();
 }
 
 bool JS::IsWasmModuleObject(HandleObject obj) {

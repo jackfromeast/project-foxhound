@@ -1,0 +1,394 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Canary fallback at sinks</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    // A Foxtrot canary token: "fx" and 30 characters of [a-z0-9].
+    const TOKEN = "fxk2c9q4m7w1z8a3b6d0e5g2h4j7n9p1";
+    // Never in a navigation URL of this test, so Wave 4 never taints its echo.
+    const ECHO_TOKEN = "fxe0c1h2o3t4o5k6e7n8a9b0c1d2e3f4";
+    const VALUE = TOKEN + "'\"<x>";
+    const HERE = "/tests/taint/test/mochitest/";
+
+    let reports = [];
+    const collect = e => reports.push(e.detail);
+    addEventListener("__taintreport", collect, true);
+
+    // A sink called on a frame's document or location reports in the frame.
+    function listenIn(win) {
+      win.addEventListener("__taintreport", collect, true);
+      return win;
+    }
+
+    function canaryOps(detail) {
+      const ops = [];
+      for (const range of detail.str.taint || []) {
+        for (const op of range.flow) {
+          if (op.operation === "canary") {
+            ops.push({begin: range.begin, end: range.end, args: Array.from(op.arguments)});
+          }
+        }
+      }
+      return ops;
+    }
+
+    function reportsOf(sink) {
+      return reports.filter(r => r.sink === sink);
+    }
+
+    function host() {
+      const div = document.createElement("div");
+      document.body.appendChild(div);
+      return div;
+    }
+
+    function parsedScript() {
+      return new DOMParser()
+          .parseFromString(`<script>/*${VALUE}*/<\/script>`, "text/html")
+          .querySelector("script");
+    }
+
+    function loadFrame(src) {
+      const frame = document.createElement("iframe");
+      const loaded = new Promise(resolve => { frame.onload = () => resolve(frame); });
+      frame.src = src;
+      document.body.appendChild(frame);
+      return loaded;
+    }
+
+    let frame;
+    let writable;
+
+    // One driver per tainting.sink.* sink. Each passes VALUE, or a string with
+    // TOKEN where VALUE is not a valid argument, to the sink once.
+    const SINKS = {
+      "EventSource": () => new EventSource("x?" + TOKEN).close(),
+      "Function.ctor": () => new Function(`/*${VALUE}*/`),
+      "Range.createContextualFragment(fragment)": () =>
+        document.createRange().createContextualFragment(VALUE),
+      "WebSocket": () => new WebSocket("ws://mochi.test:8888/" + TOKEN).close(),
+      "WebSocket.send": () => {
+        const ws = new WebSocket("ws://mochi.test:8888/");
+        try { ws.send(VALUE); } finally { ws.close(); }
+      },
+      "XMLHttpRequest.open(password)": () =>
+        new XMLHttpRequest().open("GET", "x", true, "u", VALUE),
+      "XMLHttpRequest.open(url)": () => new XMLHttpRequest().open("GET", "x?" + TOKEN),
+      "XMLHttpRequest.open(username)": () =>
+        new XMLHttpRequest().open("GET", "x", true, VALUE, "p"),
+      "XMLHttpRequest.send": () => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "x");
+        xhr.send(VALUE);
+        xhr.abort();
+      },
+      "XMLHttpRequest.setRequestHeader(name)": () => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "x");
+        xhr.setRequestHeader(TOKEN, "v");
+      },
+      "XMLHttpRequest.setRequestHeader(value)": () => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "x");
+        xhr.setRequestHeader("x-a", VALUE);
+      },
+      "a.href": () => { document.createElement("a").href = "x?" + TOKEN; },
+      "area.href": () => { document.createElement("area").href = "x?" + TOKEN; },
+      "document.cookie": () => {
+        document.cookie = "fxc=" + TOKEN;
+        document.cookie = "fxc=; max-age=0";
+      },
+      "document.write": () => {
+        const d = writable.contentDocument;
+        d.open(); listenIn(writable.contentWindow); d.write(VALUE); d.close();
+      },
+      "document.writeln": () => {
+        const d = writable.contentDocument;
+        d.open(); listenIn(writable.contentWindow); d.writeln(VALUE); d.close();
+      },
+      "element.after": () => { const p = host(); p.after(VALUE); },
+      "element.append": () => host().append(VALUE),
+      "element.appendChild": () => host().appendChild(parsedScript()),
+      "element.before": () => { const p = host(); p.before(VALUE); },
+      "element.insertBefore": () => host().insertBefore(parsedScript(), null),
+      "element.prepend": () => host().prepend(VALUE),
+      "element.replaceChild": () => {
+        const h = host();
+        h.appendChild(document.createElement("i"));
+        h.replaceChild(parsedScript(), h.lastChild);
+      },
+      "element.replaceChildren": () => host().replaceChildren(parsedScript()),
+      "element.replaceWith": () => {
+        const i = document.createElement("i");
+        host().appendChild(i);
+        i.replaceWith(parsedScript());
+      },
+      "element.style": () =>
+        document.createElement("p").setAttribute("style", `color: red; /*${VALUE}*/`),
+      "embed.src": () => { document.createElement("embed").src = "x?" + TOKEN; },
+      "eval": () => eval(`/*${VALUE}*/`),
+      "eventHandler": () =>
+        document.createElement("p").setAttribute("onclick", `/*${VALUE}*/`),
+      "fetch.body": () => new Request("x", {method: "POST", body: VALUE}),
+      "fetch.header(key)": () => new Request("x", {headers: {[TOKEN]: "v"}}),
+      "fetch.header(value)": () => new Request("x", {headers: {"x-a": VALUE}}),
+      "fetch.url": () => fetch("x?" + TOKEN).catch(() => {}),
+      "form.action": () => { document.createElement("form").action = "x?" + TOKEN; },
+      "iframe.src": () => { document.createElement("iframe").src = "about:blank#" + TOKEN; },
+      "iframe.srcdoc": () => { document.createElement("iframe").srcdoc = VALUE; },
+      "img.src": () => { document.createElement("img").src = "x?" + TOKEN; },
+      "img.srcset": () => { document.createElement("img").srcset = "x?" + TOKEN + " 1x"; },
+      "innerHTML": () => { document.createElement("div").innerHTML = VALUE; },
+      "insertAdjacentHTML": () => host().insertAdjacentHTML("beforeend", VALUE),
+      "insertAdjacentText": () => host().insertAdjacentText("beforeend", VALUE),
+      "localStorage.setItem": () => {
+        localStorage.setItem("fxk", VALUE);
+        localStorage.removeItem("fxk");
+      },
+      "localStorage.setItem(key)": () => {
+        localStorage.setItem(VALUE, "v");
+        localStorage.removeItem(VALUE);
+      },
+      "location.assign": () => listenIn(frame.contentWindow).location.assign("frame.html#" + TOKEN),
+      "location.hash": () => { listenIn(frame.contentWindow).location.hash = TOKEN; },
+      "location.href": () => { listenIn(frame.contentWindow).location.href = "frame.html#a" + TOKEN; },
+      "location.pathname": () => { listenIn(frame.contentWindow).location.pathname = HERE + TOKEN; },
+      "location.replace": () => listenIn(frame.contentWindow).location.replace("frame.html#b" + TOKEN),
+      "location.search": () => { listenIn(frame.contentWindow).location.search = TOKEN; },
+      "media.src": () => { document.createElement("audio").src = "x?" + TOKEN; },
+      "navigator.sendBeacon(body)": () => navigator.sendBeacon("x", VALUE),
+      "navigator.sendBeacon(url)": () => navigator.sendBeacon("x?" + TOKEN),
+      "object.data": () => { document.createElement("object").data = "x?" + TOKEN; },
+      "outerHTML": () => { host().outerHTML = VALUE; },
+      "script.innerHTML": () => { document.createElement("script").innerHTML = `/*${VALUE}*/`; },
+      "script.src": () => { document.createElement("script").src = "x?" + TOKEN; },
+      "script.text": () => { document.createElement("script").text = `/*${VALUE}*/`; },
+      "script.textContent": () => {
+        document.createElement("script").textContent = `/*${VALUE}*/`;
+      },
+      "sessionStorage.setItem": () => {
+        sessionStorage.setItem("fxk", VALUE);
+        sessionStorage.removeItem("fxk");
+      },
+      "sessionStorage.setItem(key)": () => {
+        sessionStorage.setItem(VALUE, "v");
+        sessionStorage.removeItem(VALUE);
+      },
+      "setInterval": () => clearInterval(setInterval(`/*${VALUE}*/`, 0)),
+      "setTimeout": () => clearTimeout(setTimeout(`/*${VALUE}*/`, 0)),
+      "source.src": () => { document.createElement("source").src = "x?" + TOKEN; },
+      "source.srcset": () => { document.createElement("source").srcset = "x?" + TOKEN + " 1x"; },
+      "track.src": () => { document.createElement("track").src = "x?" + TOKEN; },
+      "window.open": () => {
+        const w = window.open("about:blank#" + TOKEN);
+        if (w) {
+          w.close();
+        }
+      },
+      "window.postMessage": () => window.postMessage(VALUE, "*"),
+    };
+
+    // These navigate the frame away from the test server.
+    const NOT_DRIVEN = {
+      "location.host": "a new host leaves the test server",
+      "location.port": "a new port leaves the test server",
+      "location.protocol": "a new scheme leaves the test server",
+    };
+
+    function prefOf(sink) {
+      return "tainting.sink." + sink.replace(/\((\w+)\)$/, ".$1");
+    }
+
+    async function drive(sink) {
+      reports = [];
+      try {
+        await SINKS[sink]();
+      } catch (e) {
+        // Some sinks report and then reject the value.
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return reportsOf(sink);
+    }
+
+    function checkCanary(sink, found, reason = "untainted") {
+      is(found.length, 1, `${sink}: one report`);
+      const ops = found[0] ? canaryOps(found[0]) : [];
+      ok(ops.length > 0, `${sink}: the report has a canary operation`);
+      ok(ops.every(op => op.args[0] === TOKEN && op.args[1] === reason),
+         `${sink}: the operation names the token and ${reason}`);
+      const covered = ops.map(op => found[0].str.slice(op.begin, op.end)).join("");
+      ok(covered.includes(TOKEN), `${sink}: the ranges cover the token`);
+    }
+
+    add_task(async function setup() {
+      await SpecialPowers.pushPrefEnv({set: [
+        ["tainting.active", true],
+        ["tainting.source.canary", true],
+        ["dom.disable_open_during_load", false],
+      ]});
+      frame = await loadFrame("frame.html");
+      writable = await loadFrame("frame.html");
+    });
+
+    add_task(async function test_every_sink() {
+      const names = Object.keys(SINKS).concat(Object.keys(NOT_DRIVEN));
+      is(names.length, SpecialPowers.Services.prefs.getChildList("tainting.sink.").length,
+         "every tainting.sink.* sink is listed");
+      for (const sink of Object.keys(SINKS)) {
+        checkCanary(sink, await drive(sink));
+      }
+      for (const [sink, why] of Object.entries(NOT_DRIVEN)) {
+        todo(false, `${sink} is not driven: ${why}`);
+      }
+    });
+
+    add_task(async function test_every_sink_pref_off() {
+      for (const sink of Object.keys(SINKS)) {
+        await SpecialPowers.pushPrefEnv({set: [[prefOf(sink), false]]});
+        is((await drive(sink)).length, 0, `${sink}: nothing with ${prefOf(sink)} off`);
+        await SpecialPowers.popPrefEnv();
+      }
+    });
+
+    add_task(async function test_source_pref_off() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.source.canary", false]]});
+      is((await drive("innerHTML")).length, 0, "nothing with tainting.source.canary off");
+      is((await drive("eval")).length, 0, "nor from eval");
+      await SpecialPowers.popPrefEnv();
+    });
+
+    add_task(async function test_attacker_token_keeps_its_chain() {
+      const before = location.hash;
+      location.hash = TOKEN;
+      reports = [];
+      document.createElement("div").innerHTML = location.hash.slice(1) + "<b>";
+      const found = reportsOf("innerHTML");
+      is(found.length, 1, "a location.hash token is reported");
+      is(found[0] && canaryOps(found[0]).length, 0, "without a canary operation");
+      location.hash = before;
+    });
+
+    add_task(async function test_untainted_token_in_tainted_string() {
+      const before = location.hash;
+      location.hash = "tainted";
+      reports = [];
+      document.createElement("div").innerHTML = location.hash.slice(1) + " " + VALUE;
+      const found = reportsOf("innerHTML");
+      checkCanary("an untainted token beside location.hash", found, "untainted");
+      location.hash = before;
+    });
+
+    add_task(async function test_echo_has_no_attacker_source() {
+      const echoed = await (await fetch(`canary_echo.sjs?v=${ECHO_TOKEN}`)).json();
+      reports = [];
+      document.createElement("div").innerHTML = echoed.v;
+      const found = reportsOf("innerHTML");
+      is(found.length, 1, "a fetch.json() echo is reported once");
+      const ops = found[0] ? canaryOps(found[0]) : [];
+      ok(ops.length > 0 && ops.every(op => op.args[0] === ECHO_TOKEN &&
+                                           op.args[1] === "no attacker source"),
+         "with the reason no attacker source");
+      ok(found[0] && found[0].str.taint.some(
+           range => range.flow.some(op => op.operation === "fetch.json()")),
+         "the echo keeps its fetch.json() chain");
+    });
+
+    add_task(async function test_short_run_is_no_token() {
+      reports = [];
+      document.createElement("div").innerHTML = TOKEN.slice(0, 31) + "<b>";
+      is(reportsOf("innerHTML").length, 0, "a 31-character run reports nothing");
+    });
+
+    add_task(async function test_inserted_once() {
+      const script = parsedScript();
+      const h = host();
+      reports = [];
+      h.appendChild(script);
+      is(reportsOf("element.appendChild").length, 1, "an adopted script with a token reports");
+      h.removeChild(script);
+      reports = [];
+      h.appendChild(script);
+      is(reportsOf("element.appendChild").length, 0, "and once only");
+    });
+
+    add_task(async function test_token_beside_an_attribute_sink() {
+      const before = location.hash;
+      location.hash = "abc";
+      const video = document.createElement("video");
+      video.setAttribute("poster", "x?" + TOKEN);
+      reports = [];
+      video.src = "x?" + location.hash.slice(1);
+      is(reportsOf("media.src").length, 1, "the tainted src reports");
+      reports = [];
+      host().appendChild(video);
+      const found = reportsOf("element.appendChild");
+      is(found.length, 1, "inserting the element still reports its poster token");
+      ok(found[0] && canaryOps(found[0]).some(op => op.args[0] === TOKEN),
+         "with the canary operation on the token");
+      location.hash = before;
+    });
+
+    add_task(async function test_report_targets() {
+      await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+      const found = await drive("innerHTML");
+      ok(found[0] && typeof found[0].doc === "string" && found[0].seq > 0,
+         "the report carries doc and seq");
+      await SpecialPowers.popPrefEnv();
+    });
+
+    add_task(async function test_page_strings_stay_untainted() {
+      // Reflected attributes are a taint source unless this pref is off.
+      await SpecialPowers.pushPrefEnv({set: [["tainting.source.element.attribute", false]]});
+      const div = document.createElement("div");
+      div.className = VALUE;
+      const first = div.className;
+      reports = [];
+      document.createElement("p").innerHTML = first;
+      is(reportsOf("innerHTML").length, 1, "the class name is reported");
+      is(first.taint.length, 0, "the page's string stays untainted");
+      is(div.className.taint.length, 0, "and so does a new read of the same buffer");
+      await SpecialPowers.popPrefEnv();
+    });
+
+    // In a release build this mainly guards the privileged path against
+    // crashes: the report would go to the SpecialPowers global, which has no
+    // window.
+    add_task(async function test_privileged_caller() {
+      reports = [];
+      SpecialPowers.wrap(document.createElement("div")).innerHTML = VALUE;
+      is(reportsOf("innerHTML").length, 0, "a privileged caller reports nothing");
+    });
+
+    add_task(async function test_rope_value() {
+      const half = "a".repeat(40);
+      reports = [];
+      window.postMessage(half + VALUE + half, "*");
+      const found = reportsOf("window.postMessage");
+      checkCanary("a concatenated postMessage value", found);
+    });
+
+    add_task(async function test_workers() {
+      const source = `
+        let error = "";
+        try {
+          eval("/*${TOKEN}*/");
+          fetch("x?${TOKEN}").catch(() => {});
+        } catch (e) {
+          error = String(e);
+        }
+        postMessage(error);`;
+      const worker = new Worker(URL.createObjectURL(new Blob([source])));
+      const error = await new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
+      is(error, "", "a worker with a token runs normally");
+      worker.terminate();
+    });
+  </script>
+</head>
+<body>
+</body>
+</html>

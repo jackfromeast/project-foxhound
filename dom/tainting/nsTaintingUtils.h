@@ -84,12 +84,23 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node);
 
 // Foxhound: ReportTaintSink for the value of the attribute attr of element.
 // The sink operation's arguments are the element's description and attr.
+// *aReported, if given, tells whether a report went out.
 nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
                                   mozilla::dom::Element* element,
-                                  const nsAString& attr);
+                                  const nsAString& attr,
+                                  bool* aReported = nullptr);
 
 // Foxhound: ReportTaintSink, returning whether a report went out.
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node);
+bool ReportedTaintSink(const nsAString& str, const char* name);
+
+// Foxhound: whether a sink must look at aStr: it is tainted, or it may hold a
+// Foxtrot canary token that the canary fallback reports (taint/docs/Sinks.md).
+bool NeedsTaintSinkCheck(const nsAString& aStr);
+bool NeedsTaintSinkCheck(const nsACString& aStr);
+
+// Foxhound: tainting.active and tainting.source.canary, on the main thread.
+bool CanaryFallbackActive();
 
 nsresult ReportTaintSink(const nsACString &str, const char* name);
 
@@ -128,6 +139,8 @@ void CollectAttackerSources(const StringTaint& aTaint,
 // clears the mark. Nodes in documents loaded as data are never marked.
 void MarkTaintReported(nsINode& aNode);
 bool IsTaintReported(const nsINode& aNode);
+// Whether a run-or-load attribute of aElement carries taint, or a canary
+// token the canary fallback reports.
 bool HasRunOrLoadAttributeTaint(const mozilla::dom::Element& aElement);
 
 // Foxhound: while one lives, attributes that the network HTML parse sets with

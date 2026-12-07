@@ -250,6 +250,7 @@ EXPORTS.js.friend += [
     "../public/friend/MicroTask.h",
     "../public/friend/PerformanceHint.h",
     "../public/friend/StackLimits.h",
+    "../public/friend/TaintCanary.h",
     "../public/friend/TaintInputReport.h",
     "../public/friend/UsageStatistics.h",
     "../public/friend/WindowProxy.h",
@@ -285,6 +286,7 @@ UNIFIED_SOURCES += [
     "jsapi.cpp",
     "jsfriendapi.cpp",
     "jstaint.cpp",
+    "jstaintcanary.cpp",
 ]
 
 # Must be in SOURCES so that Glean symbols from xul will take priority over the

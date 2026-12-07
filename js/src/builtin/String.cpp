@@ -5682,6 +5682,9 @@ static bool foxhound_sink(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
   UniqueChars sinkchars = JS_EncodeStringToLatin1(cx, sink);
+  if (!sinkchars) {
+    return false;
+  }
   JS_ReportTaintSink(cx, str, sinkchars.get());
 
   args.rval().setUndefined();

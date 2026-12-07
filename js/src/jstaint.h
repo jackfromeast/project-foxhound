@@ -185,6 +185,9 @@ void RecordInputCollectionRead(JSContext* cx, JSObject* marked, HandleValue key,
                                bool present, const Value* value,
                                const char* source, const char* operation);
 
+// Whether the embedding's tainting.sink.* pref allows aSink.
+bool IsTaintSinkActive(const char* aSink);
+
 }  // namespace js
 
 #endif

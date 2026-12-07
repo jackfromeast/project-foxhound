@@ -130,6 +130,7 @@
 #include "js/friend/DumpFunctions.h"     // JS::FormatStackDump
 #include "js/friend/ErrorMessages.h"     // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"       // js::AutoCheckRecursionLimit
+#include "js/friend/TaintCanary.h"  // JS::SetTaintCanaryFallback
 #include "js/friend/TaintInputReport.h"  // JS::ReportInputRecord
 #include "js/friend/WindowProxy.h"  // js::IsWindowProxy, js::SetWindowProxyClass, js::ToWindowProxyIfWindow, js::ToWindowIfWindowProxy
 #include "js/GCAPI.h"               // JS::AutoCheckCannotGC
@@ -10076,6 +10077,13 @@ static bool SetInputObjectsEnabled(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+static bool SetTaintCanaryFallback(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  JS::SetTaintCanaryFallback(ToBoolean(args.get(0)));
+  args.rval().setUndefined();
+  return true;
+}
+
 static bool SetInputComparisonsEnabled(JSContext* cx, unsigned argc,
                                        Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -10195,6 +10203,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "setInputObjectsEnabled(on)",
 "  Foxhound: Enable or disable input-object marking and recording, flushing\n"
 "  JIT code and property caches on an off-to-on transition."),
+
+    JS_FN_HELP("setTaintCanaryFallback", SetTaintCanaryFallback, 1, 0,
+"setTaintCanaryFallback(on)",
+"  Foxhound: Report sink strings whose canary token carries no attacker\n"
+"  source, with a canary source operation on the token."),
 
     JS_FN_HELP("setInputComparisonsEnabled", SetInputComparisonsEnabled, 1, 0,
 "setInputComparisonsEnabled(on)",

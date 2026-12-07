@@ -7,6 +7,7 @@
 UNIFIED_SOURCES += [
     "TestAtomTaint.cpp",
     "TestStringTaint.cpp",
+    "TestTaintCanary.cpp",
 ]
 
 # Not unified: the IPDL headers it needs declare names the other tests use.

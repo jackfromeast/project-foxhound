@@ -50,6 +50,7 @@ struct TaintPref {
 constexpr TaintPref kSourcePrefs[] = {
     {"HashChangeEvent", StaticPrefs::tainting_source_HashChangeEvent},
     {"MessageEvent", StaticPrefs::tainting_source_MessageEvent},
+    {"MessageEvent.origin", StaticPrefs::tainting_source_MessageEvent_origin},
     {"NavigationDestination.url", StaticPrefs::tainting_source_NavigationDestination_url},
     {"NavigationHistoryEntry.url", StaticPrefs::tainting_source_NavigationHistoryEntry_url},
     {"PushMessageData", StaticPrefs::tainting_source_PushMessageData},

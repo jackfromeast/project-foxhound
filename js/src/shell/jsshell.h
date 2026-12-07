@@ -268,6 +268,8 @@ struct ShellContext {
     std::string flags;
     bool hasValue;
     std::u16string value;
+    // The names of the record's attacker and compare-only sources.
+    std::vector<std::string> taintSources;
     std::string filename;
     uint32_t line;
     uint32_t column;

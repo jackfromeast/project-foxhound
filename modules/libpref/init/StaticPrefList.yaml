@@ -19262,6 +19262,13 @@
   value: true
   mirror: always
 
+# Foxhound: MessageEvent.origin is a compare-only source. Page comparisons of
+# the origin make compare records, and sink reports leave its ranges out.
+- name: tainting.source.MessageEvent.origin
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.source.PushMessageData
   type: RelaxedAtomicBool
   value: true

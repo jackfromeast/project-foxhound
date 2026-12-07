@@ -42,6 +42,11 @@ static_assert(AttackerSourceBit("StorageEvent") != 0u &&
 constexpr uint32_t kCompareSourceMask =
     kValidAttackerSourceMask & ~kStorageAttackerSourceMask;
 
+// A string is an input when it carries one of these sources. A needle carries
+// no source of SourceMask at all, so a cookie or storage value is never a key.
+constexpr uint32_t kInputSourceMask =
+    kCompareSourceMask | kCompareOnlySourceMask;
+
 // Gecko cuts keys at 256 UTF-16 units and marks the cut, so one more unit is
 // copied. Excerpts are cut at 128.
 constexpr size_t kKeyCopyLimit = 257;
@@ -86,8 +91,13 @@ bool RecordGateOpen(JSContext* cx) {
          cx->realm() && !cx->realm()->isSystem();
 }
 
-uint32_t AttackerMask(const JSString* str) {
-  return str->isTainted() ? CollectAttackerSourceMask(str->taint()) : 0u;
+// The attacker sources and the compare-only bit of str's taint.
+uint32_t SourceMask(const JSString* str) {
+  if (!str->isTainted()) {
+    return 0u;
+  }
+  return CollectAttackerSourceMask(str->taint()) |
+         CollectCompareOnlySourceMask(str->taint());
 }
 
 // Walks the self-hosted frames between the record point and the page frame,
@@ -193,28 +203,29 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.keyLength = keyLength;
   record.hasKey = true;
   record.present = present;
-  record.taintSourceMask = haystackMask;
+  record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
+  record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
   record.value = excerpt;
   record.valueLength = excerptLength;
   JS::ReportInputRecord(cx, record);
 }
 
-// A symmetric pair: exactly one side carries an attacker source, which must
-// be one whose comparisons are recorded. Returns whether it was reported.
+// A symmetric pair: exactly one side carries a source, which must be one
+// whose comparisons are recorded. Returns whether it was reported.
 bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
                 InputCompareOp op) {
   if (lhs == rhs || !RecordGateOpen(cx)) {
     return false;
   }
-  uint32_t lhsMask = AttackerMask(lhs);
-  uint32_t rhsMask = AttackerMask(rhs);
+  uint32_t lhsMask = SourceMask(lhs);
+  uint32_t rhsMask = SourceMask(rhs);
   if ((lhsMask != 0u) == (rhsMask != 0u)) {
     return false;
   }
   JSString* haystack = lhsMask != 0u ? lhs : rhs;
   JSString* needle = lhsMask != 0u ? rhs : lhs;
   uint32_t mask = lhsMask | rhsMask;
-  if ((mask & kCompareSourceMask) == 0u || needle->empty() ||
+  if ((mask & kInputSourceMask) == 0u || needle->empty() ||
       !IsPageLevel(cx)) {
     return false;
   }
@@ -222,12 +233,12 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
   return true;
 }
 
-// The attacker mask of a directed operation's input, or 0 when the operation
-// is not recorded: the input needs a recorded source, and the needle none.
+// The source mask of a directed operation's input, or 0 when the operation is
+// not recorded: the input needs a recorded source, and the needle none.
 uint32_t DirectedInputMask(JSString* input, JSString* needle) {
-  uint32_t mask = AttackerMask(input);
-  if ((mask & kCompareSourceMask) == 0u ||
-      (needle && AttackerMask(needle) != 0u)) {
+  uint32_t mask = SourceMask(input);
+  if ((mask & kInputSourceMask) == 0u ||
+      (needle && SourceMask(needle) != 0u)) {
     return 0u;
   }
   return mask;
@@ -491,7 +502,7 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
   };
 
   RootedString search(cx, searchElement.toString());
-  const bool searchIsInput = AttackerMask(search) != 0u;
+  const bool searchIsInput = SourceMask(search) != 0u;
   if (!searchIsInput) {
     // Most searches touch no input at all, so look before rooting anything.
     JS::AutoCheckCannotGC nogc;
@@ -502,7 +513,7 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
         break;
       }
       const Value& v = nobj->getDenseElement(i);
-      if (v.isString() && AttackerMask(v.toString()) != 0u) {
+      if (v.isString() && SourceMask(v.toString()) != 0u) {
         anyInput = true;
         break;
       }

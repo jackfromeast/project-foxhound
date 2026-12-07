@@ -10042,6 +10042,16 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (record.value) {
     r.value.assign(record.value, record.valueLength);
   }
+  for (size_t i = 0; i < std::size(kAttackerSources); i++) {
+    if ((record.taintSourceMask & (uint32_t{1} << i)) != 0u) {
+      r.taintSources.emplace_back(kAttackerSources[i]);
+    }
+  }
+  if ((record.compareOnlySourceMask & kCompareOnlySourceMask) != 0u) {
+    for (std::string_view name : kCompareOnlySources) {
+      r.taintSources.emplace_back(name);
+    }
+  }
   r.filename = site.filename ? site.filename : "";
   r.line = location.line();
   r.column = location.pos();
@@ -10161,6 +10171,22 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
           !JS_DefineProperty(cx, obj, "value", value, JSPROP_ENUMERATE)) {
         return false;
       }
+    }
+    RootedObject sources(cx, JS::NewArrayObject(cx, 0));
+    if (!sources) {
+      return false;
+    }
+    uint32_t sourceIndex = 0;
+    for (const std::string& source : r.taintSources) {
+      RootedString name(cx, JS_NewStringCopyZ(cx, source.c_str()));
+      if (!name || !JS_DefineElement(cx, sources, sourceIndex++, name,
+                                     JSPROP_ENUMERATE)) {
+        return false;
+      }
+    }
+    if (!JS_DefineProperty(cx, obj, "taintSources", sources,
+                           JSPROP_ENUMERATE)) {
+      return false;
     }
     if (!JS_DefineProperty(cx, obj, "key", key, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, obj, "present",

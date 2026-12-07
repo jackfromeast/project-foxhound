@@ -2394,6 +2394,14 @@ static bool PrepareAndExecuteRegExp(MacroAssembler& masm, Register regexp,
   // Initialize MatchPairs::pairs[0]::start to MatchPair::NoMatch
   masm.store32(Imm32(MatchPair::NoMatch), firstMatchStartAddress);
 
+  // Foxhound: a tainted input is matched in C++, which records the match
+  // (vm/InputCompare.h). The pairs above tell it that nothing ran here.
+  if (InputComparisonsEnabled()) {
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(input, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   failure);
+  }
+
   // Determine the set of volatile inputs to save when calling into C++ or
   // regexp code.
   LiveGeneralRegisterSet volatileRegs;

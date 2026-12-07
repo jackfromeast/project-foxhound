@@ -25,6 +25,7 @@
 #include "js/RegExpFlags.h"  // JS::RegExpFlag, JS::RegExpFlags
 #include "util/StringBuilder.h"
 #include "vm/EqualityOperations.h"
+#include "vm/InputCompare.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
 #include "vm/RegExpObject.h"
@@ -1621,6 +1622,12 @@ static RegExpRunStatus ExecuteRegExp(JSContext* cx, HandleObject regexp,
       ExecuteRegExpImpl(cx, res, &re, input, lastIndex, matches, reobj);
   if (status == RegExpRunStatus::Error) {
     return RegExpRunStatus::Error;
+  }
+
+  // Foxhound: records the match (vm/InputCompare.h).
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    RecordInputCompareRegExp(cx, string, reobj,
+                             status == RegExpRunStatus::Success, lastIndex);
   }
 
   /* Steps 12.a.i, 12.c.i.i, 15 are done by Self-hosted function. */

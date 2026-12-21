@@ -177,6 +177,36 @@ void URL::SetSearch(const nsACString& aSearch) {
   UpdateURLSearchParams();
 }
 
+// Foxhound: an empty search or hash of a URL built from input, such as
+// new URL(location.href).search, holds no taint, so the read is noted for the
+// URLSearchParams that may be built from it (TakeEmptyLocationSearchRead).
+void URL::NoteEmptyPartOfInputURL() const {
+  if (!NS_IsMainThread() || !mParent) {
+    return;
+  }
+  nsAutoCString spec;
+  if (!mURI || NS_FAILED(mURI->GetSpec(spec)) || !spec.Taint().hasTaint()) {
+    return;
+  }
+  nsTArray<nsCString> sources;
+  CollectAttackerSources(spec.Taint(), sources);
+  if (sources.IsEmpty()) {
+    return;
+  }
+  static const char* const kNames[] = {
+      "location.href",  "location.search",      "location.hash",
+      "document.URL",   "document.documentURI", "document.baseURI",
+      "document.referrer"};
+  const char* name = "location.href";
+  for (const char* known : kNames) {
+    if (sources[0].Equals(known)) {
+      name = known;
+      break;
+    }
+  }
+  NoteEmptyLocationSearchRead(mParent, name);
+}
+
 void URL::CollectInputSources(nsTArray<nsCString>& aSources) {
   nsAutoCString spec;
   if (mURI && NS_SUCCEEDED(mURI->GetSpec(spec))) {
@@ -364,6 +394,8 @@ void URL::GetSearch(nsACString& aSearch) const {
   if (NS_SUCCEEDED(rv) && !aSearch.IsEmpty()) {
     aSearch.Insert('?', 0);
     MarkTaintOperation(aSearch, "URL.search");
+  } else {
+    NoteEmptyPartOfInputURL();
   }
   ReportRead("search", aSearch);
 }
@@ -375,6 +407,8 @@ void URL::GetHash(nsACString& aHash) const {
   if (NS_SUCCEEDED(rv) && !aHash.IsEmpty()) {
     aHash.Insert('#', 0);
     MarkTaintOperation(aHash, "URL.hash");
+  } else {
+    NoteEmptyPartOfInputURL();
   }
   ReportRead("hash", aHash);
 }

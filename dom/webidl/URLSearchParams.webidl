@@ -16,7 +16,7 @@
 interface URLSearchParams {
   [Throws]
   constructor(optional (sequence<sequence<UTF8String>> or
-                        record<UTF8String, UTF8String> or UTF8String) init = "");
+                        record<UTF8String, UTF8String> or UTF8String) init);
 
   readonly attribute unsigned long size;
 

@@ -61,11 +61,20 @@ JSObject* URLSearchParams::WrapObject(JSContext* aCx,
 /* static */
 already_AddRefed<URLSearchParams> URLSearchParams::Constructor(
     const GlobalObject& aGlobal,
-    const UTF8StringSequenceSequenceOrUTF8StringUTF8StringRecordOrUTF8String&
-        aInit,
+    const Optional<
+        UTF8StringSequenceSequenceOrUTF8StringUTF8StringRecordOrUTF8String>&
+        aOptionalInit,
     ErrorResult& aRv) {
   RefPtr<URLSearchParams> sp =
       new URLSearchParams(aGlobal.GetAsSupports(), nullptr);
+
+  // Foxhound: init is optional without a default in the WebIDL, so that a
+  // URLSearchParams built with no argument, which a page fills itself, never
+  // takes an empty input read as its source.
+  if (!aOptionalInit.WasPassed()) {
+    return sp.forget();
+  }
+  const auto& aInit = aOptionalInit.Value();
 
   if (aInit.IsUTF8String()) {
     const auto& input = aInit.GetAsUTF8String();
@@ -74,9 +83,10 @@ already_AddRefed<URLSearchParams> URLSearchParams::Constructor(
     } else {
       sp->ParseInput(input);
     }
-    if ((input.IsEmpty() || input.EqualsLiteral("?")) &&
-        TakeEmptyLocationSearchRead(aGlobal.GetAsSupports())) {
-      sp->mFromEmptyLocationSearch = true;
+    if (input.IsEmpty() || input.EqualsLiteral("?") || input.EqualsLiteral("#")) {
+      if (const char* source = TakeEmptyLocationSearchRead(aGlobal.GetAsSupports())) {
+        sp->mFromEmptySource = source;
+      }
     }
   } else if (aInit.IsUTF8StringSequenceSequence()) {
     const Sequence<Sequence<nsCString>>& list =
@@ -244,8 +254,8 @@ void URLSearchParams::CollectInputSources(nsTArray<nsCString>& aSources) const {
   if (aSources.IsEmpty() && mObserver) {
     mObserver->CollectInputSources(aSources);
   }
-  if (aSources.IsEmpty() && mFromEmptyLocationSearch) {
-    aSources.AppendElement("location.search"_ns);
+  if (aSources.IsEmpty() && mFromEmptySource) {
+    aSources.AppendElement(nsDependentCString(mFromEmptySource));
   }
 }
 

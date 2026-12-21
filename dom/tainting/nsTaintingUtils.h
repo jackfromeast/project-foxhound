@@ -222,7 +222,9 @@ bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
 // URLSearchParams built from it would report no source. Location notes an
 // empty read for its global, and the next URLSearchParams built from an empty
 // string in that global takes location.search as its source. Main thread only.
-void NoteEmptyLocationSearchRead(nsISupports* aGlobal);
-bool TakeEmptyLocationSearchRead(nsISupports* aGlobal);
+void NoteEmptyLocationSearchRead(nsISupports* aGlobal,
+                                 const char* aSource = "location.search");
+// The source of the noted read, or nullptr when none is pending for aGlobal.
+const char* TakeEmptyLocationSearchRead(nsISupports* aGlobal);
 
 #endif /* nsTaintingUtils_h__ */

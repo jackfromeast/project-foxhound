@@ -129,6 +129,7 @@ class URL final : public URLSearchParamsObserver, public nsWrapperCache {
 
   // Foxhound: records the read of a component.
   void ReportRead(const char* aOperation, const nsACString& aValue) const;
+  void NoteEmptyPartOfInputURL() const;
 
  private:
   void SetSearchInternal(const nsACString& aSearch);

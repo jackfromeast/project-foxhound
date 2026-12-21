@@ -152,6 +152,11 @@ void Location::GetHash(nsACString& aHash, nsIPrincipal& aSubjectPrincipal,
 
   if (!mCachedHash.IsVoid()) {
     aHash = mCachedHash;
+    if (aHash.IsEmpty()) {
+      if (nsIGlobalObject* entry = GetEntryGlobal()) {
+        NoteEmptyLocationSearchRead(entry, "location.hash");
+      }
+    }
     return;
   }
 
@@ -174,6 +179,8 @@ void Location::GetHash(nsACString& aHash, nsIPrincipal& aSubjectPrincipal,
     aHash.SetCapacity(ref.Length() + 1);
     aHash.Assign('#');
     aHash.Append(ref);
+  } else if (nsIGlobalObject* entry = GetEntryGlobal()) {
+    NoteEmptyLocationSearchRead(entry, "location.hash");
   }
 
   // Foxhound: location.hash source.

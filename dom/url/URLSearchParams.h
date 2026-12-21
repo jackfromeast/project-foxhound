@@ -69,8 +69,9 @@ class URLSearchParams final : public nsISupports, public nsWrapperCache {
 
   static already_AddRefed<URLSearchParams> Constructor(
       const GlobalObject& aGlobal,
-      const UTF8StringSequenceSequenceOrUTF8StringUTF8StringRecordOrUTF8String&
-          aInit,
+      const Optional<
+          UTF8StringSequenceSequenceOrUTF8StringUTF8StringRecordOrUTF8String>&
+          aOptionalInit,
       ErrorResult& aRv);
 
   void ParseInput(const nsACString& aInput);
@@ -121,7 +122,8 @@ class URLSearchParams final : public nsISupports, public nsWrapperCache {
   UniquePtr<URLParams> mParams;
   // Foxhound: built from an empty location.search (see
   // TakeEmptyLocationSearchRead).
-  bool mFromEmptyLocationSearch = false;
+  // The static name of that source, such as "location.search".
+  const char* mFromEmptySource = nullptr;
   nsCOMPtr<nsISupports> mParent;
   RefPtr<URLSearchParamsObserver> mObserver;
 };

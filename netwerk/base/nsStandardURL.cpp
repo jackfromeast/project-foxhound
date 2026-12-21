@@ -5,6 +5,7 @@
  * Modifications Copyright SAP SE. 2019-2021.  All rights reserved.
  */
 
+#include <algorithm>
 #include "ipc/IPCMessageUtils.h"
 
 #include "nsASCIIMask.h"
@@ -446,6 +447,32 @@ nsresult nsStandardURL::NormalizeIDN(const nsACString& aHost,
   return NS_OK;
 }
 
+
+// Foxhound: the taint of |aAfter|, a copy of |aBefore| that a URL parser
+// rebuilt by dropping characters (dot segments, repeated slashes). Each tainted
+// run of |aBefore| keeps its flow on the longest suffix of it, at least three
+// characters long, that |aAfter| still holds at or after the previous match.
+static SafeStringTaint RetaintRebuiltString(const nsACString& aBefore,
+                                            const StringTaint& aBeforeTaint,
+                                            const nsACString& aAfter) {
+  SafeStringTaint out;
+  int32_t from = 0;
+  for (const TaintRange& range : aBeforeTaint) {
+    uint32_t begin = range.begin();
+    uint32_t end = std::min<uint32_t>(range.end(), aBefore.Length());
+    for (uint32_t start = begin; start + 3 <= end || (start == begin && start < end); start++) {
+      const nsDependentCSubstring run = Substring(aBefore, start, end - start);
+      int32_t at = aAfter.Find(run, from);
+      if (at >= 0) {
+        out.append(TaintRange(at, at + run.Length(), range.flow()));
+        from = at + run.Length();
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 void nsStandardURL::CoalescePath(char* path) {
   auto resultCoalesceDirs = net_CoalesceDirs(path);
   int32_t newLen = strlen(path);
@@ -812,7 +839,26 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
   }
 
   if (mDirectory.mLen > 0) {
-    CoalescePath(buf + mDirectory.mPos);
+    // Foxhound: coalescing shifts the characters after a removed dot segment,
+    // so the taint of the path and what follows it is matched again.
+    const uint32_t pathStart = mDirectory.mPos;
+    nsAutoCString pathBefore;
+    SafeStringTaint pathBeforeTaint;
+    const bool pathTainted = mSpec.Taint().hasTaint();
+    if (pathTainted) {
+      pathBefore.Assign(buf + pathStart);
+      pathBeforeTaint = mSpec.Taint().safeSubTaint(pathStart, pathStart + pathBefore.Length());
+    }
+    CoalescePath(buf + pathStart);
+    if (pathTainted) {
+      nsDependentCString pathAfter(buf + pathStart);
+      if (!pathAfter.Equals(pathBefore)) {
+        SafeStringTaint pathAfterTaint =
+            RetaintRebuiltString(pathBefore, pathBeforeTaint, pathAfter);
+        mSpec.Taint().clearAfter(pathStart);
+        mSpec.Taint().concat(pathAfterTaint, pathStart);
+      }
+    }
   }
   mSpec.Truncate(strlen(buf));
   NS_ASSERTION(mSpec.Length() <= approxLen,
@@ -2519,6 +2565,14 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
     return NS_ERROR_OUT_OF_MEMORY;
   }
 
+  // Foxhound: the dot segments coalesced below shift the characters after
+  // them, so the taint is matched again on the rebuilt string.
+  nsAutoCString resultBefore;
+  const bool resultTainted = taint.hasTaint();
+  if (resultTainted) {
+    resultBefore.Assign(result);
+  }
+
   if (resultPath) {
     constexpr uint32_t slashDriveSpecifierLength = sizeof("/C:") - 1;
     // starting with file:C:/*
@@ -2558,7 +2612,11 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
   // after any directory coalescence. This is not completely accurate
   // as it doesn't take into account if only part of the relative path
   // is tainted. Full implementation needs instrumentation of net_CoalesceDirs
-  taint.subtaint(0, strlen(result));
+  if (resultTainted && !resultBefore.Equals(result)) {
+    taint = RetaintRebuiltString(resultBefore, taint, nsDependentCString(result));
+  } else {
+    taint.subtaint(0, strlen(result));
+  }
   out.Adopt(result);
   out.AssignTaint(taint);
   return NS_OK;

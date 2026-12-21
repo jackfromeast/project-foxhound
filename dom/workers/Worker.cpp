@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "Worker.h"
+#include "nsTaintingUtils.h"
 
 #include "EventWithOptionsRunnable.h"
 #include "MessageEventRunnable.h"
@@ -33,6 +34,11 @@ already_AddRefed<Worker> Worker::Constructor(
     const GlobalObject& aGlobal, const TrustedScriptURLOrUSVString& aScriptURL,
     const WorkerOptions& aOptions, ErrorResult& aRv) {
   JSContext* cx = aGlobal.Context();
+
+  // Foxhound: Sink: a worker runs the script at this URL.
+  if (aScriptURL.IsUSVString()) {
+    ReportTaintSink(aScriptURL.GetAsUSVString(), "Worker");
+  }
 
   nsCOMPtr<nsIGlobalObject> globalObject =
       do_QueryInterface(aGlobal.GetAsSupports());

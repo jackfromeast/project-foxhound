@@ -6,6 +6,8 @@
 
 #include "vm/Modules.h"
 
+#include "jsapi.h"  // JS_ReportTaintSink
+
 #include "mozilla/Assertions.h"  // MOZ_ASSERT
 #include "mozilla/ScopeExit.h"
 #include "mozilla/Utf8.h"  // mozilla::Utf8Unit
@@ -2863,6 +2865,12 @@ static bool TryStartDynamicModuleImport(JSContext* cx, HandleScript script,
                                         ImportPhase phase) {
   RootedString specifier(cx, ToString(cx, specifierArg));
   if (!specifier) {
+    return false;
+  }
+
+  // Foxhound: a dynamic import loads and runs the script its specifier names.
+  if (specifier->taint().hasTaint() &&
+      !JS_ReportTaintSink(cx, specifier, "import()")) {
     return false;
   }
 

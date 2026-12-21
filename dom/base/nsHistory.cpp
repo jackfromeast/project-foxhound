@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "nsHistory.h"
+#include "nsTaintingUtils.h"
 
 #include "jsapi.h"
 #include "mozilla/RefPtr.h"
@@ -181,6 +182,10 @@ void nsHistory::PushOrReplaceState(JSContext* aCx, JS::Handle<JS::Value> aData,
 
     return;
   }
+
+  // Foxhound: Sink: the URL a page puts in history is the address it shows
+  // and the one a router then navigates by.
+  ReportTaintSink(aUrl, aReplace ? "history.replaceState" : "history.pushState");
 
   if (!win->HasActiveDocument()) {
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);

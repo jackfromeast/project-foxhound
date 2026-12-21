@@ -226,6 +226,14 @@ void URL::GetOrigin(nsACString& aOrigin) const {
   if (NS_WARN_IF(NS_FAILED(rv))) {
     aOrigin.Truncate();
   }
+  // Foxhound: the origin is serialized from the principal, which holds no
+  // taint; it starts the spec, whose taint it takes.
+  nsAutoCString spec;
+  if (!aOrigin.IsEmpty() && NS_SUCCEEDED(URI()->GetSpec(spec)) &&
+      spec.Taint().hasTaint() && StringBeginsWith(spec, aOrigin)) {
+    aOrigin.AssignTaint(spec.Taint().safeSubTaint(0, aOrigin.Length()));
+    MarkTaintOperation(aOrigin, "URL.origin");
+  }
   ReportRead("origin", aOrigin);
 }
 

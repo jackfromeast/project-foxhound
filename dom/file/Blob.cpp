@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "Blob.h"
+#include "nsTaintingUtils.h"
 
 #include "EmptyBlobImpl.h"
 #include "File.h"
@@ -235,6 +236,13 @@ already_AddRefed<Blob> Blob::Constructor(
   nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(aGlobal.GetAsSupports());
   MOZ_ASSERT(global);
   if (aData.WasPassed()) {
+    // Foxhound: Sink: text that becomes a Blob can run as a worker or a
+    // module script through a blob: URL.
+    for (const BlobPart& part : aData.Value()) {
+      if (part.IsUTF8String()) {
+        ReportTaintSink(part.GetAsUTF8String(), "Blob");
+      }
+    }
     nsAutoString type(aBag.mType);
     MakeValidBlobType(type);
     impl->InitializeBlob(aData.Value(), type,

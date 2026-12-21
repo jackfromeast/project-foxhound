@@ -34,7 +34,7 @@ namespace {
 
 // The value as a JSON string literal writes it, without the quotes, or empty
 // when that is the value itself. With aSlash, "/" is written as "\\/" too.
-nsCString JsonEscaped(const nsCString& aValue, bool aSlash) {
+nsCString JsonEscaped(const nsCString& aValue, bool aSlash, bool aHtml = false) {
   nsCString out;
   bool changed = false;
   for (uint32_t i = 0; i < aValue.Length(); i++) {
@@ -53,6 +53,19 @@ nsCString JsonEscaped(const nsCString& aValue, bool aSlash) {
           changed = true;
         } else {
           out.Append('/');
+        }
+        break;
+      case '<':
+      case '>':
+      case '&':
+      case '\'':
+        // React and Next.js write these as \u003c and so on, so that the JSON
+        // cannot close the script element it sits in.
+        if (aHtml) {
+          out.AppendPrintf("\\u%04x", c);
+          changed = true;
+        } else {
+          out.Append(char(c));
         }
         break;
       default:
@@ -95,6 +108,8 @@ ReflectionMatcher::ReflectionMatcher(
     // literal escapes it, so the escaped forms are searched as well.
     add(JsonEscaped(aCandidates[i].value(), false), i, false);
     add(JsonEscaped(aCandidates[i].value(), true), i, false);
+    add(JsonEscaped(aCandidates[i].value(), false, true), i, false);
+    add(JsonEscaped(aCandidates[i].value(), true, true), i, false);
   }
   for (const nsCString& needle : needles) {
     mUtf8.mNeedles.AppendElement()->AppendElements(needle.BeginReading(),

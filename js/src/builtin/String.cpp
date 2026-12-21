@@ -5163,6 +5163,17 @@ JSObject* StringObject::createPrototype(JSContext* cx, JSProtoKey key) {
   return proto;
 }
 
+// Foxhound: privileged code reads taint whatever the page API pref says. Off
+// the main thread no realm is system, so a worker's debugger global, where
+// collectors run in workers, is named by its class.
+static bool SeesTaintApi(JSContext* cx) {
+  if (JS::Prefs::tainting_page_api() || cx->realm()->isSystem()) {
+    return true;
+  }
+  const char* name = JS::GetClass(cx->global())->name;
+  return name && strcmp(name, "WorkerDebuggerGlobalScope") == 0;
+}
+
 static bool StringClassFinish(JSContext* cx, HandleObject ctor,
                               HandleObject proto) {
   Handle<NativeObject*> nativeProto = proto.as<NativeObject>();
@@ -5192,8 +5203,7 @@ static bool StringClassFinish(JSContext* cx, HandleObject ctor,
     return false;
   }
 
-  // Foxhound: privileged code reads taint whatever the pref says.
-  if (JS::Prefs::tainting_page_api() || cx->realm()->isSystem()) {
+  if (SeesTaintApi(cx)) {
     if (!JS_DefineFunctions(cx, cx->global(), string_taint_functions) ||
         !JS_DefineFunctions(cx, ctor, string_taint_static_methods) ||
         !JS_DefineFunctions(cx, proto, string_taint_methods) ||

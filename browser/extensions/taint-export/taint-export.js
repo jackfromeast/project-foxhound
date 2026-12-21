@@ -41,7 +41,6 @@
           // Validate the URL
           if (!url || url === "") {
             cachedExportUrl = "";
-            console.info("[Taint-Export] No export URL configured");
             return { url: "", singleMode: false };
           }
 
@@ -156,11 +155,12 @@
     }
   }
 
-  // Initialize and start listening for events
-  console.info("[Taint-Export] Starting Taint Export Service");
-
+  // Foxhound: the service runs only with an export URL, and logs nothing
+  // otherwise, since a page's console would show it.
   initializeConfig().then(() => {
-    // Only add listener after initialization completes
+    if (!cachedExportUrl) {
+      return;
+    }
     window.addEventListener('__taintreport', handleTaintReport);
     console.info("[Taint-Export] Ready to export taint flows");
   });

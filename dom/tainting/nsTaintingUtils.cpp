@@ -8,6 +8,7 @@
  */
 
 #include "nsTaintingUtils.h"
+#include "mozilla/dom/ScriptSettings.h"
 
 #include <algorithm>
 #include <iterator>
@@ -738,6 +739,16 @@ static nsresult DispatchSinkString(JSContext* cx, const Str& str,
 }
 
 // NS_ERROR_FAILURE where a report could not go out, NS_OK otherwise.
+// Foxhound: the context a DOM sink reports on. A worker thread has no JSAPI
+// entry for nsContentUtils to find while its script calls a DOM method, so
+// the worker's own context is used.
+static JSContext* TaintSinkContext() {
+  if (JSContext* cx = nsContentUtils::GetCurrentJSContext()) {
+    return cx;
+  }
+  return NS_IsMainThread() ? nullptr : mozilla::dom::danger::GetJSContext();
+}
+
 static nsresult CheckReportable(JSContext* cx) {
   if (!cx) {
     return NS_ERROR_FAILURE;
@@ -798,12 +809,12 @@ nsresult ReportTaintSink(JSContext *cx, const nsACString &str, const char* name)
 
 nsresult ReportTaintSink(const nsAString &str, const char* name, const nsAString &arg)
 {
-  return ReportTaintSink(nsContentUtils::GetCurrentJSContext(), str, name, arg);
+  return ReportTaintSink(TaintSinkContext(), str, name, arg);
 }
 
 nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAString &arg)
 {
-  return ReportTaintSink(nsContentUtils::GetCurrentJSContext(), str, name, arg);
+  return ReportTaintSink(TaintSinkContext(), str, name, arg);
 }
 
 // Sinks that report an attribute value of the node while it is set.
@@ -960,12 +971,12 @@ bool ReportedTaintSink(const nsAString& str, const char* name) {
 
 nsresult ReportTaintSink(const nsAString &str, const char* name)
 {
-  return ReportTaintSink(nsContentUtils::GetCurrentJSContext(), str, name);
+  return ReportTaintSink(TaintSinkContext(), str, name);
 }
 
 nsresult ReportTaintSink(const nsACString &str, const char* name)
 {
-  return ReportTaintSink(nsContentUtils::GetCurrentJSContext(), str, name);
+  return ReportTaintSink(TaintSinkContext(), str, name);
 }
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name)

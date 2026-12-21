@@ -1331,3 +1331,28 @@ bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
   }
   return false;
 }
+
+
+namespace {
+// Compared, never dereferenced.
+const void* sEmptyLocationSearchGlobal = nullptr;
+}  // namespace
+
+void NoteEmptyLocationSearchRead(nsISupports* aGlobal) {
+  if (NS_IsMainThread()) {
+    nsCOMPtr<nsISupports> canonical = do_QueryInterface(aGlobal);
+    sEmptyLocationSearchGlobal = canonical.get();
+  }
+}
+
+bool TakeEmptyLocationSearchRead(nsISupports* aGlobal) {
+  if (!NS_IsMainThread() || !aGlobal) {
+    return false;
+  }
+  nsCOMPtr<nsISupports> canonical = do_QueryInterface(aGlobal);
+  if (sEmptyLocationSearchGlobal != canonical.get()) {
+    return false;
+  }
+  sEmptyLocationSearchGlobal = nullptr;
+  return true;
+}

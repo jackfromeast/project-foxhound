@@ -218,4 +218,11 @@ void RememberTaintedBinaryString(const nsAString& aBinary);
 bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
                         uint32_t aDecodedLength, StringTaint& aOut);
 
+// Foxhound: an empty location.search can hold no taint, so a
+// URLSearchParams built from it would report no source. Location notes an
+// empty read for its global, and the next URLSearchParams built from an empty
+// string in that global takes location.search as its source. Main thread only.
+void NoteEmptyLocationSearchRead(nsISupports* aGlobal);
+bool TakeEmptyLocationSearchRead(nsISupports* aGlobal);
+
 #endif /* nsTaintingUtils_h__ */

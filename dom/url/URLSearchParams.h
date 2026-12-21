@@ -119,6 +119,9 @@ class URLSearchParams final : public nsISupports, public nsWrapperCache {
                   Maybe<uint32_t> aCount = Nothing()) const;
 
   UniquePtr<URLParams> mParams;
+  // Foxhound: built from an empty location.search (see
+  // TakeEmptyLocationSearchRead).
+  bool mFromEmptyLocationSearch = false;
   nsCOMPtr<nsISupports> mParent;
   RefPtr<URLSearchParamsObserver> mObserver;
 };

@@ -616,6 +616,8 @@ void Location::GetSearch(nsACString& aSearch, nsIPrincipal& aSubjectPrincipal,
     aSearch.Assign('?');
     aSearch.Append(search);
     MarkTaintSource(aSearch, "location.search");
+  } else if (nsIGlobalObject* entry = GetEntryGlobal()) {
+    NoteEmptyLocationSearchRead(entry);
   }
 }
 

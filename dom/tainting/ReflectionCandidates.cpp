@@ -21,6 +21,7 @@
 #include "nsIURIMutator.h"
 #include "nsNetUtil.h"
 #include "nsReadableUtils.h"
+#include "mozilla/Base64.h"
 
 namespace mozilla::dom {
 
@@ -281,6 +282,117 @@ void ReflectionSubToken(const nsACString& aValue, nsACString& aOut) {
   }
 }
 
+namespace {
+
+// Foxhound: the string fields of a JSON object, as "name" and value pairs, for
+// a parameter that carries JSON, plain or base64. A server that decodes such a
+// parameter writes back a field, not the parameter.
+void JsonStringFields(const nsACString& aJson,
+                      nsTArray<std::pair<nsCString, nsCString>>& aOut) {
+  const char* p = aJson.BeginReading();
+  const char* end = aJson.EndReading();
+  nsCString lastString;
+  bool lastWasName = false;
+  while (p < end && aOut.Length() < 32) {
+    if (*p != '"') {
+      if (*p == ':') {
+        lastWasName = true;
+      } else if (*p == ',' || *p == '{' || *p == '[') {
+        lastWasName = false;
+      }
+      p++;
+      continue;
+    }
+    nsCString str;
+    p++;
+    while (p < end && *p != '"') {
+      if (*p == '\\' && p + 1 < end) {
+        p++;
+        switch (*p) {
+          case 'n': str.Append('\n'); break;
+          case 't': str.Append('\t'); break;
+          case 'r': str.Append('\r'); break;
+          case 'u': {
+            if (p + 4 < end) {
+              uint32_t cp = 0;
+              bool ok = true;
+              for (int i = 1; i <= 4; i++) {
+                int v = HexValue(p[i]);
+                ok &= v >= 0;
+                cp = cp * 16 + (v < 0 ? 0 : v);
+              }
+              if (ok && cp < 0x80) {
+                str.Append(char(cp));
+                p += 4;
+                break;
+              }
+            }
+            str.Append('u');
+            break;
+          }
+          default: str.Append(*p);
+        }
+      } else {
+        str.Append(*p);
+      }
+      p++;
+    }
+    p++;
+    if (lastWasName) {
+      aOut.EmplaceBack(lastString, str);
+      lastWasName = false;
+    }
+    lastString = str;
+  }
+}
+
+bool LooksLikeJson(const nsACString& aText) {
+  for (uint32_t i = 0; i < aText.Length(); i++) {
+    char c = aText[i];
+    if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+      continue;
+    }
+    return c == '{' || c == '[';
+  }
+  return false;
+}
+
+// The JSON a parameter value carries: the value itself, or its base64
+// (standard or URL-safe) decoding.
+bool NestedJson(const nsACString& aValue, nsACString& aOut) {
+  if (LooksLikeJson(aValue)) {
+    aOut.Assign(aValue);
+    return true;
+  }
+  if (aValue.Length() < 8) {
+    return false;
+  }
+  nsAutoCString b64;
+  for (uint32_t i = 0; i < aValue.Length(); i++) {
+    char c = aValue[i];
+    if (c == '-') {
+      b64.Append('+');
+    } else if (c == '_') {
+      b64.Append('/');
+    } else if (IsAsciiAlphanumeric(c) || c == '+' || c == '/' || c == '=') {
+      b64.Append(c);
+    } else {
+      return false;
+    }
+  }
+  while (b64.Length() % 4) {
+    b64.Append('=');
+  }
+  nsAutoCString decoded;
+  if (NS_FAILED(Base64Decode(b64, decoded)) || !LooksLikeJson(decoded)) {
+    return false;
+  }
+  aOut.Assign(decoded);
+  return true;
+}
+
+}  // namespace
+
 void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
                            nsTArray<net::ReflectionCandidate>& aOut) {
   nsAutoCString query;
@@ -317,6 +429,31 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
                                                 EmptyCString(),
                                                 EmptyCString()));
     added++;
+    nsAutoCString json;
+    if (!NestedJson(value, json)) {
+      continue;
+    }
+    nsTArray<std::pair<nsCString, nsCString>> fields;
+    JsonStringFields(json, fields);
+    for (auto& [name, field] : fields) {
+      if (added == kReflectionMaxCandidatesPerUrl) {
+        return;
+      }
+      if (!IsReflectionCandidateValue(field, aURI, minLength)) {
+        continue;
+      }
+      nsAutoCString nestedKey(key);
+      nestedKey.Append('.');
+      nestedKey.Append(name);
+      CutUTF8(nestedKey, kReflectionKeyCutBytes);
+      nsAutoCString nestedSubToken;
+      ReflectionSubToken(field, nestedSubToken);
+      aOut.AppendElement(net::ReflectionCandidate(nestedKey, keyCut, field,
+                                                  nestedSubToken, aUrlIndex,
+                                                  false, false, EmptyCString(),
+                                                  EmptyCString()));
+      added++;
+    }
   }
 }
 

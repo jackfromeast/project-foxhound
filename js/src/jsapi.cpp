@@ -5451,6 +5451,12 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   if (!reportStr->isTainted()) {
     return false;
   }
+  // Foxhound: without the page taint API the sink coverage above is all a
+  // flow leaves, so neither the page, its console nor the browser's output
+  // shows it.
+  if (!JS::Prefs::tainting_page_api() && !cx->realm()->isSystem()) {
+    return false;
+  }
 
   // Foxhound: the sink operation is built first, since its arguments can run
   // page code and GC. Every failure from here on clears its exception and

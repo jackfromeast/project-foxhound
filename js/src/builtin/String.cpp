@@ -756,6 +756,11 @@ static const JSFunctionSpec string_functions[] = {
     JS_FN("encodeURI", str_encodeURI, 1, JSPROP_RESOLVING),
     JS_FN("decodeURIComponent", str_decodeURI_Component, 1, JSPROP_RESOLVING),
     JS_FN("encodeURIComponent", str_encodeURI_Component, 1, JSPROP_RESOLVING),
+    JS_FS_END,
+};
+
+/* Foxhound: the global taint API, defined by StringClassFinish. */
+static const JSFunctionSpec string_taint_functions[] = {
     JS_FN("foxhound", str_foxhound, 1, JSPROP_RESOLVING),
     JS_FN("foxhound_sink", foxhound_sink, 2, JSPROP_RESOLVING),
     JS_FS_END,
@@ -4765,9 +4770,12 @@ static const JSFunctionSpec string_methods[] = {
     JS_FN("isWellFormed", str_isWellFormed, 0, 0),
     JS_FN("toWellFormed", str_toWellFormed, 0, 0),
 
-    /* Foxhound: add untaint method to strings. */
-    JS_FN("untaint", str_untaint, 0, 0),
+    JS_FS_END,
+};
 
+/* Foxhound: the taint API, defined by StringClassFinish. */
+static const JSFunctionSpec string_taint_methods[] = {
+    JS_FN("untaint", str_untaint, 0, 0),
     JS_FS_END,
 };
 
@@ -5106,9 +5114,12 @@ static const JSFunctionSpec string_static_methods[] = {
 
     JS_SELF_HOSTED_FN("raw", "String_static_raw", 1, 0),
 
-    // Foxhound: Helper function for manual taint sources.
-    JS_FN("tainted",              str_tainted,          1,0),
+    JS_FS_END,
+};
 
+// Foxhound: Helper function for manual taint sources.
+static const JSFunctionSpec string_taint_static_methods[] = {
+    JS_FN("tainted", str_tainted, 1, 0),
     JS_FS_END,
 };
 
@@ -5152,6 +5163,17 @@ JSObject* StringObject::createPrototype(JSContext* cx, JSProtoKey key) {
   return proto;
 }
 
+// Foxhound: privileged code reads taint whatever the page API pref says. Off
+// the main thread no realm is system, so a worker's debugger global, where
+// collectors run in workers, is named by its class.
+static bool SeesTaintApi(JSContext* cx) {
+  if (JS::Prefs::tainting_page_api() || cx->realm()->isSystem()) {
+    return true;
+  }
+  const char* name = JS::GetClass(cx->global())->name;
+  return name && strcmp(name, "WorkerDebuggerGlobalScope") == 0;
+}
+
 static bool StringClassFinish(JSContext* cx, HandleObject ctor,
                               HandleObject proto) {
   Handle<NativeObject*> nativeProto = proto.as<NativeObject>();
@@ -5181,6 +5203,15 @@ static bool StringClassFinish(JSContext* cx, HandleObject ctor,
     return false;
   }
 
+  if (SeesTaintApi(cx)) {
+    if (!JS_DefineFunctions(cx, cx->global(), string_taint_functions) ||
+        !JS_DefineFunctions(cx, ctor, string_taint_static_methods) ||
+        !JS_DefineFunctions(cx, proto, string_taint_methods) ||
+        !JS_DefineProperties(cx, proto, string_taint_properties)) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -5191,7 +5222,7 @@ const ClassSpec StringObject::classSpec_ = {
     string_static_methods,
     nullptr,
     string_methods,
-    string_taint_properties,    
+    nullptr,
     StringClassFinish,
 };
 

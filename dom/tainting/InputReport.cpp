@@ -21,6 +21,7 @@
 #include "mozilla/EventDispatcher.h"
 #include "mozilla/Preferences.h"
 #include "mozilla/RandomNum.h"
+#include "mozilla/StaticPrefs_javascript.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CustomEvent.h"
 #include "mozilla/dom/Document.h"
@@ -1225,6 +1226,11 @@ void InputReportBuffer::Dispatch(
     JS::Rooted<JS::Value> detailValue(cx, JS::ObjectValue(*detail));
     event->InitCustomEvent(cx, u"__inputreport"_ns, true, false, detailValue);
     event->SetTrusted(true);
+    // Foxhound: without the page taint API only the system group, which
+    // privileged listeners join, gets the report.
+    if (!StaticPrefs::javascript_options_tainting_page_api()) {
+      event->WidgetEventPtr()->mFlags.mOnlySystemGroupDispatchInContent = true;
+    }
   }
   JSContext* cx = danger::GetJSContext();
   JS::AutoTaintReportDispatch dispatching(cx);

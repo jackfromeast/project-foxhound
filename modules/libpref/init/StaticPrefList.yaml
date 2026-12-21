@@ -9399,6 +9399,17 @@
   mirror: always
   set_spidermonkey_pref: startup
 
+# Foxhound: whether page script sees the taint API, String.prototype.taint,
+# String.prototype.untaint and String.tainted, and the __taintreport and
+# __inputreport events. Turned off, the browser still tracks taint and
+# privileged code still gets the input reports, so a page cannot tell it from
+# Firefox by these.
+- name: javascript.options.tainting_page_api
+  type: bool
+  value: true
+  mirror: always
+  set_spidermonkey_pref: startup
+
 # Whether object fuses are used to optimize constant properties on all JS
 # objects that are used as prototypes.
 - name: javascript.options.objectfuse_for_all_protos

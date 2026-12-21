@@ -30,6 +30,48 @@ uint32_t Slot(uint32_t aHash, uint32_t aSlots) {
 
 }  // namespace
 
+namespace {
+
+// The value as a JSON string literal writes it, without the quotes, or empty
+// when that is the value itself. With aSlash, "/" is written as "\\/" too.
+nsCString JsonEscaped(const nsCString& aValue, bool aSlash) {
+  nsCString out;
+  bool changed = false;
+  for (uint32_t i = 0; i < aValue.Length(); i++) {
+    unsigned char c = static_cast<unsigned char>(aValue[i]);
+    switch (c) {
+      case '"': out.AppendLiteral("\\\""); changed = true; break;
+      case '\\': out.AppendLiteral("\\\\"); changed = true; break;
+      case '\b': out.AppendLiteral("\\b"); changed = true; break;
+      case '\f': out.AppendLiteral("\\f"); changed = true; break;
+      case '\n': out.AppendLiteral("\\n"); changed = true; break;
+      case '\r': out.AppendLiteral("\\r"); changed = true; break;
+      case '\t': out.AppendLiteral("\\t"); changed = true; break;
+      case '/':
+        if (aSlash) {
+          out.AppendLiteral("\\/");
+          changed = true;
+        } else {
+          out.Append('/');
+        }
+        break;
+      default:
+        if (c < 0x20) {
+          out.AppendPrintf("\\u%04x", c);
+          changed = true;
+        } else {
+          out.Append(char(c));
+        }
+    }
+  }
+  if (!changed) {
+    out.Truncate();
+  }
+  return out;
+}
+
+}  // namespace
+
 ReflectionMatcher::ReflectionMatcher(
     const nsTArray<net::ReflectionCandidate>& aCandidates) {
   nsTArray<nsCString> needles;
@@ -49,6 +91,10 @@ ReflectionMatcher::ReflectionMatcher(
   for (uint32_t i = 0; i < aCandidates.Length(); i++) {
     add(aCandidates[i].value(), i, false);
     add(aCandidates[i].subToken(), i, true);
+    // Foxhound: a server that puts the value in a JSON or script string
+    // literal escapes it, so the escaped forms are searched as well.
+    add(JsonEscaped(aCandidates[i].value(), false), i, false);
+    add(JsonEscaped(aCandidates[i].value(), true), i, false);
   }
   for (const nsCString& needle : needles) {
     mUtf8.mNeedles.AppendElement()->AppendElements(needle.BeginReading(),

@@ -208,4 +208,14 @@ void MarkRunOrLoadTaintReported(nsINode& aRoot);
 // nodes a markup sink such as innerHTML just parsed.
 void MarkParsedTaintReported(nsINode& aParent);
 
+// Foxhound: bytes carry no taint, so text that becomes bytes (atob's binary
+// string, TextEncoder.encode) is remembered with its taint, and
+// TextDecoder.decode gives decoded text that taint when its input is, or lies
+// within, such remembered bytes. Main thread only, a few recent entries.
+void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                          const StringTaint& aTaint);
+void RememberTaintedBinaryString(const nsAString& aBinary);
+bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                        uint32_t aDecodedLength, StringTaint& aOut);
+
 #endif /* nsTaintingUtils_h__ */

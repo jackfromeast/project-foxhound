@@ -1252,3 +1252,82 @@ void MarkParsedTaintReported(nsINode& aParent) {
     MarkRunOrLoadTaintReported(*child);
   }
 }
+
+
+namespace {
+
+struct TaintedBytes {
+  nsTArray<uint8_t> mBytes;
+  SafeStringTaint mTaint;
+};
+
+constexpr size_t kTaintedBytesEntries = 32;
+constexpr size_t kTaintedBytesMax = 1 << 20;
+
+nsTArray<TaintedBytes>& TaintedBytesRing() {
+  static nsTArray<TaintedBytes> sRing;
+  return sRing;
+}
+
+}  // namespace
+
+void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                          const StringTaint& aTaint) {
+  if (!NS_IsMainThread() || !aTaint.hasTaint() || aBytes.IsEmpty() ||
+      aBytes.Length() > kTaintedBytesMax || !StaticPrefs::tainting_active()) {
+    return;
+  }
+  nsTArray<TaintedBytes>& ring = TaintedBytesRing();
+  if (ring.Length() >= kTaintedBytesEntries) {
+    ring.RemoveElementAt(0);
+  }
+  TaintedBytes* entry = ring.AppendElement(fallible);
+  if (!entry || !entry->mBytes.AppendElements(aBytes.Elements(), aBytes.Length(),
+                                               fallible)) {
+    if (entry) {
+      ring.RemoveLastElement();
+    }
+    return;
+  }
+  entry->mTaint = aTaint.safeCopy();
+}
+
+void RememberTaintedBinaryString(const nsAString& aBinary) {
+  if (!aBinary.isTainted() || !NS_IsMainThread()) {
+    return;
+  }
+  nsTArray<uint8_t> bytes;
+  if (!bytes.SetCapacity(aBinary.Length(), fallible)) {
+    return;
+  }
+  for (uint32_t i = 0; i < aBinary.Length(); i++) {
+    bytes.AppendElement(uint8_t(aBinary[i]));
+  }
+  RememberTaintedBytes(bytes, aBinary.Taint());
+}
+
+bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                        uint32_t aDecodedLength, StringTaint& aOut) {
+  if (!NS_IsMainThread() || aBytes.Length() < 4 || aDecodedLength == 0) {
+    return false;
+  }
+  nsTArray<TaintedBytes>& ring = TaintedBytesRing();
+  for (size_t i = ring.Length(); i-- > 0;) {
+    const nsTArray<uint8_t>& kept = ring[i].mBytes;
+    if (kept.Length() < aBytes.Length()) {
+      continue;
+    }
+    auto found = std::search(kept.begin(), kept.end(), aBytes.begin(),
+                             aBytes.end());
+    if (found == kept.end()) {
+      continue;
+    }
+    const StringTaint& taint = ring[i].mTaint;
+    if (!taint.hasTaint()) {
+      return false;
+    }
+    aOut = StringTaint(taint.begin()->flow(), aDecodedLength);
+    return true;
+  }
+  return false;
+}

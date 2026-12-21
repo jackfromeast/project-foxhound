@@ -1407,6 +1407,7 @@ nsresult nsContentUtils::Atob(const nsAString& aAsciiBase64String,
 
   // Foxhound: Extend taint flow
   MarkTaintOperation(aBinaryData, "atob");
+  RememberTaintedBinaryString(aBinaryData);
 
   return rv;
 }

@@ -6,6 +6,7 @@
 
 #include "mozilla/ErrorResult.h"
 #include "nsReadableUtils.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -14,6 +15,12 @@ void TextEncoder::Encode(JSContext* aCx, JS::Handle<JSObject*> aObj,
                          JS::MutableHandle<JSObject*> aRetval,
                          ErrorResult& aRv) {
   JSAutoRealm ar(aCx, aObj);
+  if (aUtf8String.isTainted()) {
+    RememberTaintedBytes(
+        mozilla::Span(reinterpret_cast<const uint8_t*>(aUtf8String.BeginReading()),
+                      aUtf8String.Length()),
+        aUtf8String.Taint());
+  }
   JSObject* outView = Uint8Array::Create(aCx, aUtf8String, aRv);
   if (aRv.Failed()) {
     return;

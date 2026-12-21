@@ -15,6 +15,7 @@
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/CSSStylePropertiesBinding.h"
 #include "nsCSSProps.h"
+#include "nsTaintingUtils.h"
 
 using namespace mozilla;
 using namespace mozilla::dom;
@@ -55,6 +56,8 @@ void nsDOMCSSDeclaration::SetPropertyValue(const NonCustomCSSPropertyId aPropId,
     return RemovePropertyInternal(aPropId, aRv);
   }
 
+  // Foxhound: Sink: a style value can load a URL (url(), image-set()).
+  ReportTaintSink(aValue, "element.style");
   aRv = ParsePropertyValue(aPropId, aValue, false, aSubjectPrincipal);
 }
 
@@ -91,6 +94,9 @@ void nsDOMCSSDeclaration::SetCssText(const nsACString& aCssText,
   if (IsReadOnly()) {
     return;
   }
+
+  // Foxhound: Sink: style text can load a URL (url(), image-set()).
+  ReportTaintSink(aCssText, "element.style");
 
   // We don't need to *do* anything with the old declaration, but we need
   // to ensure that it exists, or else SetCSSDeclaration may crash.
@@ -189,6 +195,9 @@ void nsDOMCSSDeclaration::SetProperty(const nsACString& aPropertyName,
     // XXX this ignores the priority string, should it?
     return RemovePropertyInternal(aPropertyName, aRv);
   }
+
+  // Foxhound: Sink: a style value can load a URL (url(), image-set()).
+  ReportTaintSink(aValue, "element.style");
 
   // In the common (and fast) cases we can use the property id
   NonCustomCSSPropertyId propId = nsCSSProps::LookupProperty(aPropertyName);

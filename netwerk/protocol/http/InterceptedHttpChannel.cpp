@@ -3,6 +3,8 @@
  *  file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "InterceptedHttpChannel.h"
+#include "mozilla/dom/ReflectionChannel.h"
+#include "mozilla/dom/ReflectionTypes.h"
 #include "NetworkMarker.h"
 #include "nsContentSecurityManager.h"
 #include "nsEscape.h"
@@ -1152,6 +1154,15 @@ InterceptedHttpChannel::OnStartRequest(nsIRequest* aRequest) {
   if (mPump && mLoadFlags & LOAD_CALL_CONTENT_SNIFFERS) {
     RefPtr<nsInputStreamPump> pump(mPump);
     pump->PeekStream(CallTypeSniffers, static_cast<nsIChannel*>(this));
+  }
+
+  // Foxhound: a synthesized response (a service worker's, or one a test
+  // harness supplies) may reflect the request as a network response does.
+  if (MOZ_UNLIKELY(dom::InputReflectionsEnabled()) && !mCanceled &&
+      mResponseHead) {
+    nsAutoCString contentType;
+    mResponseHead->ContentType(contentType);
+    dom::ReflectionOnStartRequest(this, contentType);
   }
 
   nsresult rv = ProcessCrossOriginEmbedderPolicyHeader();

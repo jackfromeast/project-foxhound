@@ -108,15 +108,22 @@ JSString* js::CopyStringPure(JSContext* cx, JSString* str) {
     // If the string has a refcounted StringBuffer, we can share it.
     if (str->hasStringBuffer()) {
       RefPtr<mozilla::StringBuffer> buffer(str->asLinear().stringBuffer());
+      // Foxhound: a shared buffer holds no taint, so the copy takes it too.
       if (str->hasLatin1Chars()) {
         Rooted<JSString::OwnedChars<Latin1Char>> owned(cx, std::move(buffer),
                                                        len);
-        return JSLinearString::newValidLength<CanGC, Latin1Char>(
+        copy = JSLinearString::newValidLength<CanGC, Latin1Char>(
+            cx, &owned, gc::Heap::Default);
+      } else {
+        Rooted<JSString::OwnedChars<char16_t>> owned(cx, std::move(buffer),
+                                                     len);
+        copy = JSLinearString::newValidLength<CanGC, char16_t>(
             cx, &owned, gc::Heap::Default);
       }
-      Rooted<JSString::OwnedChars<char16_t>> owned(cx, std::move(buffer), len);
-      return JSLinearString::newValidLength<CanGC, char16_t>(cx, &owned,
-                                                             gc::Heap::Default);
+      if (copy) {
+        copy->setTaint(cx, taint);
+      }
+      return copy;
     }
 
     /* Only use AutoStableStringChars if the NoGC allocation fails. */
@@ -142,7 +149,9 @@ JSString* js::CopyStringPure(JSContext* cx, JSString* str) {
     copy = chars.isLatin1()
       ? NewStringCopyN<CanGC>(cx, chars.latin1Range().begin().get(), len)
       : NewStringCopyNDontDeflate<CanGC>(cx, chars.twoByteRange().begin().get(), len);
-    copy->setTaint(cx, taint);
+    if (copy) {
+      copy->setTaint(cx, taint);
+    }
     return copy;
   }
 
@@ -154,7 +163,9 @@ JSString* js::CopyStringPure(JSContext* cx, JSString* str) {
     }
   
     copy = NewString<CanGC>(cx, std::move(copiedChars), len);
-    copy->setTaint(cx, taint);
+    if (copy) {
+      copy->setTaint(cx, taint);
+    }
     return copy;
   }
 
@@ -164,7 +175,11 @@ JSString* js::CopyStringPure(JSContext* cx, JSString* str) {
     return nullptr;
   }
 
-  return NewStringDontDeflate<CanGC>(cx, std::move(copiedChars), len);
+  copy = NewStringDontDeflate<CanGC>(cx, std::move(copiedChars), len);
+  if (copy) {
+    copy->setTaint(cx, taint);
+  }
+  return copy;
 }
 
 bool Compartment::wrap(JSContext* cx, MutableHandleString strp) {

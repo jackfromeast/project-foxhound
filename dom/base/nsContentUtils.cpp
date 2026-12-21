@@ -6577,6 +6577,16 @@ void nsContentUtils::SetHTMLUnsafe(
     return;
   }
 
+  // Foxhound: setHTMLUnsafe parses its argument as innerHTML does, scripts in
+  // declarative shadow roots aside.
+  const bool reportedSink =
+      ReportedTaintSink(*compliantString, "setHTMLUnsafe", aTarget);
+  auto markReported = MakeScopeExit([&] {
+    if (reportedSink) {
+      MarkParsedTaintReported(*aTarget);
+    }
+  });
+
   // Fallback to the more optimized code below without a sanitizer.
   if (aOptions.mSanitizer.WasPassed()) {
     return SetAndFilterHTML(aTarget, aContext, *compliantString,

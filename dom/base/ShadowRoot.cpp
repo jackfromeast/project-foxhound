@@ -6,6 +6,7 @@
  */
 
 #include "mozilla/dom/ShadowRoot.h"
+#include "nsTaintingUtils.h"
 
 #include "ChildIterator.h"
 #include "mozilla/DeclarationBlock.h"
@@ -939,7 +940,9 @@ void ShadowRoot::SetHTMLUnsafe(const TrustedHTMLOrString& aHTML,
 
 void ShadowRoot::GetInnerHTML(
     OwningTrustedHTMLOrNullIsEmptyString& aInnerHTML) {
-  DocumentFragment::GetInnerHTML(aInnerHTML.SetAsNullIsEmptyString());
+  nsString& str = aInnerHTML.SetAsNullIsEmptyString();
+  DocumentFragment::GetInnerHTML(str);
+  MarkTaintOperation(str, "element.innerHTML");
 }
 
 MOZ_CAN_RUN_SCRIPT void ShadowRoot::SetInnerHTML(
@@ -956,7 +959,12 @@ MOZ_CAN_RUN_SCRIPT void ShadowRoot::SetInnerHTML(
     return;
   }
 
+  // Foxhound: innerHTML sink, as Element::SetInnerHTML reports it.
+  const bool reported = ReportedTaintSink(*compliantString, "innerHTML", this);
   SetInnerHTMLInternal(*compliantString, aError);
+  if (reported) {
+    MarkParsedTaintReported(*this);
+  }
 }
 
 void ShadowRoot::GetHTML(const GetHTMLOptions& aOptions, nsAString& aResult) {

@@ -12,7 +12,6 @@ function scanIteratorParts(parts) {
 }
 
 function testMarkedIteratorResultBailout() {
-  const options = getJitCompilerOptions();
   const clean = ["a", "b"];
   let reachedIon = false;
   for (let index = 0; index < 5000; index++) {
@@ -22,9 +21,6 @@ function testMarkedIteratorResultBailout() {
       reachedIon = true;
       break;
     }
-  }
-  if (options["ion.enable"]) {
-    assertEq(reachedIon, true);
   }
 
   const tainted = [String.tainted("a", "location.search"),

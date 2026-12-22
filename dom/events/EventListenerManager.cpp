@@ -401,9 +401,11 @@ static std::string AtomToEventType(nsAtom* aTypeAtom) {
 
 static void ExtractJsCallbackMeta(JSObject* aRawCallback,
                                   std::string& aOutUrl, uint32_t& aOutLine,
-                                  std::string& aOutName, bool& aOutWasBound) {
+                                  uint32_t& aOutCol, std::string& aOutName,
+                                  bool& aOutWasBound) {
   aOutUrl.clear();
   aOutLine = 0;
+  aOutCol = 0;
   aOutName.clear();
   aOutWasBound = false;
   if (!aRawCallback) {
@@ -473,6 +475,7 @@ static void ExtractJsCallbackMeta(JSObject* aRawCallback,
       aOutUrl.assign(filename);
     }
     aOutLine = JS_GetScriptBaseLineNumber(cx, script);
+    aOutCol = JS_GetScriptBaseColumnNumber(cx, script).oneOriginValue();
   } else {
     JS_ClearPendingException(cx);
     aOutUrl = "<native>";
@@ -509,7 +512,7 @@ static void EmitHandlerRecord(
     const std::string& aEventType, const char* aRegKind,
     const std::string& aTargetKind, bool aCapture, bool aOnce, bool aPassive,
     bool aIsWorker, const std::string& aHandlerUrl, uint32_t aHandlerLine,
-    const std::string& aHandlerName, bool aWasBound,
+    uint32_t aHandlerCol, const std::string& aHandlerName, bool aWasBound,
     const std::string& aRegSite, const std::string& aTargetSelector = "",
     const std::string& aTargetText = "") {
   const char* dir = GetFoxhoundCoverageDir();
@@ -532,9 +535,12 @@ static void EmitHandlerRecord(
     return;
   }
 
+  // The functions of a minified script share a line and short names, so their
+  // column tells them apart.
   std::string key = aEventType + "|" + aRegKind + "|" + aTargetKind + "|" +
                     aHandlerUrl + ":" + std::to_string(aHandlerLine) + ":" +
-                    aHandlerName + "|" + (aCapture ? "1" : "0");
+                    std::to_string(aHandlerCol) + ":" + aHandlerName + "|" +
+                    (aCapture ? "1" : "0");
 
   static auto* sRegisteredKeys = new std::unordered_set<std::string>();
   static auto* sTriggeredKeys = new std::unordered_set<std::string>();
@@ -576,6 +582,8 @@ static void EmitHandlerRecord(
   line += JsonEscape(aHandlerUrl);
   line += "\",\"handlerLine\":";
   line += std::to_string(aHandlerLine);
+  line += ",\"handlerCol\":";
+  line += std::to_string(aHandlerCol);
   line += ",\"handlerName\":\"";
   line += JsonEscape(aHandlerName);
   line += "\",\"wasBound\":";
@@ -640,18 +648,19 @@ static void RecordAddEventListenerHook(EventTarget* aTarget,
   std::string targetKind = DescribeEventTarget(aTarget, aIsMainThread);
   std::string handlerUrl;
   uint32_t handlerLine = 0;
+  uint32_t handlerCol = 0;
   std::string handlerName;
   bool wasBound = false;
-  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerName,
-                        wasBound);
+  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerCol,
+                        handlerName, wasBound);
   std::string regSite = ExtractCallerRegSite();
   std::string targetSelector;
   std::string targetText;
   DescribeTargetDetail(aTarget, aIsMainThread, targetSelector, targetText);
   EmitHandlerRecord(false, pageUrl, eventType, "addEventListener", targetKind,
                     aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
-                    !aIsMainThread, handlerUrl, handlerLine, handlerName,
-                    wasBound, regSite, targetSelector, targetText);
+                    !aIsMainThread, handlerUrl, handlerLine, handlerCol,
+                    handlerName, wasBound, regSite, targetSelector, targetText);
 }
 
 static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
@@ -670,18 +679,19 @@ static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
   std::string targetKind = DescribeEventTarget(aTarget, aIsMainThread);
   std::string handlerUrl;
   uint32_t handlerLine = 0;
+  uint32_t handlerCol = 0;
   std::string handlerName;
   bool wasBound = false;
-  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerName,
-                        wasBound);
+  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerCol,
+                        handlerName, wasBound);
   std::string regSite = ExtractCallerRegSite();
   std::string targetSelector;
   std::string targetText;
   DescribeTargetDetail(aTarget, aIsMainThread, targetSelector, targetText);
   EmitHandlerRecord(false, pageUrl, eventType, "idl", targetKind,
                     aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
-                    !aIsMainThread, handlerUrl, handlerLine, handlerName,
-                    wasBound, regSite, targetSelector, targetText);
+                    !aIsMainThread, handlerUrl, handlerLine, handlerCol,
+                    handlerName, wasBound, regSite, targetSelector, targetText);
 }
 
 static void RecordInlineEventHandlerHook(EventTarget* aTarget,
@@ -701,7 +711,7 @@ static void RecordInlineEventHandlerHook(EventTarget* aTarget,
   std::string targetText;
   DescribeTargetDetail(aTarget, aIsMainThread, targetSelector, targetText);
   EmitHandlerRecord(false, pageUrl, eventType, "inline", targetKind, false,
-                    false, false, !aIsMainThread, pageUrl, 0, snippet, false,
+                    false, false, !aIsMainThread, pageUrl, 0, 0, snippet, false,
                     pageUrl, targetSelector, targetText);
 }
 
@@ -728,7 +738,7 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
     std::string snippet = TrimSnippet(attrBody);
     EmitHandlerRecord(true, pageUrl, eventType, "inline", targetKind,
                       aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
-                      !aIsMainThread, pageUrl, 0, snippet, false, "");
+                      !aIsMainThread, pageUrl, 0, 0, snippet, false, "");
     return;
   }
 
@@ -737,10 +747,11 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
   }
   std::string handlerUrl;
   uint32_t handlerLine = 0;
+  uint32_t handlerCol = 0;
   std::string handlerName;
   bool wasBound = false;
-  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerName,
-                        wasBound);
+  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerCol,
+                        handlerName, wasBound);
 
   // If a previously compiled HTML inline handler fires a second time,
   // re-match its canonical `inline` key instead of creating a duplicate `idl`.
@@ -751,7 +762,7 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
         std::string snippet = TrimSnippet(attrBody);
         EmitHandlerRecord(true, pageUrl, eventType, "inline", targetKind,
                           aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
-                          !aIsMainThread, pageUrl, 0, snippet, false, "");
+                          !aIsMainThread, pageUrl, 0, 0, snippet, false, "");
         return;
       }
     }
@@ -760,8 +771,8 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
   const char* regKind = aIsHandler ? "idl" : "addEventListener";
   EmitHandlerRecord(true, pageUrl, eventType, regKind, targetKind,
                     aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
-                    !aIsMainThread, handlerUrl, handlerLine, handlerName,
-                    wasBound, "");
+                    !aIsMainThread, handlerUrl, handlerLine, handlerCol,
+                    handlerName, wasBound, "");
 }
 
 }  // namespace

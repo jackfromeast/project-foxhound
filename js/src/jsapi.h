@@ -649,6 +649,11 @@ extern JS_PUBLIC_API const char* JS_GetScriptFilename(JSScript* script);
 extern JS_PUBLIC_API unsigned JS_GetScriptBaseLineNumber(JSContext* cx,
                                                          JSScript* script);
 
+// Foxhound: the column a script starts at, which tells the functions of a
+// minified script apart.
+extern JS_PUBLIC_API JS::ColumnNumberOneOrigin JS_GetScriptBaseColumnNumber(
+    JSContext* cx, JS::Handle<JSScript*> script);
+
 extern JS_PUBLIC_API JSScript* JS_GetFunctionScript(JSContext* cx,
                                                     JS::HandleFunction fun);
 

@@ -5262,6 +5262,39 @@ JS_SetFallbackTaintLocation(JSContext* cx, const TaintLocation& taintLocation) {
   cx->setFallbackTaintLocation(taintLocation);
 }
 
+JS_PUBLIC_API bool JS_DescribeScriptedCallerSkipping(
+    JSContext* cx, const char* skipPrefix, JS::AutoFilename* filename,
+    uint32_t* line, JS::ColumnNumberOneOrigin* column);
+
+// Foxhound: DescribeScriptedCaller for the nearest script frame whose filename
+// does not start with skipPrefix. When every frame's does, it describes the
+// nearest one.
+JS_PUBLIC_API bool JS_DescribeScriptedCallerSkipping(
+    JSContext* cx, const char* skipPrefix, JS::AutoFilename* filename,
+    uint32_t* line, JS::ColumnNumberOneOrigin* column) {
+  if (!JS::DescribeScriptedCaller(filename, cx, line, column)) {
+    return false;
+  }
+  const size_t prefixLength = strlen(skipPrefix);
+  auto isSkipped = [&](const char* name) {
+    return name && strncmp(name, skipPrefix, prefixLength) == 0;
+  };
+  if (!isSkipped(filename->get())) {
+    return true;
+  }
+  for (NonBuiltinFrameIter i(cx, cx->realm()->principals()); !i.done(); ++i) {
+    if (!i.hasScript() || isSkipped(i.filename())) {
+      continue;
+    }
+    filename->setScriptSource(i.scriptSource());
+    JS::TaggedColumnNumberOneOrigin tagged;
+    *line = i.computeLine(&tagged);
+    *column = JS::ColumnNumberOneOrigin(tagged.oneOriginValue());
+    break;
+  }
+  return true;
+}
+
 // Foxtrot coverage: one line per distinct sink site and taint state, so
 // sinks reached with untainted data are seen too. Written only when
 // FOXHOUND_COVERAGE_DIR is set. Each thread keeps its own seen set and file

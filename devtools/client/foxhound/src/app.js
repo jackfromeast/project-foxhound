@@ -18,6 +18,12 @@ const {
 } = require("resource://devtools/client/foxhound/src/records.js");
 
 const {
+  CoverageMerger,
+} = require("resource://devtools/client/foxhound/src/coverage-merger.js");
+const VirtualRows = React.createFactory(
+  require("resource://devtools/client/foxhound/src/virtual-rows.js").VirtualRows
+);
+const {
   SCRIPT_QUERY_FIELDS,
   scriptQueryText,
   buildTree,
@@ -27,10 +33,9 @@ const {
 } = require("resource://devtools/client/foxhound/src/coverage-view.js");
 
 const MAX_ROWS = 20000;
-const MAX_RENDERED_ROWS = 2000;
-const MERGE_DELAY_MS = 300;
-const SOURCES_DIR = "sources";
-const ROW_ONLY_KINDS = new Set(["input_report", "taint_report"]);
+// Whole reports are rows only, as the merge counts what the collector derives
+// from them. A dump record tells what a flush of the collector cost.
+const UNMERGED_KINDS = new Set(["input_report", "taint_report", "dump"]);
 
 const KIND_LABELS = {
   All: "All",
@@ -73,6 +78,18 @@ function seconds(row, navStart) {
   return `${(Math.max(0, row.time - navStart) / 1000).toFixed(3)} s`;
 }
 
+function parseRecords({ file, lines }) {
+  const records = [];
+  for (const line of lines || []) {
+    try {
+      records.push(JSON.parse(line));
+    } catch (e) {
+      console.error(`Foxhound: bad record line in ${file}`, e);
+    }
+  }
+  return records;
+}
+
 class App extends React.Component {
   constructor(props) {
     super(props);
@@ -94,10 +111,8 @@ class App extends React.Component {
       columnFilters: { records: {}, flows: {} },
     };
     this.handlers = null;
-    // The collector's record lines, as its coverage directory would hold
-    // them, and the timer of the next merge.
-    this.collectorRecords = [];
-    this.mergeTimer = null;
+    this.merger = new CoverageMerger(report => this.onReport(report));
+    this.renderRow = this.renderRow.bind(this);
   }
 
   onNavigate(time, url) {
@@ -113,48 +128,27 @@ class App extends React.Component {
   }
 
   componentWillUnmount() {
-    window.clearTimeout(this.mergeTimer);
+    this.merger.destroy();
   }
 
   clearCoverage() {
-    this.collectorRecords = [];
-    window.FoxhoundMerge.clearMemoryFiles();
+    this.merger.clear();
     this.setState({ report: null, selectedScript: null });
   }
 
   /**
-   * Takes what the collector would write to its coverage directory: record
-   * lines of a file, or a source text. Returns the records of the lines.
+   * Takes what the collector would write to its coverage directory: each
+   * output is the record lines of a file, or a source text. Returns the
+   * records of the lines.
    */
-  addCollectorOutput({ file, lines, blob }) {
-    if (blob) {
-      window.FoxhoundMerge.writeMemoryFile(
-        `${SOURCES_DIR}/${blob.hash}.${blob.ext}`,
-        blob.text
-      );
-    }
-    const records = [];
-    for (const line of lines || []) {
-      try {
-        records.push(JSON.parse(line));
-      } catch (e) {
-        console.error(`Foxhound: bad record line in ${file}`, e);
-      }
-    }
-    // Whole reports are rows only. The merge counts what the collector
-    // derives from them, so it does not keep them.
-    for (const record of records) {
-      if (!ROW_ONLY_KINDS.has(record.kind)) {
-        this.collectorRecords.push(record);
-      }
-    }
+  addCollectorOutputs(outputs) {
+    const blobs = outputs.filter(({ blob }) => blob).map(({ blob }) => blob);
+    const records = outputs.flatMap(parseRecords);
+    this.merger.add(
+      records.filter(record => !UNMERGED_KINDS.has(record.kind)),
+      blobs
+    );
     this.addRows(records);
-    if (!this.mergeTimer) {
-      this.mergeTimer = window.setTimeout(
-        () => this.mergeCoverage(),
-        MERGE_DELAY_MS
-      );
-    }
     return records;
   }
 
@@ -183,20 +177,26 @@ class App extends React.Component {
   }
 
   // The report comes from the merge code of the crawler's reports.
-  mergeCoverage() {
-    this.mergeTimer = null;
-    const merged = window.FoxhoundMerge.mergeCoverageRecords(
-      this.collectorRecords,
-      { sourcesDir: SOURCES_DIR }
-    );
-    const report = merged.engines.spidermonkey || null;
+  onReport(report) {
     this.setState({ report });
     this.handlers?.reportMerged(report);
   }
 
+  connect(handlers) {
+    this.handlers = handlers;
+    this.updateReportNeed();
+  }
+
+  // Only the Coverage view and the export read the report.
+  updateReportNeed() {
+    this.merger.setNeeded(
+      this.state.view === "coverage" || Boolean(this.handlers?.exportsReport)
+    );
+  }
+
   showView(view) {
     this.handlers?.viewChanged(view);
-    this.setState({ view });
+    this.setState({ view }, () => this.updateReportNeed());
   }
 
   renderViewSwitch() {
@@ -425,7 +425,7 @@ class App extends React.Component {
   }
 
   renderTable(shown) {
-    const { selectedId, navStart, recording, view } = this.state;
+    const { recording, view } = this.state;
     const columns = COLUMNS[view];
     if (!shown.length) {
       const filtered =
@@ -440,40 +440,46 @@ class App extends React.Component {
         );
       }
     }
-    const rendered = shown.slice(-MAX_RENDERED_ROWS);
     // The table stays the same element while a filter empties it, so the
     // filter being typed keeps its focus.
     return dom.table(
       { className: `fx-table fx-table-${view}` },
       this.renderTableHead(columns),
-      dom.tbody(
-        null,
-        shown.length
-          ? null
-          : dom.tr(
+      shown.length
+        ? VirtualRows({
+            rows: shown,
+            renderRow: this.renderRow,
+            scrollerSelector: ".fx-list",
+          })
+        : dom.tbody(
+            null,
+            dom.tr(
               null,
               dom.td(
                 { className: "fx-empty", colSpan: columns.length },
                 "No rows match the query or the column filters."
               )
-            ),
-        rendered.map(row =>
-          dom.tr(
-            {
-              key: row.id,
-              className: row.id === selectedId ? "fx-selected" : "",
-              tabIndex: 0,
-              onClick: () => this.setState({ selectedId: row.id }),
-              onKeyDown: event => {
-                if (event.key === "Enter") {
-                  this.setState({ selectedId: row.id });
-                }
-              },
-            },
-            columns.map(name => this.renderCell(name, row, navStart))
+            )
           )
-        )
-      )
+    );
+  }
+
+  renderRow(row) {
+    const { selectedId, navStart, view } = this.state;
+    const select = () => this.setState({ selectedId: row.id });
+    return dom.tr(
+      {
+        key: row.id,
+        className: row.id === selectedId ? "fx-row fx-selected" : "fx-row",
+        tabIndex: 0,
+        onClick: select,
+        onKeyDown: event => {
+          if (event.key === "Enter") {
+            select();
+          }
+        },
+      },
+      COLUMNS[view].map(name => this.renderCell(name, row, navStart))
     );
   }
 
@@ -585,7 +591,6 @@ class App extends React.Component {
     });
     const listed = rows.filter(row => row.view === view);
     const selected = listed.find(row => row.id === selectedId);
-    const hidden = Math.max(0, shown.length - MAX_RENDERED_ROWS);
     return dom.div(
       { className: "fx-root" },
       this.renderToolbar(),
@@ -613,7 +618,6 @@ class App extends React.Component {
           null,
           `${shown.length} of ${listed.length} ${isRecords ? "records" : "flows"}`
         ),
-        hidden ? dom.span(null, `showing the last ${MAX_RENDERED_ROWS}`) : null,
         dom.span({ className: "fx-status-url" }, pageUrl)
       )
     );
@@ -625,7 +629,7 @@ function mountApp(container) {
   ReactDOM.render(React.createElement(App, { ref }), container);
   return {
     connect(handlers) {
-      ref.current.handlers = handlers;
+      ref.current.connect(handlers);
     },
     setRecording(recording) {
       ref.current.setState({ recording });
@@ -633,8 +637,8 @@ function mountApp(container) {
     onNavigate(time, url) {
       ref.current.onNavigate(time, url);
     },
-    addCollectorOutput(output) {
-      return ref.current.addCollectorOutput(output);
+    addCollectorOutputs(outputs) {
+      return ref.current.addCollectorOutputs(outputs);
     },
     showView(view) {
       ref.current.showView(view);

@@ -360,6 +360,7 @@ devtools.jar:
     content/foxhound/index.html (foxhound/index.html)
     content/foxhound/main.js (foxhound/main.js)
     content/foxhound/foxhound-merge.js (foxhound/foxhound-merge.js)
+    content/foxhound/merge-worker.js (foxhound/merge-worker.js)
     content/foxhound/foxhound.css (foxhound/foxhound.css)
 
     # DOM

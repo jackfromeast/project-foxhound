@@ -224,6 +224,13 @@ body,
   border-bottom: 1px solid var(--theme-splitter-color);
 }
 
+/* src/virtual-rows.js counts on this height. */
+.fx-table .fx-row td {
+  height: 22px;
+  box-sizing: border-box;
+  line-height: 15px;
+}
+
 .fx-table tr.fx-selected td,
 .fx-table tr.fx-selected .fx-link {
   color: var(--theme-selection-color);

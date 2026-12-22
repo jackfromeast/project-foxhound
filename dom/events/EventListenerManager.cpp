@@ -11,10 +11,13 @@
 #include "mozilla/EventListenerManager.h"
 
 #include <cstdlib>
-#include <fcntl.h>
 #include <string>
-#include <unistd.h>
 #include <unordered_set>
+
+#ifndef XP_WIN
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
 
 #include "EventListenerService.h"
 #include "js/CharacterEncoding.h"
@@ -94,9 +97,15 @@ using namespace hal;
 
 namespace {
 
+// The coverage file is written with POSIX calls. Windows has only the
+// foxhound-record notifications.
 static const char* GetFoxhoundCoverageDir() {
+#ifdef XP_WIN
+  return nullptr;
+#else
   static const char* sDir = std::getenv("FOXHOUND_COVERAGE_DIR");
   return (sDir && sDir[0] != '\0') ? sDir : nullptr;
+#endif
 }
 
 // Handler records go to the coverage file, to the observers of
@@ -516,7 +525,6 @@ static void EmitHandlerRecord(
 
   static auto* sRegisteredKeys = new std::unordered_set<std::string>();
   static auto* sTriggeredKeys = new std::unordered_set<std::string>();
-  static int sFd = -1;
 
   bool forFile = false;
   if (dir) {
@@ -585,6 +593,8 @@ static void EmitHandlerRecord(
   if (!forFile) {
     return;
   }
+#ifndef XP_WIN
+  static int sFd = -1;
   line += "\n";
   StaticMutexAutoLock lock(sHandlerCovMutex);
   if (sFd < 0) {
@@ -598,6 +608,7 @@ static void EmitHandlerRecord(
   }
   ssize_t ignored = ::write(sFd, line.data(), line.size());
   (void)ignored;
+#endif
 }
 
 static void RecordAddEventListenerHook(EventTarget* aTarget,

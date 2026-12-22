@@ -611,13 +611,14 @@ var FoxhoundCollector = class FoxhoundCollector {
 
   // A comparison on the query or fragment names the key a page parses out of
   // the URL itself, such as a regex for [?&]lang=, where no property read does.
+  // One on the data of a message tells what a listener wants of it.
   _inputCompareEntry(r, frameUrl) {
     try {
       const sources = r.taint_sources && typeof r.taint_sources.length === 'number' ?
           Array.from(r.taint_sources, String) : [];
       if (!sources.some((src) => src === 'location.search' || src === 'location.hash' ||
           src === 'location.href' || src === 'document.URL' || src === 'URL.search' ||
-          src === 'URL.hash')) {
+          src === 'URL.hash' || src === 'MessageEvent')) {
         return null;
       }
       const constant = typeof r.key === 'string' ? r.key : '';

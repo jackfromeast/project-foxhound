@@ -3190,6 +3190,7 @@ pref("devtools.screenshot.audio.enabled", true);
 
 // Make sure the DOM panel is hidden by default
 pref("devtools.dom.enabled", false);
+pref("devtools.foxhound.enabled", true);
 
 // Enable the Accessibility panel.
 pref("devtools.accessibility.enabled", true);

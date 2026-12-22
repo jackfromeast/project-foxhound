@@ -11,6 +11,7 @@ DIRS += [
     "application",
     "debugger",
     "dom",
+    "foxhound",
     "framework",
     "fronts",
     "inspector",

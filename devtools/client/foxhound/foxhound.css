@@ -1,0 +1,462 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+@import url("chrome://devtools/skin/variables.css");
+@import url("chrome://devtools/skin/common.css");
+
+html,
+body,
+#content,
+.fx-root {
+  height: 100%;
+  margin: 0;
+}
+
+.fx-root {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  color: var(--theme-body-color);
+  background: var(--theme-body-background);
+}
+
+.fx-toolbar,
+.fx-pills,
+.fx-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--theme-splitter-color);
+}
+
+.fx-toolbar,
+.fx-status {
+  background: var(--theme-toolbar-background);
+}
+
+.fx-status {
+  border-bottom: 0;
+  border-top: 1px solid var(--theme-splitter-color);
+  color: var(--theme-text-color-alt);
+  gap: 6px 18px;
+}
+
+.fx-status-url {
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60%;
+}
+
+.fx-button,
+.fx-pill {
+  height: 24px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--theme-body-color);
+  background: var(--theme-toolbarbutton-background);
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.fx-button:hover,
+.fx-pill:hover {
+  background: var(--theme-toolbarbutton-hover-background);
+}
+
+.fx-pill {
+  border-radius: 12px;
+  background: transparent;
+}
+
+.fx-pill[aria-pressed="true"] {
+  color: var(--theme-selection-color);
+  background: var(--theme-selection-background);
+  border-color: var(--theme-selection-background);
+}
+
+.fx-count {
+  opacity: 0.8;
+}
+
+.fx-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--theme-icon-dimmed-color);
+}
+
+.fx-dot-on {
+  background: var(--theme-icon-error-color);
+}
+
+.fx-filter {
+  flex: 1 1 260px;
+  max-width: 480px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  color: var(--theme-body-color);
+  background: var(--theme-body-background);
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.fx-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fx-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+
+.fx-list {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.fx-details {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 10px 12px;
+  user-select: text;
+  background: var(--theme-toolbar-background);
+  font-family: var(--monospace-font-family);
+}
+
+.fx-details-empty {
+  font-family: inherit;
+}
+
+.fx-table {
+  width: 100%;
+  min-width: 620px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: var(--monospace-font-family);
+}
+
+.fx-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 5px 8px;
+  text-align: start;
+  font: 500 11px system-ui, sans-serif;
+  color: var(--theme-text-color-alt);
+  background: var(--theme-toolbar-background);
+  border-bottom: 1px solid var(--theme-splitter-color);
+}
+
+.fx-table thead tr:first-child th {
+  height: 24px;
+  box-sizing: border-box;
+}
+
+.fx-table th:nth-child(1) {
+  width: 64px;
+}
+
+.fx-table-records th:nth-child(2) {
+  width: 84px;
+}
+
+.fx-table-records th:nth-child(3) {
+  width: 20%;
+}
+
+.fx-table-records th:nth-child(5) {
+  width: 72px;
+}
+
+.fx-table-records th:nth-child(6),
+.fx-table-flows th:nth-child(5) {
+  width: 20%;
+}
+
+.fx-table-flows th:nth-child(2) {
+  width: 18%;
+}
+
+.fx-table-flows th:nth-child(3) {
+  width: 24%;
+}
+
+.fx-column-filters th {
+  top: 24px;
+  padding: 2px 4px;
+}
+
+.fx-column-filter {
+  width: 100%;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  color: var(--theme-body-color);
+  background: var(--theme-body-background);
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 3px;
+  font: 11px system-ui, sans-serif;
+}
+
+.fx-table td {
+  user-select: text;
+  padding: 3px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--theme-splitter-color);
+}
+
+.fx-table tr.fx-selected td,
+.fx-table tr.fx-selected .fx-link {
+  color: var(--theme-selection-color);
+  background-color: var(--theme-selection-background);
+}
+
+.fx-record {
+  color: var(--theme-text-color-strong);
+}
+
+.fx-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: start;
+  color: var(--theme-highlight-blue);
+  cursor: pointer;
+  user-select: text;
+}
+
+.fx-link:hover {
+  text-decoration: underline;
+}
+
+.fx-dim {
+  color: var(--theme-text-color-alt);
+}
+
+.fx-input {
+  color: var(--theme-highlight-orange);
+  font-weight: 600;
+}
+
+.fx-kind-mark {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.fx-kind-Input {
+  color: var(--theme-highlight-orange);
+}
+
+.fx-kind-Compare {
+  color: var(--theme-highlight-blue);
+}
+
+.fx-kind-Route {
+  color: var(--theme-highlight-green);
+}
+
+.fx-kind-Reflection {
+  color: var(--theme-highlight-purple);
+}
+
+.fx-kind-Handler {
+  color: var(--theme-text-color-alt);
+}
+
+.fx-kind-Sanitizer {
+  color: var(--theme-text-color-strong);
+}
+
+.fx-kind-Sink {
+  color: var(--theme-highlight-red);
+}
+
+.fx-empty {
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--theme-text-color-alt);
+}
+
+.fx-title {
+  margin-bottom: 10px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--theme-text-color-strong);
+  overflow-wrap: anywhere;
+}
+
+.fx-fields {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 5px 10px;
+}
+
+.fx-fields .fx-dim {
+  font-family: system-ui, sans-serif;
+}
+
+.fx-value,
+.fx-step-body {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.fx-flow {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fx-heading {
+  font: 500 11px system-ui, sans-serif;
+  color: var(--theme-text-color-alt);
+}
+
+.fx-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.fx-role {
+  flex: 0 0 52px;
+  font: 500 11px system-ui, sans-serif;
+  color: var(--theme-text-color-alt);
+}
+
+.fx-role-Source {
+  color: var(--theme-highlight-orange);
+}
+
+.fx-role-Sink {
+  color: var(--theme-highlight-red);
+}
+
+.fx-step-body {
+  min-width: 0;
+}
+
+.fx-views {
+  margin-inline-start: auto;
+  display: inline-flex;
+  border: 1px solid var(--theme-splitter-color);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.fx-view {
+  height: 22px;
+  padding: 0 12px;
+  border: 0;
+  font: inherit;
+  color: var(--theme-body-color);
+  background: transparent;
+}
+
+.fx-view[aria-pressed="true"] {
+  color: var(--theme-selection-color);
+  background: var(--theme-selection-background);
+}
+
+.fx-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  border-bottom: 1px solid var(--theme-splitter-color);
+}
+
+.fx-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 12px;
+  border-inline-end: 1px solid var(--theme-splitter-color);
+}
+
+.fx-tile-value {
+  font: 600 18px var(--monospace-font-family);
+  color: var(--theme-text-color-strong);
+}
+
+.fx-mono {
+  font-family: var(--monospace-font-family);
+}
+
+.fx-coverage-table th:nth-child(n) {
+  width: 16%;
+}
+
+.fx-coverage-table th:first-child {
+  width: 36%;
+}
+
+.fx-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fx-bar-track {
+  flex: 0 0 56px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--theme-splitter-color);
+}
+
+.fx-bar-fill {
+  display: block;
+  height: 6px;
+  background: var(--theme-highlight-blue);
+}
+
+.fx-uncovered {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.fx-twisty {
+  display: inline-block;
+  width: 14px;
+  font-size: 8px;
+  color: var(--theme-icon-dimmed-color);
+  transition: transform 0.1s;
+}
+
+.fx-twisty.fx-open {
+  transform: rotate(90deg);
+}
+
+.fx-tree-domain {
+  font-weight: 600;
+}
+
+.fx-tree-count {
+  margin-inline-start: 6px;
+}

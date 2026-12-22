@@ -66,6 +66,12 @@ loader.lazyGetter(
 );
 loader.lazyGetter(
   this,
+  "FoxhoundPanel",
+  () =>
+    require("resource://devtools/client/foxhound/panel.js").FoxhoundPanel
+);
+loader.lazyGetter(
+  this,
   "AccessibilityPanel",
   () =>
     require("resource://devtools/client/accessibility/panel.js")
@@ -434,6 +440,28 @@ Tools.dom = {
   },
 };
 
+Tools.foxhound = {
+  id: "foxhound",
+  ordinal: 12,
+  visibilityswitch: "devtools.foxhound.enabled",
+  icon: "chrome://devtools/skin/images/tool-foxhound.svg",
+  url: "chrome://devtools/content/foxhound/index.html",
+  label: l10n("foxhound.label"),
+  panelLabel: l10n("foxhound.panelLabel"),
+  get tooltip() {
+    return l10n("foxhound.tooltip");
+  },
+  inMenu: false,
+
+  isToolSupported(toolbox) {
+    return toolbox.commands.descriptorFront.isTabDescriptor;
+  },
+
+  build(iframeWindow, toolbox, commands) {
+    return new FoxhoundPanel(iframeWindow, toolbox, commands);
+  },
+};
+
 Tools.accessibility = {
   id: "accessibility",
   accesskey: l10n("accessibility.accesskey"),
@@ -513,6 +541,7 @@ var defaultTools = [
   Tools.storage,
   Tools.memory,
   Tools.dom,
+  Tools.foxhound,
   Tools.accessibility,
   Tools.application,
 ];

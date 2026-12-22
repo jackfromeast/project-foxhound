@@ -62,6 +62,7 @@ devtools.jar:
     skin/images/tool-network.svg (themes/images/tool-network.svg)
     skin/images/tool-memory.svg (themes/images/tool-memory.svg)
     skin/images/tool-dom.svg (themes/images/tool-dom.svg)
+    skin/images/tool-foxhound.svg (themes/images/tool-foxhound.svg)
     skin/images/tool-accessibility.svg (themes/images/tool-accessibility.svg)
     skin/images/tool-application.svg (themes/images/tool-application.svg)
     skin/images/close.svg (themes/images/close.svg)
@@ -354,6 +355,12 @@ devtools.jar:
     content/framework/browser-toolbox/window.js (framework/browser-toolbox/window.js)
     content/framework/components/DebugTargetErrorPage.css (framework/components/DebugTargetErrorPage.css)
     content/framework/components/ChromeDebugToolbar.css (framework/components/ChromeDebugToolbar.css)
+
+    # Foxhound
+    content/foxhound/index.html (foxhound/index.html)
+    content/foxhound/main.js (foxhound/main.js)
+    content/foxhound/foxhound-merge.js (foxhound/foxhound-merge.js)
+    content/foxhound/foxhound.css (foxhound/foxhound.css)
 
     # DOM
     content/dom/index.html (dom/index.html)

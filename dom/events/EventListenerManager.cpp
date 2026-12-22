@@ -90,6 +90,11 @@
 #include "nsTaintingUtils.h"
 #include "xpcpublic.h"
 
+// Defined in js/src/jsapi.cpp.
+JS_PUBLIC_API bool JS_DescribeScriptedCallerSkipping(
+    JSContext* cx, const char* skipPrefix, JS::AutoFilename* filename,
+    uint32_t* line, JS::ColumnNumberOneOrigin* column);
+
 namespace mozilla {
 
 using namespace dom;
@@ -473,6 +478,12 @@ static void ExtractJsCallbackMeta(JSObject* aRawCallback,
   }
 }
 
+// The name of scripts a tool evaluates through the debugger, and the start of
+// the name of code that such a script creates.
+static constexpr char kDebuggerEvalCode[] = "debugger eval code";
+
+// A tool's init script that wraps addEventListener stands between the page's
+// call and the native method, so frames of such scripts are passed over.
 static std::string ExtractCallerRegSite() {
   JSContext* cx = dom::danger::GetJSContext();
   if (!cx) {
@@ -481,7 +492,8 @@ static std::string ExtractCallerRegSite() {
   JS::AutoFilename filename;
   uint32_t lineNum = 0;
   JS::ColumnNumberOneOrigin colNum;
-  if (!JS::DescribeScriptedCaller(&filename, cx, &lineNum, &colNum) ||
+  if (!JS_DescribeScriptedCallerSkipping(cx, kDebuggerEvalCode, &filename,
+                                         &lineNum, &colNum) ||
       !filename.get() || filename.get()[0] == '\0') {
     return "";
   }
@@ -512,7 +524,7 @@ static void EmitHandlerRecord(
   // Ignore listeners whose handler script is internal chrome/resource or
   // debugger/Playwright injected evaluation code.
   if (aHandlerUrl == "debugger eval code" ||
-      aRegSite.rfind("debugger eval code", 0) == 0 ||
+      aRegSite.rfind(kDebuggerEvalCode, 0) == 0 ||
       aHandlerUrl.rfind("chrome://", 0) == 0 ||
       aHandlerUrl.rfind("resource://", 0) == 0 ||
       aHandlerUrl.rfind("moz-extension://", 0) == 0) {

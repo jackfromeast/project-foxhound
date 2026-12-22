@@ -30,6 +30,13 @@ jobs:
           docker-images: true
           swap-storage: true
 
+      # Without swap the plugin build starves the runner of memory and the
+      # job ends with "The hosted runner lost communication with the server".
+      - name: Set Swap Space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 10
+
       - name: Install Dependencies
         run: |
           df -h

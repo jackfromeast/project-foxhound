@@ -11,8 +11,9 @@
       // is reported with the key and whether it was present, hit or miss.
       // Whole-object reads and iteration are reported without a key. A
       // URLSearchParams owned by a URL is attributed through the URL even
-      // when the query is empty. One built from an empty string carries no
-      // taint and cannot be attributed.
+      // when the query is empty. One built from an empty location.search,
+      // location.hash or URL search is attributed to that read, and one built
+      // from a page constant is not reported.
 
       add_task(async function test_keyed_reads() {
         await setInputPrefs();
@@ -124,9 +125,68 @@
         is(returnTo[0]?.present, false, "URL.searchParams miss: absent");
         ok(returnTo[0]?.taint_sources.includes("location.href"), "attributed through the URL's spec");
         is(findRecords(state, {key: "lang"})[0]?.present, false, "URL.searchParams has miss");
-        is(findRecords(state, {key: "lostName"}).length, 0,
-           "a URLSearchParams of an empty location.search carries no taint and is not reported");
+        let lost = findRecords(state, {key: "lostName"});
+        is(lost.length, 1, "a URLSearchParams of an empty location.search: reported");
+        is(lost[0]?.present, false, "empty location.search: absent");
+        ok(lost[0]?.taint_sources.includes("location.search"), "empty location.search: attributed to the read");
         is(findRecords(state, {key: "constant"}).length, 0, "a page's constant is no input");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // An empty read leaves no tainted characters, so the constructor takes
+      // the source of the last empty read of the same global. The read can
+      // sit in a variable, wait a task, be sliced, or come from a URL.
+      add_task(async function test_empty_input_shapes() {
+        await setInputPrefs();
+        let state = await openInputFrame("");
+        runInFrame(state, `(async () => {
+          new URLSearchParams(location.search).get("fromDirect");
+          const s = location.search;
+          new URLSearchParams(s).get("fromVariable");
+          new URLSearchParams(location.search.slice(1)).get("fromSlice");
+          new URLSearchParams(location.hash.slice(1)).get("fromHash");
+          new URLSearchParams(new URL(location.href).search).get("fromUrlSearch");
+          const later = location.search;
+          await new Promise(resolve => setTimeout(resolve, 10));
+          new URLSearchParams(later).get("fromLater");
+          window.shapesDone = true;
+        })();`);
+        await SimpleTest.promiseWaitForCondition(() => state.win.shapesDone, "the page code ran");
+        await settle();
+        for (let [key, source] of [
+          ["fromDirect", "location.search"],
+          ["fromVariable", "location.search"],
+          ["fromSlice", "location.search"],
+          ["fromHash", "location.hash"],
+          ["fromUrlSearch", "location.href"],
+          ["fromLater", "location.search"],
+        ]) {
+          let records = findRecords(state, {operation: "get", key});
+          is(records.length, 1, `${key}: reported`);
+          is(records[0]?.present, false, `${key}: absent`);
+          is(records[0]?.source, "URLSearchParams", `${key}: source`);
+          ok(records[0]?.taint_sources.includes(source), `${key}: attributed to ${source}`);
+        }
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_empty_constants_not_reported() {
+        await setInputPrefs();
+        let state = await openInputFrame("");
+        runInFrame(state, `
+          new URLSearchParams("").get("emptyConstant");
+          location.search;
+          const own = new URLSearchParams();
+          own.set("ownKey", "1");
+          own.get("ownKey");
+          new URLSearchParams("a=1").get("constant");
+        `);
+        await settle();
+        for (let key of ["emptyConstant", "ownKey", "constant"]) {
+          is(findRecords(state, {key}).length, 0, `${key}: a page constant is no input`);
+        }
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
       });

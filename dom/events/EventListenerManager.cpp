@@ -84,6 +84,7 @@
 #include "nsPrintfCString.h"
 #include "nsSandboxFlags.h"
 #include "nsScreen.h"
+#include "nsTaintingUtils.h"
 #include "xpcpublic.h"
 
 namespace mozilla {
@@ -96,6 +97,12 @@ namespace {
 static const char* GetFoxhoundCoverageDir() {
   static const char* sDir = std::getenv("FOXHOUND_COVERAGE_DIR");
   return (sDir && sDir[0] != '\0') ? sDir : nullptr;
+}
+
+// Handler records go to the coverage file, to the observers of
+// foxhound-record, or to both.
+static bool HandlerCoverageActive() {
+  return GetFoxhoundCoverageDir() || FoxhoundRecordNotifyEnabled();
 }
 
 static bool IsHttpContentUrl(const std::string& aUrl) {
@@ -484,7 +491,8 @@ static void EmitHandlerRecord(
     const std::string& aRegSite, const std::string& aTargetSelector = "",
     const std::string& aTargetText = "") {
   const char* dir = GetFoxhoundCoverageDir();
-  if (!dir) {
+  const bool notify = FoxhoundRecordNotifyEnabled();
+  if (!dir && !notify) {
     return;
   }
   if (aEventType.empty() || aEventType == "__inputreport" ||
@@ -506,29 +514,19 @@ static void EmitHandlerRecord(
                     aHandlerUrl + ":" + std::to_string(aHandlerLine) + ":" +
                     aHandlerName + "|" + (aCapture ? "1" : "0");
 
-  StaticMutexAutoLock lock(sHandlerCovMutex);
   static auto* sRegisteredKeys = new std::unordered_set<std::string>();
   static auto* sTriggeredKeys = new std::unordered_set<std::string>();
   static int sFd = -1;
 
-  if (aIsTrigger) {
-    if (!sTriggeredKeys->insert(key).second) {
-      return;
-    }
-  } else {
-    if (!sRegisteredKeys->insert(key).second) {
-      return;
-    }
+  bool forFile = false;
+  if (dir) {
+    StaticMutexAutoLock lock(sHandlerCovMutex);
+    forFile = (aIsTrigger ? sTriggeredKeys : sRegisteredKeys)
+                  ->insert(key)
+                  .second;
   }
-
-  if (sFd < 0) {
-    std::string outPath = std::string(dir) + "/sm-handlers-" +
-                          std::to_string(static_cast<long>(getpid())) +
-                          ".jsonl";
-    sFd = ::open(outPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (sFd < 0) {
-      return;
-    }
+  if (!forFile && !notify) {
+    return;
   }
 
   std::string line;
@@ -576,8 +574,28 @@ static void EmitHandlerRecord(
     line += JsonEscape(aTargetText);
     line += "\"";
   }
-  line += "}\n";
+  line += "}";
 
+  if (notify) {
+    QueueFoxhoundRecord(std::string(aIsTrigger ? "handler_trigger|"
+                                               : "handler_register|") +
+                            key + "|" + aPageUrl,
+                        nsCString(line.c_str()));
+  }
+  if (!forFile) {
+    return;
+  }
+  line += "\n";
+  StaticMutexAutoLock lock(sHandlerCovMutex);
+  if (sFd < 0) {
+    std::string outPath = std::string(dir) + "/sm-handlers-" +
+                          std::to_string(static_cast<long>(getpid())) +
+                          ".jsonl";
+    sFd = ::open(outPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (sFd < 0) {
+      return;
+    }
+  }
   ssize_t ignored = ::write(sFd, line.data(), line.size());
   (void)ignored;
 }
@@ -586,7 +604,7 @@ static void RecordAddEventListenerHook(EventTarget* aTarget,
                                        bool aIsMainThread, nsAtom* aTypeAtom,
                                        const EventListenerFlags& aFlags,
                                        JSObject* aCallback) {
-  if (!GetFoxhoundCoverageDir() || aFlags.mInSystemGroup || !aTypeAtom ||
+  if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom ||
       !aCallback) {
     return;
   }
@@ -616,7 +634,7 @@ static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
                                       nsAtom* aTypeAtom,
                                       const EventListenerFlags& aFlags,
                                       JSObject* aCallback) {
-  if (!GetFoxhoundCoverageDir() || aFlags.mInSystemGroup || !aTypeAtom ||
+  if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom ||
       !aCallback) {
     return;
   }
@@ -645,7 +663,7 @@ static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
 static void RecordInlineEventHandlerHook(EventTarget* aTarget,
                                          bool aIsMainThread, nsAtom* aTypeAtom,
                                          const nsAString& aBody) {
-  if (!GetFoxhoundCoverageDir() || !aTypeAtom) {
+  if (!HandlerCoverageActive() || !aTypeAtom) {
     return;
   }
   std::string pageUrl;
@@ -668,7 +686,7 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
                                    const EventListenerFlags& aFlags,
                                    bool aIsHandler, bool aWasStringHandler,
                                    JSObject* aCallback) {
-  if (!GetFoxhoundCoverageDir() || aFlags.mInSystemGroup || !aTypeAtom) {
+  if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom) {
     return;
   }
   std::string pageUrl;
@@ -2013,7 +2031,7 @@ bool EventListenerManager::HandleEventSingleListener(
   // strong ref
   EventListenerHolder listenerHolder(aListener->mListener.Clone());
 
-  if (GetFoxhoundCoverageDir() && !aListener->mFlags.mInSystemGroup &&
+  if (HandlerCoverageActive() && !aListener->mFlags.mInSystemGroup &&
       !aListener->mAllEvents &&
       (aListener->mListenerType == Listener::eWebIDLListener ||
        aListener->mListenerType == Listener::eJSEventListener)) {

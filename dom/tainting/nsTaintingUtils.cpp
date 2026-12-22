@@ -29,6 +29,15 @@
 #include "mozilla/StaticPtr.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/ShadowRoot.h"
+#include "mozilla/Preferences.h"
+#include "mozilla/Services.h"
+#include "mozilla/StaticMutex.h"
+#include "nsGlobalWindowInner.h"
+#include "nsIObserverService.h"
+#include "nsThreadUtils.h"
+#include "xpcpublic.h"
+#include <string>
+#include <unordered_set>
 
 // Foxtrot coverage, defined in js/src/jsapi.cpp.
 JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
@@ -1375,4 +1384,132 @@ const char* TakeEmptyLocationSearchRead(nsISupports* aGlobal) {
   }
   sEmptyLocationSearchGlobal = nullptr;
   return sEmptyLocationSearchSource;
+}
+
+using FoxhoundSinkCoverageHook = void (*)(JSContext* cx, const char* sink,
+                                          const char* filename, uint32_t line,
+                                          uint32_t column, bool tainted,
+                                          bool attacker);
+JS_PUBLIC_API void JS_SetSinkCoverageHook(FoxhoundSinkCoverageHook hook);
+
+namespace {
+
+constexpr size_t kMaxRecordNotifyKeys = 200000;
+
+StaticMutex sRecordNotifyMutex;
+MOZ_RUNINIT std::unordered_set<std::string> sRecordNotifySeen
+    MOZ_GUARDED_BY(sRecordNotifyMutex);
+MOZ_RUNINIT nsTArray<nsCString> sRecordNotifyPending
+    MOZ_GUARDED_BY(sRecordNotifyMutex);
+bool sRecordNotifyScheduled MOZ_GUARDED_BY(sRecordNotifyMutex) = false;
+
+void AppendJsonString(nsACString& aOut, const char* aIn) {
+  aOut.Append('"');
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(aIn);
+       *p; ++p) {
+    if (*p == '"' || *p == '\\') {
+      aOut.Append('\\');
+      aOut.Append(char(*p));
+    } else if (*p < 0x20) {
+      aOut.AppendPrintf("\\u%04x", unsigned(*p));
+    } else {
+      aOut.Append(char(*p));
+    }
+  }
+  aOut.Append('"');
+}
+
+void FlushRecordNotify() {
+  nsTArray<nsCString> records;
+  {
+    StaticMutexAutoLock lock(sRecordNotifyMutex);
+    records = std::move(sRecordNotifyPending);
+    sRecordNotifyPending.Clear();
+    sRecordNotifyScheduled = false;
+  }
+  nsCOMPtr<nsIObserverService> obs = services::GetObserverService();
+  if (!obs || records.IsEmpty()) {
+    return;
+  }
+  nsAutoCString json("[");
+  for (size_t i = 0; i < records.Length(); ++i) {
+    if (i) {
+      json.Append(',');
+    }
+    json.Append(records[i]);
+  }
+  json.Append(']');
+  obs->NotifyObservers(nullptr, "foxhound-record",
+                       NS_ConvertUTF8toUTF16(json).get());
+}
+
+// Runs inside the sink, on a main or a worker thread, so it only queues the
+// record. Observers hear of it from a main thread task.
+void SinkCoverageNotifyHook(JSContext* aCx, const char* aSink,
+                            const char* aFilename, uint32_t aLine,
+                            uint32_t aColumn, bool aTainted, bool aAttacker) {
+  uint64_t windowId = 0;
+  if (NS_IsMainThread()) {
+    if (nsGlobalWindowInner* window = xpc::CurrentWindowOrNull(aCx)) {
+      windowId = window->WindowID();
+    }
+  }
+  std::string key(aSink);
+  key += '|';
+  key += aFilename;
+  key += '|';
+  key += std::to_string(aLine);
+  key += ':';
+  key += std::to_string(aColumn);
+  key += aTainted ? "|1" : "|0";
+  key += aAttacker ? "1|" : "0|";
+  key += std::to_string(windowId);
+
+  // The fields of a line of sm-sinks-<pid>.jsonl, and the window.
+  nsCString record(
+      "{\"kind\":\"sink_reach\",\"engine\":\"spidermonkey\",\"sink\":");
+  AppendJsonString(record, aSink);
+  record.AppendLiteral(",\"siteUrl\":");
+  AppendJsonString(record, aFilename);
+  record.AppendPrintf(
+      ",\"line\":%u,\"col\":%u,\"tainted\":%s,\"attacker\":%s,\"worker\":%s,"
+      "\"windowId\":\"%" PRIu64 "\"}",
+      aLine, aColumn, aTainted ? "true" : "false",
+      aAttacker ? "true" : "false", NS_IsMainThread() ? "false" : "true",
+      windowId);
+  QueueFoxhoundRecord(std::move(key), std::move(record));
+}
+
+void RecordNotifyPrefChanged(const char* aPref, void* aClosure) {
+  {
+    StaticMutexAutoLock lock(sRecordNotifyMutex);
+    sRecordNotifySeen.clear();
+  }
+  JS_SetSinkCoverageHook(FoxhoundRecordNotifyEnabled() ? SinkCoverageNotifyHook
+                                                       : nullptr);
+}
+
+}  // namespace
+
+bool FoxhoundRecordNotifyEnabled() {
+  return StaticPrefs::tainting_record_notify_enabled();
+}
+
+void QueueFoxhoundRecord(std::string&& aDedupKey, nsCString&& aJson) {
+  StaticMutexAutoLock lock(sRecordNotifyMutex);
+  if (sRecordNotifySeen.size() >= kMaxRecordNotifyKeys ||
+      !sRecordNotifySeen.insert(std::move(aDedupKey)).second) {
+    return;
+  }
+  sRecordNotifyPending.AppendElement(std::move(aJson));
+  if (!sRecordNotifyScheduled) {
+    sRecordNotifyScheduled = NS_SUCCEEDED(NS_DispatchToMainThread(
+        NS_NewRunnableFunction("FoxhoundRecordNotify",
+                               [] { FlushRecordNotify(); })));
+  }
+}
+
+void InitFoxhoundRecordNotify() {
+  Preferences::RegisterPrefixCallbackAndCall(RecordNotifyPrefChanged,
+                                             "tainting.record_notify."_ns);
 }

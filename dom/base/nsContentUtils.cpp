@@ -1140,6 +1140,8 @@ nsresult nsContentUtils::Init() {
 
   mozilla::dom::ReportDeliver::Initialize();
 
+  InitFoxhoundRecordNotify();
+
   sInitialized = true;
 
   return NS_OK;

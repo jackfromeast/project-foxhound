@@ -28,6 +28,7 @@
 #  include <fcntl.h>
 #  include <unistd.h>
 #endif
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -5297,11 +5298,31 @@ static bool FoxtrotIsContentFilename(const char* aName) {
 JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
                                        bool tainted, bool attacker);
 
+// Foxhound: an embedder hook that is told of every sink a content script
+// reaches, on any platform. Unset, it costs one load per sink.
+using FoxhoundSinkCoverageHook = void (*)(JSContext* cx, const char* sink,
+                                          const char* filename, uint32_t line,
+                                          uint32_t column, bool tainted,
+                                          bool attacker);
+
+static std::atomic<FoxhoundSinkCoverageHook> sFoxhoundSinkCoverageHook{
+    nullptr};
+
+JS_PUBLIC_API void JS_SetSinkCoverageHook(FoxhoundSinkCoverageHook hook);
+
+JS_PUBLIC_API void JS_SetSinkCoverageHook(FoxhoundSinkCoverageHook hook) {
+  sFoxhoundSinkCoverageHook.store(hook, std::memory_order_relaxed);
+}
+
 JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
                                        bool tainted, bool attacker) {
+  FoxhoundSinkCoverageHook hook =
+      sFoxhoundSinkCoverageHook.load(std::memory_order_relaxed);
+  const char* dir = nullptr;
 #ifdef __linux__
-  const char* dir = FoxtrotSinkCoverageDir();
-  if (!dir || !cx || !sink || cx->isExceptionPending()) {
+  dir = FoxtrotSinkCoverageDir();
+#endif
+  if ((!dir && !hook) || !cx || !sink || cx->isExceptionPending()) {
     return;
   }
   JS::AutoFilename filename;
@@ -5309,6 +5330,14 @@ JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
   JS::ColumnNumberOneOrigin column;
   if (!JS::DescribeScriptedCaller(&filename, cx, &line, &column) ||
       !filename.get() || !FoxtrotIsContentFilename(filename.get())) {
+    return;
+  }
+  if (hook) {
+    hook(cx, sink, filename.get(), line, column.oneOriginValue(), tainted,
+         attacker);
+  }
+#ifdef __linux__
+  if (!dir) {
     return;
   }
   static thread_local std::unordered_set<std::string>* sSeen = nullptr;

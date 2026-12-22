@@ -10,6 +10,8 @@
 #ifndef nsTaintingUtils_h__
 #define nsTaintingUtils_h__
 
+#include <string>
+
 #include "mozilla/dom/DOMString.h"
 #include "mozilla/dom/Element.h"
 #include "nsINode.h"
@@ -226,5 +228,15 @@ void NoteEmptyLocationSearchRead(nsISupports* aGlobal,
                                  const char* aSource = "location.search");
 // The source of the noted read, or nullptr when none is pending for aGlobal.
 const char* TakeEmptyLocationSearchRead(nsISupports* aGlobal);
+
+// Foxhound: Starts following the tainting.record_notify. prefs, which turn the
+// foxhound-record notifications on and off.
+void InitFoxhoundRecordNotify();
+
+bool FoxhoundRecordNotifyEnabled();
+
+// Foxhound: Queues one JSON object for the observers of foxhound-record, from
+// any thread, unless aDedupKey was queued since the prefs last changed.
+void QueueFoxhoundRecord(std::string&& aDedupKey, nsCString&& aJson);
 
 #endif /* nsTaintingUtils_h__ */

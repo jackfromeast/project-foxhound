@@ -34,6 +34,10 @@
 #include "nsTArray.h"
 #include "xpcpublic.h"
 
+// Foxtrot coverage, defined in js/src/jsapi.cpp.
+JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
+                                       bool tainted, bool attacker);
+
 namespace mozilla::dom::TrustedTypeUtils {
 
 nsString GetTrustedTypeName(TrustedType aTrustedType) {
@@ -209,6 +213,13 @@ void ProcessValueWithADefaultPolicy(nsIGlobalObject& aGlobalObject,
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
   if (!cx) {
     return;
+  }
+  if constexpr (std::is_same_v<ExpectedType, TrustedHTML>) {
+    nsAutoCString foxtrotName("sanitizer:TrustedTypes.default:");
+    AppendUTF16toUTF8(aSink, foxtrotName);
+    JS_NoteSinkCoverage(
+        cx, foxtrotName.get(), aInput.isTainted(),
+        aInput.isTainted() && CollectAttackerSourceMask(aInput.Taint()) != 0);
   }
 
   JS::Rooted<JS::Value> trustedTypeName{cx};

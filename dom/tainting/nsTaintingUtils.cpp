@@ -30,6 +30,10 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/ShadowRoot.h"
 
+// Foxtrot coverage, defined in js/src/jsapi.cpp.
+JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
+                                       bool tainted, bool attacker);
+
 #if !defined(DEBUG) && !defined(MOZ_ENABLE_JS_DUMP)
 #  include "mozilla/StaticPrefs_browser.h"
 #endif
@@ -765,6 +769,9 @@ static nsresult ReportSinkString(JSContext* cx, const Str& str,
                                  bool* aReported) {
   *aReported = false;
   if (!NeedsTaintSinkCheck(str)) {
+    if (cx && isSinkActive(name)) {
+      JS_NoteSinkCoverage(cx, name, false, false);
+    }
     return NS_OK;
   }
   nsresult rv = CheckReportable(cx);
@@ -841,6 +848,11 @@ static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
                                       nsINode* node, bool* aReported) {
   *aReported = false;
   if (!NeedsTaintSinkCheck(str)) {
+    if (isSinkActive(name)) {
+      if (JSContext* cx = nsContentUtils::GetCurrentJSContext()) {
+        JS_NoteSinkCoverage(cx, name, false, false);
+      }
+    }
     return NS_OK;
   }
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
@@ -873,7 +885,13 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
   bool ignored;
   bool* reported = aReported ? aReported : &ignored;
   *reported = false;
-  if (!isSinkActive(name) || !NeedsTaintSinkCheck(str)) {
+  if (!isSinkActive(name)) {
+    return NS_OK;
+  }
+  if (!NeedsTaintSinkCheck(str)) {
+    if (JSContext* cx = nsContentUtils::GetCurrentJSContext()) {
+      JS_NoteSinkCoverage(cx, name, false, false);
+    }
     return NS_OK;
   }
   // The parser and cloneNode set attributes while scripts are blocked, where

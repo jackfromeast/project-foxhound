@@ -720,7 +720,7 @@ void HttpChannelChild::OnTransportAndData(const nsresult& aChannelStatus,
   // support only reading part of the data, allowing later calls to read the
   // rest.
   nsCOMPtr<nsIInputStream> stringStream;
-  std::string taintData(aTaint.BeginReading());
+  std::string taintData(aTaint.BeginReading(), aTaint.Length());
   SafeStringTaint taint(ParseStringTaintForE2E(taintData));
   nsresult rv =
       NS_NewByteInputStream(getter_AddRefs(stringStream),

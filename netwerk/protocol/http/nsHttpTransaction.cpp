@@ -2632,7 +2632,7 @@ nsresult nsHttpTransaction::HandleContentStart() {
         #if (DEBUG_E2E_TAINTING)
           puts("!!!!! Received Taint header !!!!!");
         #endif
-        std::string taint(serializedTaint.BeginReading());
+        std::string taint(serializedTaint.BeginReading(), serializedTaint.Length());
         taintableInputStream->SetTaint(ParseStringTaintForE2E(taint));
       }
     } else {

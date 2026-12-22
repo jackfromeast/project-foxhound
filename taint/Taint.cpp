@@ -1065,7 +1065,7 @@ void StringTaint::concat(const TaintFlow& flow, uint32_t offset) {
 }
 
 // Slight hack, see below.
-static std::vector<TaintRange> empty_taint_range_vector;
+MOZ_RUNINIT static std::vector<TaintRange> empty_taint_range_vector;
 
 std::vector<TaintRange>::iterator StringTaint::begin() {
   // We still need to return an iterator even if there are no ranges stored in
@@ -1191,7 +1191,7 @@ void TaintList::clear() {
 }
 
 // Slight hack, see below.
-static std::vector<TaintFlow> empty_taint_flow_vector;
+MOZ_RUNINIT static std::vector<TaintFlow> empty_taint_flow_vector;
 
 std::vector<TaintFlow>::iterator TaintList::begin() {
   // We still need to return an iterator even if there are no ranges stored in

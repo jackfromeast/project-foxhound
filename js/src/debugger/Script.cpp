@@ -24,6 +24,7 @@
 #include "gc/ZoneAllocator.h"  // for AddCellMemory
 #include "js/CallArgs.h"       // for CallArgs, CallArgsFromVp
 #include "js/ColumnNumber.h"  // JS::LimitedColumnNumberOneOrigin, JS::WasmFunctionIndex
+#include "js/Conversions.h"   // for ToBoolean
 #include "js/friend/ErrorMessages.h"  // for GetErrorMessage, JSMSG_*
 #include "js/GCVariant.h"             // for GCVariant
 #include "js/HeapAPI.h"               // for GCCellPtr
@@ -234,6 +235,9 @@ struct MOZ_STACK_CLASS DebuggerScript::CallData {
   bool clearAllBreakpoints();
   bool isInCatchScope();
   bool getOffsetsCoverage();
+  bool getBlocksCoverage();
+  bool getBranchesCoverage();
+  bool getCoverageSum();
 
   using Method = bool (CallData::*)();
 
@@ -622,6 +626,8 @@ template <bool OnlyOffsets>
 class DebuggerScript::GetPossibleBreakpointsMatcher {
   JSContext* cx_;
   MutableHandleObject result_;
+  // Flat form: [offset, line, column] per entry, without an object each.
+  bool flat_ = false;
 
   Maybe<size_t> minOffset;
   Maybe<size_t> maxOffset;
@@ -667,6 +673,12 @@ class DebuggerScript::GetPossibleBreakpointsMatcher {
       }
 
       return true;
+    }
+
+    if (flat_) {
+      return NewbornArrayPush(cx_, result_, NumberValue(offset)) &&
+             NewbornArrayPush(cx_, result_, NumberValue(lineno)) &&
+             NewbornArrayPush(cx_, result_, NumberValue(colno.oneOriginValue()));
     }
 
     Rooted<PlainObject*> entry(cx_, NewPlainObject(cx_));
@@ -759,6 +771,8 @@ class DebuggerScript::GetPossibleBreakpointsMatcher {
   explicit GetPossibleBreakpointsMatcher(JSContext* cx,
                                          MutableHandleObject result)
       : cx_(cx), result_(result) {}
+
+  void setFlat() { flat_ = true; }
 
   bool parseQuery(HandleObject query) {
     RootedValue lineValue(cx_);
@@ -957,6 +971,9 @@ class DebuggerScript::GetPossibleBreakpointsMatcher {
 bool DebuggerScript::CallData::getPossibleBreakpoints() {
   RootedObject result(cx);
   GetPossibleBreakpointsMatcher<false> matcher(cx, &result);
+  if (args.length() >= 2 && ToBoolean(args[1])) {
+    matcher.setFlat();
+  }
   if (args.length() >= 1 && !args[0].isUndefined()) {
     RootedObject queryObject(cx, RequireObject(cx, args[0]));
     if (!queryObject || !matcher.parseQuery(queryObject)) {
@@ -2478,6 +2495,648 @@ bool DebuggerScript::CallData::getOffsetsCoverage() {
   return true;
 }
 
+bool DebuggerScript::CallData::getBlocksCoverage() {
+  if (!ensureScriptMaybeLazy()) {
+    return false;
+  }
+
+  Debugger* dbg = obj->owner();
+  if (dbg->observesCoverage() != Debugger::Observing) {
+    args.rval().setNull();
+    return true;
+  }
+
+  bool onlyExecuted = args.length() > 0 && ToBoolean(args[0]);
+  BaseScript* base = referent.as<BaseScript*>();
+  if (onlyExecuted &&
+      (!base->hasBytecode() || !base->asJSScript()->hasScriptCounts())) {
+    args.rval().setNull();
+    return true;
+  }
+
+  if (!ensureScript()) {
+    return false;
+  }
+
+  struct BasicBlockInfo {
+    size_t startOffset = 0;
+    size_t endOffset = 0;
+    uint32_t startLine = 0;
+    uint32_t startColumn = 0;
+    uint32_t endLine = 0;
+    uint32_t endColumn = 0;
+    uint64_t count = 0;
+    size_t firstThrowZeroOffset = 0;
+    JSOp lastOp = JSOp::Nop;
+    bool hasThrowZero = false;
+    bool hasNonJumpTargetPos = false;
+    bool afterNonFallthrough = false;
+    bool hasBreakable = false;
+    bool hasNonEpilogueOp = false;
+    bool isJumpTargetOnly = true;
+  };
+
+  auto isSyntheticEpilogueOp = [](JSOp op) -> bool {
+    switch (op) {
+      case JSOp::JumpTarget:
+      case JSOp::Nop:
+      case JSOp::Undefined:
+      case JSOp::SetRval:
+      case JSOp::RetRval:
+      case JSOp::CheckReturn:
+      case JSOp::DebugLeaveLexicalEnv:
+      case JSOp::PopLexicalEnv:
+      case JSOp::FinalYieldRval:
+      case JSOp::AsyncResolve:
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  auto isEpilogueTerminator = [](JSOp op) -> bool {
+    return op == JSOp::RetRval || op == JSOp::FinalYieldRval ||
+           op == JSOp::AsyncResolve;
+  };
+
+  ScriptCounts* sc =
+      script->hasScriptCounts() ? &script->getScriptCounts() : nullptr;
+  size_t mainOffset = script->pcToOffset(script->main());
+  size_t scriptLen = script->length();
+
+  Vector<BasicBlockInfo> blocks(cx);
+  bool hasCurrent = false;
+  BasicBlockInfo current;
+  uint64_t hits = 0;
+  bool prevFallsThrough = true;
+
+  auto finalizeCurrent = [&](size_t nextOffset) -> bool {
+    if (!hasCurrent) {
+      return true;
+    }
+    current.endOffset = nextOffset;
+    if (current.endLine == 0) {
+      current.endLine = current.startLine;
+      current.endColumn = current.startColumn;
+    }
+    // Discard compiler-emitted synthetic epilogues (e.g. trailing JumpTarget /
+    // Undefined / RetRval at a function's closing brace), unreachable non-user
+    // code after an explicit terminator, and pure JumpTarget trampolines.
+    // Always preserve the entry block at mainOffset (e.g. empty functions).
+    bool isEntry = current.startOffset == mainOffset;
+    bool isSyntheticEpilogue = !isEntry && !current.hasNonEpilogueOp &&
+                               isEpilogueTerminator(current.lastOp);
+    bool keep = true;
+    if (isSyntheticEpilogue) {
+      keep = false;
+    } else if (current.afterNonFallthrough && !current.hasBreakable) {
+      keep = false;
+    } else if (!isEntry && current.isJumpTargetOnly) {
+      keep = false;
+    }
+    hasCurrent = false;
+    if (!keep) {
+      return true;
+    }
+    return blocks.append(current);
+  };
+
+  for (BytecodeRangeWithPosition r(cx, script, SkipPrologueOps::Yes);
+       !r.empty(); r.popFront()) {
+    size_t offset = r.frontOffset();
+    JSOp op = r.frontOpcode();
+    uint32_t lineno = r.frontLineNumber();
+    uint32_t colno = r.frontColumnNumber().oneOriginValue();
+    bool isLeader = (offset == mainOffset) || BytecodeIsJumpTarget(op) ||
+                    !prevFallsThrough;
+
+    if (isLeader) {
+      if (!finalizeCurrent(offset)) {
+        return false;
+      }
+      if (sc) {
+        if (const PCCounts* counts = sc->maybeGetPCCounts(offset)) {
+          hits = counts->numExec();
+        } else if (!prevFallsThrough) {
+          hits = 0;
+        }
+      } else {
+        hits = 0;
+      }
+      current = BasicBlockInfo();
+      current.startOffset = offset;
+      current.startLine = lineno;
+      current.startColumn = colno;
+      current.endLine = lineno;
+      current.endColumn = colno;
+      current.count = hits;
+      current.afterNonFallthrough =
+          (offset != mainOffset) && !BytecodeIsJumpTarget(op) &&
+          !prevFallsThrough;
+      hasCurrent = true;
+    }
+
+    current.lastOp = op;
+    if (!isSyntheticEpilogueOp(op)) {
+      current.hasNonEpilogueOp = true;
+    }
+    if (op != JSOp::JumpTarget) {
+      current.isJumpTargetOnly = false;
+      if (!current.hasNonJumpTargetPos) {
+        current.startLine = lineno;
+        current.startColumn = colno;
+        current.hasNonJumpTargetPos = true;
+      }
+      current.endLine = lineno;
+      current.endColumn = colno;
+    }
+    if (r.frontIsBreakablePoint()) {
+      current.hasBreakable = true;
+    }
+
+    if (sc) {
+      if (const PCCounts* throwCounts = sc->maybeGetThrowCounts(offset)) {
+        uint64_t thrown = throwCounts->numExec();
+        hits = hits > thrown ? hits - thrown : 0;
+        if (current.count > 0 && hits == 0 && !current.hasThrowZero) {
+          current.hasThrowZero = true;
+          current.firstThrowZeroOffset = offset;
+        }
+      }
+    }
+
+    prevFallsThrough = BytecodeFallsThrough(op);
+  }
+
+  if (!finalizeCurrent(scriptLen)) {
+    return false;
+  }
+
+  RootedObject result(cx, NewDenseEmptyArray(cx));
+  if (!result) {
+    return false;
+  }
+
+  // Compact form: a flat array of [offset, end, count, throwOffset or -1]
+  // per block, without an object per block.
+  if (args.length() > 1 && ToBoolean(args[1])) {
+    for (size_t i = 0; i < blocks.length(); i++) {
+      const BasicBlockInfo& b = blocks[i];
+      if (!NewbornArrayPush(cx, result, NumberValue(double(b.startOffset))) ||
+          !NewbornArrayPush(cx, result, NumberValue(double(b.endOffset))) ||
+          !NewbornArrayPush(cx, result, NumberValue(double(b.count))) ||
+          !NewbornArrayPush(cx, result,
+                            NumberValue(b.hasThrowZero
+                                            ? double(b.firstThrowZeroOffset)
+                                            : -1.0))) {
+        return false;
+      }
+    }
+    args.rval().setObject(*result);
+    return true;
+  }
+
+  RootedId offsetId(cx, NameToId(cx->names().offset));
+  RootedId endId(cx, NameToId(cx->names().end));
+  RootedId lineNumberId(cx, NameToId(cx->names().lineNumber));
+  RootedId columnNumberId(cx, NameToId(cx->names().columnNumber));
+  RootedId countId(cx, NameToId(cx->names().count));
+
+  Rooted<JSAtom*> endLineAtom(cx, Atomize(cx, "endLine", 7));
+  Rooted<JSAtom*> endColumnAtom(cx, Atomize(cx, "endColumn", 9));
+  Rooted<JSAtom*> throwOffsetAtom(cx, Atomize(cx, "throwOffset", 11));
+  if (!endLineAtom || !endColumnAtom || !throwOffsetAtom) {
+    return false;
+  }
+  RootedId endLineId(cx, AtomToId(endLineAtom));
+  RootedId endColumnId(cx, AtomToId(endColumnAtom));
+  RootedId throwOffsetId(cx, AtomToId(throwOffsetAtom));
+
+  RootedObject item(cx);
+  RootedValue val(cx);
+  for (size_t i = 0; i < blocks.length(); i++) {
+    const BasicBlockInfo& b = blocks[i];
+    item = NewPlainObjectWithProto(cx, nullptr);
+    if (!item) {
+      return false;
+    }
+    val.setNumber(double(b.startOffset));
+    if (!DefineDataProperty(cx, item, offsetId, val)) {
+      return false;
+    }
+    val.setNumber(double(b.endOffset));
+    if (!DefineDataProperty(cx, item, endId, val)) {
+      return false;
+    }
+    val.setNumber(double(b.startLine));
+    if (!DefineDataProperty(cx, item, lineNumberId, val)) {
+      return false;
+    }
+    val.setNumber(double(b.startColumn));
+    if (!DefineDataProperty(cx, item, columnNumberId, val)) {
+      return false;
+    }
+    val.setNumber(double(b.endLine));
+    if (!DefineDataProperty(cx, item, endLineId, val)) {
+      return false;
+    }
+    val.setNumber(double(b.endColumn));
+    if (!DefineDataProperty(cx, item, endColumnId, val)) {
+      return false;
+    }
+    val.setNumber(double(b.count));
+    if (!DefineDataProperty(cx, item, countId, val)) {
+      return false;
+    }
+    if (b.hasThrowZero) {
+      val.setNumber(double(b.firstThrowZeroOffset));
+      if (!DefineDataProperty(cx, item, throwOffsetId, val)) {
+        return false;
+      }
+    }
+    if (!NewbornArrayPush(cx, result, ObjectValue(*item))) {
+      return false;
+    }
+  }
+
+  args.rval().setObject(*result);
+  return true;
+}
+
+// Returns the sum of all execution and throw counts of the script, or null
+// when it has none. Any execution bumps at least one count, so an unchanged
+// sum lets a coverage consumer skip re-reading an idle script.
+bool DebuggerScript::CallData::getCoverageSum() {
+  if (!ensureScriptMaybeLazy()) {
+    return false;
+  }
+  Debugger* dbg = obj->owner();
+  BaseScript* base = referent.as<BaseScript*>();
+  if (dbg->observesCoverage() != Debugger::Observing || !base->hasBytecode() ||
+      !base->asJSScript()->hasScriptCounts()) {
+    args.rval().setNull();
+    return true;
+  }
+  JSScript* js = base->asJSScript();
+  ScriptCounts& sc = js->getScriptCounts();
+  uint64_t sum = 0;
+  // Walk the counts backwards from the end instead of every op: the cost is
+  // the number of counters, not the bytecode length.
+  for (size_t end = js->length(); end > 0;) {
+    const PCCounts* c = sc.getImmediatePrecedingPCCounts(end - 1);
+    if (!c) {
+      break;
+    }
+    sum += c->numExec();
+    end = c->pcOffset();
+  }
+  for (size_t end = js->length(); end > 0;) {
+    const PCCounts* t = sc.getImmediatePrecedingThrowCounts(end - 1);
+    if (!t) {
+      break;
+    }
+    sum += t->numExec();
+    end = t->pcOffset();
+  }
+  args.rval().setNumber(double(sum));
+  return true;
+}
+
+bool DebuggerScript::CallData::getBranchesCoverage() {
+  if (!ensureScriptMaybeLazy()) {
+    return false;
+  }
+
+  Debugger* dbg = obj->owner();
+  if (dbg->observesCoverage() != Debugger::Observing) {
+    args.rval().setNull();
+    return true;
+  }
+
+  bool onlyExecuted = args.length() > 0 && ToBoolean(args[0]);
+  BaseScript* base = referent.as<BaseScript*>();
+  if (onlyExecuted &&
+      (!base->hasBytecode() || !base->asJSScript()->hasScriptCounts())) {
+    args.rval().setNull();
+    return true;
+  }
+
+  if (!ensureScript()) {
+    return false;
+  }
+
+  struct BranchInfo {
+    size_t offset = 0;
+    uint32_t line = 0;
+    uint32_t column = 0;
+    bool isSwitch = false;
+    Vector<uint64_t> counts;
+
+    explicit BranchInfo(JSContext* cx) : counts(cx) {}
+  };
+
+  ScriptCounts* sc =
+      script->hasScriptCounts() ? &script->getScriptCounts() : nullptr;
+  jsbytecode* end = script->codeEnd();
+
+  Vector<BranchInfo> branches(cx);
+  // Decisions whose two successors are both shared jump targets, so no count
+  // separates their edges (a do-while test sharing its break target, an if
+  // with an empty arm); they are left out and reported as `dropped`.
+  uint32_t dropped = 0;
+  uint64_t hits = 0;
+  bool prevFallsThrough = true;
+  JSOp prevOp = JSOp::Nop;
+
+  // The emitter reuses a JumpTarget when no op lies between two targets, so a
+  // conditional jump's successor can also be the target of a break or an
+  // enclosing if. Its count then mixes predecessors. Count predecessors per
+  // offset and infer an edge only from a single-predecessor successor.
+  Vector<uint32_t> preds(cx);
+  if (!preds.appendN(0, script->length() + 1)) {
+    return false;
+  }
+  {
+    bool prevFalls = false;
+    for (BytecodeRange r(cx, script); !r.empty(); r.popFront()) {
+      jsbytecode* pc = r.frontPC();
+      JSOp op = JSOp(*pc);
+      size_t off = script->pcToOffset(pc);
+      if (prevFalls) {
+        preds[off]++;
+      }
+      if (IsJumpOpcode(op)) {
+        preds[script->pcToOffset(pc + GET_JUMP_OFFSET(pc))]++;
+      } else if (op == JSOp::TableSwitch) {
+        preds[script->pcToOffset(pc + GET_JUMP_OFFSET(pc))]++;
+        int32_t low = GET_JUMP_OFFSET(pc + JUMP_OFFSET_LEN * 1);
+        int32_t high = GET_JUMP_OFFSET(pc + JUMP_OFFSET_LEN * 2);
+        for (int32_t k = 0; high >= low && k <= high - low; k++) {
+          preds[script->pcToOffset(script->tableSwitchCasePC(pc, k))]++;
+        }
+      }
+      prevFalls = BytecodeFallsThrough(op);
+    }
+  }
+  auto countAt = [&](jsbytecode* at) -> uint64_t {
+    if (!sc || at >= end) {
+      return 0;
+    }
+    const PCCounts* c = sc->maybeGetPCCounts(script->pcToOffset(at));
+    return c ? c->numExec() : 0;
+  };
+
+  for (BytecodeRangeWithPosition r(cx, script, SkipPrologueOps::Yes);
+       !r.empty(); r.popFront()) {
+    jsbytecode* pc = r.frontPC();
+    size_t offset = r.frontOffset();
+    JSOp op = r.frontOpcode();
+    bool fallsthrough = BytecodeFallsThrough(op);
+
+    if (sc) {
+      if (const PCCounts* counts = sc->maybeGetPCCounts(offset)) {
+        hits = counts->numExec();
+      } else if (!prevFallsThrough) {
+        hits = 0;
+      }
+      if (const PCCounts* throwCounts = sc->maybeGetThrowCounts(offset)) {
+        uint64_t thrown = throwCounts->numExec();
+        hits = hits > thrown ? hits - thrown : 0;
+      }
+    } else {
+      hits = 0;
+    }
+
+    // `await` compiles CanSkipAwait; MaybeExtractAwaitValue; JumpIfTrue, a
+    // test of the engine's fast path, not a decision in the source. Its
+    // direction depends on the embedding, so it is not a branch.
+    bool awaitFastPath = op == JSOp::JumpIfTrue && prevOp == JSOp::MaybeExtractAwaitValue;
+    if (IsJumpOpcode(op) && fallsthrough && !awaitFastPath) {
+      jsbytecode* nextPc = GetNextPc(pc);
+      jsbytecode* targetPc = pc + GET_JUMP_OFFSET(pc);
+      bool nextSingle = nextPc < end && preds[script->pcToOffset(nextPc)] == 1;
+      bool targetSingle = preds[script->pcToOffset(targetPc)] == 1;
+      // Both successors shared: no count can separate the two edges, so the
+      // branch is left out of both numerator and denominator.
+      if (!nextSingle && !targetSingle) {
+        dropped++;
+      }
+      if ((nextSingle || targetSingle) && (!onlyExecuted || hits > 0)) {
+        uint64_t fallthroughHits = 0;
+        uint64_t takenHits = 0;
+        if (sc) {
+          // A LoopHead counted twice on interpreter-to-Baseline OSR inflates
+          // `hits`. Clamping each edge to its successor's own count removes the
+          // phantom edge that excess would create.
+          if (nextSingle && targetSingle) {
+            // Each successor is reached only through its edge, so its own
+            // count is the edge count. This holds even when the branch block
+            // itself was miscounted across a tier change.
+            fallthroughHits = countAt(nextPc);
+            takenHits = countAt(targetPc);
+          } else if (nextSingle) {
+            fallthroughHits = std::min(countAt(nextPc), hits);
+            takenHits = std::min(hits - fallthroughHits, countAt(targetPc));
+          } else {
+            takenHits = std::min(countAt(targetPc), hits);
+            fallthroughHits = std::min(hits - takenHits, countAt(nextPc));
+          }
+        }
+
+        if (!branches.emplaceBack(cx)) {
+          return false;
+        }
+        BranchInfo& info = branches.back();
+        info.offset = offset;
+        info.line = r.frontLineNumber();
+        info.column = r.frontColumnNumber().oneOriginValue();
+        info.isSwitch = false;
+        if (!info.counts.append(takenHits) ||
+            !info.counts.append(fallthroughHits)) {
+          return false;
+        }
+      }
+    } else if (op == JSOp::TableSwitch) {
+      if (!onlyExecuted || hits > 0) {
+        jsbytecode* defaultpc = pc + GET_JUMP_OFFSET(pc);
+        int32_t low = GET_JUMP_OFFSET(pc + JUMP_OFFSET_LEN * 1);
+        int32_t high = GET_JUMP_OFFSET(pc + JUMP_OFFSET_LEN * 2);
+        size_t numCases = high >= low ? size_t(high - low + 1) : 0;
+
+        auto getCaseOrDefaultPc = [&](size_t index) -> jsbytecode* {
+          if (index < numCases) {
+            return script->tableSwitchCasePC(pc, index);
+          }
+          return defaultpc;
+        };
+
+        jsbytecode* firstCaseOrDefaultPc = end;
+        for (size_t j = 0; j < numCases + 1; j++) {
+          jsbytecode* testpc = getCaseOrDefaultPc(j);
+          if (testpc < firstCaseOrDefaultPc) {
+            firstCaseOrDefaultPc = testpc;
+          }
+        }
+
+        if (!branches.emplaceBack(cx)) {
+          return false;
+        }
+        BranchInfo& info = branches.back();
+        info.offset = offset;
+        info.line = r.frontLineNumber();
+        info.column = r.frontColumnNumber().oneOriginValue();
+        info.isSwitch = true;
+
+        uint64_t defaultHits = hits;
+        for (size_t i = 0; i < numCases + 1; i++) {
+          jsbytecode* caseOrDefaultPc = getCaseOrDefaultPc(i);
+          jsbytecode* lastCaseOrDefaultPc = firstCaseOrDefaultPc - 1;
+          bool foundLastCaseOrDefault = false;
+          for (size_t j = 0; j < numCases + 1; j++) {
+            jsbytecode* testpc = getCaseOrDefaultPc(j);
+            if (lastCaseOrDefaultPc < testpc &&
+                (testpc < caseOrDefaultPc ||
+                 (j < i && testpc == caseOrDefaultPc))) {
+              lastCaseOrDefaultPc = testpc;
+              foundLastCaseOrDefault = true;
+            }
+          }
+
+          if (!foundLastCaseOrDefault ||
+              caseOrDefaultPc != lastCaseOrDefaultPc) {
+            uint64_t caseOrDefaultHits = 0;
+            if (sc) {
+              if (i < numCases) {
+                const PCCounts* counts = sc->maybeGetPCCounts(
+                    script->pcToOffset(caseOrDefaultPc));
+                if (counts) {
+                  caseOrDefaultHits = counts->numExec();
+                }
+
+                uint64_t fallsThroughHits = 0;
+                if (foundLastCaseOrDefault) {
+                  jsbytecode* endpc = lastCaseOrDefaultPc;
+                  while (GetNextPc(endpc) < caseOrDefaultPc) {
+                    endpc = GetNextPc(endpc);
+                  }
+                  if (BytecodeFallsThrough(JSOp(*endpc))) {
+                    fallsThroughHits = script->getHitCount(endpc);
+                  }
+                }
+                caseOrDefaultHits = caseOrDefaultHits > fallsThroughHits
+                                        ? caseOrDefaultHits - fallsThroughHits
+                                        : 0;
+              } else {
+                caseOrDefaultHits = defaultHits;
+              }
+            }
+
+            if (!info.counts.append(caseOrDefaultHits)) {
+              return false;
+            }
+            if (i < numCases) {
+              defaultHits = defaultHits > caseOrDefaultHits
+                                ? defaultHits - caseOrDefaultHits
+                                : 0;
+            }
+          }
+        }
+      }
+    }
+
+    prevFallsThrough = fallsthrough;
+    prevOp = op;
+  }
+
+  RootedObject result(cx, NewDenseEmptyArray(cx));
+  if (!result) {
+    return false;
+  }
+  Rooted<JSAtom*> droppedAtom(cx, Atomize(cx, "dropped", 7));
+  if (!droppedAtom) {
+    return false;
+  }
+  RootedId droppedId(cx, AtomToId(droppedAtom));
+  RootedValue droppedVal(cx, NumberValue(double(dropped)));
+  if (!DefineDataProperty(cx, result, droppedId, droppedVal)) {
+    return false;
+  }
+
+  RootedId offsetId(cx, NameToId(cx->names().offset));
+  RootedId lineNumberId(cx, NameToId(cx->names().lineNumber));
+  RootedId columnNumberId(cx, NameToId(cx->names().columnNumber));
+
+  Rooted<JSAtom*> kindAtom(cx, Atomize(cx, "kind", 4));
+  Rooted<JSAtom*> countsAtom(cx, Atomize(cx, "counts", 6));
+  Rooted<JSAtom*> condAtom(cx, Atomize(cx, "cond", 4));
+  Rooted<JSAtom*> switchAtom(cx, Atomize(cx, "switch", 6));
+  if (!kindAtom || !countsAtom || !condAtom || !switchAtom) {
+    return false;
+  }
+  RootedId kindId(cx, AtomToId(kindAtom));
+  RootedId countsId(cx, AtomToId(countsAtom));
+
+  // Compact form: a flat array of [offset, edge, count] per edge, without an
+  // object per branch.
+  if (args.length() > 1 && ToBoolean(args[1])) {
+    for (size_t i = 0; i < branches.length(); i++) {
+      const BranchInfo& br = branches[i];
+      for (size_t k = 0; k < br.counts.length(); k++) {
+        if (!NewbornArrayPush(cx, result, NumberValue(double(br.offset))) ||
+            !NewbornArrayPush(cx, result, NumberValue(double(k))) ||
+            !NewbornArrayPush(cx, result, NumberValue(double(br.counts[k])))) {
+          return false;
+        }
+      }
+    }
+    args.rval().setObject(*result);
+    return true;
+  }
+
+  RootedObject item(cx);
+  RootedObject countsArr(cx);
+  RootedValue val(cx);
+  for (size_t i = 0; i < branches.length(); i++) {
+    const BranchInfo& br = branches[i];
+    item = NewPlainObjectWithProto(cx, nullptr);
+    countsArr = NewDenseEmptyArray(cx);
+    if (!item || !countsArr) {
+      return false;
+    }
+    for (size_t k = 0; k < br.counts.length(); k++) {
+      if (!NewbornArrayPush(cx, countsArr, NumberValue(double(br.counts[k])))) {
+        return false;
+      }
+    }
+    val.setNumber(double(br.offset));
+    if (!DefineDataProperty(cx, item, offsetId, val)) {
+      return false;
+    }
+    val.setNumber(double(br.line));
+    if (!DefineDataProperty(cx, item, lineNumberId, val)) {
+      return false;
+    }
+    val.setNumber(double(br.column));
+    if (!DefineDataProperty(cx, item, columnNumberId, val)) {
+      return false;
+    }
+    val.setString(br.isSwitch ? switchAtom : condAtom);
+    if (!DefineDataProperty(cx, item, kindId, val)) {
+      return false;
+    }
+    val.setObject(*countsArr);
+    if (!DefineDataProperty(cx, item, countsId, val)) {
+      return false;
+    }
+    if (!NewbornArrayPush(cx, result, ObjectValue(*item))) {
+      return false;
+    }
+  }
+
+  args.rval().setObject(*result);
+  return true;
+}
+
 /* static */
 bool DebuggerScript::construct(JSContext* cx, unsigned argc, Value* vp) {
   JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_NO_CONSTRUCTOR,
@@ -2517,6 +3176,9 @@ const JSFunctionSpec DebuggerScript::methods_[] = {
     JS_DEBUG_FN("isInCatchScope", isInCatchScope, 1),
     JS_DEBUG_FN("getOffsetMetadata", getOffsetMetadata, 1),
     JS_DEBUG_FN("getOffsetsCoverage", getOffsetsCoverage, 0),
+    JS_DEBUG_FN("getBlocksCoverage", getBlocksCoverage, 0),
+    JS_DEBUG_FN("getBranchesCoverage", getBranchesCoverage, 0),
+    JS_DEBUG_FN("getCoverageSum", getCoverageSum, 0),
     JS_DEBUG_FN("getEffectfulOffsets", getEffectfulOffsets, 1),
 
     // The following APIs are deprecated due to their reliance on the

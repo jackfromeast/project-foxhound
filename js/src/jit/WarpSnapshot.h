@@ -605,10 +605,22 @@ class WarpScriptSnapshot
   // Whether this script is for an arrow function.
   bool isArrowFunction_;
 
+  // The PCCounts execution counters Baseline bumps, by bytecode offset, when
+  // the script collects coverage. WarpOracle reads them on the main thread,
+  // where the realm's ScriptCounts table may be accessed.
+  uint64_t** coverageCounters_ = nullptr;
+
  public:
   WarpScriptSnapshot(JSScript* script, const WarpEnvironment& env,
                      WarpOpSnapshotList&& opSnapshots,
                      ModuleObject* moduleObject);
+
+  void setCoverageCounters(uint64_t** counters) {
+    coverageCounters_ = counters;
+  }
+  uint64_t* coverageCounterAt(uint32_t offset) const {
+    return coverageCounters_ ? coverageCounters_[offset] : nullptr;
+  }
 
   JSScript* script() const { return script_; }
   const WarpEnvironment& environment() const { return environment_; }

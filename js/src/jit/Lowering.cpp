@@ -7518,6 +7518,11 @@ void LIRGenerator::visitGuardDOMExpandoMissingOrGuardShape(
   redefine(ins, ins->expando());
 }
 
+void LIRGenerator::visitIncrementCoverageCounter(
+    MIncrementCoverageCounter* ins) {
+  add(new (alloc()) LIncrementCoverageCounter(), ins);
+}
+
 void LIRGenerator::visitIncrementWarmUpCounter(MIncrementWarmUpCounter* ins) {
   LIncrementWarmUpCounter* lir = new (alloc()) LIncrementWarmUpCounter(temp());
   add(lir, ins);

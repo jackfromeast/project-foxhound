@@ -16,6 +16,7 @@
 #include "jit/Invalidation.h"
 #include "jit/JitScript.h"
 #include "jit/JitZone.h"
+#include "vm/HelperThreads.h"
 #include "vm/Runtime.h"
 #include "vm/Time.h"
 
@@ -835,6 +836,11 @@ void Zone::clearScriptCounts(Realm* realm) {
     return;
   }
 
+  // Ion code bakes in coverage counter addresses of the compiled script and
+  // its inlinees. Drop compiles that have not linked yet, so none can link
+  // against counters freed below.
+  CancelOffThreadIonCompile(this);
+
   // Clear all hasScriptCounts_ flags of BaseScript, in order to release all
   // ScriptCounts entries of the given realm.
   for (auto i = scriptCountsMap->get().modIter(); !i.done(); i.next()) {
@@ -851,7 +857,9 @@ void Zone::clearScriptCounts(Realm* realm) {
     // We can't destroy the ScriptCounts yet if the script has Baseline code,
     // because Baseline code bakes in pointers to the counters. The ScriptCounts
     // will be destroyed in Zone::discardJitCode when discarding the JitScript.
-    if (script->hasBaselineScript()) {
+    // Ion code bakes in the counters of every script it compiled or inlined,
+    // and each of those has a JitScript, so keep counts while one exists.
+    if (script->hasBaselineScript() || script->hasJitScript()) {
       continue;
     }
     script->clearHasScriptCounts();

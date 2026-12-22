@@ -12,13 +12,19 @@ const MERGE_DELAY_FACTOR = 5;
 /**
  * Keeps the coverage report of the collector's records, which a worker holds
  * and merges. A report is made only while `setNeeded(true)` holds, and
- * `onReport` gets it.
+ * `onReport` gets it. An export reads every report, so with `everyUpdate`
+ * the wait between merges does not grow.
  */
 class CoverageMerger {
   constructor(onReport) {
     this._onReport = onReport;
     this._worker = new ChromeWorker(WORKER_URL);
     this._worker.onmessage = ({ data }) => this._onMerged(data);
+    this._worker.onerror = event => {
+      console.error("Foxhound: the coverage worker failed", event.message);
+      this._merging = false;
+    };
+    this.everyUpdate = false;
     this._needed = false;
     this._stale = false;
     this._merging = false;
@@ -28,7 +34,17 @@ class CoverageMerger {
     this._generation = 0;
   }
 
+  /**
+   * Whether records are waiting for a report.
+   */
+  get pending() {
+    return this._stale || this._merging;
+  }
+
   setNeeded(needed) {
+    if (needed && !this._needed) {
+      this._resetDelay();
+    }
     this._needed = needed;
     this._schedule();
   }
@@ -46,12 +62,18 @@ class CoverageMerger {
     this._worker.postMessage({ type: "clear" });
     this._generation++;
     this._stale = false;
-    this._delay = MERGE_DELAY_MS;
+    this._resetDelay();
   }
 
   destroy() {
     window.clearTimeout(this._timer);
     this._worker.terminate();
+  }
+
+  _resetDelay() {
+    window.clearTimeout(this._timer);
+    this._timer = null;
+    this._delay = MERGE_DELAY_MS;
   }
 
   _schedule() {
@@ -74,7 +96,9 @@ class CoverageMerger {
   _onMerged({ generation, report, duration }) {
     this._merging = false;
     if (generation === this._generation) {
-      this._delay = Math.max(MERGE_DELAY_MS, duration * MERGE_DELAY_FACTOR);
+      this._delay = this.everyUpdate
+        ? MERGE_DELAY_MS
+        : Math.max(MERGE_DELAY_MS, duration * MERGE_DELAY_FACTOR);
       // A failed merge has no report, so the last one stays.
       if (report) {
         this._onReport(report);

@@ -184,6 +184,7 @@ class App extends React.Component {
 
   connect(handlers) {
     this.handlers = handlers;
+    this.merger.everyUpdate = handlers.exportsReport;
     this.updateReportNeed();
   }
 
@@ -253,7 +254,9 @@ class App extends React.Component {
                 })
               : dom.div(
                   { className: "fx-empty" },
-                  "No coverage yet. Counting starts now, so reload the page to see what its load runs."
+                  !scripts.length && this.merger.pending
+                    ? "Preparing the coverage report."
+                    : "No coverage yet. Counting starts now, so reload the page to see what its load runs."
                 )
           ),
           endPanel: renderUncovered(selected, (url, line, column) =>

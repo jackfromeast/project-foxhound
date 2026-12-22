@@ -5280,7 +5280,7 @@ static void FoxtrotAppendJsonEscaped(std::string& aOut, const char* aIn) {
       aOut.push_back(char(c));
     } else if (c < 0x20) {
       char buf[8];
-      snprintf(buf, sizeof(buf), "\\u%04x", unsigned(c));
+      SprintfLiteral(buf, "\\u%04x", unsigned(c));
       aOut += buf;
     } else {
       aOut.push_back(char(c));

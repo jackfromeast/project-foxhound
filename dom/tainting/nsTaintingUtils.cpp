@@ -1031,7 +1031,7 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
     return NS_OK;
   }
 
-  JS::RootedValue argval(cx);
+  JS::Rooted<JS::Value> argval(cx);
   if (!mozilla::dom::ToJSValue(cx, arg, &argval)) {
     return nsresult::NS_ERROR_FAILURE;
   }
@@ -1399,7 +1399,7 @@ constexpr size_t kMaxRecordNotifyKeys = 200000;
 StaticMutex sRecordNotifyMutex;
 MOZ_RUNINIT std::unordered_set<std::string> sRecordNotifySeen
     MOZ_GUARDED_BY(sRecordNotifyMutex);
-MOZ_RUNINIT nsTArray<nsCString> sRecordNotifyPending
+constinit nsTArray<nsCString> sRecordNotifyPending
     MOZ_GUARDED_BY(sRecordNotifyMutex);
 bool sRecordNotifyScheduled MOZ_GUARDED_BY(sRecordNotifyMutex) = false;
 

@@ -2764,6 +2764,11 @@ JS_PUBLIC_API unsigned JS_GetScriptBaseLineNumber(JSContext* cx,
   return script->lineno();
 }
 
+JS_PUBLIC_API JS::ColumnNumberOneOrigin JS_GetScriptBaseColumnNumber(
+    JSContext* cx, HandleScript script) {
+  return JS::ColumnNumberOneOrigin(script->column());
+}
+
 JS_PUBLIC_API JSScript* JS_GetFunctionScript(JSContext* cx,
                                              HandleFunction fun) {
   if (fun->isNativeFun()) {

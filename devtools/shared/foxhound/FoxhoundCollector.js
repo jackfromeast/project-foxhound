@@ -792,6 +792,12 @@ var FoxhoundCollector = class FoxhoundCollector {
           worker: workerUrl ? workerUrl : (typeof r.worker === 'number'),
           frameUrl: this._stackFileUrl(frameUrl),
         };
+        if (objectSources) {
+          // Reads with one mark are of one object and its copies, and `via` tells
+          // how input came into it, such as a name of the query as its key.
+          entry.mark = Number(r.mark) || 0;
+          if (typeof r.via === 'string') entry.via = r.via;
+        }
         if (typeof r.channel === 'string' && r.channel) entry.channel = r.channel;
         if (r.names && typeof r.names.length === 'number' && r.names.length > 0) {
           const names = [];

@@ -43,6 +43,7 @@
 #include "mozilla/PresShell.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/ScrollContainerFrame.h"
+#include "mozilla/Sprintf.h"
 #include "mozilla/StaticMutex.h"
 #include "mozilla/StaticPrefs_apz.h"
 #include "mozilla/StaticPrefs_dom.h"
@@ -143,7 +144,7 @@ static std::string JsonEscape(const std::string& aIn) {
       default:
         if (c < 0x20) {
           char buf[8];
-          snprintf(buf, sizeof(buf), "\\u%04x", unsigned(c));
+          SprintfLiteral(buf, "\\u%04x", unsigned(c));
           out += buf;
         } else {
           out.push_back(static_cast<char>(c));

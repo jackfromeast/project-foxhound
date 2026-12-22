@@ -50,7 +50,7 @@ var FoxhoundCollector = class FoxhoundCollector {
     this._covSliced = Boolean(options && options.sliced);
     this._covRun = null;
     this._covNextRunAt = 0;
-    this._covSavedWindows = new WeakSet();
+    this._covDocumentSavedAt = new WeakMap();
     this._covReportSeen = new Set();
     this._onCovTaintReport = (ev) => this._handleTaintReport(ev);
     this._covRecordObserver = null;
@@ -1659,10 +1659,10 @@ var FoxhoundCollector = class FoxhoundCollector {
 
   _dumpCoverage(reason, globals, windows) {
     if (!this._covActive || this._covDisposed) return;
-    this._covFlushReason = reason || '';
-    this._finishSlicedWalks(globals);
     const t0 = Date.now();
+    this._covFlushReason = reason || '';
     try {
+      this._finishSlicedWalks(globals);
       if (!this._covIsWorker && !(windows && !windows.length)) this._maybeSaveDocuments(windows);
       if (!this._covIsWorker && !(windows && !windows.length)) this._maybeSaveRouteManifests(windows);
       const t1 = Date.now();
@@ -1687,31 +1687,45 @@ var FoxhoundCollector = class FoxhoundCollector {
   _startSlicedRun() {
     if (this._covRun || !this._covActive || this._covDisposed ||
         Date.now() < this._covNextRunAt) return;
-    this._covRun = {
+    const run = {
       // The walks of the globals still to finish.
       walks: new Map(this._debugger.getDebuggees().map((g) => [g, this._globalScripts(g)])),
       started: Date.now(),
       docMs: 0, collectMs: 0, maxSliceMs: 0, slices: 0, scriptCount: 0, lines: 0,
     };
-    this._covFlushReason = 'timer';
     try {
-      // The text of a large document takes long to make, so it is saved once
-      // here and again when the page goes away.
-      const windows = [...this._covWindows].filter((win) => !this._covSavedWindows.has(win));
-      for (const win of windows) this._covSavedWindows.add(win);
+      const windows = this._windowsToSave(run.started);
       if (windows.length) this._maybeSaveDocuments(windows);
       this._maybeSaveRouteManifests();
     } catch (e) {
       this._logCoverageError('slice', e);
     }
-    this._covRun.docMs = Date.now() - this._covRun.started;
+    run.docMs = Date.now() - run.started;
+    this._covRun = run;
     this._queueSlice();
+  }
+
+  // The text of a large document takes a quarter second to make, so a loaded
+  // document is saved every 30 s here, and again when the page goes away.
+  _windowsToSave(now) {
+    return [...this._covWindows].filter((win) => {
+      try {
+        const doc = win.document;
+        if (now - (this._covDocumentSavedAt.get(doc) || 0) < 30000) return false;
+        if (doc.readyState === 'complete') this._covDocumentSavedAt.set(doc, now);
+        return true;
+      } catch {
+        return false;
+      }
+    });
   }
 
   _queueSlice() {
     const run = this._covRun;
     ChromeUtils.idleDispatch((deadline) => {
       if (this._covRun !== run) return;
+      // A flush of one global can have come between two slices.
+      this._covFlushReason = 'timer';
       const ms = deadline.didTimeout ? 20 :
           Math.max(5, Math.min(25, deadline.timeRemaining()));
       this._runSlice(run.walks.keys(), ms);
@@ -1952,7 +1966,8 @@ var FoxhoundCollector = class FoxhoundCollector {
         try {
           dynamic = Boolean(this._dynamicSourceKey(sc.source));
         } catch {}
-        if (dynamic && this._covScriptSums.get(sc) > 0 && this._allChildrenRan(sc)) {
+        if (dynamic && this._covScriptSums.get(sc) > 0 &&
+            !this._ranSinceRead(sc) && this._allChildrenRan(sc)) {
           drop.add(sc);
           excess--;
         }
@@ -1965,6 +1980,12 @@ var FoxhoundCollector = class FoxhoundCollector {
     }
   }
 
+  // Between the slices of a run the page goes on, so a script can have counts
+  // the run did not read.
+  _ranSinceRead(sc) {
+    return this._covSliced && this._covScriptSums.get(sc) !== sc.getCoverageSum();
+  }
+
   // A closure the code left behind (a callback not yet called) is a child
   // that has not run; releasing its parent would let it be collected.
   _allChildrenRan(sc) {
@@ -1972,7 +1993,7 @@ var FoxhoundCollector = class FoxhoundCollector {
       const stack = [...sc.getChildScripts()];
       while (stack.length) {
         const child = stack.pop();
-        if (!((child.getCoverageSum() || 0) > 0)) return false;
+        if (!((child.getCoverageSum() || 0) > 0) || this._ranSinceRead(child)) return false;
         stack.push(...child.getChildScripts());
       }
       return true;

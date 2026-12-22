@@ -18,6 +18,12 @@
 #ifndef INCLUDE_NLOHMANN_JSON_HPP_
 #define INCLUDE_NLOHMANN_JSON_HPP_
 
+// Foxhound: taint/Taint.h exports this vendored header, and Mozilla's clang
+// plugin rejects its implicit constructors. Treat it as third-party code.
+#if defined(__clang__)
+    #pragma clang system_header
+#endif
+
 #include <algorithm> // all_of, find, for_each
 #include <cstddef> // nullptr_t, ptrdiff_t, size_t
 #include <functional> // hash, less

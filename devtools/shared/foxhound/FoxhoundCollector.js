@@ -590,7 +590,7 @@ var FoxhoundCollector = class FoxhoundCollector {
         siteUrl,
         line,
         col,
-        frameUrl: this._stackFileUrl(frameUrl),
+        frameUrl: this._pageUrlOf(frameUrl),
       });
     } catch {
       return null;
@@ -628,7 +628,7 @@ var FoxhoundCollector = class FoxhoundCollector {
         siteUrl: site && typeof site.filename === 'string' ? this._stackFileUrl(site.filename) : '',
         line: site ? (Number(site.line) || 0) : 0,
         col: site ? (Number(site.pos) || 0) : 0,
-        frameUrl: this._stackFileUrl(frameUrl),
+        frameUrl: this._pageUrlOf(frameUrl),
       });
     } catch {
       return null;
@@ -793,7 +793,7 @@ var FoxhoundCollector = class FoxhoundCollector {
           col: site ? (Number(site.pos) || 0) : 0,
           fn: site && typeof site.function === 'string' ? site.function : '',
           worker: workerUrl ? workerUrl : (typeof r.worker === 'number'),
-          frameUrl: this._stackFileUrl(frameUrl),
+          frameUrl: this._pageUrlOf(frameUrl),
         };
         if (objectSources) {
           // Reads with one mark are of one object and its copies, and `via` tells
@@ -906,6 +906,11 @@ var FoxhoundCollector = class FoxhoundCollector {
     } catch {
       return '';
     }
+  }
+
+  // A page's URL keeps its fragment, which holds the route of a hash router.
+  _pageUrlOf(raw) {
+    return /^(?:blob|data):/.test(raw) ? this._stackFileUrl(raw) : raw;
   }
 
   _stackFileUrl(raw) {

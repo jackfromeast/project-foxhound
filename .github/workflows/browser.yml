@@ -3,11 +3,11 @@ name: Browser
 
 # Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the main branch
+  # Triggers the workflow on push or pull request events but only for the main and foxtrot branches
   push:
-    branches: [ main ]
+    branches: [ main, foxtrot ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, foxtrot ]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -99,7 +99,11 @@ jobs:
 
   # Test complete build on Windows
   windows-build:
-    runs-on: windows-latest
+    # Windows builds are off for now. windows-latest ships Visual Studio 18,
+    # whose STL rejects the bootstrapped clang, so pin windows-2022 when they
+    # come back.
+    if: ${{ false }}
+    runs-on: windows-2022
     name: Windows
     steps:
 
@@ -173,6 +177,16 @@ jobs:
           fetch-depth: 1
 
 
+      # The Homebrew rustup of the runner image breaks `rustup which rustc` in
+      # configure, so the build uses the upstream rustup instead.
+      - name: Install Rust
+        run: |
+          source .PLAYWRIGHT_VERSION
+          brew uninstall --ignore-dependencies rustup || true
+          brew uninstall --ignore-dependencies rust || true
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain "${RUST_VERSION}"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Bootstrap
         run: |
           cp "taintfox_mozconfig_ubuntu" ".mozconfig"
@@ -181,6 +195,7 @@ jobs:
           echo "Installing ${RUST_VERSION} from .PLAYWRIGHT_VERSION"
           rustup install ${RUST_VERSION}
           rustup default ${RUST_VERSION}
+          which -a rustup rustc
 
       - name: Build
         run: |

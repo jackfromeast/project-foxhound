@@ -10,9 +10,23 @@
 
 #include "mozilla/EventListenerManager.h"
 
+#include <cstdlib>
+#include <string>
+#include <unordered_set>
+
+#ifndef XP_WIN
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
+
 #include "EventListenerService.h"
+#include "js/CharacterEncoding.h"
 #include "js/ColumnNumber.h"      // JS::ColumnNumberOneOrigin
 #include "js/EnvironmentChain.h"  // JS::EnvironmentChain
+#include "js/Exception.h"
+#include "js/Object.h"
+#include "js/PropertyDescriptor.h"
+#include "js/Wrapper.h"
 #include "js/loader/LoadedScript.h"
 #include "js/loader/ScriptFetchOptions.h"
 #include "mozilla/Assertions.h"
@@ -29,6 +43,8 @@
 #include "mozilla/PresShell.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/ScrollContainerFrame.h"
+#include "mozilla/Sprintf.h"
+#include "mozilla/StaticMutex.h"
 #include "mozilla/StaticPrefs_apz.h"
 #include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/TimeStamp.h"
@@ -37,6 +53,7 @@
 #include "mozilla/dom/BrowserChild.h"
 #include "mozilla/dom/ChromeUtils.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/CharacterData.h"
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/Event.h"
 #include "mozilla/dom/EventCallbackDebuggerNotification.h"
@@ -48,6 +65,8 @@
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/TouchEvent.h"
 #include "mozilla/dom/UserActivation.h"
+#include "mozilla/dom/WorkerCommon.h"
+#include "mozilla/dom/WorkerPrivate.h"
 #include "nsCOMPtr.h"
 #include "nsContentUtils.h"
 #include "nsDOMCID.h"
@@ -58,6 +77,7 @@
 #include "nsIContent.h"
 #include "nsIContentSecurityPolicy.h"
 #include "nsIFrame.h"
+#include "nsIPrincipal.h"
 #include "nsIScriptGlobalObject.h"
 #include "nsISupports.h"
 #include "nsJSUtils.h"
@@ -68,12 +88,671 @@
 #include "nsPrintfCString.h"
 #include "nsSandboxFlags.h"
 #include "nsScreen.h"
+#include "nsTaintingUtils.h"
 #include "xpcpublic.h"
 
 namespace mozilla {
 
 using namespace dom;
 using namespace hal;
+
+namespace {
+
+// The coverage file is written with POSIX calls. Windows has only the
+// foxhound-record notifications.
+static const char* GetFoxhoundCoverageDir() {
+#ifdef XP_WIN
+  return nullptr;
+#else
+  static const char* sDir = std::getenv("FOXHOUND_COVERAGE_DIR");
+  return (sDir && sDir[0] != '\0') ? sDir : nullptr;
+#endif
+}
+
+// Handler records go to the coverage file, to the observers of
+// foxhound-record, or to both.
+static bool HandlerCoverageActive() {
+  return GetFoxhoundCoverageDir() || FoxhoundRecordNotifyEnabled();
+}
+
+static bool IsHttpContentUrl(const std::string& aUrl) {
+  return aUrl.rfind("http://", 0) == 0 || aUrl.rfind("https://", 0) == 0 ||
+         aUrl.rfind("blob:http://", 0) == 0 ||
+         aUrl.rfind("blob:https://", 0) == 0;
+}
+
+static std::string JsonEscape(const std::string& aIn) {
+  std::string out;
+  out.reserve(aIn.size() + 8);
+  for (unsigned char c : aIn) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          SprintfLiteral(buf, "\\u%04x", unsigned(c));
+          out += buf;
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+static std::string TrimSnippet(const nsAString& aBody) {
+  NS_ConvertUTF16toUTF8 utf8(aBody);
+  std::string s(utf8.get(), utf8.Length());
+  size_t start = 0;
+  while (start < s.size() &&
+         (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' ||
+          s[start] == '\r')) {
+    ++start;
+  }
+  size_t end = s.size();
+  while (end > start &&
+         (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\n' ||
+          s[end - 1] == '\r')) {
+    --end;
+  }
+  std::string out;
+  out.reserve(std::min<size_t>(end - start, 96));
+  bool prevSpace = false;
+  for (size_t i = start; i < end && out.size() < 96; ++i) {
+    char c = s[i];
+    if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+      if (!prevSpace) {
+        out.push_back(' ');
+        prevSpace = true;
+      }
+    } else {
+      out.push_back(c);
+      prevSpace = false;
+    }
+  }
+  return out;
+}
+
+static bool ResolveContentPageUrl(EventTarget* aTarget, bool aIsMainThread,
+                                  std::string& aOutPageUrl) {
+  if (!aTarget) {
+    return false;
+  }
+  if (!aIsMainThread) {
+    WorkerPrivate* wp = GetCurrentThreadWorkerPrivate();
+    if (!wp) {
+      return false;
+    }
+    const nsCString& href = wp->GetLocationInfo().mHref;
+    if (!href.IsEmpty()) {
+      aOutPageUrl.assign(href.get(), href.Length());
+    } else {
+      NS_ConvertUTF16toUTF8 url(wp->ScriptURL());
+      aOutPageUrl.assign(url.get(), url.Length());
+    }
+    return IsHttpContentUrl(aOutPageUrl);
+  }
+
+  Document* doc = nullptr;
+  if (nsINode* node = nsINode::FromEventTargetOrNull(aTarget)) {
+    doc = node->OwnerDoc();
+  } else if (nsPIDOMWindowInner* win =
+                 nsPIDOMWindowInner::FromEventTargetOrNull(aTarget)) {
+    doc = win->GetExtantDoc();
+  } else if (nsIGlobalObject* global = aTarget->GetRelevantGlobal()) {
+    if (nsPIDOMWindowInner* win = global->GetAsInnerWindow()) {
+      doc = win->GetExtantDoc();
+    }
+  }
+
+  nsIPrincipal* principal = nullptr;
+  if (doc) {
+    principal = doc->NodePrincipal();
+  } else if (nsIGlobalObject* global = aTarget->GetRelevantGlobal()) {
+    principal = global->PrincipalOrNull();
+  }
+  if (!principal) {
+    return false;
+  }
+
+  bool isHttp = false;
+  bool isHttps = false;
+  (void)principal->SchemeIs("http", &isHttp);
+  (void)principal->SchemeIs("https", &isHttps);
+  if (!isHttp && !isHttps) {
+    return false;
+  }
+
+  nsAutoCString spec;
+  if (doc && doc->GetDocumentURI()) {
+    (void)doc->GetDocumentURI()->GetSpec(spec);
+  }
+  if (spec.IsEmpty()) {
+    (void)principal->GetAsciiSpec(spec);
+  }
+  aOutPageUrl.assign(spec.get(), spec.Length());
+  return !aOutPageUrl.empty();
+}
+
+static std::string DescribeEventTarget(EventTarget* aTarget,
+                                       bool aIsMainThread) {
+  if (!aTarget) {
+    return "Unknown";
+  }
+  if (!aIsMainThread) {
+    if (JSObject* wrapper = aTarget->GetWrapperPreserveColor()) {
+      if (const JSClass* clasp = JS::GetClass(wrapper)) {
+        if (clasp->name && clasp->name[0] != '\0') {
+          return std::string(clasp->name);
+        }
+      }
+    }
+    return "WorkerTarget";
+  }
+  if (aTarget->IsInnerWindow()) {
+    return "Window";
+  }
+  if (nsINode* node = nsINode::FromEventTargetOrNull(aTarget)) {
+    if (node->IsDocument()) {
+      return "Document";
+    }
+    if (node->IsShadowRoot()) {
+      return "ShadowRoot";
+    }
+    if (Element* el = Element::FromNode(node)) {
+      nsAtomCString tag(el->NodeInfo()->NameAtom());
+      std::string out = "Element:";
+      out.append(tag.get(), tag.Length());
+      if (nsAtom* idAtom = el->GetID()) {
+        nsAtomCString idStr(idAtom);
+        if (idStr.Length() > 0) {
+          out.push_back('#');
+          out.append(idStr.get(), std::min<size_t>(idStr.Length(), 48));
+        }
+      }
+      return out;
+    }
+    return "Node";
+  }
+  if (JSObject* wrapper = aTarget->GetWrapperPreserveColor()) {
+    if (const JSClass* clasp = JS::GetClass(wrapper)) {
+      if (clasp->name && clasp->name[0] != '\0') {
+        return std::string(clasp->name);
+      }
+    }
+  }
+  return "EventTarget";
+}
+
+// A selector-like description of an element target, `tag#id.class` plus
+// `[name=...]`, and the first 40 characters of its text, read from at most
+// 24 descendant nodes so a container target stays cheap.
+static void DescribeTargetDetail(EventTarget* aTarget, bool aIsMainThread,
+                                 std::string& aOutSelector,
+                                 std::string& aOutText) {
+  aOutSelector.clear();
+  aOutText.clear();
+  if (!aTarget || !aIsMainThread) {
+    return;
+  }
+  Element* el = Element::FromEventTargetOrNull(aTarget);
+  if (!el) {
+    return;
+  }
+  nsAtomCString tag(el->NodeInfo()->NameAtom());
+  aOutSelector.assign(tag.get(), tag.Length());
+  if (nsAtom* idAtom = el->GetID()) {
+    nsAtomCString idStr(idAtom);
+    if (idStr.Length() > 0) {
+      aOutSelector.push_back('#');
+      aOutSelector.append(idStr.get(), std::min<size_t>(idStr.Length(), 64));
+    }
+  }
+  nsAutoString cls;
+  if (el->GetAttr(nsGkAtoms::_class, cls) && !cls.IsEmpty()) {
+    NS_ConvertUTF16toUTF8 utf8(cls);
+    std::string all(utf8.get(), utf8.Length());
+    size_t i = 0;
+    int taken = 0;
+    while (i < all.size() && taken < 3) {
+      while (i < all.size() && isspace(static_cast<unsigned char>(all[i]))) {
+        ++i;
+      }
+      size_t j = i;
+      while (j < all.size() && !isspace(static_cast<unsigned char>(all[j]))) {
+        ++j;
+      }
+      if (j > i) {
+        aOutSelector.push_back('.');
+        aOutSelector.append(all, i, std::min<size_t>(j - i, 48));
+        ++taken;
+      }
+      i = j;
+    }
+  }
+  nsAutoString nameAttr;
+  if (el->GetAttr(nsGkAtoms::name, nameAttr) && !nameAttr.IsEmpty()) {
+    NS_ConvertUTF16toUTF8 utf8(nameAttr);
+    aOutSelector += "[name=\"";
+    aOutSelector.append(utf8.get(), std::min<size_t>(utf8.Length(), 48));
+    aOutSelector += "\"]";
+  }
+  constexpr uint32_t kTextBudget = 80;
+  nsAutoString text;
+  int visited = 0;
+  nsIContent* n = el->GetFirstChild();
+  while (n && visited < 24 && text.Length() < kTextBudget) {
+    // Code and inert markup are not the text a user sees on the target.
+    if (n->IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style,
+                               nsGkAtoms::noscript, nsGkAtoms::_template) ||
+        n->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style)) {
+      n = n->GetNextNonChildNode(el);
+      continue;
+    }
+    if (n->IsText()) {
+      const CharacterDataBuffer* buffer = n->GetCharacterDataBuffer();
+      buffer->AppendTo(text, 0,
+                       std::min(buffer->GetLength(),
+                                kTextBudget - uint32_t(text.Length())));
+    }
+    n = n->GetNextNode(el);
+    ++visited;
+  }
+  text.CompressWhitespace();
+  // Cut in UTF-16 so the UTF-8 form never ends inside a character.
+  if (text.Length() > 40) {
+    text.Truncate(NS_IS_HIGH_SURROGATE(text[39]) ? 39 : 40);
+  }
+  NS_ConvertUTF16toUTF8 utf8(text);
+  aOutText.assign(utf8.get(), utf8.Length());
+}
+
+static std::string AtomToEventType(nsAtom* aTypeAtom) {
+  if (!aTypeAtom) {
+    return "";
+  }
+  nsAutoCString raw;
+  aTypeAtom->ToUTF8String(raw);
+  if (raw.Length() > 2 && raw[0] == 'o' && raw[1] == 'n') {
+    return std::string(raw.get() + 2, raw.Length() - 2);
+  }
+  return std::string(raw.get(), raw.Length());
+}
+
+static void ExtractJsCallbackMeta(JSObject* aRawCallback,
+                                  std::string& aOutUrl, uint32_t& aOutLine,
+                                  std::string& aOutName, bool& aOutWasBound) {
+  aOutUrl.clear();
+  aOutLine = 0;
+  aOutName.clear();
+  aOutWasBound = false;
+  if (!aRawCallback) {
+    return;
+  }
+  JSContext* cx = dom::danger::GetJSContext();
+  if (!cx) {
+    return;
+  }
+  JS::AutoSaveExceptionState savedExc(cx);
+
+  JSObject* obj = js::CheckedUnwrapStatic(aRawCallback);
+  for (int depth = 0; depth < 8 && obj && JS_ObjectIsBoundFunction(obj);
+       ++depth) {
+    aOutWasBound = true;
+    JSObject* inner = JS_GetBoundFunctionTarget(obj);
+    obj = inner ? js::CheckedUnwrapStatic(inner) : nullptr;
+  }
+
+  // Handle `{ handleEvent(ev) { ... } }` EventListener objects without invoking
+  // getters (own data property only).
+  if (obj && !JS_ObjectIsFunction(obj)) {
+    JS::Rooted<JSObject*> rootedObj(cx, obj);
+    JSAutoRealm ar(cx, rootedObj);
+    JS::Rooted<Maybe<JS::PropertyDescriptor>> desc(cx);
+    if (JS_GetOwnPropertyDescriptor(cx, rootedObj, "handleEvent", &desc) &&
+        desc.isSome() && desc->isDataDescriptor() &&
+        desc->value().isObject()) {
+      obj = js::CheckedUnwrapStatic(&desc->value().toObject());
+      for (int depth = 0; depth < 8 && obj && JS_ObjectIsBoundFunction(obj);
+           ++depth) {
+        aOutWasBound = true;
+        JSObject* inner = JS_GetBoundFunctionTarget(obj);
+        obj = inner ? js::CheckedUnwrapStatic(inner) : nullptr;
+      }
+    } else {
+      JS_ClearPendingException(cx);
+    }
+  }
+
+  if (!obj || !JS_ObjectIsFunction(obj)) {
+    aOutUrl = "<non-function>";
+    return;
+  }
+
+  JS::Rooted<JSObject*> fnObj(cx, obj);
+  JSAutoRealm ar(cx, fnObj);
+  JS::Rooted<JS::Value> fnVal(cx, JS::ObjectValue(*fnObj));
+  JS::Rooted<JSFunction*> fun(cx, JS_ValueToFunction(cx, fnVal));
+  if (!fun) {
+    JS_ClearPendingException(cx);
+    return;
+  }
+
+  if (JSString* nameStr = JS_GetMaybePartialFunctionDisplayId(fun)) {
+    JS::Rooted<JSString*> rootedName(cx, nameStr);
+    if (JS::UniqueChars utf8 = JS_EncodeStringToUTF8(cx, rootedName)) {
+      aOutName.assign(utf8.get());
+    } else {
+      JS_ClearPendingException(cx);
+    }
+  }
+
+  JS::Rooted<JSScript*> script(cx, JS_GetFunctionScript(cx, fun));
+  if (script) {
+    if (const char* filename = JS_GetScriptFilename(script)) {
+      aOutUrl.assign(filename);
+    }
+    aOutLine = JS_GetScriptBaseLineNumber(cx, script);
+  } else {
+    JS_ClearPendingException(cx);
+    aOutUrl = "<native>";
+  }
+}
+
+static std::string ExtractCallerRegSite() {
+  JSContext* cx = dom::danger::GetJSContext();
+  if (!cx) {
+    return "";
+  }
+  JS::AutoFilename filename;
+  uint32_t lineNum = 0;
+  JS::ColumnNumberOneOrigin colNum;
+  if (!JS::DescribeScriptedCaller(&filename, cx, &lineNum, &colNum) ||
+      !filename.get() || filename.get()[0] == '\0') {
+    return "";
+  }
+  return std::string(filename.get()) + ":" + std::to_string(lineNum) + ":" +
+         std::to_string(colNum.oneOriginValue());
+}
+
+static StaticMutex sHandlerCovMutex MOZ_UNANNOTATED;
+
+static void EmitHandlerRecord(
+    bool aIsTrigger, const std::string& aPageUrl,
+    const std::string& aEventType, const char* aRegKind,
+    const std::string& aTargetKind, bool aCapture, bool aOnce, bool aPassive,
+    bool aIsWorker, const std::string& aHandlerUrl, uint32_t aHandlerLine,
+    const std::string& aHandlerName, bool aWasBound,
+    const std::string& aRegSite, const std::string& aTargetSelector = "",
+    const std::string& aTargetText = "") {
+  const char* dir = GetFoxhoundCoverageDir();
+  const bool notify = FoxhoundRecordNotifyEnabled();
+  if (!dir && !notify) {
+    return;
+  }
+  if (aEventType.empty() || aEventType == "__inputreport" ||
+      aEventType == "__taintreport" ||
+      aEventType.rfind("__playwright", 0) == 0) {
+    return;
+  }
+  // Ignore listeners whose handler script is internal chrome/resource or
+  // debugger/Playwright injected evaluation code.
+  if (aHandlerUrl == "debugger eval code" ||
+      aRegSite.rfind("debugger eval code", 0) == 0 ||
+      aHandlerUrl.rfind("chrome://", 0) == 0 ||
+      aHandlerUrl.rfind("resource://", 0) == 0 ||
+      aHandlerUrl.rfind("moz-extension://", 0) == 0) {
+    return;
+  }
+
+  std::string key = aEventType + "|" + aRegKind + "|" + aTargetKind + "|" +
+                    aHandlerUrl + ":" + std::to_string(aHandlerLine) + ":" +
+                    aHandlerName + "|" + (aCapture ? "1" : "0");
+
+  static auto* sRegisteredKeys = new std::unordered_set<std::string>();
+  static auto* sTriggeredKeys = new std::unordered_set<std::string>();
+
+  bool forFile = false;
+  if (dir) {
+    StaticMutexAutoLock lock(sHandlerCovMutex);
+    forFile = (aIsTrigger ? sTriggeredKeys : sRegisteredKeys)
+                  ->insert(key)
+                  .second;
+  }
+  if (!forFile && !notify) {
+    return;
+  }
+
+  std::string line;
+  line.reserve(256 + aPageUrl.size() + aHandlerUrl.size() + aRegSite.size());
+  line += "{\"kind\":\"";
+  line += aIsTrigger ? "handler_trigger" : "handler_register";
+  line += "\",\"key\":\"";
+  line += JsonEscape(key);
+  line += "\",\"pageUrl\":\"";
+  line += JsonEscape(aPageUrl);
+  line += "\",\"eventType\":\"";
+  line += JsonEscape(aEventType);
+  line += "\",\"regKind\":\"";
+  line += aRegKind;
+  line += "\",\"targetKind\":\"";
+  line += JsonEscape(aTargetKind);
+  line += "\",\"capture\":";
+  line += aCapture ? "true" : "false";
+  line += ",\"once\":";
+  line += aOnce ? "true" : "false";
+  line += ",\"passive\":";
+  line += aPassive ? "true" : "false";
+  line += ",\"worker\":";
+  line += aIsWorker ? "true" : "false";
+  line += ",\"handlerUrl\":\"";
+  line += JsonEscape(aHandlerUrl);
+  line += "\",\"handlerLine\":";
+  line += std::to_string(aHandlerLine);
+  line += ",\"handlerName\":\"";
+  line += JsonEscape(aHandlerName);
+  line += "\",\"wasBound\":";
+  line += aWasBound ? "true" : "false";
+  if (!aRegSite.empty()) {
+    line += ",\"regSite\":\"";
+    line += JsonEscape(aRegSite);
+    line += "\"";
+  }
+  if (!aTargetSelector.empty()) {
+    line += ",\"target\":\"";
+    line += JsonEscape(aTargetSelector);
+    line += "\"";
+  }
+  if (!aTargetText.empty()) {
+    line += ",\"targetText\":\"";
+    line += JsonEscape(aTargetText);
+    line += "\"";
+  }
+  line += "}";
+
+  if (notify) {
+    QueueFoxhoundRecord(std::string(aIsTrigger ? "handler_trigger|"
+                                               : "handler_register|") +
+                            key + "|" + aPageUrl,
+                        nsCString(line.c_str()));
+  }
+  if (!forFile) {
+    return;
+  }
+#ifndef XP_WIN
+  static int sFd = -1;
+  line += "\n";
+  StaticMutexAutoLock lock(sHandlerCovMutex);
+  if (sFd < 0) {
+    std::string outPath = std::string(dir) + "/sm-handlers-" +
+                          std::to_string(static_cast<long>(getpid())) +
+                          ".jsonl";
+    sFd = ::open(outPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (sFd < 0) {
+      return;
+    }
+  }
+  ssize_t ignored = ::write(sFd, line.data(), line.size());
+  (void)ignored;
+#endif
+}
+
+static void RecordAddEventListenerHook(EventTarget* aTarget,
+                                       bool aIsMainThread, nsAtom* aTypeAtom,
+                                       const EventListenerFlags& aFlags,
+                                       JSObject* aCallback) {
+  if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom ||
+      !aCallback) {
+    return;
+  }
+  std::string pageUrl;
+  if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
+    return;
+  }
+  std::string eventType = AtomToEventType(aTypeAtom);
+  std::string targetKind = DescribeEventTarget(aTarget, aIsMainThread);
+  std::string handlerUrl;
+  uint32_t handlerLine = 0;
+  std::string handlerName;
+  bool wasBound = false;
+  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerName,
+                        wasBound);
+  std::string regSite = ExtractCallerRegSite();
+  std::string targetSelector;
+  std::string targetText;
+  DescribeTargetDetail(aTarget, aIsMainThread, targetSelector, targetText);
+  EmitHandlerRecord(false, pageUrl, eventType, "addEventListener", targetKind,
+                    aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
+                    !aIsMainThread, handlerUrl, handlerLine, handlerName,
+                    wasBound, regSite, targetSelector, targetText);
+}
+
+static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
+                                      nsAtom* aTypeAtom,
+                                      const EventListenerFlags& aFlags,
+                                      JSObject* aCallback) {
+  if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom ||
+      !aCallback) {
+    return;
+  }
+  std::string pageUrl;
+  if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
+    return;
+  }
+  std::string eventType = AtomToEventType(aTypeAtom);
+  std::string targetKind = DescribeEventTarget(aTarget, aIsMainThread);
+  std::string handlerUrl;
+  uint32_t handlerLine = 0;
+  std::string handlerName;
+  bool wasBound = false;
+  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerName,
+                        wasBound);
+  std::string regSite = ExtractCallerRegSite();
+  std::string targetSelector;
+  std::string targetText;
+  DescribeTargetDetail(aTarget, aIsMainThread, targetSelector, targetText);
+  EmitHandlerRecord(false, pageUrl, eventType, "idl", targetKind,
+                    aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
+                    !aIsMainThread, handlerUrl, handlerLine, handlerName,
+                    wasBound, regSite, targetSelector, targetText);
+}
+
+static void RecordInlineEventHandlerHook(EventTarget* aTarget,
+                                         bool aIsMainThread, nsAtom* aTypeAtom,
+                                         const nsAString& aBody) {
+  if (!HandlerCoverageActive() || !aTypeAtom) {
+    return;
+  }
+  std::string pageUrl;
+  if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
+    return;
+  }
+  std::string eventType = AtomToEventType(aTypeAtom);
+  std::string targetKind = DescribeEventTarget(aTarget, aIsMainThread);
+  std::string snippet = TrimSnippet(aBody);
+  std::string targetSelector;
+  std::string targetText;
+  DescribeTargetDetail(aTarget, aIsMainThread, targetSelector, targetText);
+  EmitHandlerRecord(false, pageUrl, eventType, "inline", targetKind, false,
+                    false, false, !aIsMainThread, pageUrl, 0, snippet, false,
+                    pageUrl, targetSelector, targetText);
+}
+
+static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
+                                   nsAtom* aTypeAtom,
+                                   const EventListenerFlags& aFlags,
+                                   bool aIsHandler, bool aWasStringHandler,
+                                   JSObject* aCallback) {
+  if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom) {
+    return;
+  }
+  std::string pageUrl;
+  if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
+    return;
+  }
+  std::string eventType = AtomToEventType(aTypeAtom);
+  std::string targetKind = DescribeEventTarget(aTarget, aIsMainThread);
+
+  if (aWasStringHandler) {
+    nsAutoString attrBody;
+    if (Element* el = Element::FromEventTargetOrNull(aTarget)) {
+      el->GetAttr(aTypeAtom, attrBody);
+    }
+    std::string snippet = TrimSnippet(attrBody);
+    EmitHandlerRecord(true, pageUrl, eventType, "inline", targetKind,
+                      aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
+                      !aIsMainThread, pageUrl, 0, snippet, false, "");
+    return;
+  }
+
+  if (!aCallback) {
+    return;
+  }
+  std::string handlerUrl;
+  uint32_t handlerLine = 0;
+  std::string handlerName;
+  bool wasBound = false;
+  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerName,
+                        wasBound);
+
+  // If a previously compiled HTML inline handler fires a second time,
+  // re-match its canonical `inline` key instead of creating a duplicate `idl`.
+  if (aIsHandler && handlerLine == 0 && handlerUrl == pageUrl) {
+    if (Element* el = Element::FromEventTargetOrNull(aTarget)) {
+      nsAutoString attrBody;
+      if (el->GetAttr(aTypeAtom, attrBody)) {
+        std::string snippet = TrimSnippet(attrBody);
+        EmitHandlerRecord(true, pageUrl, eventType, "inline", targetKind,
+                          aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
+                          !aIsMainThread, pageUrl, 0, snippet, false, "");
+        return;
+      }
+    }
+  }
+
+  const char* regKind = aIsHandler ? "idl" : "addEventListener";
+  EmitHandlerRecord(true, pageUrl, eventType, regKind, targetKind,
+                    aFlags.mCapture, aFlags.mOnce, aFlags.mPassive,
+                    !aIsMainThread, handlerUrl, handlerLine, handlerName,
+                    wasBound, "");
+}
+
+}  // namespace
 
 class ListenerMapEntryComparator {
  public:
@@ -328,6 +1007,14 @@ void EventListenerManager::AddEventListenerInternal(
   }
   if (aFlags.mCapture) {
     mMayHaveCapturingListeners = true;
+  }
+
+  if (!aHandler && !aAllEvents &&
+      listener->mListenerType == Listener::eWebIDLListener) {
+    if (EventListener* webidlCb = listener->mListener.GetWebIDLCallback()) {
+      RecordAddEventListenerHook(mTarget, mIsMainThreadELM, aTypeAtom, aFlags,
+                                 webidlCb->CallbackOrNull());
+    }
   }
 
   // Events which are not supported in the running environment is mapped to
@@ -1020,6 +1707,13 @@ EventListenerManager::Listener* EventListenerManager::SetEventHandlerInternal(
     mMayHaveListenersForUntrustedEvents = true;
   }
 
+  if (aTypedHandler.HasEventHandler()) {
+    if (CallbackFunction* cbFun = aTypedHandler.Ptr()) {
+      RecordIdlEventHandlerHook(mTarget, mIsMainThreadELM, aName,
+                                listener->mFlags, cbFun->CallableOrNull());
+    }
+  }
+
   return listener;
 }
 
@@ -1095,6 +1789,8 @@ nsresult EventListenerManager::SetEventHandler(nsAtom* aName,
 
   Listener* listener = SetEventHandlerInternal(aName, TypedEventHandler(),
                                                aPermitUntrustedEvents);
+
+  RecordInlineEventHandlerHook(mTarget, mIsMainThreadELM, aName, aBody);
 
   if (!aDeferCompilation) {
     return CompileEventHandlerInternal(listener, aName, &aBody, aElement);
@@ -1346,6 +2042,30 @@ bool EventListenerManager::HandleEventSingleListener(
 
   // strong ref
   EventListenerHolder listenerHolder(aListener->mListener.Clone());
+
+  if (HandlerCoverageActive() && !aListener->mFlags.mInSystemGroup &&
+      !aListener->mAllEvents &&
+      (aListener->mListenerType == Listener::eWebIDLListener ||
+       aListener->mListenerType == Listener::eJSEventListener)) {
+    bool isHandler = aListener->mListenerIsHandler;
+    bool wasString = (aListener->mListenerType == Listener::eJSEventListener) &&
+                     aListener->mHandlerIsString;
+    JSObject* cbObj = nullptr;
+    if (!wasString) {
+      if (aListener->mListenerType == Listener::eWebIDLListener) {
+        if (EventListener* webidlCb = listenerHolder.GetWebIDLCallback()) {
+          cbObj = webidlCb->CallbackOrNull();
+        }
+      } else if (JSEventHandler* jsHandler = aListener->GetJSEventHandler()) {
+        if (jsHandler->GetTypedEventHandler().HasEventHandler()) {
+          cbObj = jsHandler->GetTypedEventHandler().Ptr()->CallableOrNull();
+        }
+      }
+    }
+    RecordTriggerEventHook(aCurrentTarget ? aCurrentTarget : mTarget,
+                           mIsMainThreadELM, aTypeAtom, aListener->mFlags,
+                           isHandler, wasString, cbObj);
+  }
 
   // If this is a script handler and we haven't yet
   // compiled the event handler itself

@@ -307,6 +307,12 @@ WarpEnvironment WarpScriptOracle::createEnvironment() {
 AbortReasonOr<WarpScriptSnapshot*> WarpScriptOracle::createScriptSnapshot() {
   MOZ_ASSERT(script_->hasJitScript());
 
+  // Ion code bumps coverage counters only if they exist at compile time.
+  if (script_->realm()->collectCoverageForDebug() &&
+      !script_->hasScriptCounts() && !script_->initScriptCounts(cx_)) {
+    return abort(AbortReason::Error);
+  }
+
   if (!script_->jitScript()->ensureHasCachedIonData(cx_, script_)) {
     return abort(AbortReason::Error);
   }
@@ -757,6 +763,25 @@ AbortReasonOr<WarpScriptSnapshot*> WarpScriptOracle::createScriptSnapshot() {
       script_, environment, std::move(opSnapshots), moduleObject);
   if (!scriptSnapshot) {
     return abort(AbortReason::Alloc);
+  }
+
+  if (script_->hasScriptCounts() &&
+      script_->realm()->collectCoverageForDebug()) {
+    uint64_t** counters = alloc_.allocateArray<uint64_t*>(script_->length());
+    if (!counters) {
+      return abort(AbortReason::Alloc);
+    }
+    std::fill_n(counters, script_->length(), nullptr);
+    for (BytecodeLocation loc : AllBytecodesIterable(script_)) {
+      jsbytecode* pc = loc.toRawBytecode();
+      if (!BytecodeIsJumpTarget(loc.getOp()) && pc != script_->main()) {
+        continue;
+      }
+      if (PCCounts* counts = script_->maybeGetPCCounts(pc)) {
+        counters[script_->pcToOffset(pc)] = &counts->numExec();
+      }
+    }
+    scriptSnapshot->setCoverageCounters(counters);
   }
 
   autoClearOpSnapshots.release();

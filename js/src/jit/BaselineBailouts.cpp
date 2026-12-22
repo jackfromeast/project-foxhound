@@ -99,6 +99,8 @@ class BufferPointer {
  * The lowest region of the allocated memory contains a BaselineBailoutInfo
  * structure that points to the start and end of the written data.
  */
+static inline jsbytecode* GetNextNonLoopHeadPc(jsbytecode* pc);
+
 class MOZ_STACK_CLASS BaselineStackBuilder {
   JSContext* cx_;
   JitFrameLayout* frame_ = nullptr;
@@ -1190,6 +1192,19 @@ bool BaselineStackBuilder::finishLastFrame() {
   if (isPrologueBailout()) {
     JitSpew(JitSpew_BaselineBailouts, "      Resuming into prologue.");
     MOZ_ASSERT(pc_ == script_->code());
+    // The Baseline prologue counts the main op when it is not a jump target.
+    // When main is the first op, Ion counted it before any instruction that
+    // bails with this resume point, so take the prologue's count back.
+    jsbytecode* main = script_->main();
+    if (main == script_->code() && !BytecodeIsJumpTarget(JSOp(*main)) &&
+        script_->hasScriptCounts() &&
+        script_->realm()->collectCoverageForDebug()) {
+      if (PCCounts* counts = script_->maybeGetPCCounts(main)) {
+        if (counts->numExec() > 0) {
+          counts->numExec()--;
+        }
+      }
+    }
     blFrame()->setInterpreterFieldsForPrologue(script_);
     resumeAddr = baselineInterp.bailoutPrologueEntryAddr();
   } else if (propagatingIonExceptionForDebugMode()) {
@@ -1202,6 +1217,22 @@ bool BaselineStackBuilder::finishLastFrame() {
     resumeAddr = baselineInterp.interpretOpAddr().value;
   } else {
     jsbytecode* resumePC = getResumePC();
+    // Baseline resumes past LoopHead ops here without counting them. A
+    // bailout that resumes at a LoopHead comes from before Ion's own counter
+    // for that header (its counter resumes after the LoopHead), so the
+    // iteration in flight is not counted yet: count it now.
+    if (!resumeAfter() && script_->hasScriptCounts() &&
+        script_->realm()->collectCoverageForDebug()) {
+      jsbytecode* p = pc_;
+      for (int steps = 0; p != resumePC && steps < 64; steps++) {
+        if (JSOp(*p) == JSOp::LoopHead) {
+          if (PCCounts* counts = script_->maybeGetPCCounts(p)) {
+            counts->numExec()++;
+          }
+        }
+        p = GetNextNonLoopHeadPc(p);
+      }
+    }
     blFrame()->setInterpreterFields(script_, resumePC);
     resumeAddr = baselineInterp.interpretOpAddr().value;
   }

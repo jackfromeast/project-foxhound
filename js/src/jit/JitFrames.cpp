@@ -256,6 +256,19 @@ static void OnLeaveIonFrame(JSContext* cx, const InlineFrameIterator& frame,
   act->removeRematerializedFrame(frame.frame().fp());
 }
 
+// Counts a throw at |pc| like Baseline's exception handler does. Ion frames
+// that catch, finally or unwind skip that handler, so coverage would treat
+// the code after the throwing op as having run.
+static void CountIonThrowForCoverage(JSScript* script, jsbytecode* pc) {
+  if (!script->hasScriptCounts() ||
+      !script->realm()->collectCoverageForDebug()) {
+    return;
+  }
+  if (PCCounts* counts = script->getThrowCounts(pc)) {
+    counts->numExec()++;
+  }
+}
+
 static void HandleExceptionIon(JSContext* cx, const InlineFrameIterator& frame,
                                ResumeFromException* rfe,
                                bool* hitBailoutException) {
@@ -313,6 +326,7 @@ static void HandleExceptionIon(JSContext* cx, const InlineFrameIterator& frame,
           ExceptionBailoutInfo excInfo(cx, frame.frameNo(), catchPC,
                                        tn->stackDepth);
           if (ExceptionHandlerBailout(cx, frame, rfe, excInfo)) {
+            CountIonThrowForCoverage(frame.script(), frame.pc());
             // Record exception locations to allow scope unwinding in
             // |FinishBailoutToBaseline|
             MOZ_ASSERT(cx->isExceptionPending());
@@ -355,6 +369,7 @@ static void HandleExceptionIon(JSContext* cx, const InlineFrameIterator& frame,
         cx->clearPendingException();
 
         if (ExceptionHandlerBailout(cx, frame, rfe, excInfo)) {
+          CountIonThrowForCoverage(frame.script(), frame.pc());
           // Record exception locations to allow scope unwinding in
           // |FinishBailoutToBaseline|
           rfe->bailoutInfo->tryPC =
@@ -809,6 +824,9 @@ void HandleException(ResumeFromException* rfe) {
         }
 
         MOZ_ASSERT(rfe->kind == ExceptionResumeKind::EntryFrame);
+
+        // The exception unwinds this Ion frame.
+        CountIonThrowForCoverage(frames.script(), frames.pc());
 
         // When profiling, each frame popped needs a notification that
         // the function has exited, so invoke the probe that a function

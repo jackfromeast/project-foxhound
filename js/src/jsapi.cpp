@@ -24,6 +24,15 @@
 #include <iostream>
 #include <stdarg.h>
 #include <string.h>
+#ifdef __linux__
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unordered_set>
 
 #include "jsfriendapi.h"
 #include "jstypes.h"
@@ -5253,6 +5262,138 @@ JS_SetFallbackTaintLocation(JSContext* cx, const TaintLocation& taintLocation) {
   cx->setFallbackTaintLocation(taintLocation);
 }
 
+// Foxtrot coverage: one line per distinct sink site and taint state, so
+// sinks reached with untainted data are seen too. Written only when
+// FOXHOUND_COVERAGE_DIR is set. Each thread keeps its own seen set and file
+// descriptor, so no lock is needed. A line is one append write.
+static const char* FoxtrotSinkCoverageDir() {
+  static const char* sDir = getenv("FOXHOUND_COVERAGE_DIR");
+  return (sDir && sDir[0] != '\0') ? sDir : nullptr;
+}
+
+static void FoxtrotAppendJsonEscaped(std::string& aOut, const char* aIn) {
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(aIn);
+       *p; ++p) {
+    unsigned char c = *p;
+    if (c == '"' || c == '\\') {
+      aOut.push_back('\\');
+      aOut.push_back(char(c));
+    } else if (c < 0x20) {
+      char buf[8];
+      SprintfLiteral(buf, "\\u%04x", unsigned(c));
+      aOut += buf;
+    } else {
+      aOut.push_back(char(c));
+    }
+  }
+}
+
+static bool FoxtrotIsContentFilename(const char* aName) {
+  return strncmp(aName, "http://", 7) == 0 ||
+         strncmp(aName, "https://", 8) == 0 ||
+         strncmp(aName, "blob:http", 9) == 0 ||
+         strncmp(aName, "data:", 5) == 0;
+}
+
+JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
+                                       bool tainted, bool attacker);
+
+// Foxhound: an embedder hook that is told of every sink a content script
+// reaches, on any platform. Unset, it costs one load per sink.
+using FoxhoundSinkCoverageHook = void (*)(JSContext* cx, const char* sink,
+                                          const char* filename, uint32_t line,
+                                          uint32_t column, bool tainted,
+                                          bool attacker);
+
+static std::atomic<FoxhoundSinkCoverageHook> sFoxhoundSinkCoverageHook{
+    nullptr};
+
+JS_PUBLIC_API void JS_SetSinkCoverageHook(FoxhoundSinkCoverageHook hook);
+
+JS_PUBLIC_API void JS_SetSinkCoverageHook(FoxhoundSinkCoverageHook hook) {
+  sFoxhoundSinkCoverageHook.store(hook, std::memory_order_relaxed);
+}
+
+JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
+                                       bool tainted, bool attacker) {
+  FoxhoundSinkCoverageHook hook =
+      sFoxhoundSinkCoverageHook.load(std::memory_order_relaxed);
+  const char* dir = nullptr;
+#ifdef __linux__
+  dir = FoxtrotSinkCoverageDir();
+#endif
+  if ((!dir && !hook) || !cx || !sink || cx->isExceptionPending()) {
+    return;
+  }
+  JS::AutoFilename filename;
+  uint32_t line = 0;
+  JS::ColumnNumberOneOrigin column;
+  if (!JS::DescribeScriptedCaller(&filename, cx, &line, &column) ||
+      !filename.get() || !FoxtrotIsContentFilename(filename.get())) {
+    return;
+  }
+  if (hook) {
+    hook(cx, sink, filename.get(), line, column.oneOriginValue(), tainted,
+         attacker);
+  }
+#ifdef __linux__
+  if (!dir) {
+    return;
+  }
+  static thread_local std::unordered_set<std::string>* sSeen = nullptr;
+  static thread_local int sFd = -1;
+  if (!sSeen) {
+    sSeen = new std::unordered_set<std::string>();
+  }
+  // Past this many sites the process stops recording rather than grow.
+  if (sSeen->size() >= 500000) {
+    return;
+  }
+  std::string key(sink);
+  key += '|';
+  key += filename.get();
+  key += '|';
+  key += std::to_string(line);
+  key += ':';
+  key += std::to_string(column.oneOriginValue());
+  key += tainted ? "|1" : "|0";
+  key += attacker ? "1" : "0";
+  if (!sSeen->insert(key).second) {
+    return;
+  }
+  if (sFd < 0) {
+    std::string path(dir);
+    path += "/sm-sinks-";
+    path += std::to_string(long(getpid()));
+    path += ".jsonl";
+    sFd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+                 0644);
+    if (sFd < 0) {
+      return;
+    }
+  }
+  std::string out;
+  out.reserve(160 + key.size());
+  out += "{\"kind\":\"sink_reach\",\"engine\":\"spidermonkey\",\"sink\":\"";
+  FoxtrotAppendJsonEscaped(out, sink);
+  out += "\",\"siteUrl\":\"";
+  FoxtrotAppendJsonEscaped(out, filename.get());
+  out += "\",\"line\":";
+  out += std::to_string(line);
+  out += ",\"col\":";
+  out += std::to_string(column.oneOriginValue());
+  out += ",\"tainted\":";
+  out += tainted ? "true" : "false";
+  out += ",\"attacker\":";
+  out += attacker ? "true" : "false";
+  out += ",\"worker\":";
+  out += cx->runtime()->isMainRuntime() ? "false" : "true";
+  out += "}\n";
+  ssize_t ignored = ::write(sFd, out.data(), out.size());
+  (void)ignored;
+#endif
+}
+
 JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue val, const char* sink)
 {
@@ -5279,6 +5420,7 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleValue value, const char* sink, JS::H
       return JS_ReportTaintSink(cx, strobj, sink, arg);
     }
   }
+  JS_NoteSinkCoverage(cx, sink, false, false);
   return false;
 }
 
@@ -5425,6 +5567,8 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     }
   }
   bool tainted = base->isTainted();
+  JS_NoteSinkCoverage(cx, sink, tainted,
+                      tainted && CollectAttackerSourceMask(base->taint()) != 0);
   // Foxhound: the canary fallback runs in the main runtime only, which
   // workers' runtimes are not.
   bool maybeCanary = JS::GetTaintCanaryFallback() &&

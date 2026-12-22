@@ -21470,6 +21470,23 @@ void CodeGenerator::incrementWarmUpCounter(AbsoluteAddress warmUpCount,
   masm.store32(tmp, warmUpCount);
 }
 
+void CodeGenerator::visitIncrementCoverageCounter(
+    LIncrementCoverageCounter* lir) {
+  uint64_t* addr = lir->mir()->counter();
+  int32_t delta = lir->mir()->delta();
+  if (delta == 1) {
+    masm.inc64(AbsoluteAddress(addr));
+    return;
+  }
+#ifdef JS_CODEGEN_X64
+  ScratchRegisterScope scratch(masm);
+  masm.mov(ImmPtr(addr), scratch);
+  masm.addPtr(Imm32(delta), Address(scratch, 0));
+#else
+  MOZ_CRASH("coverage counter adjustment is only emitted on x64");
+#endif
+}
+
 void CodeGenerator::visitIncrementWarmUpCounter(LIncrementWarmUpCounter* ins) {
   Register tmp = ToRegister(ins->temp0());
 

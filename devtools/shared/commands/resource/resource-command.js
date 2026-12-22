@@ -1329,6 +1329,7 @@ ResourceCommand.TYPES = ResourceCommand.prototype.TYPES = {
   INDEXED_DB: "indexed-db",
   NETWORK_EVENT_STACKTRACE: "network-event-stacktrace",
   REFLOW: "reflow",
+  FOXHOUND_COLLECTOR: "foxhound-collector",
   SOURCE: "source",
   THREAD_STATE: "thread-state",
   JSTRACER_TRACE: "jstracer-trace",
@@ -1360,6 +1361,7 @@ const WORKER_RESOURCE_TYPES = [
 const TRANSIENT_RESOURCE_TYPES = [
   ResourceCommand.TYPES.JSTRACER_TRACE,
   ResourceCommand.TYPES.JSTRACER_STATE,
+  ResourceCommand.TYPES.FOXHOUND_COLLECTOR,
 ];
 
 // Backward compat code for each type of resource.

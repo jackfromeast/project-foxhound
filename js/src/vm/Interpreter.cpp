@@ -2035,7 +2035,10 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
     END_CASE(JumpTarget)
 
     CASE(LoopHead) {
-      COUNT_COVERAGE();
+      // Count only when this frame keeps running here. A successful OSR
+      // re-executes the LoopHead in the Baseline Interpreter, which counts it
+      // again and would turn the excess into a phantom loop-exit edge.
+      bool countHere = true;
 
       // Attempt on-stack replacement into the Baseline Interpreter.
       if (jit::IsBaselineInterpreterEnabled()) {
@@ -2047,6 +2050,7 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
           goto error;
         }
         if (status == jit::Method_Compiled) {
+          countHere = false;
           bool wasProfiler = REGS.fp()->hasPushedGeckoProfilerFrame();
 
           jit::JitExecStatus maybeOsr;
@@ -2075,6 +2079,9 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
           }
           goto leave_on_safe_point;
         }
+      }
+      if (countHere) {
+        COUNT_COVERAGE();
       }
     }
     END_CASE(LoopHead)

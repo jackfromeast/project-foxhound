@@ -10,6 +10,10 @@
 #include "mozilla/dom/TrustedTypePolicyFactory.h"
 #include "mozilla/dom/TrustedTypesBinding.h"
 
+// Foxtrot coverage, defined in js/src/jsapi.cpp.
+JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
+                                       bool tainted, bool attacker);
+
 namespace mozilla::dom {
 
 NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE(TrustedTypePolicy, mParentObject,
@@ -32,6 +36,24 @@ void TrustedTypePolicy::GetName(DOMString& aResult) const {
   aResult.SetKnownLiveString(mName);
 }
 
+// Foxtrot coverage: a policy call, with the policy's name, as a sanitizer
+// call at the calling script site.
+static void FoxtrotNoteSanitizerCall(const char* aKind,
+                                     const nsAString& aPolicyName,
+                                     JSContext* aCx, const nsAString& aInput) {
+  // Only an HTML policy sanitizes; script and script URL policies do not.
+  if (!aCx || strcmp(aKind, "TrustedTypes.createHTML") != 0) {
+    return;
+  }
+  nsAutoCString name("sanitizer:");
+  name.Append(aKind);
+  name.Append(':');
+  AppendUTF16toUTF8(aPolicyName, name);
+  JS_NoteSinkCoverage(
+      aCx, name.get(), aInput.isTainted(),
+      aInput.isTainted() && CollectAttackerSourceMask(aInput.Taint()) != 0);
+}
+
 #define IMPL_CREATE_TRUSTED_TYPE(_trustedTypeSuffix)                         \
   already_AddRefed<Trusted##_trustedTypeSuffix>                              \
       TrustedTypePolicy::Create##_trustedTypeSuffix(                         \
@@ -43,6 +65,8 @@ void TrustedTypePolicy::GetName(DOMString& aResult) const {
      */                                                                      \
     RefPtr<Create##_trustedTypeSuffix##Callback> callbackObject =            \
         mOptions.mCreate##_trustedTypeSuffix##Callback;                      \
+    FoxtrotNoteSanitizerCall("TrustedTypes.create" #_trustedTypeSuffix,      \
+                             mName, aJSContext, aInput);                     \
                                                                              \
     return CreateTrustedType<Trusted##_trustedTypeSuffix>(                   \
         callbackObject, aInput, aArguments, aErrorResult);                   \

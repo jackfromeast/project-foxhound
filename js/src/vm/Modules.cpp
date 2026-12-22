@@ -6,14 +6,13 @@
 
 #include "vm/Modules.h"
 
-#include "jsapi.h"  // JS_ReportTaintSink
-
 #include "mozilla/Assertions.h"  // MOZ_ASSERT
 #include "mozilla/ScopeExit.h"
 #include "mozilla/Utf8.h"  // mozilla::Utf8Unit
 
 #include <stdint.h>  // uint32_t
 
+#include "jsapi.h"    // JS_ReportTaintSink
 #include "jstypes.h"  // JS_PUBLIC_API
 
 #include "builtin/JSON.h"  // js::ParseJSONWithReviver

@@ -633,6 +633,8 @@ var FoxhoundCollector = class FoxhoundCollector {
         engine: 'spidermonkey',
         op,
         constant,
+        // Enough to tell a parameter's name from its value.
+        value: typeof r.excerpt === 'string' ? r.excerpt.slice(0, 60) : '',
         matched: Boolean(r.present),
         sources,
         siteUrl: site && typeof site.filename === 'string' ? this._stackFileUrl(site.filename) : '',

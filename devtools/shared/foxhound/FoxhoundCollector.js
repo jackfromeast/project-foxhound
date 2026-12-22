@@ -625,6 +625,7 @@ var FoxhoundCollector = class FoxhoundCollector {
         sources,
         siteUrl: site && typeof site.filename === 'string' ? this._stackFileUrl(site.filename) : '',
         line: site ? (Number(site.line) || 0) : 0,
+        col: site ? (Number(site.pos) || 0) : 0,
         frameUrl: this._stackFileUrl(frameUrl),
       });
     } catch {

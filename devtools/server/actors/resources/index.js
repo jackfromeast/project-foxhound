@@ -13,6 +13,7 @@ const TYPES = {
   CSS_REGISTERED_PROPERTIES: "css-registered-properties",
   DOCUMENT_EVENT: "document-event",
   ERROR_MESSAGE: "error-message",
+  FOXHOUND_COLLECTOR: "foxhound-collector",
   LAST_PRIVATE_CONTEXT_EXIT: "last-private-context-exit",
   NETWORK_EVENT: "network-event",
   NETWORK_EVENT_DECODED_BODY_SIZE: "network-event-decoded-body-size",
@@ -109,6 +110,9 @@ const FrameTargetResources = augmentResourceDictionary({
   },
   [TYPES.REFLOW]: {
     path: "devtools/server/actors/resources/reflow",
+  },
+  [TYPES.FOXHOUND_COLLECTOR]: {
+    path: "devtools/server/actors/resources/foxhound-collector",
   },
   [TYPES.SOURCE]: {
     path: "devtools/server/actors/resources/sources",

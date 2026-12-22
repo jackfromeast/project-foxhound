@@ -430,6 +430,11 @@ extern "C" int MOZ_XMLTranslateEntity(const char* ptr, const char* end,
 extern "C" int MOZ_XMLCheckQName(const char* ptr, const char* end, int ns_aware,
                                  const char** colon);
 
+
+// Foxtrot coverage, defined in js/src/jsapi.cpp.
+JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
+                                       bool tainted, bool attacker);
+
 using namespace mozilla::dom;
 using namespace mozilla::ipc;
 using namespace mozilla::gfx;
@@ -1134,6 +1139,8 @@ nsresult nsContentUtils::Init() {
   }
 
   mozilla::dom::ReportDeliver::Initialize();
+
+  InitFoxhoundRecordNotify();
 
   sInitialized = true;
 
@@ -6549,6 +6556,11 @@ void nsContentUtils::SetHTML(FragmentOrElement* aTarget, Element* aContext,
                              const nsAString& aHTML,
                              const SetHTMLOptions& aOptions,
                              ErrorResult& aError) {
+  if (JSContext* cx = GetCurrentJSContext()) {
+    JS_NoteSinkCoverage(
+        cx, "sanitizer:Element.setHTML", aHTML.isTainted(),
+        aHTML.isTainted() && CollectAttackerSourceMask(aHTML.Taint()) != 0);
+  }
   SetAndFilterHTML(aTarget, aContext, aHTML, aOptions.mSanitizer,
                    /* aSafe */ true, aError);
 }

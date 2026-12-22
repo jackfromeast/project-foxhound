@@ -3774,6 +3774,17 @@
   generate_lir: true
   lir_temps: 1
 
+# Adds |delta| to a PCCounts execution counter, like Baseline's code coverage
+# increment at each JumpTarget, so code that only runs in Ion is still counted.
+- name: IncrementCoverageCounter
+  arguments:
+    counter: uint64_t*
+    delta: int32_t
+  guard: true
+  movable: false
+  alias_set: none
+  generate_lir: true
+
 - name: AtomicIsLockFree
   gen_boilerplate: false
 

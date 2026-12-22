@@ -197,6 +197,7 @@ function getWatcherSupportedResources(_type) {
     [Resources.TYPES.NETWORK_EVENT_DECODED_BODY_SIZE]: true,
     [Resources.TYPES.NETWORK_EVENT_STACKTRACE]: true,
     [Resources.TYPES.REFLOW]: true,
+    [Resources.TYPES.FOXHOUND_COLLECTOR]: true,
     [Resources.TYPES.STYLESHEET]: true,
     [Resources.TYPES.SOURCE]: true,
     [Resources.TYPES.THREAD_STATE]: true,

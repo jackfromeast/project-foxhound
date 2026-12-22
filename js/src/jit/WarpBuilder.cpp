@@ -291,6 +291,14 @@ bool WarpBuilder::addPendingEdge(BytecodeLocation target, MBasicBlock* block,
   return pendingEdges_.add(p, targetPC, std::move(edges));
 }
 
+// Returns the PCCounts execution counter Baseline bumps at |pc|, or null when
+// the script collects no coverage. WarpOracle snapshots the addresses on the
+// main thread, so this is safe in off-thread compiles.
+static uint64_t* CoverageCounterAt(const WarpScriptSnapshot* snapshot,
+                                   JSScript* script, jsbytecode* pc) {
+  return snapshot->coverageCounterAt(script->pcToOffset(pc));
+}
+
 bool WarpBuilder::build() {
   if (!buildPrologue()) {
     return false;
@@ -664,6 +672,27 @@ bool WarpBuilder::buildBody() {
 
     if (!alloc().ensureBallast()) {
       return false;
+    }
+
+    // Baseline counts the main op at its prologue when it is not a jump
+    // target. OSR entry jumps past it, as it does past the Baseline prologue.
+    if (loc.toRawBytecode() == script_->main() && !hasTerminatedBlock() &&
+        !BytecodeIsJumpTarget(loc.getOp())) {
+      if (uint64_t* counter =
+              CoverageCounterAt(scriptSnapshot(), script_, loc.toRawBytecode())) {
+        auto* ins = MIncrementCoverageCounter::New(alloc(), counter, 1);
+        current->add(ins);
+        // Resume at main, not in the prologue that counts main again. When
+        // main is the first op this still reads as a prologue bailout, which
+        // BaselineBailouts compensates for.
+        MResumePoint* rp = MResumePoint::New(alloc(), current,
+                                             loc.toRawBytecode(),
+                                             ResumeMode::ResumeAt);
+        if (!rp) {
+          return false;
+        }
+        ins->setResumePoint(rp);
+      }
     }
 
 #ifdef DEBUG
@@ -1216,9 +1245,24 @@ static bool TestTrueTargetIsJoinPoint(JSOp op) {
 }
 
 bool WarpBuilder::build_JumpTarget(BytecodeLocation loc) {
+  // The counter resumes after this JumpTarget, so a later bailout in the
+  // block does not make Baseline count the target a second time.
+  auto countCoverage = [&]() -> bool {
+    uint64_t* counter = CoverageCounterAt(scriptSnapshot(), script_, loc.toRawBytecode());
+    if (!counter) {
+      return true;
+    }
+    auto* ins = MIncrementCoverageCounter::New(alloc(), counter, 1);
+    current->add(ins);
+    return resumeAfterInputRecord(ins, loc);
+  };
+
   PendingEdgesMap::Ptr p = pendingEdges_.lookup(loc.toRawBytecode());
   if (!p) {
     // No (reachable) jumps so this is just a no-op.
+    if (!hasTerminatedBlock()) {
+      return countCoverage();
+    }
     return true;
   }
 
@@ -1257,7 +1301,7 @@ bool WarpBuilder::build_JumpTarget(BytecodeLocation loc) {
   }
 
   MOZ_ASSERT(!hasTerminatedBlock());
-  return true;
+  return countCoverage();
 }
 
 bool WarpBuilder::addIteratorLoopPhis(BytecodeLocation loopHead) {
@@ -1349,6 +1393,30 @@ bool WarpBuilder::build_LoopHead(BytecodeLocation loc) {
 
   if (!addIteratorLoopPhis(loc)) {
     return false;
+  }
+
+  // Count before the interrupt check: a GC there can invalidate the frame,
+  // and Baseline resumes past the LoopHead without counting it.
+  if (uint64_t* counter =
+          CoverageCounterAt(scriptSnapshot(), script_, loc.toRawBytecode())) {
+    auto* ins = MIncrementCoverageCounter::New(alloc(), counter, 1);
+    current->add(ins);
+    if (!resumeAfterInputRecord(ins, loc)) {
+      return false;
+    }
+#ifdef JS_CODEGEN_X64
+    // Baseline already counted this LoopHead before OSR-ing into Ion, which
+    // then runs the header again. Take one back on the OSR entry path.
+    if (loc.toRawBytecode() == info().osrPc()) {
+      MBasicBlock* osr = graph().osrBlock();
+      MInstruction* undo = MIncrementCoverageCounter::New(alloc(), counter, -1);
+      if (osr->hasLastIns()) {
+        osr->insertBefore(osr->lastIns(), undo);
+      } else {
+        osr->add(undo);
+      }
+    }
+#endif
   }
 
   MInterruptCheck* check = MInterruptCheck::New(alloc());

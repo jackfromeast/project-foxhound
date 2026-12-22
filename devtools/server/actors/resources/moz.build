@@ -15,6 +15,7 @@ DevToolsModules(
     "document-event.js",
     "error-messages.js",
     "extensions-backgroundscript-status.js",
+    "foxhound-collector.js",
     "index.js",
     "jstracer-state.js",
     "jstracer-trace.js",

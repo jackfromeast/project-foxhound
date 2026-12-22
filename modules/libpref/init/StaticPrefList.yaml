@@ -19188,6 +19188,16 @@
   value: false
   mirror: always
 
+# Foxhound: tells observers of the topic foxhound-record of each sink site a
+# content script reaches, with tainted and with untainted data, and of each
+# event listener a page registers or triggers. Off, a sink pays one load. Any
+# change of a tainting.record_notify. pref, such as
+# tainting.record_notify.generation, makes every site report again.
+- name: tainting.record_notify.enabled
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
 # Foxhound: per-source switches, looked up by source name in
 # dom/tainting/nsTaintingUtils.cpp.
 - name: tainting.source.location.hash

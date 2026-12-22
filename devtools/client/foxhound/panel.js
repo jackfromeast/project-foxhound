@@ -34,6 +34,7 @@ class FoxhoundPanel extends EventEmitter {
     this._view.connect({
       setRecording: recording => this.setRecording(recording),
       forgetSeenSites: () => this._forgetSeenSites(),
+      exportsReport: Boolean(this._exportPath),
       reportMerged: report => this._export([{ kind: "coverage_report", report }]),
       viewChanged: view => Services.prefs.setStringPref(VIEW_PREF, view),
       openInDebugger: (url, line, column) =>
@@ -86,21 +87,29 @@ class FoxhoundPanel extends EventEmitter {
 
   _onResourceAvailable(resources) {
     const { TYPES } = this._commands.resourceCommand;
+    let outputs = [];
+    // Each call renders the view, so it takes all outputs at once.
+    const show = () => {
+      if (outputs.length) {
+        this._export(this._view.addCollectorOutputs(outputs));
+        outputs = [];
+      }
+    };
     for (const resource of resources) {
       if (resource.resourceType === TYPES.FOXHOUND_COLLECTOR) {
         if (this._recording) {
-          for (const output of resource.outputs) {
-            this._export(this._view.addCollectorOutput(output));
-          }
+          outputs.push(...resource.outputs);
         }
       } else if (
         resource.name === "will-navigate" &&
         resource.targetFront.isTopLevel
       ) {
+        show();
         this._forgetSeenSites();
         this._view.onNavigate(resource.time, resource.newURI);
       }
     }
+    show();
   }
 
   // While the export pref names a file, every record is appended to it as one

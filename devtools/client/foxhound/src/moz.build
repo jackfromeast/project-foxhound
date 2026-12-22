@@ -4,6 +4,8 @@
 
 DevToolsModules(
     "app.js",
+    "coverage-merger.js",
     "coverage-view.js",
     "records.js",
+    "virtual-rows.js",
 )

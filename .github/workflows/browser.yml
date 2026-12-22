@@ -179,7 +179,8 @@ jobs:
       - name: Install Rust
         run: |
           source .PLAYWRIGHT_VERSION
-          brew uninstall --ignore-dependencies rustup rust || true
+          brew uninstall --ignore-dependencies rustup || true
+          brew uninstall --ignore-dependencies rust || true
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain "${RUST_VERSION}"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 

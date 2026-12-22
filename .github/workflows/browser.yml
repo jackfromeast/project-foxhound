@@ -99,7 +99,10 @@ jobs:
 
   # Test complete build on Windows
   windows-build:
-    # windows-latest ships Visual Studio 18, whose STL rejects the bootstrapped clang.
+    # Windows builds are off for now. windows-latest ships Visual Studio 18,
+    # whose STL rejects the bootstrapped clang, so pin windows-2022 when they
+    # come back.
+    if: ${{ false }}
     runs-on: windows-2022
     name: Windows
     steps:

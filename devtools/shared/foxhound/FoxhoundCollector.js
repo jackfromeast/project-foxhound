@@ -45,6 +45,12 @@ var FoxhoundCollector = class FoxhoundCollector {
     // needs to name the flows of the sinks it counts.
     this._covTaintReports = this._covFullRecords || Boolean(options && options.taintReports);
     this._covWorkerRecords = Boolean(options && options.workerRecords);
+    // A host whose user works with the page asks for the timer flush in
+    // slices, so it never holds the page up for long.
+    this._covSliced = Boolean(options && options.sliced);
+    this._covRun = null;
+    this._covNextRunAt = 0;
+    this._covSavedWindows = new WeakSet();
     this._covReportSeen = new Set();
     this._onCovTaintReport = (ev) => this._handleTaintReport(ev);
     this._covRecordObserver = null;
@@ -134,7 +140,10 @@ var FoxhoundCollector = class FoxhoundCollector {
                 .createInstance(Components.interfaces.nsITimer);
             const cb = {
               QueryInterface: ChromeUtils.generateQI([Components.interfaces.nsITimerCallback]),
-              notify: () => this._dumpCoverage('timer'),
+              notify: () => {
+                if (this._covSliced) this._startSlicedRun();
+                else this._dumpCoverage('timer');
+              },
             };
             timer.initWithCallback(cb, (options && options.flushIntervalMs) || 15000,
                 Components.interfaces.nsITimer.TYPE_REPEATING_SLACK);
@@ -423,14 +432,17 @@ var FoxhoundCollector = class FoxhoundCollector {
   }
 
   _hashText(text) {
+    // A host can load this file in a scope where each use of a global is
+    // looked up by name. In this loop that took a second for 8 MB.
+    const imul = Math.imul;
     let h1 = 0x811c9dc5;
     let h2 = 0x9e3779b9;
     for (let i = 0; i < text.length; i++) {
       const c = text.charCodeAt(i);
       h1 ^= c;
-      h1 = Math.imul(h1, 0x01000193);
+      h1 = imul(h1, 0x01000193);
       h2 ^= (c + i) & 0xffff;
-      h2 = Math.imul(h2, 0x85ebca6b);
+      h2 = imul(h2, 0x85ebca6b);
     }
     return (h1 >>> 0).toString(16).padStart(8, '0') +
         (h2 >>> 0).toString(16).padStart(8, '0') + '-' + text.length;
@@ -992,15 +1004,17 @@ var FoxhoundCollector = class FoxhoundCollector {
   // A known function that never ran adds nothing, and neither can the
   // functions inside it, which exist only once it runs; this process read
   // them with their first copy. Such subtrees are left out of the walk.
-  _collectHeldTree(held, out) {
+  * _heldTree(held) {
     const seen = new Set();
     const stack = held.map((top) => [top, null]);
     while (stack.length) {
       const [sc, parentTotKey] = stack.pop();
       if (seen.has(sc)) continue;
       seen.add(sc);
-      out.push(sc);
-      if (sc.format === 'wasm') continue;
+      if (sc.format === 'wasm') {
+        yield sc;
+        continue;
+      }
       try {
         const totKey = parentTotKey === null ? this._covTotKeyOf(sc) : parentTotKey;
         for (const child of sc.getChildScripts()) {
@@ -1013,6 +1027,9 @@ var FoxhoundCollector = class FoxhoundCollector {
       } catch (e) {
         this._logCoverageError('getChildScripts', e);
       }
+      // Reading a lazy function can compile it and so create the functions
+      // inside it, so the children are listed before the caller reads it.
+      yield sc;
     }
   }
 
@@ -1045,14 +1062,14 @@ var FoxhoundCollector = class FoxhoundCollector {
   // A global with nothing held
   // compiled no http(s), blob: or data: script since it became a
   // debuggee, so it has nothing to record.
-  _collectGlobalScripts(g, out) {
+  * _globalScripts(g) {
     if (this._covHeld && !this._covHeldPartial.has(g)) {
-      this._collectHeldTree(this._covHeld.get(g) || [], out);
+      yield* this._heldTree(this._covHeld.get(g) || []);
       if (this._covVerifyWalk) this._verifyHeldWalk(g);
       return;
     }
     try {
-      for (const sc of this._debugger.findScripts({global: g})) out.push(sc);
+      yield* this._debugger.findScripts({global: g});
     } catch (e) {
       this._logCoverageError('findScripts', e);
     }
@@ -1092,18 +1109,29 @@ var FoxhoundCollector = class FoxhoundCollector {
     const now = Date.now();
     let scripts;
     if (globals && globals.length) {
-      scripts = [];
-      for (const g of globals) this._collectGlobalScripts(g, scripts);
+      scripts = globals.flatMap((g) => [...this._globalScripts(g)]);
     } else if (this._covHeld) {
-      scripts = [];
-      for (const g of this._debugger.getDebuggees()) this._collectGlobalScripts(g, scripts);
+      scripts = this._debugger.getDebuggees().flatMap((g) => [...this._globalScripts(g)]);
     } else {
       scripts = this._debugger.findScripts();
     }
+    this._covLastScriptCount = scripts.length;
+    const lines = this._coverageLinesOf(scripts, now);
+    this._afterCollecting();
+    return lines;
+  }
+
+  _afterCollecting() {
+    this._covArmFreshGates();
+    this._compactHeldScripts();
+  }
+
+  // The record lines of what `scripts` ran since they were last read. Every
+  // line adds to those before it, so the scripts can come in any portions.
+  _coverageLinesOf(scripts, now) {
     const byUrl = new Map();
     const sourceRefsOut = [];
     const workerSourcesOut = [];
-    this._covLastScriptCount = scripts.length;
     const tFound = Date.now();
     let pending = null;
     const finalize = () => {
@@ -1457,8 +1485,6 @@ var FoxhoundCollector = class FoxhoundCollector {
     }
     finalize();
     if (procStart) procMs += Date.now() - procStart;
-    this._covArmFreshGates();
-    this._compactHeldScripts();
     this._covPhaseMs = [tFound - now, Date.now() - tFound, procMs, processed];
     this._covApiMs = apiMs.map((v) => Math.round(v));
     if (sourceRefsOut.length && !this._covIsWorker && this._covDir) {
@@ -1633,12 +1659,13 @@ var FoxhoundCollector = class FoxhoundCollector {
 
   _dumpCoverage(reason, globals, windows) {
     if (!this._covActive || this._covDisposed) return;
+    this._covFlushReason = reason || '';
+    this._finishSlicedWalks(globals);
     const t0 = Date.now();
     try {
       if (!this._covIsWorker && !(windows && !windows.length)) this._maybeSaveDocuments(windows);
       if (!this._covIsWorker && !(windows && !windows.length)) this._maybeSaveRouteManifests(windows);
       const t1 = Date.now();
-      this._covFlushReason = reason || '';
       const fresh = this._collectCoverageLines(globals);
       this._logCoveragePerf(reason, t0, t1, fresh.length, Boolean(globals && globals.length));
       if (this._covIsWorker) {
@@ -1652,6 +1679,102 @@ var FoxhoundCollector = class FoxhoundCollector {
     } catch (e) {
       this._logCoverageError('dump', e);
     }
+  }
+
+  // A timer flush in slices: the same walk over all scripts, stopped when a
+  // slice's time is up and continued when the page is idle. The longer a run
+  // took, the longer the wait for the next.
+  _startSlicedRun() {
+    if (this._covRun || !this._covActive || this._covDisposed ||
+        Date.now() < this._covNextRunAt) return;
+    this._covRun = {
+      // The walks of the globals still to finish.
+      walks: new Map(this._debugger.getDebuggees().map((g) => [g, this._globalScripts(g)])),
+      started: Date.now(),
+      docMs: 0, collectMs: 0, maxSliceMs: 0, slices: 0, scriptCount: 0, lines: 0,
+    };
+    this._covFlushReason = 'timer';
+    try {
+      // The text of a large document takes long to make, so it is saved once
+      // here and again when the page goes away.
+      const windows = [...this._covWindows].filter((win) => !this._covSavedWindows.has(win));
+      for (const win of windows) this._covSavedWindows.add(win);
+      if (windows.length) this._maybeSaveDocuments(windows);
+      this._maybeSaveRouteManifests();
+    } catch (e) {
+      this._logCoverageError('slice', e);
+    }
+    this._covRun.docMs = Date.now() - this._covRun.started;
+    this._queueSlice();
+  }
+
+  _queueSlice() {
+    const run = this._covRun;
+    ChromeUtils.idleDispatch((deadline) => {
+      if (this._covRun !== run) return;
+      const ms = deadline.didTimeout ? 20 :
+          Math.max(5, Math.min(25, deadline.timeRemaining()));
+      this._runSlice(run.walks.keys(), ms);
+      if (run.walks.size) this._queueSlice();
+      else this._endSlicedRun();
+    }, {timeout: 100});
+  }
+
+  // Continues the walks of `globals` for up to `ms`.
+  _runSlice(globals, ms) {
+    const run = this._covRun;
+    const start = ChromeUtils.now();
+    const portion = function* () {
+      for (const g of globals) {
+        const walk = run.walks.get(g);
+        // Not for-of, which would close a walk left before its end.
+        for (let step = walk && walk.next(); step && !step.done; step = walk.next()) {
+          run.scriptCount++;
+          yield step.value;
+          if (ChromeUtils.now() - start >= ms) return;
+        }
+        run.walks.delete(g);
+      }
+    };
+    try {
+      const lines = this._coverageLinesOf(portion(), Date.now());
+      run.lines += lines.length;
+      const pid = Services.appinfo ? Services.appinfo.processID : 0;
+      this._appendCovFile('sm-' + pid + '.jsonl', lines);
+    } catch (e) {
+      this._logCoverageError('slice', e);
+      run.walks.clear();
+    }
+    const took = ChromeUtils.now() - start;
+    run.slices++;
+    run.collectMs += took;
+    run.maxSliceMs = Math.max(run.maxSliceMs, took);
+  }
+
+  _endSlicedRun() {
+    const run = this._covRun;
+    this._covRun = null;
+    const start = ChromeUtils.now();
+    this._afterCollecting();
+    const pid = Services.appinfo ? Services.appinfo.processID : 0;
+    this._covWriteGateLines(pid);
+    run.collectMs += ChromeUtils.now() - start;
+    this._covNextRunAt = Date.now() + Math.min(10000, 20 * (run.docMs + run.collectMs));
+    this._covLastScriptCount = run.scriptCount;
+    this._logCoveragePerf('timer', run.started, run.started + run.docMs, run.lines, false, run);
+  }
+
+  // Any other flush first completes the walks in progress of the globals it
+  // is about, or of all. A walk leaves out what lies inside a function
+  // already read that never ran, so a new one would miss the functions this
+  // one has yet to reach.
+  _finishSlicedWalks(globals) {
+    const run = this._covRun;
+    if (!run) return;
+    const unfinished = (globals && globals.length ? globals : [...run.walks.keys()])
+        .filter((g) => run.walks.has(g));
+    if (unfinished.length) this._runSlice(unfinished, Infinity);
+    if (!run.walks.size) this._endSlicedRun();
   }
 
   // Sanitizer calls of a fixed list of libraries, which reach no Foxhound
@@ -2040,14 +2163,15 @@ var FoxhoundCollector = class FoxhoundCollector {
     for (let i = 0; i < 7; i++) if (d[i] > (prev.c[i] || 0)) prev.c[i] = d[i];
   }
 
-  _logCoveragePerf(reason, t0, t1, lineCount, scoped) {
+  _logCoveragePerf(reason, t0, t1, lineCount, scoped, run) {
     if (!this._covDir || this._covIsWorker) return;
     const t2 = Date.now();
     try {
       const pid = Services.appinfo ? Services.appinfo.processID : 0;
       this._appendCovFile('sm-perf-' + pid + '.jsonl', [JSON.stringify({
         kind: 'dump', reason: reason || '', ts: t0,
-        docMs: t1 - t0, collectMs: t2 - t1, lines: lineCount,
+        docMs: t1 - t0, collectMs: run ? Math.round(run.collectMs) : t2 - t1, lines: lineCount,
+        ...(run ? {slices: run.slices, maxSliceMs: Math.round(run.maxSliceMs)} : {}),
         idleSkipped: this._covIdleSkipped || 0, wasmSkipped: this._covWasmSkipped || 0,
         knownSkipped: this._covKnownSkipped || 0,
         prunedSubtrees: this._covPrunedSubtrees || 0,

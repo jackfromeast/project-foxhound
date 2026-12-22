@@ -59,6 +59,7 @@ class FoxhoundCollectorWatcher {
       id: `devtools:${++sessionCount}`,
       flushIntervalMs: FLUSH_INTERVAL_MS,
       fullRecords: true,
+      sliced: true,
       workerRecords: targetActor.isTopLevelTarget,
       sink: {
         appendLines: (file, lines) => {

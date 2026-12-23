@@ -50,7 +50,8 @@ var FoxhoundCollector = class FoxhoundCollector {
     this._covSliced = Boolean(options && options.sliced);
     this._covRun = null;
     this._covNextRunAt = 0;
-    this._covDocumentSavedAt = new WeakMap();
+    // Loaded documents whose text is saved.
+    this._covSavedDocuments = new WeakSet();
     this._covReportSeen = new Set();
     this._onCovTaintReport = (ev) => this._handleTaintReport(ev);
     this._covRecordObserver = null;
@@ -87,8 +88,7 @@ var FoxhoundCollector = class FoxhoundCollector {
       for (const ctx of this._executionContexts.values()) {
         if (win && ctx._domWindow === win && ctx._debuggee) globals.push(ctx._debuggee);
       }
-      if (globals.length) this._dumpCoverage('pagehide', globals, [win]);
-      else this._dumpCoverage('pagehide');
+      this._dumpCoverage('pagehide', globals.length ? globals : undefined, [win]);
     };
     this._onCovInputReport = (ev) => this._handleInputReport(ev);
     if (isWorker && globalThis.__FOXTROT_COV_WORKER) {
@@ -661,11 +661,16 @@ var FoxhoundCollector = class FoxhoundCollector {
       const constant = typeof r.key === 'string' ? r.key : '';
       if (!constant || constant.length > 128 || !/[A-Za-z_]/.test(constant)) return null;
       const op = typeof r.operation === 'string' ? r.operation : '';
-      const key = 'input|' + op + '|' + constant + '|' + frameUrl;
+      const matched = Boolean(r.present);
+      const site = r.site || null;
+      const siteUrl = site && typeof site.filename === 'string' ? this._stackFileUrl(site.filename) : '';
+      const line = site ? (Number(site.line) || 0) : 0;
+      const col = site ? (Number(site.pos) || 0) : 0;
+      // Not by the compared text, which may be another in every message.
+      const key = [op, constant, frameUrl, siteUrl, line, col, matched].join('|');
       if (!this._covInputCompareSeen) this._covInputCompareSeen = new Set();
       if (this._covInputCompareSeen.has(key) || this._covInputCompareSeen.size >= 20000) return null;
       this._covInputCompareSeen.add(key);
-      const site = r.site || null;
       return JSON.stringify({
         kind: 'input_compare',
         engine: 'spidermonkey',
@@ -673,11 +678,11 @@ var FoxhoundCollector = class FoxhoundCollector {
         constant,
         // Enough to tell a parameter's name from its value.
         value: typeof r.excerpt === 'string' ? r.excerpt.slice(0, 60) : '',
-        matched: Boolean(r.present),
+        matched,
         sources,
-        siteUrl: site && typeof site.filename === 'string' ? this._stackFileUrl(site.filename) : '',
-        line: site ? (Number(site.line) || 0) : 0,
-        col: site ? (Number(site.pos) || 0) : 0,
+        siteUrl,
+        line,
+        col,
         frameUrl: this._pageUrlOf(frameUrl),
       });
     } catch {
@@ -723,16 +728,21 @@ var FoxhoundCollector = class FoxhoundCollector {
     }
   }
 
-  _maybeSaveDocuments(windows) {
+  // The text of a large document takes a quarter second to make. So it is
+  // saved once the document has loaded, and again as the document goes away,
+  // when it is another one by then.
+  _maybeSaveDocuments(windows, isEnd) {
     if (this._covIsWorker || !this._covDir || !this._covWindows) return;
     const refs = [];
     for (const win of (windows || this._covWindows)) {
       try {
         const doc = win.document;
         if (!doc || !doc.documentElement) continue;
+        if (!isEnd && (doc.readyState !== 'complete' || this._covSavedDocuments.has(doc))) continue;
         const docUrl = String(doc.documentURI || (win.location ? win.location.href : '')).split('#')[0];
         if (!docUrl || (!docUrl.startsWith('http://') && !docUrl.startsWith('https://'))) continue;
         if (this._shouldSkipCoverageUrl(docUrl)) continue;
+        this._covSavedDocuments.add(doc);
         const html = doc.documentElement.outerHTML;
         if (typeof html !== 'string' || !html.length || html.length > 2097152) continue;
         const hash = this._hashText(html);
@@ -1715,7 +1725,9 @@ var FoxhoundCollector = class FoxhoundCollector {
     this._covFlushReason = reason || '';
     try {
       this._finishSlicedWalks(globals);
-      if (!this._covIsWorker && !(windows && !windows.length)) this._maybeSaveDocuments(windows);
+      if (!this._covIsWorker && !(windows && !windows.length)) {
+        this._maybeSaveDocuments(windows, reason === 'pagehide' || reason === 'dispose');
+      }
       if (!this._covIsWorker && !(windows && !windows.length)) this._maybeSaveRouteManifests(windows);
       const t1 = Date.now();
       const fresh = this._collectCoverageLines(globals);
@@ -1746,8 +1758,7 @@ var FoxhoundCollector = class FoxhoundCollector {
       docMs: 0, collectMs: 0, maxSliceMs: 0, slices: 0, scriptCount: 0, lines: 0,
     };
     try {
-      const windows = this._windowsToSave(run.started);
-      if (windows.length) this._maybeSaveDocuments(windows);
+      this._maybeSaveDocuments();
       this._maybeSaveRouteManifests();
     } catch (e) {
       this._logCoverageError('slice', e);
@@ -1755,21 +1766,6 @@ var FoxhoundCollector = class FoxhoundCollector {
     run.docMs = Date.now() - run.started;
     this._covRun = run;
     this._queueSlice();
-  }
-
-  // The text of a large document takes a quarter second to make, so a loaded
-  // document is saved every 30 s here, and again when the page goes away.
-  _windowsToSave(now) {
-    return [...this._covWindows].filter((win) => {
-      try {
-        const doc = win.document;
-        if (now - (this._covDocumentSavedAt.get(doc) || 0) < 30000) return false;
-        if (doc.readyState === 'complete') this._covDocumentSavedAt.set(doc, now);
-        return true;
-      } catch {
-        return false;
-      }
-    });
   }
 
   _queueSlice() {

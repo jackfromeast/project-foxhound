@@ -33,7 +33,7 @@ function loadCollector() {
 
 /**
  * Hosts a Foxhound collector for the windows of a target and forwards the
- * record lines and source texts it would write to its coverage directory.
+ * record lines it would write to its coverage directory.
  * Counting starts when the watcher starts, so a page is reloaded to see the
  * coverage of its load. The globals that exist at the start hand their
  * scripts to the collector, so functions they run later count.
@@ -65,9 +65,6 @@ class FoxhoundCollectorWatcher {
         appendLines: (file, lines) => {
           this._queue({ file, lines });
           return true;
-        },
-        writeBlob: (hash, ext, text) => {
-          this._queue({ blob: { hash, ext, text } });
         },
       },
     });

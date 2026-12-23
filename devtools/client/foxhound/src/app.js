@@ -137,17 +137,12 @@ class App extends React.Component {
   }
 
   /**
-   * Takes what the collector would write to its coverage directory: each
-   * output is the record lines of a file, or a source text. Returns the
-   * records of the lines.
+   * Takes the record lines that the collector would write to the files of its
+   * coverage directory. Returns the records.
    */
   addCollectorOutputs(outputs) {
-    const blobs = outputs.filter(({ blob }) => blob).map(({ blob }) => blob);
     const records = outputs.flatMap(parseRecords);
-    this.merger.add(
-      records.filter(record => !UNMERGED_KINDS.has(record.kind)),
-      blobs
-    );
+    this.merger.add(records.filter(record => !UNMERGED_KINDS.has(record.kind)));
     this.addRows(records);
     return records;
   }

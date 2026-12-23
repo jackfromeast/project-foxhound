@@ -73,6 +73,9 @@ var FoxhoundCollector = class FoxhoundCollector {
         (globalThis.foxtrotCovSavedSources = new WeakSet());
     this._covSavedHashes = globalThis.foxtrotCovSavedHashes ||
         (globalThis.foxtrotCovSavedHashes = new Set());
+    this._covSavedRefs = globalThis.foxtrotCovSavedRefs ||
+        (globalThis.foxtrotCovSavedRefs = new Set());
+    this._covPageBySource = new WeakMap();
     this._covSavedHtmlKeys = globalThis.foxtrotCovSavedHtmlKeys ||
         (globalThis.foxtrotCovSavedHtmlKeys = new Set());
     this._covInputSeen = globalThis.foxtrotCovInputSeen ||
@@ -109,6 +112,7 @@ var FoxhoundCollector = class FoxhoundCollector {
             Services.obs.addObserver(this._covRecordObserver, 'foxhound-record');
             this._covSavedSources = new WeakSet();
             this._covSavedHashes = new Set();
+            this._covSavedRefs = new Set();
             this._covSavedHtmlKeys = new Set();
             this._covInputSeen = new Set();
           }
@@ -540,6 +544,33 @@ var FoxhoundCollector = class FoxhoundCollector {
     } catch {}
   }
 
+  // The address of the document that a script is in, as it was when the script
+  // was new, since an app may change it before the next flush. It has no query,
+  // because one page is opened with many, but the route that an app keeps in
+  // the fragment.
+  _covPageOfScript(s) {
+    const src = s.source;
+    const known = this._covPageBySource.get(src);
+    if (known !== undefined) return known;
+    let page = '';
+    try {
+      const global = s.global;
+      for (const ctx of this._executionContexts.values()) {
+        if (ctx._debuggee !== global || !ctx._domWindow) continue;
+        page = this._covPageAddress(ctx._domWindow.document.documentURIObject.spec);
+        break;
+      }
+    } catch {}
+    if (page) this._covPageBySource.set(src, page);
+    return page;
+  }
+
+  _covPageAddress(url) {
+    const page = this._pageUrlOf(url);
+    const [, route = ''] = /^[^#]*(#!?\/[^?#]*)/.exec(page) || [];
+    return page.split(/[?#]/, 1)[0] + route;
+  }
+
   _maybeSaveScriptSource(s, url, sourceRefsOut, workerSourcesOut) {
     try {
       const src = s.source;
@@ -554,7 +585,8 @@ var FoxhoundCollector = class FoxhoundCollector {
         workerSourcesOut.push({url, hash, startLine, startColumn, text});
       } else {
         this._writeSourceBlob(hash, 'js', text);
-        sourceRefsOut.push(JSON.stringify({
+        const pageUrl = this._covPageOfScript(s);
+        const ref = JSON.stringify({
           kind: 'source_ref',
           engine: 'spidermonkey',
           url,
@@ -562,7 +594,12 @@ var FoxhoundCollector = class FoxhoundCollector {
           startLine,
           startColumn,
           worker: false,
-        }));
+          ...(pageUrl ? {pageUrl} : {}),
+        });
+        // Once for each page of a script, however often the page is opened.
+        if (this._covSavedRefs.has(ref)) return;
+        this._covSavedRefs.add(ref);
+        sourceRefsOut.push(ref);
       }
     } catch {}
   }
@@ -1940,6 +1977,7 @@ var FoxhoundCollector = class FoxhoundCollector {
     } catch {}
     if (!/^(https?:|blob:https?:|data:)/.test(file)) return;
     if (!this._covIsWorker) {
+      this._covPageOfScript(script);
       this._hookSanitizers(script);
       const tg = ChromeUtils.now();
       this._covArmGatesIn(script);

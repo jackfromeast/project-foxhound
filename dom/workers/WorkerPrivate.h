@@ -399,6 +399,9 @@ class WorkerPrivate final
 
   void UnrootGlobalScopes();
 
+  // Whether the code that runs now is the worker's own and not its debugger's.
+  bool IsRunningOwnCode(JSContext* aCx);
+
   MOZ_CAN_RUN_SCRIPT bool InterruptCallback(JSContext* aCx);
 
   bool IsOnCurrentThread();

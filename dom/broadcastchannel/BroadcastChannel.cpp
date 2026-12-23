@@ -394,6 +394,10 @@ already_AddRefed<BroadcastChannel> BroadcastChannel::Constructor(
 void BroadcastChannel::PostMessage(JSContext* aCx,
                                    JS::Handle<JS::Value> aMessage,
                                    ErrorResult& aRv) {
+  if (WorkerPrivate* worker = GetCurrentThreadWorkerPrivate()) {
+    worker->NotifyDebugger(u"beforemessage"_ns);
+  }
+
   nsCOMPtr<nsIGlobalObject> global = GetRelevantGlobal();
   if (!global || !global->IsEligibleForMessaging()) {
     return;

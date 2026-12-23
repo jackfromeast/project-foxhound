@@ -428,6 +428,10 @@ class WorkerPrivate final
                                       const Sequence<JSObject*>& aTransferable,
                                       ErrorResult& aRv);
 
+  // Fires an event at the global of the worker's debugger, if that listens to
+  // it. The worker itself does not see it, and goes on once it is handled.
+  MOZ_CAN_RUN_SCRIPT_BOUNDARY void NotifyDebugger(const nsAString& aEventType);
+
   MOZ_CAN_RUN_SCRIPT void EnterDebuggerEventLoop();
 
   void LeaveDebuggerEventLoop();

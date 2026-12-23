@@ -283,6 +283,10 @@ JSObject* MessagePort::WrapObject(JSContext* aCx,
 void MessagePort::PostMessage(JSContext* aCx, JS::Handle<JS::Value> aMessage,
                               const Sequence<JSObject*>& aTransferable,
                               ErrorResult& aRv) {
+  if (WorkerPrivate* worker = GetCurrentThreadWorkerPrivate()) {
+    worker->NotifyDebugger(u"beforemessage"_ns);
+  }
+
   // We *must* clone the data here, or the JS::Value could be modified
   // by script
 

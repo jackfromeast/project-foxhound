@@ -31,6 +31,7 @@
 #include "mozilla/AntiTrackingUtils.h"
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/CycleCollectedJSContext.h"
+#include "mozilla/EventListenerManager.h"
 #include "mozilla/ExtensionPolicyService.h"
 #include "mozilla/Mutex.h"
 #include "mozilla/ProfilerLabels.h"
@@ -2552,6 +2553,25 @@ void WorkerPrivate::OfflineStatusChangeEventInternal(bool aIsOffline) {
   event->SetTrusted(true);
 
   globalScope->DispatchEvent(*event);
+}
+
+void WorkerPrivate::NotifyDebugger(const nsAString& aEventType) {
+  AssertIsOnWorkerThread();
+
+  RefPtr<WorkerDebuggerGlobalScope> scope = DebuggerGlobalScope();
+  if (!scope) {
+    return;
+  }
+
+  EventListenerManager* listeners = scope->GetExistingListenerManager();
+  if (!listeners || !listeners->HasListenersFor(aEventType)) {
+    return;
+  }
+
+  RefPtr<Event> event = NS_NewDOMEvent(scope, nullptr, nullptr);
+  event->InitEvent(aEventType, false, false);
+  event->SetTrusted(true);
+  scope->DispatchEvent(*event);
 }
 
 void WorkerPrivate::MemoryPressure() {
@@ -5720,6 +5740,9 @@ void WorkerPrivate::PostMessageToParent(
   LOG(WorkerLog(), ("WorkerPrivate::PostMessageToParent [%p]", this));
   AssertIsOnWorkerThread();
   MOZ_DIAGNOSTIC_ASSERT(IsDedicatedWorker());
+
+  // The page may end the worker as soon as it gets the message.
+  NotifyDebugger(u"beforemessage"_ns);
 
   JS::Rooted<JS::Value> transferable(aCx, JS::UndefinedValue());
 

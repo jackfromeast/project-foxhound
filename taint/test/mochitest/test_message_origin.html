@@ -210,6 +210,11 @@
       div.innerHTML = o.slice(7);
       is(reportsOf("iframe.src").length, 0, "an origin URL reports nothing");
       is(reportsOf("innerHTML").length, 0, "nor an origin or a string derived from it");
+      const module = await import('data:text/javascript,export default "' + o + '"');
+      is(module.default, SENDER, "an import of a specifier with an origin goes on");
+      is(reportsOf("import()").length, 0, "and reports nothing");
+      await import("data:text/javascript,/*" + event.data + "*/");
+      is(reportsOf("import()").length, 1, "message data in a specifier reports");
 
       inputRecords = [];
       checkAfterSink(o);

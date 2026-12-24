@@ -2868,9 +2868,9 @@ static bool TryStartDynamicModuleImport(JSContext* cx, HandleScript script,
   }
 
   // Foxhound: a dynamic import loads and runs the script its specifier names.
-  if (specifier->taint().hasTaint() &&
-      !JS_ReportTaintSink(cx, specifier, "import()")) {
-    return false;
+  // The result says whether a report went out, so false is no failure.
+  if (specifier->taint().hasTaint()) {
+    JS_ReportTaintSink(cx, specifier, "import()");
   }
 
   Rooted<JSAtom*> specifierAtom(cx, AtomizeString(cx, specifier));

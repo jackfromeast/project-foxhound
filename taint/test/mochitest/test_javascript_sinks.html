@@ -10,6 +10,7 @@
       let string_content = "hello";
       let sink_names = [
 	      "eval",
+	      "eval",
 	      "setTimeout",
 	      "setInterval"
       ];
@@ -22,6 +23,8 @@
 	      let taint_string = String.tainted(string_content);
 
 	      eval("let s = '" + taint_string + "';");
+	      // JSON, which eval parses without compiling it.
+	      eval('({"s":"' + taint_string + '"})');
 	      setTimeout("let s = '" + taint_string + "';", 1000);
 	      const i = setInterval("let s = '" + taint_string + "';", 1000);
 	      clearInterval(i);

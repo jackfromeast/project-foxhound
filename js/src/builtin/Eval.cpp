@@ -291,14 +291,15 @@ static bool EvalKernel(JSContext* cx, HandleValue v, EvalType evalType,
     return false;
   }
 
+  // Foxhound: eval() sink. Reported before the JSON attempt, which returns
+  // without compiling the string.
+  JS_ReportTaintSink(cx, str, "eval");
+
   RootedScript callerScript(cx, caller ? caller.script() : nullptr);
   EvalJSONResult ejr = TryEvalJSON(cx, linearStr, vp);
   if (ejr != EvalJSONResult::NotJSON) {
     return ejr == EvalJSONResult::Success;
   }
-
-  // Foxhound: eval() sink.
-  JS_ReportTaintSink(cx, str, "eval");
 
   EvalScriptGuard esg(cx);
 

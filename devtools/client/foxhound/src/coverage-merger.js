@@ -49,11 +49,11 @@ class CoverageMerger {
     this._schedule();
   }
 
-  add(records, blobs) {
-    if (!records.length && !blobs.length) {
+  add(records) {
+    if (!records.length) {
       return;
     }
-    this._worker.postMessage({ type: "add", records, blobs });
+    this._worker.postMessage({ type: "add", records });
     this._stale = true;
     this._schedule();
   }

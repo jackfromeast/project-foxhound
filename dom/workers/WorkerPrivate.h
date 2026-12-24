@@ -399,6 +399,9 @@ class WorkerPrivate final
 
   void UnrootGlobalScopes();
 
+  // Whether the code that runs now is the worker's own and not its debugger's.
+  bool IsRunningOwnCode(JSContext* aCx);
+
   MOZ_CAN_RUN_SCRIPT bool InterruptCallback(JSContext* aCx);
 
   bool IsOnCurrentThread();
@@ -427,6 +430,10 @@ class WorkerPrivate final
                                       JS::Handle<JS::Value> aMessage,
                                       const Sequence<JSObject*>& aTransferable,
                                       ErrorResult& aRv);
+
+  // Fires an event at the global of the worker's debugger, if that listens to
+  // it. The worker itself does not see it, and goes on once it is handled.
+  MOZ_CAN_RUN_SCRIPT_BOUNDARY void NotifyDebugger(const nsAString& aEventType);
 
   MOZ_CAN_RUN_SCRIPT void EnterDebuggerEventLoop();
 

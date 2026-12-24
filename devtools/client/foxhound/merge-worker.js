@@ -11,19 +11,13 @@
 
 importScripts("chrome://devtools/content/foxhound/foxhound-merge.js");
 
-const SOURCES_DIR = "sources";
-
 let records = [];
 
 function clear() {
   records = [];
-  FoxhoundMerge.clearMemoryFiles();
 }
 
-function add(added, blobs) {
-  for (const { hash, ext, text } of blobs) {
-    FoxhoundMerge.writeMemoryFile(`${SOURCES_DIR}/${hash}.${ext}`, text);
-  }
+function add(added) {
   for (const record of added) {
     records.push(record);
   }
@@ -33,9 +27,7 @@ function merge(generation) {
   const start = performance.now();
   let report = null;
   try {
-    const merged = FoxhoundMerge.mergeCoverageRecords(records, {
-      sourcesDir: SOURCES_DIR,
-    });
+    const merged = FoxhoundMerge.mergeCoverageRecords(records);
     report = merged.engines.spidermonkey || null;
   } catch (e) {
     console.error("Foxhound: the coverage merge failed", e);
@@ -49,7 +41,7 @@ self.onmessage = ({ data }) => {
       clear();
       break;
     case "add":
-      add(data.records, data.blobs);
+      add(data.records);
       break;
     case "merge":
       merge(data.generation);

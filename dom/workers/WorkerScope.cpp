@@ -1102,6 +1102,7 @@ void DedicatedWorkerGlobalScope::PostMessage(
 
 void DedicatedWorkerGlobalScope::Close() {
   AssertIsOnWorkerThread();
+  mWorkerPrivate->NotifyDebugger(u"beforeclose"_ns);
   mWorkerPrivate->CloseInternal();
 }
 

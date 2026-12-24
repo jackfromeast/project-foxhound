@@ -31,6 +31,7 @@
 #include "mozilla/AntiTrackingUtils.h"
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/CycleCollectedJSContext.h"
+#include "mozilla/EventListenerManager.h"
 #include "mozilla/ExtensionPolicyService.h"
 #include "mozilla/Mutex.h"
 #include "mozilla/ProfilerLabels.h"
@@ -2554,6 +2555,32 @@ void WorkerPrivate::OfflineStatusChangeEventInternal(bool aIsOffline) {
   globalScope->DispatchEvent(*event);
 }
 
+void WorkerPrivate::NotifyDebugger(const nsAString& aEventType) {
+  AssertIsOnWorkerThread();
+
+  RefPtr<WorkerDebuggerGlobalScope> scope = DebuggerGlobalScope();
+  if (!scope) {
+    return;
+  }
+
+  EventListenerManager* listeners = scope->GetExistingListenerManager();
+  if (!listeners || !listeners->HasListenersFor(aEventType)) {
+    return;
+  }
+
+  RefPtr<Event> event = NS_NewDOMEvent(scope, nullptr, nullptr);
+  event->InitEvent(aEventType, false, false);
+  event->SetTrusted(true);
+  scope->DispatchEvent(*event);
+
+  // An interrupt for runnables of the debugger may have come while its code
+  // ran, which it does not interrupt.
+  auto data = mWorkerThreadAccessible.Access();
+  if (data->mDebuggerInterruptRequested) {
+    JS_RequestInterruptCallback(GetJSContext());
+  }
+}
+
 void WorkerPrivate::MemoryPressure() {
   AssertIsOnParentThread();
 
@@ -4537,6 +4564,12 @@ void WorkerPrivate::ShutdownGCTimers() {
   data->mIdleGCTimerRunning = false;
 }
 
+bool WorkerPrivate::IsRunningOwnCode(JSContext* aCx) {
+  WorkerGlobalScope* globalScope = GlobalScope();
+  JSObject* global = JS::CurrentGlobalOrNull(aCx);
+  return globalScope && global && global == globalScope->GetGlobalJSObject();
+}
+
 bool WorkerPrivate::InterruptCallback(JSContext* aCx) {
   auto data = mWorkerThreadAccessible.Access();
 
@@ -4600,6 +4633,11 @@ bool WorkerPrivate::InterruptCallback(JSContext* aCx) {
     // We want only uncatchable exceptions here.
     NS_ASSERTION(!JS_IsExceptionPending(aCx),
                  "Should not have an exception set here!");
+    // This ends only the code that runs now. When that is the debugger's, the
+    // worker's code that waits for it would go on.
+    if (!IsRunningOwnCode(aCx)) {
+      JS_RequestInterruptCallback(aCx);
+    }
     return false;
   }
 
@@ -4615,17 +4653,14 @@ bool WorkerPrivate::InterruptCallback(JSContext* aCx) {
     if (debuggerRunnablesPending) {
       // Prevents interrupting the debugger's own logic unless it has called
       // back into content
-      WorkerGlobalScope* globalScope = GlobalScope();
-      if (globalScope) {
-        JSObject* global = JS::CurrentGlobalOrNull(aCx);
-        if (global && global == globalScope->GetGlobalJSObject()) {
-          while (debuggerRunnablesPending) {
-            ProcessSingleDebuggerRunnable();
-            {
-              MutexAutoLock lock(mMutex);
-              debuggerRunnablesPending = !mDebuggerQueue.IsEmpty();
-            }
-          }
+      if (!IsRunningOwnCode(aCx)) {
+        return true;
+      }
+      while (debuggerRunnablesPending) {
+        ProcessSingleDebuggerRunnable();
+        {
+          MutexAutoLock lock(mMutex);
+          debuggerRunnablesPending = !mDebuggerQueue.IsEmpty();
         }
       }
     }
@@ -5720,6 +5755,9 @@ void WorkerPrivate::PostMessageToParent(
   LOG(WorkerLog(), ("WorkerPrivate::PostMessageToParent [%p]", this));
   AssertIsOnWorkerThread();
   MOZ_DIAGNOSTIC_ASSERT(IsDedicatedWorker());
+
+  // The page may end the worker as soon as it gets the message.
+  NotifyDebugger(u"beforemessage"_ns);
 
   JS::Rooted<JS::Value> transferable(aCx, JS::UndefinedValue());
 

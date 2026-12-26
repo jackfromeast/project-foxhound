@@ -165,6 +165,10 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
       return token(JSONToken::ArrayClose);
 
     case '{':
+      // Who wrote the brace could have written any name after it.
+      if constexpr (requires { parser->handler.jsonHasInputKey; }) {
+        parser->handler.jsonHasInputKey |= !!mTaint.at(current - begin);
+      }
       current++;
       return token(JSONToken::ObjectOpen);
     case '}':
@@ -654,6 +658,7 @@ JSONFullParseHandlerAnyChar::JSONFullParseHandlerAnyChar(
       parseType(other.parseType),
       jsonAttackerMask(other.jsonAttackerMask),
       jsonRepresentativeFlow(other.jsonRepresentativeFlow),
+      jsonHasInputKey(other.jsonHasInputKey),
       gcHeap(cx, 1),
       freeElements(std::move(other.freeElements)),
       freeProperties(std::move(other.freeProperties)) {}
@@ -739,7 +744,8 @@ inline bool JSONFullParseHandlerAnyChar::finishObject(
 
   if (jsonAttackerMask != 0 &&
       !MaybeMarkInputObject(cx, obj, jsonAttackerMask, jsonRepresentativeFlow,
-                            InputMarkVia::JsonParse)) {
+                            jsonHasInputKey ? InputMarkVia::JsonParse
+                                            : InputMarkVia::JsonValue)) {
     return false;
   }
 
@@ -891,6 +897,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
 
   JSString* str;
   if constexpr (ST == JSONStringType::PropertyName) {
+    this->jsonHasInputKey |= taint.hasTaint();
     str = AtomizeChars(cx, start.get(), length);
   } else {
     str = NewStringCopyN<CanGC>(cx, start.get(), length, gcHeap);
@@ -928,6 +935,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
 
   JSString* str;
   if constexpr (ST == JSONStringType::PropertyName) {
+    this->jsonHasInputKey |= builder.buffer.taint().hasTaint();
     str = builder.buffer.finishAtom();
   } else {
     str = builder.buffer.finishString(gcHeap);

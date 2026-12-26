@@ -1,0 +1,97 @@
+// |reftest| skip-if(!xulRuntime.shell) -- needs setInputObjectsEnabled
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// The keys of an input object carry its taint when an attacker can have chosen
+// one of them. Those of an object that only holds an input as a value are words
+// of the page.
+
+const input = text => String.tainted(text, "location.search");
+
+const WAYS = {
+  keys: Object.keys,
+  getOwnPropertyNames: Object.getOwnPropertyNames,
+  ownKeys: Reflect.ownKeys,
+  entries: object => Object.entries(object).map(([key]) => key),
+  forIn: object => {
+    const keys = [];
+    for (const key in object) {
+      keys.push(key);
+    }
+    return keys;
+  },
+};
+
+function assertKeys(object, isInput, what) {
+  assertEq(isInputObject(object), true, what);
+  for (const [way, keysOf] of Object.entries(WAYS)) {
+    const keys = keysOf(object);
+    assertEq(keys.length > 0, true, what);
+    for (const key of keys) {
+      assertEq(key.taint.length > 0, isInput, `${what}, ${way}: ${key}`);
+    }
+  }
+}
+
+function wordsOfThePage() {
+  const link = {href: input("/x"), title: "t"};
+  assertKeys(link, false, "a value in a literal");
+  const props = {id: 1};
+  props.href = input("/x");
+  props["da" + "ta"] = input("/x");
+  assertKeys(props, false, "a value that was set");
+  assertKeys(Object.assign({}, link), false, "a copy");
+  assertKeys({...link}, false, "a spread copy");
+  assertKeys(deserialize(serialize(link)), false, "a clone of it");
+  assertKeys(JSON.parse(JSON.stringify(link)), false, "a copy through JSON");
+  assertKeys(Object.defineProperties({}, {a: {value: input("x"), enumerable: true}}),
+             false, "a defined value");
+  const data = JSON.parse('{"a":{"b":1},"c":["' + input("canary") + '"],"d\\n":{"e":2}}');
+  assertKeys(data, false, "a value in a JSON text");
+  assertKeys(data.a, false, "an object before it");
+  assertKeys(data["d\n"], false, "an object after it");
+  const map = new Map([["home", input("/x")]]);
+  assertEq(isInputObject(map), true);
+  assertEq([...map.keys(), ...new Map(map).keys()].some(k => k.taint.length > 0),
+           false, "a value in a Map");
+}
+
+function namesOfAnInput() {
+  const query = Object.fromEntries([[input("view"), input("grid")]]);
+  assertKeys(query, true, "a parsed query");
+  assertKeys({[input("view")]: 1}, true, "a computed name");
+  assertKeys({page: 1, ...query}, true, "its names beside others");
+  assertKeys(Object.assign({href: input("/x")}, query), true, "both");
+  const later = {href: input("/x")};
+  later[input("view")] = 1;
+  assertKeys(later, true, "a name after a value");
+  assertKeys(deserialize(serialize(query)), true, "a clone");
+  assertKeys(JSON.parse(JSON.stringify(query)), true, "a query through JSON");
+  assertKeys(JSON.parse(input('{"a":1}')), true, "a JSON text");
+  const partly = JSON.parse('{"a":{"' + input("fx") + '":1},"b\\n":2}');
+  assertKeys(partly.a, true, "a name in a JSON text");
+  assertKeys(JSON.parse('{"' + input("f\\n") + '":1}'), true, "an escaped name");
+  for (const kept of [new Map([[input("view"), 1]]), new Set([input("view")])]) {
+    assertEq([...kept.keys()][0].taint.length > 0, true, "a Map and a Set");
+    assertEq([...new kept.constructor(kept).keys()][0].taint.length > 0, true,
+             "a copy of them");
+  }
+}
+
+setInputObjectsEnabled(true);
+try {
+  for (let i = 0; i < 300; i++) {
+    wordsOfThePage();
+    namesOfAnInput();
+    if (i % 20 === 0) {
+      // A zone holds 4096 input objects, and a round makes about 90.
+      gc();
+    }
+  }
+} finally {
+  setInputObjectsEnabled(false);
+}
+
+if (typeof reportCompare === "function")
+  reportCompare(true, true);

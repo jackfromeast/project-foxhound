@@ -509,18 +509,12 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
     return false;
   }
 
-  if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
-    const InputObjectMetadata* metadata =
-        obj->zone()->inputObjectMetadata().lookup(obj);
-    if (metadata) {
-      TaintFlow flow = metadata->representativeFlow;
-      if (!scx->sb.append(u'{', flow)) {
-        return false;
-      }
-    } else if (!scx->sb.append('{')) {
-      return false;
-    }
-  } else if (!scx->sb.append('{')) {
+  // The brace carries the taint of an attacker's keys, which JSON.parse marks
+  // the object by.
+  TaintFlow inputKeyFlow;
+  if (LookupInputKeyFlow(obj, &inputKeyFlow)
+          ? !scx->sb.append(u'{', inputKeyFlow)
+          : !scx->sb.append('{')) {
     return false;
   }
 

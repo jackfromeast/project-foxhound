@@ -184,8 +184,11 @@ enum StructuredDataType : uint32_t {
 // disk.
 static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
 // Foxhound: precedes a marked PlainObject, Map, or Set in non-IndexedDB
-// structured clone buffers to preserve its attacker-source mask.
+// structured clone buffers to preserve its attacker-source mask, with a bit
+// that says whether an attacker can have chosen a key.
 static constexpr uint32_t SCTAG_INPUT_OBJECT_MARK = 0xFFFF7F01;
+static constexpr uint32_t kMarkHasInputKey = uint32_t{1} << 31;
+static_assert((kValidAttackerSourceMask & kMarkHasInputKey) == 0u);
 
 // Foxhound: limits on the taint records of one clone buffer, so that a hostile
 // buffer fails the read rather than making the reader allocate without bound.
@@ -1967,7 +1970,8 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
     return true;
   }
   taintCost += kTaintNodeCost;
-  return out.writePair(SCTAG_INPUT_OBJECT_MARK, mask);
+  return out.writePair(SCTAG_INPUT_OBJECT_MARK,
+                       meta->hasInputKey ? mask | kMarkHasInputKey : mask);
 }
 
 static bool TaintIndexedDBCollectionKeys(JSContext* cx,
@@ -2082,7 +2086,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputObjectFlow(unwrapped, &idbKeyFlow);
+      LookupInputKeyFlow(unwrapped, &idbKeyFlow);
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->getKeysAndValuesInterleaved(&newEntries)) {
@@ -2129,7 +2133,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputObjectFlow(unwrapped, &idbKeyFlow);
+      LookupInputKeyFlow(unwrapped, &idbKeyFlow);
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->keys(&keys)) {
@@ -3702,7 +3706,8 @@ bool JSStructuredCloneReader::startReadUnchecked(
       break;
 
     case SCTAG_INPUT_OBJECT_MARK: {
-      if (data == 0u || (data & ~kValidAttackerSourceMask) != 0u) {
+      const uint32_t mask = data & ~kMarkHasInputKey;
+      if (mask == 0u || (mask & ~kValidAttackerSourceMask) != 0u) {
         JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
                                   JSMSG_SC_BAD_SERIALIZED_DATA,
                                   "invalid input object mark");
@@ -3735,9 +3740,10 @@ bool JSStructuredCloneReader::startReadUnchecked(
         return false;
       }
       if (InputObjectsEnabled()) {
-        TaintFlow flow = SyntheticFlowForAttackerMask(data);
-        if (!MaybeMarkInputObject(context(), obj, data, flow,
-                                  InputMarkVia::Clone)) {
+        TaintFlow flow = SyntheticFlowForAttackerMask(mask);
+        if (!MaybeMarkInputObject(
+                context(), obj, mask, flow,
+                mask == data ? InputMarkVia::Value : InputMarkVia::Clone)) {
           return false;
         }
       }
@@ -4620,7 +4626,7 @@ bool JSStructuredCloneReader::readMapField(Handle<MapObject*> mapObj,
   return MaybeMarkInputObjectFromValue(context(), mapObj, key,
                                        InputMarkVia::Clone) &&
          MaybeMarkInputObjectFromValue(context(), mapObj, val,
-                                       InputMarkVia::Clone);
+                                       InputMarkVia::MapValue);
 }
 
 // Read a value and treat as a key,value pair. Interpret as a plain property
@@ -4686,7 +4692,7 @@ bool JSStructuredCloneReader::readObjectField(HandleObject obj,
     return false;
   }
   return MaybeMarkInputObjectFromValue(context(), obj, val,
-                                       InputMarkVia::Clone);
+                                       InputMarkVia::Value);
 }
 
 // Perform the whole recursive reading procedure.

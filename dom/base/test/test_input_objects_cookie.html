@@ -38,6 +38,8 @@ add_task(async function test_cookie_redaction() {
          "record retains the cookie source name");
     }
 
+    // Only an object with a key of an input passes its sources on through JSON.
+    object[location.search.slice(1, 5)] = 1;
     object.foxhoundCookie = 42;
     const roundTrip = JSON.parse(JSON.stringify(object));
     is(roundTrip.foxhoundQuery, location.search,

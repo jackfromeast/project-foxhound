@@ -38,6 +38,8 @@ enum class InputMarkVia : uint8_t {
   Key,
   Value,
   JsonParse,
+  // As JsonParse, when no name of an object in the text was tainted so far.
+  JsonValue,
   ObjectAssign,
   Spread,
   MessageEvent,
@@ -55,6 +57,9 @@ struct InputObjectMetadata {
   uint64_t markId = 0;
   uint32_t taintSourceMask = 0;
   InputMarkVia via = InputMarkVia::Key;
+  // Whether an attacker can have chosen a key. The keys of an object that only
+  // holds an input as a value are words of the page.
+  bool hasInputKey = false;
   TaintFlow representativeFlow;
 };
 
@@ -222,7 +227,8 @@ bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
 
 TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
 
-bool LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow);
+// The flow that the enumerated keys of |obj| carry, if they carry one.
+bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
 
 JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
                                  const TaintFlow& flow, const char* opName,

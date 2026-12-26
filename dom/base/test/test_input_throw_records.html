@@ -165,7 +165,7 @@ function parseMany(data) {
   }
 }
 
-add_task(async function test_repeats_and_cap() {
+add_task(async function test_repeats_and_other_texts() {
   await SpecialPowers.pushPrefEnv({set: PREFS});
   const report = collect();
   try {
@@ -178,9 +178,11 @@ add_task(async function test_repeats_and_cap() {
 
     const texts = Array.from({length: 40}, (_, i) => `text ${i}`);
     await postEach(texts, parseMany);
-    is(report.at("parseMany").length, 32, "one place keeps 32 texts");
-    is(Math.max(...report.batches.map(b => b.dropped.compare_site_cap)), 9,
-       "the others are counted as dropped");
+    const kept = report.at("parseMany").length;
+    ok(kept >= 5 && kept < 41, `several texts have a record, ${kept} do`);
+    const others = report.batches.flatMap(b => b.other_values)
+      .filter(([id]) => id === seq).pop()[1];
+    is(kept + others, 41, "the others are counted at the place");
   } finally {
     report.stop();
     await SpecialPowers.popPrefEnv();

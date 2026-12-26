@@ -829,6 +829,7 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
 
   js::UniquePtr<char16_t, JS::FreePolicy> valueChars;
   size_t valueLength = 0;
+  uint32_t valueHash = 0;
   const char* valueTag = nullptr;
   if (present && hasValue) {
     if (value.isString()) {
@@ -840,6 +841,7 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
       if (!CopyInputString(cx, linear, 128, &valueChars, &valueLength)) {
         return;
       }
+      valueHash = js::HashInputString(linear);
     } else {
       valueTag = InputValueTag(value);
     }
@@ -856,6 +858,7 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
   record.taintSourceMask = sourceMask;
   record.value = valueChars.get();
   record.valueLength = valueLength;
+  record.valueHash = valueHash;
   record.valueTag = valueTag;
   record.markId = markId;
   record.via = via;
@@ -901,6 +904,7 @@ void EmitTextErrorRecord(JSContext* cx, HandleString text,
   record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
   record.value = chars.get();
   record.valueLength = length;
+  record.valueHash = js::HashInputString(linear);
   record.error = error.c_str();
   JS::ReportInputRecord(cx, record);
 }
@@ -978,6 +982,13 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   }
   EmitInputPropertyRecord(cx, sourceMask, markId, via, source, operation,
                           keyStr, present, valueRoot, hasValue);
+}
+
+uint32_t js::HashInputString(const JSLinearString* str) {
+  JS::AutoCheckCannotGC nogc;
+  return str->hasLatin1Chars()
+             ? JS::HashInputText(str->latin1Chars(nogc), str->length())
+             : JS::HashInputText(str->twoByteChars(nogc), str->length());
 }
 
 void js::RecordTextError(JSContext* cx, HandleString text,

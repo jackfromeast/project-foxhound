@@ -234,6 +234,10 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
   record.value = excerpt;
   record.valueLength = excerptLength;
+  // Without a context the flattening neither collects nor reports an error.
+  if (JSLinearString* linear = haystack->ensureLinear(nullptr)) {
+    record.valueHash = HashInputString(linear);
+  }
   JS::ReportInputRecord(cx, record);
 }
 

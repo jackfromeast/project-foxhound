@@ -84,7 +84,7 @@ function byteLength(value) {
 
 function withOperations(str, count) {
     for (let i = 0; i < count; i++) {
-        str = str.substring(0, str.length);
+        str = str.trim();
     }
     return str;
 }
@@ -220,7 +220,7 @@ function malformedRecordTest() {
     assertReadFails(edit(parentIndex, 2), "taint", "parent that was not read");
     assertReadFails(edit(nameLength, 0x7fffffff), "taint", "name too long");
     assertReadFails(edit(nameLength + 1, 1), "taint", "name length over 32 bits");
-    assertReadFails(edit(sourceFlag, 2), "taint", "source flag other than 0 and 1");
+    assertReadFails(edit(sourceFlag, 4), "taint", "a flag other than source and repeats");
     assertReadFails(edit(argumentLength, 0x100001), "taint", "argument too long");
     assertReadFails(edit(scriptStartLine + 1, 1), "taint", "start line over 32 bits");
     assertReadFails(edit(stringIndex, SCTAG_STRING_TAINT), "taint", "no string after the taint");

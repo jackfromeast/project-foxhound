@@ -81,6 +81,21 @@ TaintOperation::TaintOperation(const char* name) : name_(name) {}
 TaintOperation::TaintOperation(const char* name, TaintLocation location)
     : name_(name), location_(std::move(location)) {}
 
+bool TaintOperation::OnlyMovesText(std::string_view name) {
+  constexpr std::string_view kMoves[] = {"Array.join", "concat", "function",
+                                         "slice",      "split",  "substr",
+                                         "substring"};
+  return std::find(std::begin(kMoves), std::end(kMoves), name) !=
+         std::end(kMoves);
+}
+
+bool TaintOperation::isAtPlaceOf(const TaintOperation& other) const {
+  return location_.line() == other.location_.line() &&
+         location_.pos() == other.location_.pos() && name_ == other.name_ &&
+         location_.scriptHash() == other.location_.scriptHash() &&
+         location_.filename() == other.location_.filename();
+}
+
 #ifdef DEBUG
 void TaintOperation::dump(const TaintOperation& op) {
   // NB - this will not compile under windows due to a bug in VS
@@ -133,10 +148,12 @@ uint32_t ComputeSourceMask(const TaintNode* parent,
 
 }  // namespace
 
-TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation)
+TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation,
+                     bool repeats)
     : parent_(parent),
       refcount_(1),
       sourceMask_(ComputeSourceMask(parent, *operation)),
+      repeats_(repeats),
       operation_(std::move(operation)) {
   MOZ_COUNT_CTOR(TaintNode);
   if (parent_) {
@@ -361,8 +378,28 @@ const TaintOperation& TaintFlow::source() const {
   return source->operation();
 }
 
+uint32_t TaintFlow::countAtPlace(const TaintOperation& operation,
+                                 uint32_t most) const {
+  uint32_t count = 0;
+  uint32_t left = 64;
+  for (TaintNode* node = head_; node && left > 0 && count < most;
+       node = node->parent()) {
+    left--;
+    count += node->operation().isAtPlaceOf(operation);
+  }
+  return count;
+}
+
 TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
-  TaintNode* newhead = new TaintNode(head_, std::move(operation));
+  constexpr uint32_t kRounds = 2;
+  const uint32_t rounds =
+      operation->movesText() ? countAtPlace(*operation, kRounds + 1) : 0;
+  return rounds > kRounds ? *this
+                          : addNode(std::move(operation), rounds == kRounds);
+}
+
+TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, bool repeats) {
+  TaintNode* newhead = new TaintNode(head_, std::move(operation), repeats);
   if (head_) {
     head_->release();
   }
@@ -394,7 +431,7 @@ TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
     nodes.push_back(&node);
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
-    outFlow.extend((*it)->sharedOperation());
+    outFlow.addNode((*it)->sharedOperation(), (*it)->repeats());
   }
   return outFlow;
 }
@@ -1317,7 +1354,10 @@ json DumpTaintRangeAsJSON(const TaintRange& aRange) {
 TaintFlow LoadTaintFlowFromJSON(const json& aData) {
   TaintFlow flow;
   for (auto it = aData.rbegin(); it != aData.rend(); ++it) {
-    flow.extend(LoadTaintOperationFromJSON(it.value()));
+    const json& node = it.value();
+    flow.addNode(std::make_shared<const TaintOperation>(
+                     LoadTaintOperationFromJSON(node)),
+                 node.size() > 4 && node[4].get<bool>());
   }
   return flow;
 }
@@ -1325,7 +1365,9 @@ TaintFlow LoadTaintFlowFromJSON(const json& aData) {
 json DumpTaintFlowAsJSON(const TaintFlow& aFlow) {
   json data = json::array();
   for (const auto& node : aFlow) {
-    data.push_back(DumpTaintOperationAsJSON(node.operation()));
+    json operation = DumpTaintOperationAsJSON(node.operation());
+    operation.push_back(node.repeats());
+    data.push_back(std::move(operation));
   }
   return data;
 }

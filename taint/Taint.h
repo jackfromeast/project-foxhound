@@ -155,9 +155,18 @@ class TaintOperation {
   bool isSource() const { return source_; }
   void setSource() { source_ = true; }
 
+  // Whether the operation only moves text, such as a join or a slice. Every
+  // other one changes the characters or tests them.
+  bool movesText() const { return movesText_; }
+
+  // Whether both ran the same operation at the same place in the code.
+  bool isAtPlaceOf(const TaintOperation& other) const;
+
   static void dump(const TaintOperation& op);
 
  private:
+  static bool OnlyMovesText(std::string_view name);
+
   // The operation name is owned by this instance. It will be copied from the
   // argument string during construction.
   std::string name_;
@@ -167,6 +176,8 @@ class TaintOperation {
 
   // Is this Operation a Source
   bool source_ = false;
+
+  bool movesText_ = OnlyMovesText(name_);
 
   TaintLocation location_;
 };
@@ -187,7 +198,8 @@ class TaintNode {
  public:
   // Constructing a taint node sets the initial reference count to 1. The
   // parent of a root node is null.
-  TaintNode(TaintNode* parent, SharedTaintOperation operation);
+  TaintNode(TaintNode* parent, SharedTaintOperation operation,
+            bool repeats = false);
 
   // Increments the reference count of this object by one.
   void addref();
@@ -214,6 +226,10 @@ class TaintNode {
   // Both masks as cached. A child's mask starts from its parent's.
   uint32_t sourceMask() const { return sourceMask_; }
 
+  // Whether the node also stands for all further rounds of its operation
+  // (TaintFlow::extend).
+  bool repeats() const { return repeats_; }
+
  private:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
   // through release().
@@ -227,6 +243,8 @@ class TaintNode {
 
   uint32_t sourceMask_;
 
+  const bool repeats_;
+
   // The operation that led to the creation of this node.
   SharedTaintOperation operation_;
 
@@ -236,7 +254,7 @@ class TaintNode {
   TaintNode& operator=(const TaintNode& other) = delete;
 };
 
-static_assert(sizeof(void*) != 8 || sizeof(TaintNode) <= 32,
+static_assert(sizeof(void*) != 8 || sizeof(TaintNode) <= 40,
               "A text can have thousands of ranges with a node for each step");
 
 // Foxhound: sources an attacker fills directly, or through a write gadget in
@@ -417,8 +435,17 @@ class TaintFlow {
 
   // Constructs a new taint node as child of the current head node and sets
   // the newly constructed node as head of this taint flow.
+  //
+  // A loop that builds a text, such as `s += c`, would so add a node to every
+  // range of the text in every round, and all of them stay alive. So among the
+  // last nodes an operation that only moves text has three at one place. The
+  // third says that the operation repeats, and further rounds add none. The
+  // two joins of `a + text + b` stand at one place, so two are no loop.
   TaintFlow& extend(SharedTaintOperation operation);
   TaintFlow& extend(TaintOperation operation);
+
+  // As extend(), but always with a node. For flows that are copied.
+  TaintFlow& addNode(SharedTaintOperation operation, bool repeats = false);
 
   // Iterator support
   //
@@ -450,6 +477,9 @@ class TaintFlow {
  private:
   struct UntrackedEmptyTag {};
   constexpr explicit TaintFlow(UntrackedEmptyTag) noexcept : head_(nullptr) {}
+
+  // How many of the last nodes hold |operation| at its place, up to |most|.
+  uint32_t countAtPlace(const TaintOperation& operation, uint32_t most) const;
 
   // Last (newest) node of this flow.
   TaintNode* head_;

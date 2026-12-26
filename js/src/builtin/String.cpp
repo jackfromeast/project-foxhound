@@ -228,6 +228,10 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
       if (!JS_DefineProperty(cx, node, "source", isSource, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
         return false;
 
+      if (taint_node.repeats() &&
+          !JS_DefineProperty(cx, node, "repeats", JS::TrueHandleValue, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+        return false;
+
       // Wrap the location
       RootedObject location(cx, JS_NewObject(cx, nullptr));
       if (!location)

@@ -500,6 +500,8 @@ scheme = "https"
 
 ["test_input_objects_records.html"]
 
+["test_input_throw_records.html"]
+
 ["test_input_vsync_alignment_inner_event_loop.html"]
 
 ["test_input_vsync_alignment_input_while_vsync.html"]

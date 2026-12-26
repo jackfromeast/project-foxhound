@@ -56,10 +56,12 @@ extern bool Stringify(JSContext* cx, js::MutableHandleValue vp,
                       StringifyBehavior stringifyBehavior);
 
 // Foxhound: need to pass taint information when working with raw character ranges.
+// |parsed| says whether a failure came after the parse, from the reviver.
 template <typename CharT>
 extern bool ParseJSONWithReviver(JSContext *cx, const mozilla::Range<const CharT> chars,
                                  HandleValue reviver, MutableHandleValue vp,
-                                 const StringTaint& taint);
+                                 const StringTaint& taint,
+                                 bool* parsed = nullptr);
 
 }  // namespace js
 

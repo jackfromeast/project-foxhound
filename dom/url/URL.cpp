@@ -57,6 +57,9 @@ already_AddRefed<URL> URL::Constructor(nsISupports* aParent,
   nsCOMPtr<nsIURI> baseUri;
   nsresult rv = NS_NewURI(getter_AddRefs(baseUri), aBase);
   if (NS_WARN_IF(NS_FAILED(rv))) {
+    if (InputReportsEnabled()) {
+      ReportInvalidURL(aBase);
+    }
     aRv.ThrowTypeError<MSG_INVALID_URL>(aBase);
     return nullptr;
   }
@@ -79,6 +82,9 @@ already_AddRefed<URL> URL::Constructor(nsISupports* aParent,
   if (NS_FAILED(rv)) {
     // No need to warn in this case. It's common to use the URL constructor
     // to determine if a URL is valid and an exception will be propagated.
+    if (InputReportsEnabled()) {
+      ReportInvalidURL(aURL);
+    }
     aRv.ThrowTypeError<MSG_INVALID_URL>(aURL);
     return nullptr;
   }

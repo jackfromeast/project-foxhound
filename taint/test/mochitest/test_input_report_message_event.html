@@ -35,7 +35,9 @@
         await settle(200);
         is(state.win.reads, 3, "three messages handled");
         let data = findRecords(state, {source: "MessageEvent", operation: "data"});
-        is(data.length, 1, "one site, so one record with a count");
+        is(data.map(r => `${r.excerpt} ${r.present}`).join(),
+           "fxcanary1 true,[object] true,null false",
+           "one site, and a record for each of the three values");
         let r = data[0];
         is(r?.kind, "read", "data: kind");
         is(r?.key, null, "data: no key");
@@ -45,10 +47,10 @@
         is(r?.channel, "Window", "data: channel");
         is(r?.origin, location.origin, "data: the event's origin");
         is(r?.trusted, true, "data: trusted");
-        let counts = state.events.flatMap(d => d.counts).filter(([seq]) => seq === r?.seq);
-        is(counts.at(-1)?.[1], 3, "data: three reads counted");
         let origin = findRecords(state, {source: "MessageEvent", operation: "origin"});
-        is(origin.length, 1, "origin: one record");
+        is(origin.length, 1, "origin: one record of one value");
+        let counts = state.events.flatMap(d => d.counts).filter(([seq]) => seq === origin[0]?.seq);
+        is(counts.at(-1)?.[1], 3, "origin: three reads counted");
         is(origin[0]?.present, true, "origin: present");
         is(origin[0]?.excerpt, location.origin, "origin: excerpt");
         let lastEventId = findRecords(state, {source: "MessageEvent", operation: "lastEventId"});

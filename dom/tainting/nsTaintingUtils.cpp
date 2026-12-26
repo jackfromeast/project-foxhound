@@ -1361,16 +1361,34 @@ bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
 
 
 namespace {
+// More names than the callers of NoteEmptyLocationSearchRead have.
+constexpr size_t kMaxEmptyLocationReads = 8;
 // Compared, never dereferenced.
 const void* sEmptyLocationSearchGlobal = nullptr;
-const char* sEmptyLocationSearchSource = nullptr;
+// Static names, each once, in the order of the reads. Nothing tells of which
+// of them an empty string came, as when a router keeps the parts of the
+// address together.
+const char* sEmptyLocationSearchSources[kMaxEmptyLocationReads] = {};
+size_t sEmptyLocationSearchCount = 0;
+size_t sEmptyLocationSearchTaken = 0;
 }  // namespace
 
 void NoteEmptyLocationSearchRead(nsISupports* aGlobal, const char* aSource) {
-  if (NS_IsMainThread()) {
-    nsCOMPtr<nsISupports> canonical = do_QueryInterface(aGlobal);
+  if (!NS_IsMainThread()) {
+    return;
+  }
+  nsCOMPtr<nsISupports> canonical = do_QueryInterface(aGlobal);
+  if (sEmptyLocationSearchGlobal != canonical.get()) {
     sEmptyLocationSearchGlobal = canonical.get();
-    sEmptyLocationSearchSource = aSource;
+    sEmptyLocationSearchCount = sEmptyLocationSearchTaken = 0;
+  }
+  for (size_t i = 0; i < sEmptyLocationSearchCount; i++) {
+    if (strcmp(sEmptyLocationSearchSources[i], aSource) == 0) {
+      return;
+    }
+  }
+  if (sEmptyLocationSearchCount < kMaxEmptyLocationReads) {
+    sEmptyLocationSearchSources[sEmptyLocationSearchCount++] = aSource;
   }
 }
 
@@ -1382,8 +1400,11 @@ const char* TakeEmptyLocationSearchRead(nsISupports* aGlobal) {
   if (sEmptyLocationSearchGlobal != canonical.get()) {
     return nullptr;
   }
-  sEmptyLocationSearchGlobal = nullptr;
-  return sEmptyLocationSearchSource;
+  if (sEmptyLocationSearchTaken == sEmptyLocationSearchCount) {
+    sEmptyLocationSearchGlobal = nullptr;
+    return nullptr;
+  }
+  return sEmptyLocationSearchSources[sEmptyLocationSearchTaken++];
 }
 
 using FoxhoundSinkCoverageHook = void (*)(JSContext* cx, const char* sink,

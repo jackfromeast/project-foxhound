@@ -84,8 +84,9 @@ already_AddRefed<URLSearchParams> URLSearchParams::Constructor(
       sp->ParseInput(input);
     }
     if (input.IsEmpty() || input.EqualsLiteral("?") || input.EqualsLiteral("#")) {
-      if (const char* source = TakeEmptyLocationSearchRead(aGlobal.GetAsSupports())) {
-        sp->mFromEmptySource = source;
+      while (const char* source =
+                 TakeEmptyLocationSearchRead(aGlobal.GetAsSupports())) {
+        sp->mFromEmptySources.AppendElement(source);
       }
     }
   } else if (aInit.IsUTF8StringSequenceSequence()) {
@@ -254,8 +255,10 @@ void URLSearchParams::CollectInputSources(nsTArray<nsCString>& aSources) const {
   if (aSources.IsEmpty() && mObserver) {
     mObserver->CollectInputSources(aSources);
   }
-  if (aSources.IsEmpty() && mFromEmptySource) {
-    aSources.AppendElement(nsDependentCString(mFromEmptySource));
+  if (aSources.IsEmpty()) {
+    for (const char* source : mFromEmptySources) {
+      aSources.AppendElement(nsDependentCString(source));
+    }
   }
 }
 

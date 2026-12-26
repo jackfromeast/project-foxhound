@@ -120,10 +120,10 @@ class URLSearchParams final : public nsISupports, public nsWrapperCache {
                   Maybe<uint32_t> aCount = Nothing()) const;
 
   UniquePtr<URLParams> mParams;
-  // Foxhound: built from an empty location.search (see
-  // TakeEmptyLocationSearchRead).
-  // The static name of that source, such as "location.search".
-  const char* mFromEmptySource = nullptr;
+  // Foxhound: built from an empty string, which may be an empty
+  // location.search (see TakeEmptyLocationSearchRead). The static names of
+  // the sources that it can be of, such as "location.search".
+  nsTArray<const char*> mFromEmptySources;
   nsCOMPtr<nsISupports> mParent;
   RefPtr<URLSearchParamsObserver> mObserver;
 };

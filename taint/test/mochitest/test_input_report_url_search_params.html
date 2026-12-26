@@ -172,6 +172,40 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // A router reads the parts of the address into an object of its own, and
+      // nothing tells which of its empty ones the params are made of.
+      add_task(async function test_empty_parts_read_together() {
+        await setInputPrefs();
+        let state = await openInputFrame("");
+        let other = await openInputFrame("");
+        runInFrame(state, `
+          const route = {pathname: location.pathname, search: location.search, hash: location.hash};
+          new URLSearchParams("a=1");
+          new URLSearchParams(route.search).get("fromRoute");
+          new URLSearchParams("").get("constant");
+          location.hash;
+          location.hash;
+          new URLSearchParams(location.search).get("readTwice");
+        `);
+        runInFrame(other, "location.hash;");
+        runInFrame(state, `new URLSearchParams(location.search).get("ownWindow");`);
+        await settle();
+        for (let [key, sources] of [
+          ["fromRoute", ["location.search", "location.hash"]],
+          ["readTwice", ["location.hash", "location.search"]],
+          ["ownWindow", ["location.search"]],
+        ]) {
+          let records = findRecords(state, {operation: "get", key});
+          is(records.length, 1, `${key}: reported`);
+          is(JSON.stringify(records[0]?.taint_sources), JSON.stringify(sources),
+             `${key}: all empty parts that the window read since the last params`);
+        }
+        is(findRecords(state, {key: "constant"}).length, 0, "the params before took them all");
+        closeInputFrame(other);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_empty_constants_not_reported() {
         await setInputPrefs();
         let state = await openInputFrame("");

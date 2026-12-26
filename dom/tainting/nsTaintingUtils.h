@@ -221,12 +221,12 @@ bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
                         uint32_t aDecodedLength, StringTaint& aOut);
 
 // Foxhound: an empty location.search can hold no taint, so a
-// URLSearchParams built from it would report no source. Location notes an
-// empty read for its global, and the next URLSearchParams built from an empty
-// string in that global takes location.search as its source. Main thread only.
+// URLSearchParams built from it would report no source. Location notes each
+// empty part read for its global, and the next URLSearchParams built from an
+// empty string in that global takes them all as sources. Main thread only.
 void NoteEmptyLocationSearchRead(nsISupports* aGlobal,
                                  const char* aSource = "location.search");
-// The source of the noted read, or nullptr when none is pending for aGlobal.
+// Takes the next source noted for aGlobal, or nullptr when none is left.
 const char* TakeEmptyLocationSearchRead(nsISupports* aGlobal);
 
 // Foxhound: Starts following the tainting.record_notify. prefs, which turn the

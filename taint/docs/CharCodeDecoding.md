@@ -28,9 +28,10 @@ The callback returns an untainted escape for every character, so the decoded pay
 
 Other common decoders lose the taint as well, and need more than tainted character codes. They are open cases, and no test covers them:
 
-1. `new TextDecoder().decode(Uint8Array.from(atob(s), (m) => m.codePointAt(0)))`, the base64 to UTF-8 idiom in the "Unicode strings" section of MDN's `Window.btoa()` page. The codes pass through the bytes of a typed array and through `TextDecoder`, and neither carries taint.
-2. Base64 decoders that look each character up in an alphabet with `alphabet.indexOf(c)`. The number depends on the character through a lookup, not through its value.
-3. Hex decoders that build each character with `String.fromCharCode(parseInt(h, 16))`. The number comes from `parseInt`.
+1. Base64 decoders that look each character up in an alphabet with `alphabet.indexOf(c)`. The number depends on the character through a lookup, not through its value.
+2. Hex decoders that build each character with `String.fromCharCode(parseInt(h, 16))`. The number comes from `parseInt`.
+
+The base64 to UTF-8 idiom of MDN's `Window.btoa()` page, `new TextDecoder().decode(Uint8Array.from(atob(s), (m) => m.codePointAt(0)))`, keeps the taint. The main thread remembers the last 32 tainted texts of at most 1 MiB that `atob` or `TextEncoder.encode` turned into bytes, and `TextDecoder.decode` gives each character the taint that it had there. Its bytes, at least four of them, have to lie within those of one such text.
 
 In the JS shell of `main` at b6e597d, a base64 decoder built on `alphabet.indexOf` and a hex decoder built on `parseInt` return the right string from a tainted input, without taint.
 
@@ -38,7 +39,7 @@ In the JS shell of `main` at b6e597d, a base64 decoder built on `alphabet.indexO
 
 ### Option 1. Tainted numbers
 
-Primitaint, the upstream work on tainted primitives, lets numbers carry taint, so `charCodeAt` can return a tainted number that `fromCharCode` and `toString` turn back into a tainted string. That covers the strings built from `charCodeAt` and `codePointAt` above, jwt-decode included. It covers the open cases only if Primitaint also taints the bytes of typed arrays, the output of `TextDecoder`, and the results of `indexOf` and `parseInt`.
+Primitaint, the upstream work on tainted primitives, lets numbers carry taint, so `charCodeAt` can return a tainted number that `fromCharCode` and `toString` turn back into a tainted string. That covers the strings built from `charCodeAt` and `codePointAt` above, jwt-decode included. It covers the open cases only if Primitaint also taints the results of `indexOf` and `parseInt`.
 
 `SAP/project-foxhound#408`, opened on 27 October 2026 and still open on 5 December 2026, plans to merge Primitaint over the next year, calls that timeline pessimistic, expects it to take at least six to nine months, and says that the merge may fail if the performance is not adequate. The plan in the issue turns the taint flow from a list into a graph, which changes what consumers of taint reports read, and includes a rebase on a recent Foxhound release, a correctness validation, and work on performance and JIT support.
 

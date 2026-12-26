@@ -1,0 +1,255 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Records of builtins that throw on a tainted text</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+const PREFS = [
+  ["tainting.active", true],
+  ["tainting.input_report.enabled", true],
+];
+
+function tick() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function collect() {
+  const throws = [];
+  const batches = [];
+  const onReport = event => {
+    throws.push(...event.detail.throws);
+    batches.push(event.detail);
+  };
+  window.addEventListener("__inputreport", onReport);
+  return {
+    batches,
+    at: name => throws.filter(r => r.site.function === name),
+    stop: () => window.removeEventListener("__inputreport", onReport),
+  };
+}
+
+// Posts each text to this window and lets |handler| run on its data.
+async function postEach(texts, handler) {
+  let left = texts.length;
+  await new Promise(resolve => {
+    const onMessage = event => {
+      handler(event.data);
+      if (--left === 0) {
+        window.removeEventListener("message", onMessage);
+        resolve();
+      }
+    };
+    window.addEventListener("message", onMessage);
+    for (const text of texts) {
+      window.postMessage(text, "*");
+    }
+  });
+  await tick();
+}
+
+function errorOf(run) {
+  try {
+    run();
+  } catch (e) {
+    return String(e);
+  }
+  return null;
+}
+
+function parseTwice(data) {
+  const message = JSON.parse(data);
+  try {
+    return JSON.parse(message.body);
+  } catch {
+    return null;
+  }
+}
+
+add_task(async function test_second_parse_of_a_message() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const report = collect();
+  try {
+    await postEach(['{"body":"<b>no JSON</b>"}'], parseTwice);
+    const records = report.at("parseTwice");
+    is(records.length, 1, "the parse that the page caught makes one record");
+    if (records.length) {
+      const [r] = records;
+      is(r.kind, "throw", "kind");
+      is(r.source, "string", "source");
+      is(r.operation, "JSON.parse", "operation");
+      is(r.key, null, "no key");
+      is(r.present, true, "present");
+      is(r.excerpt, "<b>no JSON</b>", "the text that ended there");
+      is(r.error, errorOf(() => JSON.parse("<b>no JSON</b>")), "the error");
+      is(JSON.stringify(r.taint_sources), '["MessageEvent"]', "the source");
+      ok(typeof r.seq === "number", "a sequence number");
+    }
+    const others = report.batches.flatMap(b => b.records);
+    ok(others.some(o => o.source === "MessageEvent"),
+       "the read of the message is among the other records");
+    ok(others.every(o => o.kind !== "throw"), "and no throw record is");
+    const seqs = report.batches.flatMap(b => [...b.records, ...b.throws])
+      .map(o => o.seq);
+    is(new Set(seqs).size, seqs.length, "both lists share one sequence");
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+function tryURL(data) {
+  try {
+    return new URL(data);
+  } catch {
+    return null;
+  }
+}
+
+function tryBase(data) {
+  try {
+    return new URL("/path", data);
+  } catch {
+    return null;
+  }
+}
+
+function tryDecode(data) {
+  try {
+    return decodeURIComponent(data);
+  } catch {
+    return data;
+  }
+}
+
+function tryRegExp(data) {
+  try {
+    return new RegExp(data);
+  } catch {
+    return null;
+  }
+}
+
+add_task(async function test_other_builtins() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const report = collect();
+  try {
+    for (const [handler, operation, text, good, error] of [
+      [tryURL, "URL", "//no scheme", "https://example.org/",
+       errorOf(() => new URL("//no scheme"))],
+      [tryBase, "URL", "no base", "https://example.org/",
+       errorOf(() => new URL("/path", "no base"))],
+      [tryDecode, "decodeURIComponent", "5% off", "5%25",
+       errorOf(() => decodeURIComponent("5% off"))],
+      [tryRegExp, "RegExp", "a(", "a", errorOf(() => new RegExp("a("))],
+    ]) {
+      await postEach([good, text], handler);
+      const records = report.at(handler.name);
+      is(records.length, 1, `${handler.name} makes one record`);
+      if (records.length) {
+        is(records[0].operation, operation, `${handler.name} operation`);
+        is(records[0].excerpt, text, `${handler.name} text`);
+        is(records[0].error, error, `${handler.name} error`);
+      }
+    }
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+function parseMany(data) {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return null;
+  }
+}
+
+add_task(async function test_repeats_and_other_texts() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  const report = collect();
+  try {
+    await postEach(["same", "same", "same"], parseMany);
+    is(report.at("parseMany").length, 1, "the same text again is no record");
+    const {seq} = report.at("parseMany")[0];
+    const counts = report.batches.flatMap(b => b.counts)
+      .filter(([id]) => id === seq).map(([, n]) => n);
+    is(Math.max(...counts), 3, "but it counts");
+
+    const texts = Array.from({length: 40}, (_, i) => `text ${i}`);
+    await postEach(texts, parseMany);
+    const kept = report.at("parseMany").length;
+    ok(kept >= 5 && kept < 41, `several texts have a record, ${kept} do`);
+    const others = report.batches.flatMap(b => b.other_values)
+      .filter(([id]) => id === seq).pop()[1];
+    is(kept + others, 41, "the others are counted at the place");
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+function parseCookie() {
+  try {
+    return JSON.parse(document.cookie);
+  } catch {
+    return null;
+  }
+}
+
+function cookieURL() {
+  try {
+    return new URL(document.cookie);
+  } catch {
+    return null;
+  }
+}
+
+add_task(async function test_cookies_show_no_text() {
+  await SpecialPowers.pushPrefEnv({set: PREFS});
+  document.cookie = "fxthrow=secret";
+  const report = collect();
+  try {
+    parseCookie();
+    cookieURL();
+    await tick();
+    for (const name of ["parseCookie", "cookieURL"]) {
+      const records = report.at(name);
+      is(records.length, 1, `${name} makes a record`);
+      if (records.length) {
+        is(records[0].excerpt, null, `${name} has no excerpt`);
+        ok(!records[0].error.includes("secret"), `${name} hides the value`);
+        ok(records[0].taint_sources.includes("document.cookie"),
+           `${name} names the source`);
+      }
+    }
+  } finally {
+    document.cookie = "fxthrow=; max-age=0";
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+function parseWhileOff(data) {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return null;
+  }
+}
+
+add_task(async function test_no_record_without_input_reports() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", false],
+  ]});
+  const report = collect();
+  try {
+    await postEach(["no JSON"], parseWhileOff);
+    is(report.at("parseWhileOff").length, 0, "no record with the pref off");
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+});
+</script>

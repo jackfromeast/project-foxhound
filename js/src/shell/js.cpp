@@ -10041,10 +10041,14 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (record.needleType) {
     r.needleType = record.needleType;
   }
+  if (record.error) {
+    r.error = record.error;
+  }
   r.hasValue = record.value != nullptr;
   if (record.value) {
     r.value.assign(record.value, record.valueLength);
   }
+  r.valueHash = record.valueHash;
   for (size_t i = 0; i < std::size(kAttackerSources); i++) {
     if ((record.taintSourceMask & (uint32_t{1} << i)) != 0u) {
       r.taintSources.emplace_back(kAttackerSources[i]);
@@ -10178,11 +10182,17 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
         !DefineStringProperty(cx, obj, "needle_type", r.needleType.c_str())) {
       return false;
     }
+    if (!r.error.empty() &&
+        !DefineStringProperty(cx, obj, "error", r.error.c_str())) {
+      return false;
+    }
     if (r.hasValue) {
       RootedString value(
           cx, JS_NewUCStringCopyN(cx, r.value.data(), r.value.size()));
       if (!value ||
-          !JS_DefineProperty(cx, obj, "value", value, JSPROP_ENUMERATE)) {
+          !JS_DefineProperty(cx, obj, "value", value, JSPROP_ENUMERATE) ||
+          !JS_DefineProperty(cx, obj, "valueHash", r.valueHash,
+                             JSPROP_ENUMERATE)) {
         return false;
       }
     }

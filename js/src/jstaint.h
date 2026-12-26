@@ -193,6 +193,15 @@ void RecordInputCollectionRead(JSContext* cx, JSObject* marked, HandleValue key,
                                bool present, const Value* value,
                                const char* source, const char* operation);
 
+// JS::HashInputText of a string.
+uint32_t HashInputString(const JSLinearString* str);
+
+// Records that |operation|, a builtin that reads |text|, threw the pending
+// exception on it. Returns at once for a text without taint. The exception
+// stays pending.
+void RecordTextError(JSContext* cx, JS::HandleString text,
+                     const char* operation);
+
 // Whether the embedding's tainting.sink.* pref allows aSink.
 bool IsTaintSinkActive(const char* aSink);
 

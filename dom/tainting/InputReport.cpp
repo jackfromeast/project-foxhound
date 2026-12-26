@@ -19,10 +19,12 @@
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/CycleCollectedJSContext.h"
 #include "mozilla/EventDispatcher.h"
+#include "mozilla/HashFunctions.h"
 #include "mozilla/Preferences.h"
 #include "mozilla/RandomNum.h"
 #include "mozilla/StaticPrefs_javascript.h"
 #include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/TimeStamp.h"
 #include "mozilla/dom/CustomEvent.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/InputReflection.h"
@@ -58,6 +60,13 @@ constexpr uint32_t kMaxNeedlesPerCompareSite = 32;
 // An Array search site compares one input with a whole allowlist, which a
 // reader needs in full.
 constexpr uint32_t kMaxNeedlesPerArraySearchSite = 96;
+// One place records so many different values at once, and then one more for
+// each second, so that a page's own traffic never fills a place for good. A
+// document records so many values beside the first of each place, with so many
+// bytes between two events. They take nothing from the other budgets.
+constexpr uint32_t kValuesAtOnce = 5;
+constexpr uint32_t kLaterValueRecords = 4096;
+constexpr size_t kLaterValueBytes = 1024 * 1024;
 constexpr uint32_t kKeylessSitesPerSource = 256;
 // The sources whose values are compare inputs only for cookies, behind
 // tainting.input_comparisons.cookies (js/src/vm/InputCompare.cpp).
@@ -180,6 +189,8 @@ const char* KindName(InputReportKind aKind) {
       return "compare";
     case InputReportKind::Reflection:
       return "reflection";
+    case InputReportKind::Throw:
+      return "throw";
   }
   MOZ_CRASH("Unexpected input report kind");
 }
@@ -229,6 +240,7 @@ struct InputReportRecord {
   bool mHasFlags = false;
   nsCString mFlags;
   const char* mNeedleType = nullptr;
+  nsString mError;
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
   nsTArray<nsCString> mTaintSources;
@@ -254,14 +266,16 @@ struct InputReportRecord {
   nsString mCanary;
   bool mCanaryCut = false;
   bool mUrlEcho = false;
+  // Whether its place had a record of another value before.
+  bool mIsLaterValue = false;
 
   size_t Bytes() const {
-    size_t bytes = sizeof(*this) +
-                   2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
-                        mFunction.Length() + mOrigin.Length() +
-                        mInputUrl.Length() + mWorkerUrl.Length() +
-                        mCanary.Length()) +
-                   mScriptHash.Length() + mFlags.Length();
+    size_t bytes =
+        sizeof(*this) +
+        2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
+             mFunction.Length() + mOrigin.Length() + mInputUrl.Length() +
+             mWorkerUrl.Length() + mCanary.Length() + mError.Length()) +
+        mScriptHash.Length() + mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
     }
@@ -270,6 +284,47 @@ struct InputReportRecord {
     }
     return bytes;
   }
+};
+
+// The reads of one key at one place.
+struct ReadPlace {
+  struct Value {
+    HashNumber mHash = 0;
+    double mSeq = 0;
+    uint32_t mReads = 1;
+    bool mGrew = false;
+  };
+  // The values with a record.
+  nsTArray<Value> mValues;
+  // The reads that found another value.
+  uint32_t mOtherReads = 0;
+  bool mOthersGrew = false;
+  // Whether the place is among the buffer's grown ones.
+  bool mGrew = false;
+  // For how many more values there is room, as of a time.
+  uint32_t mRoom = kValuesAtOnce;
+  TimeStamp mRoomTime = TimeStamp::Now();
+
+  // Takes room for one value, if there is any.
+  bool TakeRoom() {
+    const auto seconds = uint32_t((TimeStamp::Now() - mRoomTime).ToSeconds());
+    mRoomTime += TimeDuration::FromSeconds(seconds);
+    mRoom = std::min(kValuesAtOnce, mRoom + seconds);
+    if (mRoom == 0) {
+      return false;
+    }
+    mRoom--;
+    return true;
+  }
+};
+
+// Pairs of a record's sequence number and a number of reads.
+using ReadCounts = nsTArray<std::pair<double, uint32_t>>;
+
+struct GrownCounts {
+  ReadCounts mCounts;
+  // By the first record of a place, the reads of values without a record.
+  ReadCounts mOthers;
 };
 
 class InputReportBuffer final {
@@ -306,14 +361,19 @@ class InputReportBuffer final {
     Keyless,
     Distinct,
     Repeat,
-    CompareRepeat
+    CompareRepeat,
+    LaterValue
   };
   Maybe<Admission> Admit(const InputReportRecord& aRecord,
                          const nsCString& aDistinctKey, bool aKeyless,
                          const nsCString& aCompareSite);
   bool NoteCompareNeedle(const nsCString& aSite, const nsString& aKey);
+  bool CountRepeat(ReadPlace& aPlace, const nsCString& aKey, HashNumber aValue,
+                   uint32_t aReads);
+  GrownCounts TakeGrownCounts();
   void Count(Admission aAdmission, const char* aSource);
   void Store(InputReportRecord&& aRecord);
+  nsTArray<InputReportRecord> TakePending();
   void QueueFlush();
   void RelayToParent();
   void WarnDroppedWithoutWindow(size_t aCount);
@@ -321,19 +381,18 @@ class InputReportBuffer final {
   MOZ_CAN_RUN_SCRIPT void Dispatch(nsGlobalWindowInner* aTarget,
                                    Document* aReaderDoc,
                                    const nsTArray<InputReportRecord>& aRecords,
-                                   const nsTArray<std::pair<double, uint32_t>>&
-                                       aCounts,
-                                   bool aSubframe);
+                                   const GrownCounts& aGrown, bool aSubframe);
 
   nsIGlobalObject* mGlobal;
   double mDoc;
   uint64_t mNextSeq = 1;
 
   nsTArray<InputReportRecord> mPending;
-  nsTHashMap<nsCStringHashKey, std::pair<double, uint32_t>> mDedup;
-  nsTArray<nsCString> mDirtyCounts;
+  nsTHashMap<nsCStringHashKey, ReadPlace> mPlaces;
+  nsTArray<nsCString> mGrownPlaces;
+  uint32_t mLaterValues = 0;
   nsTHashSet<nsCStringHashKey> mDistinct;
-  uint32_t mDistinctPerKind[5] = {0, 0, 0, 0, 0};
+  uint32_t mDistinctPerKind[6] = {0, 0, 0, 0, 0, 0};
   uint32_t mRepeats = 0;
   uint32_t mCompareRepeats = 0;
   // The distinct keys of compare records per site (vm/InputCompare.h).
@@ -343,6 +402,8 @@ class InputReportBuffer final {
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
   size_t mBytes = 0;
+  // The bytes of the pending later values, which mBytes leaves out.
+  size_t mLaterBytes = 0;
   Dropped mDropped;
   bool mDroppedChanged = false;
   bool mFlushQueued = false;
@@ -443,6 +504,25 @@ bool DefineAsciiStrings(JSContext* aCx, JS::Handle<JSObject*> aObj,
   return JS_DefineProperty(aCx, aObj, aName, array, JSPROP_ENUMERATE);
 }
 
+// Defines the counts as an array of [seq, reads].
+bool DefineCounts(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
+                  const ReadCounts& aCounts) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  if (!array) {
+    return false;
+  }
+  for (uint32_t i = 0; i < aCounts.Length(); i++) {
+    const auto& [seq, reads] = aCounts[i];
+    JS::Rooted<JSObject*> pair(aCx, JS::NewArrayObject(aCx, 0));
+    if (!pair || !JS_DefineElement(aCx, pair, 0, seq, JSPROP_ENUMERATE) ||
+        !JS_DefineElement(aCx, pair, 1, reads, JSPROP_ENUMERATE) ||
+        !JS_DefineElement(aCx, array, i, pair, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  return JS_DefineProperty(aCx, aObj, aName, array, JSPROP_ENUMERATE);
+}
+
 bool DefineSite(JSContext* aCx, const InputReportRecord& aRecord,
                 JS::Handle<JSObject*> aObj) {
   JS::Rooted<JSObject*> site(aCx, NewNullProtoObject(aCx));
@@ -495,6 +575,10 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
   }
   if (aRecord.mNeedleType &&
       !DefineAscii(aCx, obj, "needle_type", aRecord.mNeedleType)) {
+    return false;
+  }
+  if (aRecord.mKind == InputReportKind::Throw &&
+      !DefineString(aCx, obj, "error", aRecord.mError)) {
     return false;
   }
   if (aRecord.mValueMatch &&
@@ -604,6 +688,40 @@ void PageUrl(Document* aReaderDoc, nsString& aOut) {
   }
 }
 
+// Tells the values that one place reads apart: a text, of which a record has
+// the start, a tag, the names of an enumeration, or none, and of a message
+// also who sent it.
+HashNumber HashOfValue(const InputRead& aRead) {
+  HashNumber hash =
+      HashGeneric(aRead.mPresent, aRead.mCount.valueOr(0),
+                  aRead.mValueHash.valueOr(0), aRead.mTrusted.valueOr(false));
+  auto addText = [&hash](const auto& aText) {
+    hash = AddToHash(hash,
+                     JS::HashInputText(aText.BeginReading(), aText.Length()));
+  };
+  if (aRead.mValue && !aRead.mValueHash) {
+    addText(*aRead.mValue);
+  } else if (aRead.mValueUTF8) {
+    addText(*aRead.mValueUTF8);
+  } else if (aRead.mValueTag) {
+    addText(nsDependentCString(aRead.mValueTag));
+  }
+  if (aRead.mNames) {
+    for (const nsString& name : *aRead.mNames) {
+      addText(name);
+    }
+  }
+  if (aRead.mNamesUTF8) {
+    for (const nsCString& name : *aRead.mNamesUTF8) {
+      addText(name);
+    }
+  }
+  if (aRead.mOrigin) {
+    addText(*aRead.mOrigin);
+  }
+  return hash;
+}
+
 }  // namespace
 
 void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
@@ -630,6 +748,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     record.mFlags.Assign(aRead.mFlags);
   }
   record.mNeedleType = aRead.mNeedleType;
+  if (aRead.mError) {
+    CopyUntaintedUTF8(*aRead.mError, record.mError);
+    CutTo(record.mError, kKeyCut);
+  }
 
   nsAutoCString distinctKey;
   distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
@@ -659,13 +781,13 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (StaticPrefs::tainting_input_report_tier_in_key()) {
     dedupKey.AppendPrintf("|%s", TierName(aSite.tier));
   }
-  if (auto entry = mDedup.Lookup(dedupKey)) {
-    entry.Data().second++;
-    if (!mDirtyCounts.Contains(dedupKey)) {
-      mDirtyCounts.AppendElement(dedupKey);
+  const HashNumber value = HashOfValue(aRead);
+  bool isLaterValue = false;
+  if (auto place = mPlaces.Lookup(dedupKey)) {
+    if (CountRepeat(place.Data(), dedupKey, value, 1)) {
+      return;
     }
-    QueueFlush();
-    return;
+    isLaterValue = true;
   }
 
   bool keyless = !record.mHasKey && record.mKind == InputReportKind::Read;
@@ -681,8 +803,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       compareSite.AppendLiteral("|cookie");
     }
   }
+  // A later value is of a place that was admitted with its first.
   Maybe<Admission> admission =
-      Admit(record, distinctKey, keyless, compareSite);
+      isLaterValue ? Some(Admission::LaterValue)
+                   : Admit(record, distinctKey, keyless, compareSite);
   if (!admission) {
     return;
   }
@@ -759,7 +883,13 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   HexDigest(location.scriptHash(), record.mScriptHash);
   record.mTier = aSite.tier;
 
-  size_t bytes = record.Bytes() + 2 * (kEntryOverhead + dedupKey.Length());
+  size_t bytes = 0;
+  if (isLaterValue) {
+    record.mIsLaterValue = true;
+    mLaterBytes += record.Bytes();
+  } else {
+    bytes = record.Bytes() + 2 * (kEntryOverhead + dedupKey.Length());
+  }
   if (mBytes + bytes > kByteCap) {
     mDropped.mBytes++;
     mDroppedChanged = true;
@@ -780,7 +910,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     mRepeatsPerObject.LookupOrInsert(record.mMarkId, 0)++;
   }
   record.mSeq = mNextSeq++;
-  mDedup.InsertOrUpdate(dedupKey, std::make_pair(double(record.mSeq), 1u));
+  ReadPlace& place = mPlaces.LookupOrInsert(dedupKey);
+  if (!isLaterValue) {
+    place.TakeRoom();
+  }
+  place.mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq)});
   if (!mDistinct.Contains(distinctKey)) {
     mDistinct.Insert(distinctKey);
     mDistinctPerKind[uint8_t(record.mKind)]++;
@@ -799,7 +933,7 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
     QueueFlush();
     return Nothing();
   };
-  if (mDedup.Count() >= kDedupEntries) {
+  if (mPlaces.Count() >= kDedupEntries) {
     return drop(mDropped.mDedupTable);
   }
   // A site that compares one input with a long list keeps its first needles.
@@ -883,7 +1017,64 @@ void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
     case Admission::CompareRepeat:
       mCompareRepeats++;
       break;
+    case Admission::LaterValue:
+      mLaterValues++;
+      break;
   }
+}
+
+// Counts reads of a value at a known place. Returns false, with nothing
+// counted, when the value is new there and gets a record of its own.
+bool InputReportBuffer::CountRepeat(ReadPlace& aPlace, const nsCString& aKey,
+                                    HashNumber aValue, uint32_t aReads) {
+  bool isKnown = false;
+  for (ReadPlace::Value& known : aPlace.mValues) {
+    if (known.mHash == aValue) {
+      known.mReads += aReads;
+      known.mGrew = isKnown = true;
+      break;
+    }
+  }
+  if (!isKnown) {
+    if (mLaterValues < kLaterValueRecords && mLaterBytes < kLaterValueBytes &&
+        mBytes <= kByteCap / 2 && aPlace.TakeRoom()) {
+      return false;
+    }
+    aPlace.mOtherReads += aReads;
+    aPlace.mOthersGrew = true;
+  }
+  if (!aPlace.mGrew) {
+    aPlace.mGrew = true;
+    mGrownPlaces.AppendElement(aKey);
+  }
+  QueueFlush();
+  return true;
+}
+
+// The counts that grew since the last call.
+GrownCounts InputReportBuffer::TakeGrownCounts() {
+  GrownCounts grown;
+  for (const nsCString& key : mGrownPlaces) {
+    auto entry = mPlaces.Lookup(key);
+    if (!entry) {
+      continue;
+    }
+    ReadPlace& place = entry.Data();
+    for (ReadPlace::Value& value : place.mValues) {
+      if (value.mGrew) {
+        grown.mCounts.AppendElement(std::make_pair(value.mSeq, value.mReads));
+        value.mGrew = false;
+      }
+    }
+    if (place.mOthersGrew) {
+      grown.mOthers.AppendElement(
+          std::make_pair(place.mValues[0].mSeq, place.mOtherReads));
+      place.mOthersGrew = false;
+    }
+    place.mGrew = false;
+  }
+  mGrownPlaces.Clear();
+  return grown;
 }
 
 void InputReportBuffer::Store(InputReportRecord&& aRecord) {
@@ -892,6 +1083,17 @@ void InputReportBuffer::Store(InputReportRecord&& aRecord) {
     mDroppedChanged = true;
   }
   QueueFlush();
+}
+
+nsTArray<InputReportRecord> InputReportBuffer::TakePending() {
+  nsTArray<InputReportRecord> records = std::move(mPending);
+  for (const InputReportRecord& record : records) {
+    if (!record.mIsLaterValue) {
+      mBytes -= std::min(mBytes, record.Bytes());
+    }
+  }
+  mLaterBytes = 0;
+  return records;
 }
 
 void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
@@ -904,6 +1106,7 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
   mDroppedChanged = true;
   for (InputReportRecord& record : aRecords) {
     record.mWorkerUrl = url;
+    record.mIsLaterValue = false;
     size_t bytes = record.Bytes();
     if (mBytes + bytes > kByteCap) {
       mDropped.mBytes++;
@@ -955,12 +1158,8 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
     key.AppendLiteral("|url_echo");
   }
 
-  if (auto entry = mDedup.Lookup(key)) {
-    entry.Data().second += aCount;
-    if (!mDirtyCounts.Contains(key)) {
-      mDirtyCounts.AppendElement(key);
-    }
-    QueueFlush();
+  if (auto place = mPlaces.Lookup(key)) {
+    CountRepeat(place.Data(), key, 0, aCount);
     return;
   }
   Maybe<Admission> admission = Admit(record, key, false, EmptyCString());
@@ -977,9 +1176,10 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   mBytes += bytes;
   Count(*admission, record.mSource);
   record.mSeq = mNextSeq++;
-  mDedup.InsertOrUpdate(key, std::make_pair(double(record.mSeq), aCount));
+  ReadPlace& place = mPlaces.LookupOrInsert(key);
+  place.mValues.AppendElement(ReadPlace::Value{0, double(record.mSeq)});
   if (aCount > 1) {
-    mDirtyCounts.AppendElement(key);
+    CountRepeat(place, key, 0, aCount - 1);
   }
   if (!mDistinct.Contains(key)) {
     mDistinct.Insert(key);
@@ -1014,7 +1214,7 @@ void InputReportBuffer::QueueFlush() {
 void InputReportBuffer::RelayToParent() {
   mFlushQueued = false;
   // Repeat counts stay in the worker. The window counts only its own records.
-  mDirtyCounts.Clear();
+  TakeGrownCounts();
   if (mPending.IsEmpty() && !mDroppedChanged) {
     return;
   }
@@ -1022,10 +1222,7 @@ void InputReportBuffer::RelayToParent() {
   if (!worker) {
     return;
   }
-  nsTArray<InputReportRecord> records = std::move(mPending);
-  for (const InputReportRecord& record : records) {
-    mBytes -= std::min(mBytes, record.Bytes());
-  }
+  nsTArray<InputReportRecord> records = TakePending();
   Dropped dropped = mDropped;
   mDropped = Dropped();
   mDroppedChanged = false;
@@ -1097,7 +1294,7 @@ void InputReportBuffer::Flush() {
   if (JSObject* global = mGlobal->GetGlobalJSObjectPreserveColor()) {
     NoteZoneMarkDrops(JS::GetObjectZone(global));
   }
-  if (mPending.IsEmpty() && mDirtyCounts.IsEmpty() && !mDroppedChanged) {
+  if (mPending.IsEmpty() && mGrownPlaces.IsEmpty() && !mDroppedChanged) {
     return;
   }
   if (!NS_IsMainThread()) {
@@ -1111,8 +1308,9 @@ void InputReportBuffer::Flush() {
   if (!window || !doc || !window->IsCurrentInnerWindow()) {
     mDropped.mNoWindow += mPending.Length();
     mPending.Clear();
-    mDirtyCounts.Clear();
+    TakeGrownCounts();
     mBytes = 0;
+    mLaterBytes = 0;
     return;
   }
   if (!nsContentUtils::IsSafeToRunScript()) {
@@ -1122,30 +1320,21 @@ void InputReportBuffer::Flush() {
     return;
   }
 
-  nsTArray<InputReportRecord> records = std::move(mPending);
-  for (const InputReportRecord& record : records) {
-    mBytes -= std::min(mBytes, record.Bytes());
-  }
-  nsTArray<std::pair<double, uint32_t>> counts;
-  for (const nsCString& key : mDirtyCounts) {
-    if (auto entry = mDedup.Lookup(key)) {
-      counts.AppendElement(entry.Data());
-    }
-  }
-  mDirtyCounts.Clear();
+  nsTArray<InputReportRecord> records = TakePending();
+  const GrownCounts grown = TakeGrownCounts();
   mDroppedChanged = false;
 
   RefPtr<nsGlobalWindowInner> parent = ParentCopyTarget(doc);
-  Dispatch(window, doc, records, counts, false);
+  Dispatch(window, doc, records, grown, false);
   if (parent) {
-    Dispatch(parent, doc, records, counts, true);
+    Dispatch(parent, doc, records, grown, true);
   }
 }
 
-void InputReportBuffer::Dispatch(
-    nsGlobalWindowInner* aTarget, Document* aReaderDoc,
-    const nsTArray<InputReportRecord>& aRecords,
-    const nsTArray<std::pair<double, uint32_t>>& aCounts, bool aSubframe) {
+void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
+                                 Document* aReaderDoc,
+                                 const nsTArray<InputReportRecord>& aRecords,
+                                 const GrownCounts& aGrown, bool aSubframe) {
   RefPtr<CustomEvent> event = NS_NewDOMCustomEvent(aTarget, nullptr, nullptr);
   {
     AutoJSAPI jsapi;
@@ -1156,16 +1345,19 @@ void InputReportBuffer::Dispatch(
     JSContext* cx = jsapi.cx();
     JS::Rooted<JSObject*> detail(cx, NewNullProtoObject(cx));
     JS::Rooted<JSObject*> records(cx, JS::NewArrayObject(cx, 0));
-    JS::Rooted<JSObject*> counts(cx, JS::NewArrayObject(cx, 0));
+    // A list of their own, because a reader of |records| that does not know
+    // the kind takes such a record for a read.
+    JS::Rooted<JSObject*> throws(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> dropped(cx);
-    if (!detail || !records || !counts || !workers) {
+    if (!detail || !records || !throws || !workers) {
       JS_ClearPendingException(cx);
       CountLostBatch(aRecords.Length(), aSubframe);
       return;
     }
     // Only the workers of this batch, indexed per batch.
     nsTArray<nsString> workerUrls;
+    uint32_t throwCount = 0;
     for (uint32_t i = 0; i < aRecords.Length(); i++) {
       int32_t worker = -1;
       if (!aRecords[i].mWorkerUrl.IsEmpty()) {
@@ -1177,20 +1369,11 @@ void InputReportBuffer::Dispatch(
         worker = int32_t(index);
       }
       JS::Rooted<JSObject*> record(cx);
+      const bool isThrow = aRecords[i].mKind == InputReportKind::Throw;
+      JS::Handle<JSObject*> list = isThrow ? throws : records;
+      const uint32_t index = isThrow ? throwCount++ : i - throwCount;
       if (!RecordToJS(cx, aRecords[i], worker, &record) ||
-          !JS_DefineElement(cx, records, i, record, JSPROP_ENUMERATE)) {
-        JS_ClearPendingException(cx);
-        CountLostBatch(aRecords.Length(), aSubframe);
-        return;
-      }
-    }
-    for (uint32_t i = 0; i < aCounts.Length(); i++) {
-      JS::Rooted<JSObject*> pair(cx, JS::NewArrayObject(cx, 0));
-      if (!pair ||
-          !JS_DefineElement(cx, pair, 0, aCounts[i].first, JSPROP_ENUMERATE) ||
-          !JS_DefineElement(cx, pair, 1, aCounts[i].second,
-                            JSPROP_ENUMERATE) ||
-          !JS_DefineElement(cx, counts, i, pair, JSPROP_ENUMERATE)) {
+          !JS_DefineElement(cx, list, index, record, JSPROP_ENUMERATE)) {
         JS_ClearPendingException(cx);
         CountLostBatch(aRecords.Length(), aSubframe);
         return;
@@ -1210,7 +1393,9 @@ void InputReportBuffer::Dispatch(
     nsString pageUrl;
     PageUrl(aReaderDoc, pageUrl);
     if (!JS_DefineProperty(cx, detail, "records", records, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, detail, "counts", counts, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, detail, "throws", throws, JSPROP_ENUMERATE) ||
+        !DefineCounts(cx, detail, "counts", aGrown.mCounts) ||
+        !DefineCounts(cx, detail, "other_values", aGrown.mOthers) ||
         !DroppedToJS(cx, mDropped, &dropped) ||
         !JS_DefineProperty(cx, detail, "dropped", dropped, JSPROP_ENUMERATE) ||
         !DefineString(cx, detail, "doc", DocId()) ||
@@ -1315,6 +1500,22 @@ Maybe<Reader> FindReader(JSContext* aCx) {
 bool LacksAttackerSource(const InputRead& aRead) {
   return aRead.mNeedsAttackerSource &&
          (!aRead.mTaintSources || aRead.mTaintSources->IsEmpty());
+}
+
+// Appends the names of the attacker and compare-only sources of a mask, as
+// CollectSourceMask gives it.
+void AppendSourceNames(uint32_t aMask, nsTArray<nsCString>& aSources) {
+  for (size_t i = 0; i < std::size(kAttackerSources); ++i) {
+    if ((aMask & (uint32_t{1} << i)) != 0u) {
+      aSources.AppendElement(
+          nsCString(kAttackerSources[i].data(), kAttackerSources[i].size()));
+    }
+  }
+  if ((aMask & kCompareOnlySourceMask) != 0u) {
+    for (std::string_view name : kCompareOnlySources) {
+      aSources.AppendElement(nsCString(name.data(), name.size()));
+    }
+  }
 }
 
 }  // namespace
@@ -1449,6 +1650,32 @@ void ReportURLRead(const char* aSource, const char* aOperation,
   ReportInputRead(read);
 }
 
+void ReportInvalidURL(const nsACString& aText) {
+  if (!aText.Taint().hasTaint()) {
+    return;
+  }
+  const uint32_t mask = CollectSourceMask(aText.Taint());
+  const bool isSecret = (mask & kSecretAttackerSourceMask) != 0u;
+  nsTArray<nsCString> sources;
+  AppendSourceNames(mask, sources);
+  // The same text as MSG_INVALID_URL gives the page.
+  nsAutoCString error("TypeError"_ns);
+  if (!isSecret) {
+    error.AppendLiteral(": URL constructor: ");
+    error.Append(aText);
+    error.AppendLiteral(" is not a valid URL.");
+  }
+  InputRead read;
+  read.mKind = InputReportKind::Throw;
+  read.mSource = "string";
+  read.mOperation = "URL";
+  read.mPresent = true;
+  read.mError = &error;
+  read.mValueUTF8 = isSecret ? nullptr : &aText;
+  read.mTaintSources = &sources;
+  ReportInputRead(read);
+}
+
 void AddReflectionRecord(nsIGlobalObject* aGlobal,
                          const ReflectionRecord& aRecord, uint32_t aCount) {
   if (aGlobal && aCount > 0 && InputReportsEnabled()) {
@@ -1510,6 +1737,8 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     read.mKind = InputReportKind::Enumerate;
   } else if (aRecord.kind && strcmp(aRecord.kind, "compare") == 0) {
     read.mKind = InputReportKind::Compare;
+  } else if (aRecord.kind && strcmp(aRecord.kind, "throw") == 0) {
+    read.mKind = InputReportKind::Throw;
   }
   read.mSource = aRecord.source;
   read.mOperation = aRecord.operation;
@@ -1523,20 +1752,15 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mVia = aRecord.via;
   read.mFlags = aRecord.flags;
   read.mNeedleType = aRecord.needleType;
-  nsTArray<nsCString> sources;
-  for (size_t i = 0; i < std::size(kAttackerSources); ++i) {
-    if ((aRecord.taintSourceMask & (uint32_t{1} << i)) != 0u) {
-      sources.AppendElement(
-          nsCString(kAttackerSources[i].data(), kAttackerSources[i].size()));
-    }
+  nsDependentCString error(aRecord.error ? aRecord.error : "");
+  if (aRecord.error) {
+    read.mError = &error;
   }
   // A compare record of a compare-only input lists that source, so that it
   // does not count as lacking an attacker source.
-  if ((aRecord.compareOnlySourceMask & kCompareOnlySourceMask) != 0u) {
-    for (std::string_view name : kCompareOnlySources) {
-      sources.AppendElement(nsCString(name.data(), name.size()));
-    }
-  }
+  nsTArray<nsCString> sources;
+  AppendSourceNames(aRecord.taintSourceMask | aRecord.compareOnlySourceMask,
+                    sources);
   read.mTaintSources = &sources;
   read.mNeedsAttackerSource = read.mKind == InputReportKind::Property ||
                               read.mKind == InputReportKind::Compare;
@@ -1551,6 +1775,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     if (aRecord.value) {
       value.Assign(aRecord.value, aRecord.valueLength);
       read.mValue = &value;
+      read.mValueHash = Some(aRecord.valueHash);
     } else {
       read.mValueTag = aRecord.valueTag;
     }

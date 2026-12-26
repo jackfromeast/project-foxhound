@@ -1,0 +1,208 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that each new value at a place has an input record of its own</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("a place gets room for one more value each second");
+
+      const LONG = "a".repeat(200);
+
+      async function withFrame(run) {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        try {
+          await run(state);
+        } finally {
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      }
+
+      // The latest count of a record, 1 when no event had one.
+      function readsOf(state, {seq}) {
+        return state.events.flatMap(d => d.counts)
+          .filter(([id]) => id === seq).pop()?.[1] ?? 1;
+      }
+
+      function otherValues(state) {
+        return new Map(state.events.flatMap(d => d.other_values));
+      }
+
+      // Lets the frame's listeners hear each message in a task of its own.
+      async function post(state, ...messages) {
+        for (let data of messages) {
+          state.win.postMessage(data, "*");
+          await settle();
+        }
+      }
+
+      add_task(async function test_values_of_a_direct_read() {
+        await withFrame(async state => {
+          runInFrame(state, `function readHash() { return location.hash; }`);
+          for (let value of ["one", "two", "two", "one", "two", LONG + "x", LONG + "y"]) {
+            state.win.location.hash = value;
+            state.win.readHash();
+          }
+          state.win.eval("for (let i = 0; i < 1; i++) readHash()");
+          await settle();
+          let records = findRecords(state, {source: "location.hash"});
+          is(records.map(r => r.excerpt.slice(0, 4)).join(), "#one,#two,#aaa,#aaa",
+             "each new value has a record, also one that differs past the excerpt");
+          is(records.map(r => readsOf(state, r)).join(), "2,3,1,2",
+             "and each record counts the reads of its value");
+          is(new Set(records.map(r => `${r.site.line}:${r.site.pos}`)).size, 1, "all at one place");
+          is(otherValues(state).size, 0, "no value is without a record");
+        });
+      });
+
+      add_task(async function test_fields_of_a_second_message() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            onmessage = e => {
+              if (e.data.type === "show") document.title = e.data.title + e.data.meta.by;
+            };
+          `);
+          await post(state,
+            {type: "show", title: "t1", meta: {by: "b1"}, unused: "u1"},
+            {type: "show", title: "t2", meta: {by: "b2"}, unused: "u2"},
+            {type: "hide", title: "t3", meta: {by: "b3"}, unused: "u3"},
+            {type: "gone", title: "t4", meta: {by: "b4"}, unused: "u4"});
+          let values = key => findRecords(state, {kind: "property", key}).map(r => r.excerpt).join();
+          is(values("title"), "t1,t2", "the values of a field that code read");
+          is(values("by"), "b1,b2", "and of one below it");
+          is(values("type"), "show,hide,gone", "a value has one record");
+          is(values("unused"), "", "a field that no code read has none");
+          let compares = findRecords(state, {kind: "compare", key: "show"});
+          is(compares.map(r => `${r.excerpt} ${r.present}`).join(), "show true,hide false,gone false",
+             "each value that was compared");
+        });
+      });
+
+      add_task(async function test_same_data_of_another_sender() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function hear(e) { return e.data; }
+            for (let origin of ["https://a.example", "https://b.example", "https://b.example"]) {
+              hear(new MessageEvent("message", {data: {n: 1}, origin}));
+            }
+          `);
+          await settle();
+          let records = findRecords(state, {source: "MessageEvent", operation: "data"});
+          is(records.map(r => r.origin).join(), "https://a.example,https://b.example",
+             "one record for each sender");
+        });
+      });
+
+      add_task(async function test_long_values_of_the_engine() {
+        await withFrame(async state => {
+          runInFrame(state, `onmessage = e => { e.data.text === "no"; };`);
+          await post(state, {text: LONG + "x"}, {text: LONG + "y"}, {text: LONG + "y"});
+          for (let kind of ["property", "compare"]) {
+            let records = findRecords(state, {kind, key: kind === "property" ? "text" : "no"});
+            is(records.length, 2, `${kind}: values that differ past the excerpt`);
+            is(records.map(r => readsOf(state, r)).join(), "1,2", `${kind}: counted apart`);
+          }
+        });
+      });
+
+      add_task(async function test_names_of_an_enumeration() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function names(query) { return [...new URLSearchParams(query).keys()]; }
+            names(location.search);
+            names(location.search + "&more=1");
+            names(location.search);
+          `);
+          await settle();
+          let records = findRecords(state, {kind: "enumerate"});
+          is(records.map(r => r.names.join("+")).join(), "fxdecoy,fxdecoy+more", "each list of names");
+        });
+      });
+
+      add_task(async function test_room_at_a_place() {
+        await withFrame(async state => {
+          runInFrame(state, `function readHash() { return location.hash; }`);
+          let read = value => {
+            state.win.location.hash = value;
+            state.win.readHash();
+          };
+          let started = performance.now();
+          for (let i = 0; i < 8; i++) {
+            read(`v${i}`);
+          }
+          read("v7");
+          read("v0");
+          let within = performance.now() - started < 900;
+          await settle();
+          let excerpts = () => findRecords(state, {source: "location.hash"}).map(r => r.excerpt).join();
+          let first = findRecords(state, {source: "location.hash"})[0];
+          if (within) {
+            is(excerpts(), "#v0,#v1,#v2,#v3,#v4", "a place records five values at once");
+            is(otherValues(state).get(first.seq), 4, "and counts the reads of others");
+          }
+          is(readsOf(state, first), 2, "a known value still counts for its record");
+
+          await settle(1100);
+          read("late");
+          await settle();
+          ok(excerpts().endsWith(",#late"), "a second later there is room for a new value");
+        });
+      });
+
+      // Under pressure a document drops excerpts first. Later values must not
+      // bring that on for the first values of other places.
+      add_task(async function test_later_values_take_no_budget() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const box = {};
+            const name = i => "k".repeat(200) + i;
+            function read(key) { return box[key]; }
+            function readAll(value) {
+              for (let i = 0; i < 1000; i++) {
+                box[name(i)] = location.search + value;
+                read(name(i));
+              }
+            }
+          `);
+          for (let value = 0; value < 4; value++) {
+            state.win.readAll(value);
+            await settle();
+          }
+          runInFrame(state, `
+            readAll(4);
+            box.last = location.search;
+            read("last");
+          `);
+          await settle();
+          let {dropped} = state.events.at(-1);
+          is(dropped.excerpt, 0, "no excerpt is dropped");
+          is(dropped.bytes, 0, "and no record");
+          is(findRecords(state, {key: "last"})[0]?.excerpt, "?fxdecoy=1", "a new place shows its value");
+          ok(findRecords(state, {kind: "property"}).length > 2000, "many later values have records");
+        });
+      });
+
+      add_task(async function test_cookie_values_stay_one_record() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function test(value) { return value === "no"; }
+            for (let value of ["one", "two"]) {
+              document.cookie = "fxvalue=" + value;
+              test(document.cookie);
+            }
+            document.cookie = "fxvalue=; max-age=0";
+          `);
+          await settle();
+          let records = findRecords(state, {kind: "compare", key: "no"});
+          is(records.length, 1, "a text that no record shows is not told apart");
+          is(readsOf(state, records[0]), 2, "it counts");
+        });
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

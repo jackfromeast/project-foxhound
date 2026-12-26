@@ -16,6 +16,7 @@
 #define js_friend_TaintInputReport_h
 
 #include "mozilla/Attributes.h"
+#include "mozilla/HashFunctions.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -61,6 +62,21 @@ struct InputReadSite {
 // that is not self-hosted. Never GCs.
 extern JS_PUBLIC_API bool GetInputReadSite(JSContext* cx, InputReadSite* site);
 
+// Tells the texts that one place reads apart. Page code can read a long text
+// again for each of its characters, so of a text past the limit only the two
+// ends and the length count.
+template <typename CharT>
+uint32_t HashInputText(const CharT* chars, size_t length) {
+  constexpr size_t kLimit = 4096;
+  if (length <= kLimit) {
+    return mozilla::HashBytes(chars, length * sizeof(CharT));
+  }
+  constexpr size_t kEnd = kLimit / 2;
+  return mozilla::AddToHash(
+      mozilla::HashBytes(chars, kEnd * sizeof(CharT)),
+      mozilla::HashBytes(chars + length - kEnd, kEnd * sizeof(CharT)), length);
+}
+
 // A record made inside the engine. Gecko's own sources build their records
 // directly. The strings are static, the key is copied by the callback.
 struct InputRecord {
@@ -77,6 +93,8 @@ struct InputRecord {
   uint32_t compareOnlySourceMask = 0;
   const char16_t* value = nullptr;
   size_t valueLength = 0;
+  // HashInputText of the text of which |value| is the start.
+  uint32_t valueHash = 0;
   const char* valueTag = nullptr;
   uint64_t markId = 0;
   const char* via = nullptr;
@@ -84,6 +102,8 @@ struct InputRecord {
   const char* flags = nullptr;
   // "number" for a compare record whose needle is a number.
   const char* needleType = nullptr;
+  // The error of a throw record as String(error) gives it, in UTF-8.
+  const char* error = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are

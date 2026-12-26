@@ -108,10 +108,9 @@ void TextDecoder::Decode(const Optional<BufferSource>& aBuffer,
   ProcessTypedArrays(aBuffer.Value(), [&](const Span<uint8_t>& aData,
                                           JS::AutoCheckCannotGC&&) {
     DecodeNative(aData, aOptions.mStream, aOutDecodedString, aRv);
-    StringTaint recalled;
-    if (!aRv.Failed() && !aOutDecodedString.isTainted() &&
-        RecallTaintedBytes(aData, aOutDecodedString.Length(), recalled)) {
-      aOutDecodedString.AssignTaint(recalled);
+    if (!aRv.Failed()) {
+      aOutDecodedString.AssignTaint(
+          RecallTaintedBytes(aData, aOutDecodedString.Length()));
       MarkTaintOperation(aOutDecodedString, "TextDecoder.decode");
     }
   });

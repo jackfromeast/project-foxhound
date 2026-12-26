@@ -1285,7 +1285,42 @@ namespace {
 
 struct TaintedBytes {
   nsTArray<uint8_t> mBytes;
+  // Its ranges count bytes.
   SafeStringTaint mTaint;
+};
+
+// Walks along the characters of UTF-8 and counts their UTF-16 units.
+class Utf8Walk {
+ public:
+  explicit Utf8Walk(mozilla::Span<const uint8_t> aBytes) : mBytes(aBytes) {}
+
+  static bool StartsCharacter(uint8_t aByte) { return (aByte & 0xC0) != 0x80; }
+
+  uint32_t ByteOf(uint32_t aUnit) {
+    while (mUnit < aUnit && mByte < mBytes.Length()) {
+      Next();
+    }
+    return mByte;
+  }
+
+  uint32_t UnitOf(size_t aByte) {
+    while (mByte < aByte) {
+      Next();
+    }
+    return mUnit;
+  }
+
+ private:
+  void Next() {
+    mUnit += mBytes[mByte] < 0xF0 ? 1 : 2;
+    do {
+      mByte++;
+    } while (mByte < mBytes.Length() && !StartsCharacter(mBytes[mByte]));
+  }
+
+  mozilla::Span<const uint8_t> mBytes;
+  size_t mByte = 0;
+  uint32_t mUnit = 0;
 };
 
 constexpr size_t kTaintedBytesEntries = 32;
@@ -1296,10 +1331,39 @@ nsTArray<TaintedBytes>& TaintedBytesRing() {
   return sRing;
 }
 
+// The taint of the |aDecodedLength| units that |aLength| bytes from |aStart| on
+// decode to. A decoder that got the last bytes of a character in them gives all
+// of it, and one that got its first bytes keeps it for the next call. Bytes
+// that are no UTF-8 give other lengths, so only the ends of the text are exact
+// then.
+SafeStringTaint TaintOfPart(const TaintedBytes& aKept, size_t aStart,
+                            size_t aLength, uint32_t aDecodedLength) {
+  size_t first = aStart;
+  while (first > 0 && !Utf8Walk::StartsCharacter(aKept.mBytes[first])) {
+    first--;
+  }
+  Utf8Walk walk(mozilla::Span(aKept.mBytes).From(first));
+  auto unitOf = [&](size_t aByte) {
+    return aByte <= aStart ? 0
+           : aByte >= aStart + aLength
+               ? aDecodedLength
+               : std::min(aDecodedLength, walk.UnitOf(aByte - first));
+  };
+  SafeStringTaint taint;
+  for (const TaintRange& range : aKept.mTaint) {
+    const uint32_t begin = unitOf(range.begin());
+    const uint32_t end = unitOf(range.end());
+    if (begin < end) {
+      taint.append(TaintRange(begin, end, range.flow()));
+    }
+  }
+  return taint;
+}
+
 }  // namespace
 
-void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
-                          const StringTaint& aTaint) {
+static void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                                 const StringTaint& aTaint) {
   if (!NS_IsMainThread() || !aTaint.hasTaint() || aBytes.IsEmpty() ||
       aBytes.Length() > kTaintedBytesMax || !StaticPrefs::tainting_active()) {
     return;
@@ -1319,6 +1383,18 @@ void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
   entry->mTaint = aTaint.safeCopy();
 }
 
+void RememberTaintedUtf8(const nsACString& aText) {
+  // The ranges of the text count its UTF-16 units.
+  const auto bytes = mozilla::AsBytes(mozilla::Span(aText));
+  Utf8Walk walk(bytes);
+  SafeStringTaint taint;
+  for (const TaintRange& range : aText.Taint()) {
+    const uint32_t begin = walk.ByteOf(range.begin());
+    taint.append(TaintRange(begin, walk.ByteOf(range.end()), range.flow()));
+  }
+  RememberTaintedBytes(bytes, taint);
+}
+
 void RememberTaintedBinaryString(const nsAString& aBinary) {
   if (!aBinary.isTainted() || !NS_IsMainThread()) {
     return;
@@ -1333,32 +1409,34 @@ void RememberTaintedBinaryString(const nsAString& aBinary) {
   RememberTaintedBytes(bytes, aBinary.Taint());
 }
 
-bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
-                        uint32_t aDecodedLength, StringTaint& aOut) {
-  if (!NS_IsMainThread() || aBytes.Length() < 4 || aDecodedLength == 0) {
-    return false;
+SafeStringTaint RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                                   uint32_t aDecodedLength) {
+  if (!NS_IsMainThread() || aBytes.Length() < 4) {
+    return SafeStringTaint();
   }
   nsTArray<TaintedBytes>& ring = TaintedBytesRing();
   for (size_t i = ring.Length(); i-- > 0;) {
-    const nsTArray<uint8_t>& kept = ring[i].mBytes;
-    if (kept.Length() < aBytes.Length()) {
-      continue;
+    const mozilla::Span<const uint8_t> kept(ring[i].mBytes);
+    size_t searched = 0;
+    for (const TaintRange& range : ring[i].mTaint) {
+      // Bytes that hold a part of the range start and end in these.
+      const size_t from = std::max(
+          searched,
+          range.begin() - std::min<size_t>(range.begin(), aBytes.Length() - 1));
+      const auto end =
+          kept.begin() +
+          std::min(kept.Length(), range.end() - 1 + aBytes.Length());
+      const auto found =
+          std::search(kept.begin() + from, end, aBytes.begin(), aBytes.end());
+      if (found != end) {
+        return TaintOfPart(ring[i], found - kept.begin(), aBytes.Length(),
+                           aDecodedLength);
+      }
+      searched = range.end();
     }
-    auto found = std::search(kept.begin(), kept.end(), aBytes.begin(),
-                             aBytes.end());
-    if (found == kept.end()) {
-      continue;
-    }
-    const StringTaint& taint = ring[i].mTaint;
-    if (!taint.hasTaint()) {
-      return false;
-    }
-    aOut = StringTaint(taint.begin()->flow(), aDecodedLength);
-    return true;
   }
-  return false;
+  return SafeStringTaint();
 }
-
 
 namespace {
 // More names than the callers of NoteEmptyLocationSearchRead have.

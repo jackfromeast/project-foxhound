@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The taint of bytes that TextDecoder makes a text of</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+const input = text => String.tainted(text, "location.search");
+
+// The tainted parts of a text, as [begin, end].
+function rangesOf(text) {
+  const ranges = [];
+  for (const {begin, end} of text.taint) {
+    if (ranges.at(-1)?.[1] === begin) {
+      ranges.at(-1)[1] = end;
+    } else {
+      ranges.push([begin, end]);
+    }
+  }
+  return JSON.stringify(ranges);
+}
+
+const encode = text => new TextEncoder().encode(text);
+const decode = bytes => new TextDecoder().decode(bytes);
+
+// Each has characters of one, two, three and four bytes around the inputs.
+const TEXTS = [
+  ["one input", "li, div, " + input("canary") + ", span"],
+  ["an input of all lengths", "a\u00e9\u6f22\u{1f600}" + input("x\u00e9\u6f22\u{1f600}y") +
+    "\u{1f600}\u6f22\u00e9z"],
+  ["two inputs", "\u6f22" + input("first") + "\u{1f600}\u{1f600}" + input("second") + "\u00e9"],
+  ["nothing but an input", input("\u{1f600}all\u00e9")],
+];
+
+add_task(function test_whole_texts() {
+  for (const [name, text] of TEXTS) {
+    const decoded = decode(encode(text));
+    is(decoded, text, `${name}: the same text`);
+    is(rangesOf(decoded), rangesOf(text), `${name}: the same ranges`);
+  }
+});
+
+add_task(function test_parts() {
+  const text = "li, div, Gift ideas " + input("canary") + " and more words";
+  const bytes = encode(text);
+  const at = text.indexOf("canary");
+  for (const [from, to] of [[0, 7], [0, at], [at + 6, text.length], [at - 4, at + 3],
+                            [at + 2, at + 6], [at - 2, at + 12]]) {
+    const wanted = rangesOf(text.slice(from, to));
+    for (const [how, part] of [["subarray", bytes.subarray(from, to)],
+                               ["slice", bytes.slice(from, to)],
+                               ["a new array", new Uint8Array([...bytes].slice(from, to))]]) {
+      is(rangesOf(decode(part)), wanted, `${how} from ${from} to ${to}`);
+    }
+  }
+});
+
+add_task(function test_chunks_of_a_stream() {
+  const filler = "f\u00fcller ".repeat(3);
+  for (const [name, inner] of TEXTS) {
+    const text = filler + inner + filler;
+    const bytes = encode(text);
+    const wrong = [];
+    // At least four bytes in each chunk, since shorter ones are not remembered.
+    for (let cut = 4; cut <= bytes.length - 4; cut++) {
+      const decoder = new TextDecoder();
+      const joined = decoder.decode(bytes.subarray(0, cut), {stream: true}) +
+        decoder.decode(bytes.subarray(cut));
+      if (joined !== text || rangesOf(joined) !== rangesOf(text)) {
+        wrong.push(`${cut}: ${rangesOf(joined)}`);
+      }
+    }
+    is(wrong.join(), "", `${name}: exact wherever a stream is cut`);
+  }
+});
+
+add_task(function test_the_same_words_twice() {
+  const text = "home, home, " + input("home");
+  is(rangesOf(decode(encode(text).subarray(12))), "[[0,4]]",
+     "a part that is an input stays one, though the page has the word too");
+});
+
+add_task(function test_bytes_of_base64() {
+  const bytesOf = binary => Uint8Array.from(binary, c => c.charCodeAt(0));
+  const base64 = btoa(String.fromCharCode(...encode("li, caf\u00e9 \u6f22, div")));
+  is(rangesOf(decode(bytesOf(atob(input(base64))))), "[[0,15]]",
+     "all of a decoded input");
+  // Twelve characters of base64 are nine bytes.
+  const partly = atob(base64.slice(0, 12) + input(base64.slice(12)));
+  is(rangesOf(decode(bytesOf(partly))), "[[8,15]]", "the part that is one");
+  is(rangesOf(new TextDecoder("windows-1252").decode(bytesOf(atob(input(base64))))),
+     `[[0,${bytesOf(atob(base64)).length}]]`, "all of it in another encoding");
+});
+</script>

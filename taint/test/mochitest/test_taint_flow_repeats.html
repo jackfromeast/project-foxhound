@@ -10,7 +10,7 @@
       // The texts travel in objects, since a call adds a node to a text it is
       // given.
       const SHARED = `
-        const flowOf = ({text}) => JSON.stringify(text.taint[0].flow
+        var flowOf = ({text}) => JSON.stringify(text.taint[0].flow
             .filter(({operation}) =>
                 operation !== "MessageEvent" && operation !== "function")
             .map(node => [node.operation, node.arguments, node.repeats]));

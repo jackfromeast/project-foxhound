@@ -159,4 +159,4 @@ Records are deduplicated on kind, source, operation, key, call site and value ([
 
 ## Workers
 
-A dedicated worker, nested or not, sends its records to its owner window on the main thread from its microtask checkpoint, which delivers them with the window's next event. The relay goes by the owner window's id, so it also arrives after the owner terminates the worker. Shared and service workers have no owner window: their records are dropped, and the first drop of each worker logs one console warning with its count.
+A dedicated worker, nested or not, sends its records to its owner window on the main thread from its microtask checkpoint, which delivers them with the window's next event. The relay goes by the owner window's id, so it also arrives after the owner terminates the worker. The counts stay in the worker, so `counts` and `other_values` tell nothing of its later reads. Shared and service workers have no owner window: their records are dropped, and the first drop of each worker logs one console warning with its count.

@@ -267,6 +267,7 @@ struct ShellContext {
     bool hasFlags;
     std::string flags;
     std::string needleType;
+    std::string error;
     bool hasValue;
     std::u16string value;
     // The names of the record's attacker and compare-only sources.

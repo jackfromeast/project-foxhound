@@ -84,6 +84,8 @@ struct InputRecord {
   const char* flags = nullptr;
   // "number" for a compare record whose needle is a number.
   const char* needleType = nullptr;
+  // The error of a throw record as String(error) gives it, in UTF-8.
+  const char* error = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are

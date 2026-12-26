@@ -14,6 +14,7 @@
 
 #include <algorithm>
 
+#include "jstaint.h"
 #include "jstypes.h"
 
 #include "builtin/Array.h"
@@ -1976,7 +1977,7 @@ template <typename CharT>
 bool js::ParseJSONWithReviver(JSContext* cx,
                               const mozilla::Range<const CharT> chars,
                               HandleValue reviver, MutableHandleValue vp,
-                              const StringTaint& taint) {
+                              const StringTaint& taint, bool* parsed) {
   js::AutoGeckoProfilerEntry pseudoFrame(cx, "parse JSON",
                                          JS::ProfilingCategoryPair::JS_Parsing);
   /* https://262.ecma-international.org/14.0/#sec-json.parse steps 2-10. */
@@ -1989,6 +1990,9 @@ bool js::ParseJSONWithReviver(JSContext* cx,
   } else if (!ParseJSON(cx, chars, taint, vp)) {
     return false;
   }
+  if (parsed) {
+    *parsed = true;
+  }
 
   /* Steps 11-12. */
   if (IsCallable(reviver)) {
@@ -1999,11 +2003,13 @@ bool js::ParseJSONWithReviver(JSContext* cx,
 
 template bool js::ParseJSONWithReviver(
     JSContext* cx, const mozilla::Range<const Latin1Char> chars,
-    HandleValue reviver, MutableHandleValue vp, const StringTaint& taint);
+    HandleValue reviver, MutableHandleValue vp, const StringTaint& taint,
+    bool* parsed);
 
 template bool js::ParseJSONWithReviver(
     JSContext* cx, const mozilla::Range<const char16_t> chars,
-    HandleValue reviver, MutableHandleValue vp, const StringTaint& taint);
+    HandleValue reviver, MutableHandleValue vp, const StringTaint& taint,
+    bool* parsed);
 
 static bool json_toSource(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -2023,7 +2029,7 @@ static bool json_parse(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  JSLinearString* linear = str->ensureLinear(cx);
+  Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
     return false;
   }
@@ -2041,11 +2047,18 @@ static bool json_parse(JSContext* cx, unsigned argc, Value* vp) {
 
   /* Steps 2-12. */
   // Foxhound - pass the taint to the parser
-  return linearChars.isLatin1()
-             ? ParseJSONWithReviver(cx, linearChars.latin1Range(), reviver,
-                                    args.rval(), taint)
-             : ParseJSONWithReviver(cx, linearChars.twoByteRange(), reviver,
-                                    args.rval(), taint);
+  bool parsed = false;
+  if (linearChars.isLatin1()
+          ? ParseJSONWithReviver(cx, linearChars.latin1Range(), reviver,
+                                 args.rval(), taint, &parsed)
+          : ParseJSONWithReviver(cx, linearChars.twoByteRange(), reviver,
+                                 args.rval(), taint, &parsed)) {
+    return true;
+  }
+  if (!parsed) {
+    RecordTextError(cx, linear, "JSON.parse");
+  }
+  return false;
 }
 
 /* https://tc39.es/proposal-json-parse-with-source/#sec-json.israwjson */

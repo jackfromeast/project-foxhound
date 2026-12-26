@@ -5619,19 +5619,21 @@ static bool Decode(JSContext* cx, Handle<JSLinearString*> str,
     return false;
   }
 
+  // Foxhound: the operation of an output's taint and of an error's record.
+  const char* operation = reservedSet == js_isUriReservedPlusPound
+                              ? "decodeURI"
+                              : "decodeURIComponent";
+
   if (res == Decode_BadUri) {
     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_BAD_URI);
+    RecordTextError(cx, str, operation);
     return false;
   }
 
   // Foxhound: Add decode operation to output taint.
   SafeStringTaint taint(sb.empty() ? str->taint() : sb.taint());
   if(taint.hasTaint()) {
-    if(reservedSet == js_isUriReservedPlusPound) {
-      taint.extend(TaintOperationFromContext(cx, "decodeURI", str));
-    } else {
-      taint.extend(TaintOperationFromContext(cx, "decodeURIComponent", str));
-    }
+    taint.extend(TaintOperationFromContext(cx, operation, str));
   }
 
   MOZ_ASSERT(res == Decode_Success);

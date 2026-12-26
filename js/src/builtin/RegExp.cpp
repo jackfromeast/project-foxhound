@@ -507,6 +507,11 @@ static bool RegExpInitializeIgnoringLastIndex(JSContext* cx,
   /* Steps 7-8. */
   RegExpShared* shared = CheckPatternSyntax(cx, pattern, flags);
   if (!shared) {
+    // Foxhound: the atom carries no taint, the value it was made from does.
+    if (patternValue.isString()) {
+      RootedString text(cx, patternValue.toString());
+      RecordTextError(cx, text, "RegExp");
+    }
     return false;
   }
 

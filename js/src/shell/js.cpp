@@ -10041,6 +10041,9 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (record.needleType) {
     r.needleType = record.needleType;
   }
+  if (record.error) {
+    r.error = record.error;
+  }
   r.hasValue = record.value != nullptr;
   if (record.value) {
     r.value.assign(record.value, record.valueLength);
@@ -10176,6 +10179,10 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
     }
     if (!r.needleType.empty() &&
         !DefineStringProperty(cx, obj, "needle_type", r.needleType.c_str())) {
+      return false;
+    }
+    if (!r.error.empty() &&
+        !DefineStringProperty(cx, obj, "error", r.error.c_str())) {
       return false;
     }
     if (r.hasValue) {

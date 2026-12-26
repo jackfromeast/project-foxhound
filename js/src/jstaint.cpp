@@ -25,9 +25,11 @@
 #include "js/Array.h"
 #include "js/CharacterEncoding.h"
 #include "js/ErrorReport.h"
+#include "js/Exception.h"
 #include "js/friend/TaintInputReport.h"
 #include "js/UniquePtr.h"
 #include "util/GetPidProvider.h"  // getpid()
+#include "vm/ErrorObject.h"
 #include "vm/FrameIter.h"
 #include "vm/InputObject.h"
 #include "vm/JSAtomUtils.h"
@@ -860,6 +862,49 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
   JS::ReportInputRecord(cx, record);
 }
 
+// Reports that |operation| threw |exception|, an error of the engine, on
+// |text|.
+void EmitTextErrorRecord(JSContext* cx, HandleString text,
+                         const char* operation, HandleValue exception) {
+  if (!exception.isObject() || !exception.toObject().is<ErrorObject>()) {
+    return;
+  }
+  const JSErrorReport* report =
+      exception.toObject().as<ErrorObject>().getErrorReport();
+  if (!report || !report->message()) {
+    return;
+  }
+  std::string message(report->message().c_str());
+  Rooted<JSLinearString*> typeName(cx,
+                                   js::GetErrorTypeName(cx, report->exnType));
+  JS::UniqueChars type =
+      typeName ? JS_EncodeStringToASCII(cx, typeName) : nullptr;
+  if (!type) {
+    return;
+  }
+  std::string error = std::string(type.get()) + ": " + message;
+
+  Rooted<JSLinearString*> linear(cx, text->ensureLinear(cx));
+  js::UniquePtr<char16_t, JS::FreePolicy> chars;
+  size_t length = 0;
+  if (!linear || !CopyInputString(cx, linear, 128, &chars, &length)) {
+    return;
+  }
+  const uint32_t mask = CollectSourceMask(linear->taint());
+
+  JS::InputRecord record;
+  record.kind = "throw";
+  record.source = "string";
+  record.operation = operation;
+  record.present = true;
+  record.taintSourceMask = mask & kValidAttackerSourceMask;
+  record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
+  record.value = chars.get();
+  record.valueLength = length;
+  record.error = error.c_str();
+  JS::ReportInputRecord(cx, record);
+}
+
 }  // namespace
 
 void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
@@ -933,6 +978,22 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   }
   EmitInputPropertyRecord(cx, sourceMask, markId, via, source, operation,
                           keyStr, present, valueRoot, hasValue);
+}
+
+void js::RecordTextError(JSContext* cx, HandleString text,
+                         const char* operation) {
+  if (MOZ_LIKELY(!text->isTainted()) || !cx->inputReportCallbacks ||
+      cx->taintReportDispatchDepth > 0 || !cx->isExceptionPending() ||
+      cx->isThrowingOutOfMemory() || cx->isThrowingOverRecursed()) {
+    return;
+  }
+  RootedValue exception(cx);
+  if (!cx->getPendingException(&exception)) {
+    return;
+  }
+  JS::AutoSaveExceptionState saved(cx);
+  EmitTextErrorRecord(cx, text, operation, exception);
+  saved.restore();
 }
 
 bool JS::IsInTaintReportDispatch(JSContext* cx) {

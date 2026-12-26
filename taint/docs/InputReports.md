@@ -30,7 +30,8 @@ Records still pending when a document is hidden, as when its frame is removed, a
 
 | Field | Meaning |
 |---|---|
-| `records` | the new records, in `seq` order |
+| `records` | the new records, in `seq` order, except those of kind `throw` |
+| `throws` | the new records of kind `throw`, in `seq` order ([Errors](#errors)) |
 | `counts` | `[seq, n]` for records whose repeat count grew since the last event |
 | `dropped` | cumulative counts per reason: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `compare_site_cap`, `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
@@ -39,7 +40,7 @@ Records still pending when a document is hidden, as when its frame is removed, a
 | `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
 | `subframe` | true on the copy dispatched on the parent |
 
-A record holds `kind` (`read`, `enumerate`, `property`, `compare` or `reflection`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object, and for a compare record of a message origin the compare-only source `MessageEvent.origin`), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources. A `compare` record is described in [Comparisons](#comparisons), and a `reflection` record in [Reflections](#reflections).
+A record holds `kind` (`read`, `enumerate`, `property`, `compare`, `reflection` or `throw`), `source`, `operation`, `key` (null for a whole-value read), `names` (an enumeration's listed names), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object, and for a compare record of a message origin the compare-only source `MessageEvent.origin`), `excerpt` (an untainted copy of at most 128 characters of a string value), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier) and `via` (how the object received its mark). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources. A `compare` record is described in [Comparisons](#comparisons), a `reflection` record in [Reflections](#reflections), and a `throw` record in [Errors](#errors).
 
 `site.pos` is the column the script's line table gives for the reading instruction, the same in every tier. A method call has the column of the method's name. A getter read in an expression, after a call or an operator or as an argument, has the column of the start of its member expression. On the right of an assignment it has no column entry of its own and takes the last one before it: the call in the target, as in `document.getElementById('o').textContent = location.hash`, where the read of `location.hash` has the column of `getElementById`, or without a call the start of the statement, as in `o.innerHTML = location.search`.
 
@@ -123,6 +124,19 @@ Parsing reports no sink for an element with a reflected attribute or for reflect
 While reflections are on, scripts are fetched as source, so the disk cache never hands back a compiled script in place of its text, and a script whose text carries taint is never cached for another document.
 
 Not scanned: workers and their `fetch`, `XMLHttpRequest` and `importScripts()`, responses a service worker answers, `keepalive` fetches, request bodies, the paths of requests other than documents and frames, fragments and headers, HTML comments and `<style>`, `document.write()` and `innerHTML`, standalone XML, SVG and XHTML documents, `view-source:`, `XMLHttpRequest` `document`, `blob` and `arraybuffer` responses, `fetch()` bodies read as streams, blobs or buffers, `204` responses and network error pages, and the headers of cached responses.
+
+## Errors
+
+A `throw` record says that a builtin threw an error on a tainted text. It is made whether or not the page catches the error. These records come in `throws`, not in `records`, because a reader that does not know the kind would take them for reads. Its `source` is `string`, its `key` null and `present` true. `operation` names the builtin, `error` is the error as `String(error)` gives it, at most 256 characters, and `excerpt` the text. The site is the place of the call.
+
+| `operation` | Made by |
+|---|---|
+| `JSON.parse` | a text that is no JSON. An error that a reviver throws makes none |
+| `decodeURIComponent`, `decodeURI` | a malformed escape sequence |
+| `RegExp` | a text that is no pattern, given to `RegExp`, `RegExp.prototype.compile` or a `String.prototype` method that makes a RegExp of it. Wrong flags make none |
+| `URL` | a text that is no URL, as the first argument or as the base |
+
+Any taint is enough, also of a source that is no attacker source. Then `taint_sources` is empty. A text with cookie taint has a null `excerpt`, and the `error` of `URL`, whose message holds the text, is only `TypeError`. The same text, by its first 128 characters, with the same error at the same place is one record with a repeat count. A place keeps its first 32 records, and later ones count as `compare_site_cap`.
 
 ## What is not recorded
 

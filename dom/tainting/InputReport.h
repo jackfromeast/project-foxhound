@@ -35,7 +35,8 @@ enum class InputReportKind : uint8_t {
   Enumerate,
   Property,
   Compare,
-  Reflection
+  Reflection,
+  Throw
 };
 
 // A read of an input, as its report point describes it. Every pointer is
@@ -58,6 +59,8 @@ struct InputRead {
   const char* mFlags = nullptr;
   // "number" for a compare record whose needle is a number. Static.
   const char* mNeedleType = nullptr;
+  // The error of a throw record, as String(error) gives it.
+  const nsACString* mError = nullptr;
   // The number of values, for reads that return several.
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
@@ -118,6 +121,10 @@ void ReportJSValueRead(JSContext* aCx, const char* aSource,
 // source.
 void ReportURLRead(const char* aSource, const char* aOperation,
                    const nsACString& aValue, nsIURI* aURI);
+
+// Records that the URL constructor threw a TypeError on aText. Call only when
+// InputReportsEnabled().
+void ReportInvalidURL(const nsACString& aText);
 
 // Reports a whole-value read when the getter returns without throwing, on
 // every return path.

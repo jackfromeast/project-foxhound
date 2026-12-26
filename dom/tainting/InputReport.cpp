@@ -252,6 +252,7 @@ struct InputReportRecord {
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
+  bool mInputNames = false;
   bool mHasFlags = false;
   nsCString mFlags;
   const char* mNeedleType = nullptr;
@@ -616,7 +617,8 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
   if (aRecord.mKind == InputReportKind::Property &&
       (!JS_DefineProperty(aCx, obj, "mark", double(aRecord.mMarkId),
                           JSPROP_ENUMERATE) ||
-       !DefineAscii(aCx, obj, "via", aRecord.mVia))) {
+       !DefineAscii(aCx, obj, "via", aRecord.mVia) ||
+       !DefineBool(aCx, obj, "input_names", aRecord.mInputNames))) {
     return false;
   }
   if (aRecord.mHasFlags &&
@@ -837,6 +839,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mPresent = aRead.mPresent;
   record.mMarkId = aRead.mMarkId;
   record.mVia = aRead.mVia;
+  record.mInputNames = aRead.mInputNames;
   if (aRead.mKey) {
     record.mHasKey = true;
     CopyUntainted(*aRead.mKey, record.mKey);
@@ -866,6 +869,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       record.mKind == InputReportKind::Compare ||
       record.mKind == InputReportKind::Lookup) {
     distinctKey.AppendPrintf("|%d", record.mPresent);
+  }
+  // So that a read of an object of the page never hides one of an attacker's.
+  if (record.mInputNames) {
+    distinctKey.AppendLiteral("|input names");
   }
   if (record.mHasFlags) {
     distinctKey.AppendPrintf("|%s", record.mFlags.get());
@@ -1956,6 +1963,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mPresent = aRecord.present;
   read.mMarkId = aRecord.markId;
   read.mVia = aRecord.via;
+  read.mInputNames = aRecord.inputNames;
   read.mFlags = aRecord.flags;
   read.mNeedleType = aRecord.needleType;
   nsDependentCString error(aRecord.error ? aRecord.error : "");

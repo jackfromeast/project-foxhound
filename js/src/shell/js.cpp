@@ -52,6 +52,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unordered_set>
 #include <utility>
 #ifdef XP_UNIX
 #  ifndef __wasi__
@@ -10121,6 +10122,32 @@ static bool SetInputCompareCookies(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+// Foxhound: what the flows of a string keep alive, without the objects that
+// reading its taint would make for each step of each range.
+static bool CountTaintNodes(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  std::unordered_set<const TaintNode*> nodes;
+  std::unordered_set<const TaintOperation*> operations;
+  if (args.get(0).isString()) {
+    for (const TaintRange& range : args[0].toString()->taint()) {
+      for (TaintNode* node = range.flow().head();
+           node && nodes.insert(node).second; node = node->parent()) {
+        operations.insert(&node->operation());
+      }
+    }
+  }
+  RootedObject counts(cx, JS_NewPlainObject(cx));
+  if (!counts ||
+      !JS_DefineProperty(cx, counts, "nodes", double(nodes.size()),
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, counts, "operations", double(operations.size()),
+                         JSPROP_ENUMERATE)) {
+    return false;
+  }
+  args.rval().setObject(*counts);
+  return true;
+}
+
 static bool IsInputObject(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   if (args.length() < 1 || !args[0].isObject()) {
@@ -10267,6 +10294,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
     JS_FN_HELP("setInputCompareCookies", SetInputCompareCookies, 1, 0,
 "setInputCompareCookies(on)",
 "  Foxhound: Record comparisons whose input carries only cookie taint."),
+
+    JS_FN_HELP("countTaintNodes", CountTaintNodes, 1, 0,
+"countTaintNodes(str)",
+"  Foxhound: Return the numbers of different nodes and of different operations\n"
+"  in the flows of a string."),
 
     JS_FN_HELP("isInputObject", IsInputObject, 1, 0,
 "isInputObject(obj)",

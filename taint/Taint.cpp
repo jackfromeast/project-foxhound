@@ -58,69 +58,28 @@ TaintLocation::TaintLocation()
       scriptHash_({0}),
       function_() {}
 
-TaintLocation::TaintLocation(TaintLocation&& other) noexcept
-    : filename_(std::move(other.filename_)),
-      line_(other.line_),
-      pos_(other.pos_),
-      next_line_(other.next_line_),
-      next_pos_(other.next_pos_),
-      scriptStartLine_(other.scriptStartLine_),
-      scriptHash_(other.scriptHash_),
-      function_(std::move(other.function_)) {}
-
-TaintLocation& TaintLocation::operator=(TaintLocation&& other) noexcept {
-  filename_ = std::move(other.filename_);
-  line_ = other.line_;
-  pos_ = other.pos_;
-  next_line_ = other.next_line_;
-  next_pos_ = other.next_pos_;
-  scriptStartLine_ = other.scriptStartLine_;
-  scriptHash_ = other.scriptHash_;
-  function_ = std::move(other.function_);
-  return *this;
-}
-
 TaintOperation::TaintOperation(const char* name, TaintLocation location,
                                std::initializer_list<std::u16string> args)
-    : name_(name),
-      arguments_(args),
-      source_(false),
-      location_(std::move(location)) {}
+    : name_(name), arguments_(args), location_(std::move(location)) {}
 
 TaintOperation::TaintOperation(const char* name, TaintLocation location,
                                std::vector<std::u16string> args)
     : name_(name),
       arguments_(std::move(args)),
-      source_(false),
       location_(std::move(location)) {}
 
 TaintOperation::TaintOperation(const char* name,
                                std::initializer_list<std::u16string> args)
-    : name_(name), arguments_(args), source_(false) {}
+    : name_(name), arguments_(args) {}
 
 TaintOperation::TaintOperation(const char* name,
                                std::vector<std::u16string> args)
-    : name_(name), arguments_(std::move(args)), source_(false) {}
+    : name_(name), arguments_(std::move(args)) {}
 
-TaintOperation::TaintOperation(const char* name)
-    : name_(name), source_(false) {}
+TaintOperation::TaintOperation(const char* name) : name_(name) {}
 
 TaintOperation::TaintOperation(const char* name, TaintLocation location)
-    : name_(name), source_(false), location_(std::move(location)) {}
-
-TaintOperation::TaintOperation(TaintOperation&& other) noexcept
-    : name_(std::move(other.name_)),
-      arguments_(std::move(other.arguments_)),
-      source_(other.source_),
-      location_(std::move(other.location_)) {}
-
-TaintOperation& TaintOperation::operator=(TaintOperation&& other) noexcept {
-  name_ = std::move(other.name_);
-  arguments_ = std::move(other.arguments_);
-  source_ = other.source_;
-  location_ = std::move(other.location_);
-  return *this;
-}
+    : name_(name), location_(std::move(location)) {}
 
 #ifdef DEBUG
 void TaintOperation::dump(const TaintOperation& op) {
@@ -174,42 +133,15 @@ uint32_t ComputeSourceMask(const TaintNode* parent,
 
 }  // namespace
 
-TaintNode::TaintNode(TaintNode* parent, const TaintOperation& operation)
+TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation)
     : parent_(parent),
       refcount_(1),
-      sourceMask_(ComputeSourceMask(parent, operation)),
-      operation_(operation) {
-  MOZ_COUNT_CTOR(TaintNode);
-  if (parent_) {
-    parent_->addref();
-  }
-}
-
-TaintNode::TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept
-    : parent_(parent),
-      refcount_(1),
-      sourceMask_(ComputeSourceMask(parent, operation)),
+      sourceMask_(ComputeSourceMask(parent, *operation)),
       operation_(std::move(operation)) {
   MOZ_COUNT_CTOR(TaintNode);
   if (parent_) {
     parent_->addref();
   }
-}
-
-TaintNode::TaintNode(const TaintOperation& operation)
-    : parent_(nullptr),
-      refcount_(1),
-      sourceMask_(ComputeSourceMask(nullptr, operation)),
-      operation_(operation) {
-  MOZ_COUNT_CTOR(TaintNode);
-}
-
-TaintNode::TaintNode(TaintOperation&& operation) noexcept
-    : parent_(nullptr),
-      refcount_(1),
-      sourceMask_(ComputeSourceMask(nullptr, operation)),
-      operation_(std::move(operation)) {
-  MOZ_COUNT_CTOR(TaintNode);
 }
 
 uint32_t CollectCompareOnlySourceMask(const StringTaint& taint) {
@@ -357,7 +289,8 @@ TaintFlow::TaintFlow(TaintNode* head) : head_(head) {
 }
 
 TaintFlow::TaintFlow(const TaintOperation& source)
-    : head_(new TaintNode(source)) {
+    : head_(new TaintNode(nullptr,
+                          std::make_shared<const TaintOperation>(source))) {
   MOZ_COUNT_CTOR(TaintFlow);
 }
 
@@ -428,21 +361,7 @@ const TaintOperation& TaintFlow::source() const {
   return source->operation();
 }
 
-TaintFlow& TaintFlow::extend(const TaintOperation& operation) {
-  TaintNode* newhead = new TaintNode(head_, operation);
-  if (head_) {
-    head_->release();
-  }
-  head_ = newhead;
-  return *this;
-}
-
-TaintFlow& TaintFlow::extend(const TaintOperation& operation) const {
-  TaintFlow flow(*this);
-  return flow.extend(operation);
-}
-
-TaintFlow& TaintFlow::extend(TaintOperation&& operation) {
+TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
   TaintNode* newhead = new TaintNode(head_, std::move(operation));
   if (head_) {
     head_->release();
@@ -451,13 +370,18 @@ TaintFlow& TaintFlow::extend(TaintOperation&& operation) {
   return *this;
 }
 
+TaintFlow& TaintFlow::extend(TaintOperation operation) {
+  return extend(std::make_shared<const TaintOperation>(std::move(operation)));
+}
+
 TaintFlow::Iterator TaintFlow::begin() const { return Iterator(head_); }
 
 TaintFlow::Iterator TaintFlow::end() const { return Iterator(); }
 
-TaintFlow TaintFlow::extend(const TaintFlow& flow,
-                            const TaintOperation& operation) {
-  return TaintFlow(new TaintNode(flow.head_, operation));
+TaintFlow TaintFlow::extend(const TaintFlow& flow, TaintOperation operation) {
+  TaintFlow extended(flow);
+  extended.extend(std::move(operation));
+  return extended;
 }
 
 TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
@@ -470,7 +394,7 @@ TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
     nodes.push_back(&node);
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
-    outFlow.extend((*it)->operation());
+    outFlow.extend((*it)->sharedOperation());
   }
   return outFlow;
 }
@@ -615,7 +539,7 @@ StringTaint::StringTaint(uint32_t begin, uint32_t end,
                          const TaintOperation& operation) {
   MOZ_COUNT_CTOR(StringTaint);
   ranges_ = new std::vector<TaintRange>;
-  TaintRange range(begin, end, TaintFlow(new TaintNode(operation)));
+  TaintRange range(begin, end, TaintFlow(operation));
   ranges_->push_back(range);
   CHECK_RANGES(ranges_);
 }
@@ -911,19 +835,12 @@ StringTaint& StringTaint::subtaint(uint32_t index) {
   return subtaint(index, index + 1);
 }
 
-StringTaint& StringTaint::extend(const TaintOperation& operation) {
+StringTaint& StringTaint::extend(TaintOperation operation) {
   if (!ranges_) {
     return *this;
   }
-  for (auto& range : *ranges_) {
-    range.flow().extend(operation);
-  }
-
-  return *this;
-}
-
-StringTaint& StringTaint::extend(TaintOperation&& operation) {
-  return extend(static_cast<const TaintOperation&>(operation));
+  auto shared = std::make_shared<const TaintOperation>(std::move(operation));
+  return extendPerRange([&](const TaintRange&) { return shared; });
 }
 
 StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,

@@ -323,7 +323,8 @@ construct_taint_flow(JSContext* cx, HandleObject flow_object, TaintNode** flow)
     // TODO process arguments as well
     UniqueChars op_str = JS_EncodeStringToUTF8(cx, operation);
 
-    *flow = new TaintNode(*flow, TaintOperation(op_str.get()));
+    *flow = new TaintNode(
+        *flow, std::make_shared<const TaintOperation>(op_str.get()));
     if ((*flow)->parent())
       (*flow)->parent()->release();
   }

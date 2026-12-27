@@ -491,7 +491,7 @@ struct JSStructuredCloneReader {
   JSString* readTaintedString(uint32_t nranges, ShouldAtomizeStrings atomize,
                               uint32_t* tag);
   bool readStringTaint(uint32_t nranges, StringTaint& taint, uint32_t* end);
-  bool readTaintOperation(TaintFlow& flow);
+  bool readTaintNode(TaintFlow& flow);
   bool readTaintString(std::u16string& string);
   bool readTaintName();
   bool chargeTaint(uint64_t cost);
@@ -679,7 +679,7 @@ struct JSStructuredCloneWriter {
     return !str->isTainted() || writeTaintRecord(str);
   }
   bool writeTaintRecord(JSString* str);
-  bool writeTaintOperation(const TaintOperation& operation);
+  bool writeTaintNode(const TaintNode& node);
   bool writeTaintString(const std::u16string& string);
 
   // Foxhound: the index of each taint node written so far. The flows keep the
@@ -1476,8 +1476,8 @@ static uint64_t TaintNodeCost(const TaintOperation& operation) {
 //   <SCTAG_STRING_TAINT, number of ranges>
 //   number of new taint nodes
 //   for each new node: the index of its parent plus one, or zero for a node
-//     without parent, then its operation: name, whether it is a source,
-//     arguments and location
+//     without parent, then its operation: name, whether it is a source (1)
+//     and whether the node repeats (2), arguments and location
 //   for each range: begin and end, then the index of the newest node of its
 //     flow
 // A node is written once per clone buffer, parents first, and takes the next
@@ -1568,7 +1568,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
     TaintNode* parent = node->parent();
     uint64_t parentIndex =
         parent ? taintNodeIndexes.lookup(parent)->value() + 1 : 0;
-    if (!out.write(parentIndex) || !writeTaintOperation(node->operation())) {
+    if (!out.write(parentIndex) || !writeTaintNode(*node)) {
       return false;
     }
   }
@@ -1580,13 +1580,14 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
   return true;
 }
 
-bool JSStructuredCloneWriter::writeTaintOperation(
-    const TaintOperation& operation) {
+bool JSStructuredCloneWriter::writeTaintNode(const TaintNode& node) {
+  const TaintOperation& operation = node.operation();
   std::string_view name = TaintRecordName(operation);
   size_t nargs = TaintRecordArgumentCount(operation);
   if (!out.write(name.length()) ||
       !out.writeBytes(name.data(), name.length()) ||
-      !out.write(operation.isSource() ? 1 : 0) || !out.write(nargs)) {
+      !out.write((operation.isSource() ? 1 : 0) | (node.repeats() ? 2 : 0)) ||
+      !out.write(nargs)) {
     return false;
   }
   for (size_t i = 0; i < nargs; i++) {
@@ -3050,13 +3051,13 @@ bool JSStructuredCloneReader::readTaintName() {
   return in.readBytes(taintName.begin(), length);
 }
 
-// Reads one operation and extends |flow| by it.
-bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
-  uint64_t source, nargs;
-  if (!readTaintName() || !in.read(&source) || !in.read(&nargs)) {
+// Reads one node and adds it to |flow|.
+bool JSStructuredCloneReader::readTaintNode(TaintFlow& flow) {
+  uint64_t flags, nargs;
+  if (!readTaintName() || !in.read(&flags) || !in.read(&nargs)) {
     return false;
   }
-  if (source > 1 || nargs > kMaxTaintArguments) {
+  if (flags > 3 || nargs > kMaxTaintArguments) {
     return reportBadTaint();
   }
   if (!chargeTaint(nargs * kTaintArgumentCost)) {
@@ -3089,10 +3090,11 @@ bool JSStructuredCloneReader::readTaintOperation(TaintFlow& flow) {
       uint32_t(scriptStartLine), scriptHash, std::move(function));
   TaintOperation operation(taintName.begin(), std::move(location),
                            std::move(arguments));
-  if (source) {
+  if (flags & 1) {
     operation.setSource();
   }
-  flow.extend(std::move(operation));
+  flow.addNode(std::make_shared<const TaintOperation>(std::move(operation)),
+               flags & 2);
   return true;
 }
 
@@ -3130,7 +3132,7 @@ bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
     if (parentIndex) {
       flow = taintFlows[parentIndex - 1];
     }
-    if (!readTaintOperation(flow)) {
+    if (!readTaintNode(flow)) {
       return false;
     }
     if (!taintFlows.append(std::move(flow))) {

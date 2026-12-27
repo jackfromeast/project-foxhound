@@ -5,7 +5,7 @@
 function freeDeepFlowTest() {
     let s = taint("abcdefgh");
     for (let i = 0; i < 500000; i++) {
-        s = s.substring(0, 8);
+        s = s.trim();
     }
     assertEq(s.taint[0].flow.length, 500001, "flow length");
     s = null;

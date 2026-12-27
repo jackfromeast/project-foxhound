@@ -741,6 +741,17 @@ JSString* ArrayJoin(JSContext* cx, HandleObject array, HandleString sep) {
   return argv[0].toString();
 }
 
+// Foxhound: ConcatStrings for optimised code, which names the place of the join
+// in the page's code (CodeGenerator::emitConcat).
+JSString* ConcatStringsAt(JSContext* cx, HandleString left, HandleString right,
+                          HandleScript script, uint32_t pcOffset) {
+  JSContext::TaintSite site{script, script->offsetToPC(pcOffset)};
+  cx->taintSite = &site;
+  JSString* str = ConcatStrings<CanGC>(cx, left, right);
+  cx->taintSite = nullptr;
+  return str;
+}
+
 bool SetArrayLength(JSContext* cx, HandleObject obj, HandleValue value,
                     bool strict) {
   Handle<ArrayObject*> array = obj.as<ArrayObject>();

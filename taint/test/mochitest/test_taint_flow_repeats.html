@@ -1,0 +1,64 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>A text that left a loop keeps its flow while the loop goes on</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The page and the worker both go on with the joins of the same text.
+      // The texts travel in objects, since a call adds a node to a text it is
+      // given.
+      const SHARED = `
+        var flowOf = ({text}) => JSON.stringify(text.taint[0].flow
+            .filter(({operation}) =>
+                operation !== "MessageEvent" && operation !== "function")
+            .map(node => [node.operation, node.arguments, node.repeats]));
+        function join({text}, rounds) {
+          for (let i = 0; i < rounds; i++) {
+            text += "b" + i;
+          }
+          return {text};
+        }`;
+      const WORKER = `${SHARED}
+        onmessage = ({data}) => {
+          const flow = flowOf(data);
+          const later = flowOf(join(data, 50));
+          postMessage({flow, unchanged: flowOf(data) === flow, later});
+        };`;
+      (0, eval)(SHARED);
+
+      add_task(async function test_flow_in_a_worker() {
+        location.hash = "a";
+        const worker = new Worker(URL.createObjectURL(new Blob([WORKER])));
+        for (const rounds of [1, 3, 4, 5, 50]) {
+          const built = join({text: location.hash.slice(1)}, rounds);
+          const flow = flowOf(built);
+          worker.postMessage(built);
+          join(built, 50);
+          const {data} = await new Promise(resolve => {
+            worker.onmessage = resolve;
+          });
+          is(flowOf(built), flow, `the page's text after ${rounds} rounds`);
+          is(data.flow, flow, `the worker's text after ${rounds} rounds`);
+          ok(data.unchanged, "the worker's own rounds change nothing of it");
+          ok(JSON.parse(data.later).some(([, , repeats]) => repeats),
+             "a loop in the worker repeats");
+        }
+        worker.terminate();
+        location.hash = "";
+      });
+
+      add_task(async function test_the_text_search_of_a_tool() {
+        location.hash = "words_".repeat(4000);
+        const text = location.hash.slice(1);
+        const start = performance.now();
+        const found = text.replace(/_+/g, " ");
+        info(`${performance.now() - start} ms`);
+        is(found.taint.length, 4000, "a range for each piece");
+        ok(found.taint.every(({flow}) => flow.length < 20), "with short flows");
+        location.hash = "";
+      });
+    </script>
+  </head>
+</html>

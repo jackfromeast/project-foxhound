@@ -45,7 +45,10 @@ change that did not survive contact with a real workload:
   regressed the browser by 36% on SunSpider's `date-format-xparb`, because it
   made construction allocate where it previously did not. Construction happens
   once per string operation; the copy that sharing avoids happens once per
-  taint range, and there is usually one.
+  taint range, and there is usually one. The nodes do share it today, because a
+  text with thousands of ranges took gigabytes otherwise. The construction still
+  allocates nothing: the shared copy is made when a node takes the operation,
+  so only for a tainted text. `date-format-xparb` takes the same time as before.
 - Shrinking `JSString` looked like a 20% cell size reduction and was actually a
   redistribution that doubled the cost of a GC-heavy benchmark in the browser.
 

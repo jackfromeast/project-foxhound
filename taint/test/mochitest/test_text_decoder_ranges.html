@@ -135,14 +135,36 @@ add_task(function test_other_encodings() {
   const json = '{"theme":"dark","q":"';
   const wide = new TextDecoder("utf-16le").decode(bytesOfTwo(utf16(json), utf16('canary"}')));
   is(wide, json + 'canary"}', "the same text in UTF-16");
-  is(rangesOf(wide), `[[0,${wide.length}]]`, "all of a text whose places nobody knows");
+  is(rangesOf(wide), `[[${json.length},${wide.length}]]`, "only the input");
   const chinese = new TextDecoder("gbk").decode(bytesOfTwo("\xb0\xa1".repeat(12), "canary"));
-  is(rangesOf(chinese), "[[0,18]]", "all of one in GBK");
+  is(rangesOf(chinese), "[[12,18]]", "characters of two bytes in GBK");
+  const mixed = new TextDecoder("gbk").decode(bytesOfTwo("ab\xb0\xa1\xb0\xa1", "x\xb0\xa1") );
+  is(rangesOf(mixed), "[[4,6]]", "and of one and two");
+  const cut = new TextDecoder("gbk").decode(bytesOfTwo("ab\xb0", "\xa1xy"));
+  is(rangesOf(cut), "[[2,5]]", "a character that has one byte of the input");
   const western = bytesOfTwo("caf\xe9 \xe9", "canary");
   is(rangesOf(new TextDecoder("windows-1252").decode(western)), "[[6,12]]",
      "each byte is a character");
-  is(rangesOf(decode(bytesOfTwo("\x80".repeat(6), "canary"))), "[[0,12]]",
-     "all of a text with bytes that are no UTF-8");
+});
+
+add_task(function test_no_utf8() {
+  // As many replacement characters as the decoder makes of them.
+  for (const [name, page] of [
+    ["ends of characters", "\x80".repeat(6)],
+    ["starts of characters", "\xe6\xbcx\xf0\x9f\x98\xc3\xc3a"],
+    ["bytes that are in no character", "\xff\xfe\xc0\xaf\xf5\x80"],
+    ["too long forms and halves of pairs", "\xe0\x80\x80\xed\xa0\x80\xf4\x90\x80"],
+  ]) {
+    const bytes = bytesOfTwo(page, "canary");
+    const text = decode(bytes);
+    const at = text.indexOf("canary");
+    is(rangesOf(text), `[[${at},${at + 6}]]`, `${name}, and then an input`);
+    // The same in an array of the page, among bytes without taint.
+    const all = new Uint8Array(40).fill(0x80);
+    new TextEncoder().encodeInto(input("canary"), all.subarray(20));
+    is(rangesOf(decode(all)), "[[20,26]]", "an input between them");
+  }
+  is(rangesOf(decode(bytesOfTwo("abc", "x\xe6\xbc"))), "[[3,5]]", "a character without its end");
 });
 
 const sourcesOf = text => [...new Set([...text.taint].flatMap(range => range.flow)
@@ -153,7 +175,7 @@ add_task(function test_two_inputs_in_another_encoding() {
   const text = new TextDecoder("utf-16le").decode(bytesOf(atob(btoa("l\0i\0,\0") +
     String.tainted(first, "location.hash") + input(second))));
   is(text, "li,fixsnd", "the same text");
-  is(rangesOf(text), "[[0,9]]", "all of it");
+  is(rangesOf(text), "[[3,9]]", "all but the text of the page");
   is(sourcesOf(text), "location.hash,location.search", "from both inputs");
   const short = encode(String.tainted("x", "location.hash") + input("\u6f22\u6f22\u6f22\u6f22"));
   is(sourcesOf(new TextDecoder("gbk").decode(short)), "location.hash,location.search",

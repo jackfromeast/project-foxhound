@@ -9,6 +9,7 @@
 #include "mozilla/Attributes.h"
 #include "mozilla/LinkedList.h"
 #include "mozilla/MemoryReporting.h"
+#include "mozilla/UniquePtr.h"
 #include "mozilla/dom/AtomList.h"
 #include "mozilla/dom/Promise.h"
 #include "js/GCVector.h"
@@ -31,6 +32,7 @@ class CycleCollectedJSRuntime;
 
 namespace dom {
 class Exception;
+class TaintedBytesRing;
 class WorkerJSContext;
 class WorkletJSContext;
 }  // namespace dom
@@ -445,6 +447,10 @@ class CycleCollectedJSContext : dom::PerThreadAtomCache, public JS::JobQueue {
   // isn't one.
   static CycleCollectedJSContext* Get();
 
+  // Foxhound: the latest bytes with taint of this thread. Null until there are
+  // any.
+  UniquePtr<dom::TaintedBytesRing>& TaintedBytes() { return mTaintedBytes; }
+
   // Queue an async microtask to the current main or worker thread.
   virtual void DispatchToMicroTask(
       already_AddRefed<MicroTaskRunnable> aRunnable);
@@ -629,6 +635,8 @@ class CycleCollectedJSContext : dom::PerThreadAtomCache, public JS::JobQueue {
   };
 
   FinalizationRegistryCleanup mFinalizationRegistryCleanup;
+
+  UniquePtr<dom::TaintedBytesRing> mTaintedBytes;
 };
 
 class MOZ_STACK_CLASS nsAutoMicroTask {

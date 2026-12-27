@@ -178,7 +178,8 @@ JS::Zone::Zone(JSRuntime* rt, Kind kind)
       listNext_(NotOnList),
       keptAliveSet(this),
       objectFuses(this),
-      inputObjectMetadata_(this) {
+      inputObjectMetadata_(this),
+      bufferTaint_(this) {
   /* Ensure that there are no vtables to mess us up here. */
   MOZ_ASSERT(reinterpret_cast<JS::shadow::Zone*>(this) ==
              static_cast<JS::shadow::Zone*>(this));
@@ -270,6 +271,7 @@ static void EraseIf(js::gc::EphemeronEdgeVector& entries, Pred pred) {
 void Zone::sweepAfterMinorGC(JSTracer* trc) {
   crossZoneStringWrappers().sweepAfterMinorGC(trc);
   inputObjectMetadata_.sweepAfterMinorGC(trc);
+  bufferTaint_.sweepAfterMinorGC(trc);
 
   for (CompartmentsInZoneIter comp(this); !comp.done(); comp.next()) {
     comp->sweepAfterMinorGC(trc);

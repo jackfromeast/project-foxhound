@@ -223,7 +223,6 @@
         "fetch, json()": "fetch(echo + x).then(r => r.json()).then(o => postMessage(o.v))",
         "XMLHttpRequest": `{ const r = new XMLHttpRequest(); r.open("GET", echo + x, false);
           r.send(); postMessage(r.responseText); }`,
-        "TextDecoder": "postMessage(new TextDecoder().decode(new TextEncoder().encode(x)))",
         "Blob.text()": "new Blob([x]).text().then(t => postMessage(t))",
         "a data: address": "fetch('data:text/plain,' + x).then(r => r.text()).then(t => postMessage(t))",
         "FileReaderSync": "postMessage(new FileReaderSync().readAsText(new Blob([x])))",
@@ -231,13 +230,19 @@
         "the text of an error": "try { null[x]; } catch (e) { postMessage(e.message); }",
       };
 
+      // And the ways that keep it.
+      const WAYS_THROUGH = {
+        "TextDecoder": "postMessage(new TextDecoder().decode(new TextEncoder().encode(x)))",
+      };
+
       add_task(async function test_input_without_taint() {
         const echo = new URL("canary_echo.sjs?v=", location.href).href;
-        for (let [way, code] of Object.entries(WAYS_OUT)) {
+        for (let [way, code] of Object.entries({...WAYS_OUT, ...WAYS_THROUGH})) {
           let s = await answerOf(`onmessage = ({data: {x, echo}}) => { ${code} };`,
                                  {x: String.tainted("payload", "location.hash"), echo});
           ok(s.includes("payload"), `${way}: the input arrives`);
-          todo(sourcesOf({s}).includes("location.hash"), `${way}: and is still an input`);
+          (way in WAYS_THROUGH ? ok : todo)(sourcesOf({s}).includes("location.hash"),
+                                            `${way}: and is still an input`);
         }
       });
     </script>

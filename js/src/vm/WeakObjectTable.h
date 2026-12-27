@@ -91,6 +91,15 @@ class WeakObjectTable {
     map_.get().remove(UnsafeBarePtr<JSObject*>(obj));
   }
 
+  template <typename Pred>
+  void eraseIf(Pred pred) {
+    for (auto iter = map_.get().modIter(); !iter.done(); iter.next()) {
+      if (pred(iter.get().value())) {
+        iter.remove();
+      }
+    }
+  }
+
   void sweepAfterMinorGC(JSTracer* trc);
 };
 

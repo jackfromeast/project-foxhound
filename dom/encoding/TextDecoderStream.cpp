@@ -66,8 +66,11 @@ class TextDecoderStreamAlgorithms : public TransformerAlgorithmsWrapper {
     nsString outDecodedString;
     if (aInput) {
       ProcessTypedArrays(*aInput, [&](const Span<const uint8_t>& aData,
-                                      JS::AutoCheckCannotGC&&) {
-        mDecoderStream->DecodeNative(aData, !aFlush, outDecodedString, aRv);
+                                      JS::AutoCheckCannotGC&& aNoGC) {
+        mDecoderStream->DecodeWithTaint(
+            aInput->IsArrayBuffer() ? aInput->GetAsArrayBuffer().Obj()
+                                    : aInput->GetAsArrayBufferView().Obj(),
+            aData, !aFlush, "TextDecoderStream", outDecodedString, aRv, aNoGC);
       });
     } else {
       mDecoderStream->DecodeNative(Span<const uint8_t>(), !aFlush,

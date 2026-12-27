@@ -300,6 +300,9 @@ class ArrayBufferObject : public ArrayBufferObjectMaybeShared {
 
     // Immutable ArrayBuffer.
     IMMUTABLE = 0b1000'0000,
+
+    // Foxhound: the zone has an entry for this buffer, see vm/BufferTaint.h.
+    HAS_TAINT_ENTRY = 0b1'0000'0000,
   };
 
   static_assert(JS_ARRAYBUFFER_DETACHED_FLAG == DETACHED,
@@ -617,6 +620,9 @@ class ArrayBufferObject : public ArrayBufferObjectMaybeShared {
   bool isLengthPinned() const { return flags() & PINNED_LENGTH; }
   bool isPreparedForAsmJS() const { return flags() & FOR_ASMJS; }
   bool isImmutable() const { return flags() & IMMUTABLE; }
+
+  bool hasTaintEntry() const { return flags() & HAS_TAINT_ENTRY; }
+  void setHasTaintEntry() { setFlags(flags() | HAS_TAINT_ENTRY); }
 
   // Only WASM and asm.js buffers have a non-undefined [[ArrayBufferDetachKey]].
   //

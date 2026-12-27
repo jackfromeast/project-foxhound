@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Known failures: decoded texts that are told apart by their bytes only</title>
+    <title>Decoded texts are told apart by their buffers, not by their bytes</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
@@ -28,8 +28,8 @@
       add_task(async function test_other_texts_in_between() {
         is(decodedAfter(0), "0-7", "decoded at once: tainted");
         is(decodedAfter(31), "0-7", "decoded after 31 other texts: tainted");
-        todo_is(decodedAfter(32), "0-7", "decoded after 32 other texts: tainted");
-        todo_is(decodedAfter(1000), "0-7", "decoded after 1,000 other texts: tainted");
+        is(decodedAfter(32), "0-7", "decoded after 32 other texts: tainted");
+        is(decodedAfter(1000), "0-7", "decoded after 1,000 other texts: tainted");
       });
 
       add_task(async function test_a_text_of_the_page() {
@@ -37,7 +37,7 @@
           let decoded = () => rangesOf(decoder.decode(encoder.encode(text)));
           is(decoded(), "", `"${text}": no taint`);
           encoder.encode(String.tainted(`another fx${text}`, "location.search"));
-          todo_is(decoded(), "", `"${text}", which an input holds too: no taint`);
+          is(decoded(), "", `"${text}", which an input holds too: no taint`);
         }
       });
     </script>

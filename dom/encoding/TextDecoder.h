@@ -37,6 +37,15 @@ class TextDecoderCommon {
                     nsAString& aOutDecodedString, ErrorResult& aRv);
 
   /**
+   * Foxhound: the same for the bytes of |aObject|, a buffer or a view. The text
+   * has their taint, with the step |aName|.
+   */
+  void DecodeWithTaint(JSObject* aObject, mozilla::Span<const uint8_t> aInput,
+                       const bool aStream, const char* aName,
+                       nsAString& aOutDecodedString, ErrorResult& aRv,
+                       const JS::AutoRequireNoGC& aNoGC);
+
+  /**
    * Return the encoding name.
    *
    * @param aEncoding, current encoding.

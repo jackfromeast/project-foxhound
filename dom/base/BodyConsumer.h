@@ -73,7 +73,7 @@ class BodyConsumer final : public AbortFollower,
   // Foxhound: records the request parameters aText reflects.
   template <typename CharT>
   void ScanReflections(Span<const CharT> aText, StringTaint& aTaint);
-  void RememberReflections(Span<const uint8_t> aBytes);
+  Maybe<SafeStringTaint> SearchAnswer(Span<const uint8_t> aBytes);
 
   void BeginConsumeBodyMainThread(ThreadSafeWorkerRef* aWorkerRef);
 

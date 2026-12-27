@@ -640,16 +640,18 @@ void BodyConsumer::ScanReflections(Span<const CharT> aText,
   }
 }
 
-// Foxhound: bytes carry no taint, so those of an answer that writes an input
-// back are remembered for a TextDecoder. A longer answer would not be, and
-// looking through a large file takes long.
-void BodyConsumer::RememberReflections(Span<const uint8_t> aBytes) {
-  if (aBytes.Length() > kTaintedBytesMax) {
-    return;
+// Foxhound: the taint of an answer that is read as bytes and writes an input
+// back. Nothing for a body that was not searched: it can hold bytes of the page,
+// as a Blob does, and a decoder has to look for those. Looking through a large
+// file takes long, and most of them are no text.
+Maybe<SafeStringTaint> BodyConsumer::SearchAnswer(Span<const uint8_t> aBytes) {
+  if (MOZ_LIKELY(!mReflectionData) || aBytes.Length() > kTaintedBytesMax) {
+    return Nothing();
   }
   SafeStringTaint taint;
   ScanReflections(AsChars(aBytes), taint);
   RememberTaintedAnswer(aBytes, taint);
+  return Some(std::move(taint));
 }
 
 /*
@@ -715,13 +717,15 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
 
   switch (mConsumeType) {
     case ConsumeType::ArrayBuffer: {
-      if (MOZ_UNLIKELY(mReflectionData)) {
-        RememberReflections(Span(resultPtr.get(), aResultLength));
-      }
+      const Maybe<SafeStringTaint> taint =
+          SearchAnswer(Span(resultPtr.get(), aResultLength));
       JS::Rooted<JSObject*> arrayBuffer(cx);
       BodyUtil::ConsumeArrayBuffer(cx, &arrayBuffer, aResultLength,
                                    std::move(resultPtr), error);
       if (!error.Failed()) {
+        if (taint) {
+          TaintNewBytes(arrayBuffer, *taint);
+        }
         JS::Rooted<JS::Value> val(cx, JS::ObjectValue(*arrayBuffer));
         localPromise->MaybeResolve(val);
       }
@@ -732,13 +736,15 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
       break;
     }
     case ConsumeType::Bytes: {
-      if (MOZ_UNLIKELY(mReflectionData)) {
-        RememberReflections(Span(resultPtr.get(), aResultLength));
-      }
+      const Maybe<SafeStringTaint> taint =
+          SearchAnswer(Span(resultPtr.get(), aResultLength));
       JS::Rooted<JSObject*> bytes(cx);
       BodyUtil::ConsumeBytes(cx, &bytes, aResultLength, std::move(resultPtr),
                              error);
       if (!error.Failed()) {
+        if (taint) {
+          TaintNewBytes(bytes, *taint);
+        }
         JS::Rooted<JS::Value> val(cx, JS::ObjectValue(*bytes));
         localPromise->MaybeResolve(val);
       }

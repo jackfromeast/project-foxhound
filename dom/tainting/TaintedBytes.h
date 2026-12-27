@@ -7,30 +7,89 @@
 #ifndef mozilla_dom_TaintedBytes_h
 #define mozilla_dom_TaintedBytes_h
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "Taint.h"
+#include "js/GCAPI.h"
+#include "js/TypeDecls.h"
 #include "mozilla/Span.h"
 #include "nsStringFwd.h"
+#include "nsTArray.h"
 
 namespace mozilla {
 class Encoding;
 }
 
-// Foxhound: bytes carry no taint, so text that becomes bytes (atob's binary
-// string, TextEncoder.encode) and an answer of fetch() that writes an input back
-// and is read as bytes are remembered with their taint, and
-// TextDecoder.decode gives decoded text the taint of its characters when at
-// least four bytes of its input are, or lie within, such remembered bytes. The
-// characters are known of UTF-8 and of the encodings of single bytes. Another
-// text is tainted as a whole. Main thread only, a few recent entries.
-void RememberTaintedUtf8(const nsACString& aText);
-// The ranges count bytes.
-void RememberTaintedAnswer(mozilla::Span<const uint8_t> aBytes,
-                           const StringTaint& aTaint);
+// Foxhound: the taint of text that becomes bytes and a text again, see "Bytes"
+// in taint/docs/TaintFlow.md.
+//
+// The bytes of a buffer have taint (js/friend/BufferTaint.h). Whoever writes a
+// buffer calls TaintNewBytes, and a decoder asks TaintOfDecodedText.
+//
+// That does not help when code of the page writes the bytes, as in
+// Uint8Array.from(atob(text), c => c.charCodeAt(0)), since a number has no
+// taint. So text and answers with taint that became bytes are also remembered
+// for each thread, and a decoder looks for its bytes in them when the browser
+// does not know who wrote these.
+
+namespace mozilla::dom {
+
+// The latest bytes with taint of one thread.
+class TaintedBytesRing {
+ public:
+  void Remember(Span<const uint8_t> aBytes, const StringTaint& aTaint,
+                bool aIsAnswer);
+  // The taint of the text that a decoder made of |aBytes|, when at least four
+  // of them are, or lie within, bytes that are remembered.
+  SafeStringTaint TaintOfDecodedText(Span<const uint8_t> aBytes,
+                                     const Encoding& aEncoding, bool aStream,
+                                     uint32_t aDecodedLength) const;
+  bool HoldsAnyOf(size_t aLength) const;
+
+ private:
+  struct Entry {
+    nsTArray<uint8_t> mBytes;
+    // Its ranges count bytes.
+    SafeStringTaint mTaint;
+    bool mIsAnswer = false;
+  };
+  void RemoveAt(size_t aIndex);
+
+  nsTArray<Entry> mEntries;
+  size_t mTotal = 0;
+};
+
+}  // namespace mozilla::dom
+
 // More bytes than this are not remembered.
 constexpr size_t kTaintedBytesMax = 1 << 20;
+
+// The ranges count bytes.
+void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                          const StringTaint& aTaint);
+void RememberTaintedAnswer(mozilla::Span<const uint8_t> aBytes,
+                           const StringTaint& aTaint);
 void RememberTaintedBinaryString(const nsAString& aBinary);
-SafeStringTaint RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+
+// The taint of |aUtf8|, which was made of a text with the taint |aText|. That
+// counts UTF-16 units, and the text can go on behind |aUtf8|.
+SafeStringTaint TaintOfUtf8Bytes(mozilla::Span<const uint8_t> aUtf8,
+                                 const StringTaint& aText);
+
+// Gives the buffer or view |aBytes|, which the browser just made, the taint
+// |aTaint|. Its ranges count bytes.
+void TaintNewBytes(JSObject* aBytes, const StringTaint& aTaint);
+// The same for what a stream of an encoder gave for |aText|.
+void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
+                          bool aFlush);
+
+// The taint of the text that a decoder made of |aBytes|, which stand in the
+// buffer or view |aObject|. A character has the taint of its bytes.
+SafeStringTaint TaintOfDecodedText(JSObject* aObject,
+                                   mozilla::Span<const uint8_t> aBytes,
                                    const mozilla::Encoding& aEncoding,
-                                   bool aStream, uint32_t aDecodedLength);
+                                   bool aStream, uint32_t aDecodedLength,
+                                   const JS::AutoRequireNoGC& aNoGC);
 
 #endif  // mozilla_dom_TaintedBytes_h

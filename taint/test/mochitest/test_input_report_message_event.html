@@ -97,6 +97,42 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // The record of an object names the source that the data carries, as that
+      // of a text does.
+      add_task(async function test_object_data_that_was_marked() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `window.addEventListener("message", e => { window.marked = e; e.data; });`);
+        state.win.postMessage({fxdecoy: 1}, "*");
+        await settle(100);
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.MessageEvent", false]]});
+        runInFrame(state, `function readAgain() { marked.data; } readAgain();`);
+        await settle();
+        let [again] = findRecords(state, {source: "MessageEvent", operation: "data"})
+          .filter(r => r.site.function === "readAgain");
+        is(again?.taint_sources.join(), "MessageEvent", "a later read, with the source pref off");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_object_and_text_of_a_worker() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const code = "postMessage('fxtext'); postMessage({fxobject: 1});";
+          window.sender = new Worker(URL.createObjectURL(new Blob([code])));
+          sender.onmessage = e => e.data;
+        `);
+        await settle(500);
+        let [text, object] = findRecords(state, {channel: "Worker", operation: "data"});
+        is(object?.excerpt, "[object]", "both are read");
+        is(object?.taint_sources.join(), text?.taint_sources.join(), "with the same sources");
+        runInFrame(state, `sender.terminate();`);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_channels() {
         await setInputPrefs();
         let state = await openInputFrame("?fxdecoy=1");

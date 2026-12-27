@@ -306,7 +306,10 @@ static bool EvalKernel(JSContext* cx, HandleValue v, EvalType evalType,
 
   EvalScriptGuard esg(cx);
 
-  if (evalType == DIRECT_EVAL && caller.isFunctionFrame()) {
+  // Foxhound: the cache knows code by its characters, and the literals of
+  // tainted code have a taint of their own.
+  if (evalType == DIRECT_EVAL && caller.isFunctionFrame() &&
+      !linearStr->isTainted()) {
     esg.lookupInEvalCache(linearStr, callerScript, pc);
   }
 

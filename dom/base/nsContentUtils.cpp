@@ -10683,8 +10683,19 @@ class StringBuilder {
     aFirst->mLast = this;
   }
 
+  // Foxhound: the taint of a text with the step of its encoder. Marking the
+  // appender instead would add the step to everything written before the text.
+  static SafeStringTaint EncodedTaint(const StringTaint& aTaint,
+                                      const char* aOperation) {
+    SafeStringTaint taint(aTaint);
+    MarkTaintOperation(taint, aOperation);
+    return taint;
+  }
+
   template <class S>
   void EncodeAttrString(Span<const char16_t> aStr, BulkAppender& aAppender, const StringTaint& aTaint) {
+    const SafeStringTaint encodedTaint =
+        EncodedTaint(aTaint, "nsContentUtils::EncodeAttrString");
     size_t flushedUntil = 0;
     size_t currentPosition = 0;
     const char16_t* ptr = aStr.Elements();
@@ -10716,8 +10727,8 @@ class StringBuilder {
     while (ptr != end) {
       char16_t c = *ptr;
       ptr++;
-      TaintFlow flow(aTaint.atRef(currentPosition));
-      SafeStringTaint taint = aTaint.safeSubTaint(flushedUntil, currentPosition);
+      TaintFlow flow(encodedTaint.atRef(currentPosition));
+      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
       switch (c) {
         case '"':
           aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
@@ -10764,15 +10775,15 @@ class StringBuilder {
     }
     // Logically the outer loop ends here.
     if (currentPosition > flushedUntil) {
-      SafeStringTaint taint = aTaint.safeSubTaint(flushedUntil, currentPosition);
+      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
       aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
     }
-    // Foxhound: Add the taint operation to all flows
-    MarkTaintOperation(aAppender.Taint(), "nsContentUtils::EncodeAttrString");
   }
 
   template <class S, class T>
   void EncodeTextFragment(Span<const T> aStr, BulkAppender& aAppender, const StringTaint& aTaint) {
+    const SafeStringTaint encodedTaint =
+        EncodedTaint(aTaint, "nsContentUtils::EncodeTextFragment");
     size_t flushedUntil = 0;
     size_t currentPosition = 0;
     const T* ptr = aStr.Elements();
@@ -10803,8 +10814,8 @@ class StringBuilder {
     while (ptr != end) {
       T c = *ptr;
       ++ptr;
-      TaintFlow flow(aTaint.atRef(currentPosition));
-      SafeStringTaint taint = aTaint.safeSubTaint(flushedUntil, currentPosition);
+      TaintFlow flow(encodedTaint.atRef(currentPosition));
+      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
       switch (c) {
         case '<':
           aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
@@ -10837,11 +10848,9 @@ class StringBuilder {
     }
     // Logically the outer loop ends here.
     if (currentPosition > flushedUntil) {
-      SafeStringTaint taint = aTaint.safeSubTaint(flushedUntil, currentPosition);
+      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
       aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
     }
-    // Foxhound: Add the taint operation to all flows
-    MarkTaintOperation(aAppender.Taint(), "nsContentUtils::EncodeTextFragment");
   }
 
   AutoTArray<Unit, STRING_BUFFER_UNITS> mUnits;

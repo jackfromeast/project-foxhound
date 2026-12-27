@@ -35,12 +35,61 @@ SafeStringTaint TaintOfBytes(std::string_view text, const StringTaint& taint,
   for (uint32_t i = 0; i < end; i++) {
     if (const uint32_t length = TaintUTF16Length(text[i])) {
       flow = taint.at(offset);
+      if (!flow && length > 1) {
+        flow = taint.at(offset + 1);
+      }
       offset += length;
     }
     if (flow && i >= begin) {
       out.append(TaintRange(i - begin, i - begin + 1, *flow));
     }
   }
+  return out;
+}
+
+// The number of bytes at the end of |chunk| that are the begin of a character.
+static uint32_t UnfinishedLength(std::string_view chunk) {
+  for (uint32_t length = 1; length <= 3 && length <= chunk.length(); length++) {
+    const auto byte = static_cast<uint8_t>(chunk[chunk.length() - length]);
+    if (TaintUTF16Length(byte)) {
+      const uint32_t whole = byte >= 0xF0   ? 4
+                             : byte >= 0xE0 ? 3
+                             : byte >= 0xC0 ? 2
+                                            : 1;
+      return whole > length ? length : 0;
+    }
+  }
+  return 0;
+}
+
+SafeStringTaint TaintOfDecoded(std::string_view chunk, const StringTaint& taint,
+                               uint32_t written, bool toUTF16, bool last) {
+  if (!taint.hasTaint()) {
+    return SafeStringTaint();
+  }
+  const uint32_t end = chunk.length() - UnfinishedLength(chunk);
+  const std::string_view whole = chunk.substr(0, end);
+  if (last && end < chunk.length()) {
+    const uint32_t replacement = toUTF16 ? 1 : 3;
+    const uint32_t begin = written - replacement;
+    SafeStringTaint out = TaintOfDecoded(whole, taint, begin, toUTF16);
+    if (const TaintFlow* flow = taint.at(end)) {
+      out.append(TaintRange(begin, written, *flow));
+    }
+    return out;
+  }
+  const uint32_t length = toUTF16 ? TaintUTF16Length(whole) : whole.length();
+  const SafeStringTaint own =
+      toUTF16 ? TaintOfCharacters(whole, taint) : taint.safeCopy();
+  if (length >= written) {
+    return own.safeSubTaint(length - written, length);
+  }
+  SafeStringTaint out;
+  const uint32_t before = written - length;
+  if (const TaintFlow* flow = taint.at(0)) {
+    out.append(TaintRange(0, before, *flow));
+  }
+  out.concat(own.safeSubTaint(0, length), before);
   return out;
 }
 

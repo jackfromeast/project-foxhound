@@ -200,9 +200,11 @@ nsresult NetworkLoadHandler::DataReceivedFromNetwork(nsIStreamLoader* aLoader,
 
     // Use the regular ScriptDecoder Decoder for this grunt work! Should be just
     // fine because we're running on the main thread.
-    // Foxhound(david): Is this sane?
+    // Foxhound: the request brings the taint to the thread of the worker.
+    SafeStringTaint taint;
+    aLoader->GetTaint(&taint);
     rv = mDecoder->DecodeRawData(loadContext->mRequest, aString, aStringLen,
-                                 /* aEndOfStream = */ true, EmptyTaint);
+                                 /* aEndOfStream = */ true, taint);
     NS_ENSURE_SUCCESS(rv, rv);
 
     if (!loadContext->mRequest->ScriptTextLength()) {

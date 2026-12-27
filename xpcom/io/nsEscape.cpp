@@ -664,7 +664,9 @@ nsresult NS_UnescapeURL(const char* aStr, int32_t aLen, const StringTaint& aTain
         if (aTaint.hasTaint()) {
           SafeStringTaint charTaint = aTaint.safeSubTaint(srcPos, srcPos + 3);
           // Take the taintflow of the first tainted character
-          aResult.Taint().set(destPos, charTaint.begin()->flow());
+          if (charTaint.hasTaint()) {
+            aResult.Taint().set(destPos, charTaint.begin()->flow());
+          }
         }
         destPos += 1;
         MOZ_ASSERT(destPos <= len);

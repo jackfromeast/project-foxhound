@@ -61,6 +61,8 @@ class MultipartBlobImpl final : public BaseBlobImpl {
   void CreateInputStream(nsIInputStream** aStream,
                          ErrorResult& aRv) const override;
 
+  SafeStringTaint Taint() const override;
+
   const nsTArray<RefPtr<BlobImpl>>* GetSubBlobImpls() const override {
     return mBlobImpls.Length() ? &mBlobImpls : nullptr;
   }

@@ -760,10 +760,11 @@ nsObjectLoadingContent::UpdateObjectParameters() {
 
   nsAutoString uriStr;
   // Different elements keep this in various locations
+  // Foxhound: without the mark of the attribute, see nsFrameLoader::GetURL.
   if (el->NodeInfo()->Equals(nsGkAtoms::object)) {
-    el->GetAttr(nsGkAtoms::data, uriStr);
+    el->GetAttr(nsGkAtoms::data, uriStr, /* doTainting = */ false);
   } else if (el->NodeInfo()->Equals(nsGkAtoms::embed)) {
-    el->GetAttr(nsGkAtoms::src, uriStr);
+    el->GetAttr(nsGkAtoms::src, uriStr, /* doTainting = */ false);
   } else {
     MOZ_ASSERT_UNREACHABLE("Unrecognized plugin-loading tag");
   }

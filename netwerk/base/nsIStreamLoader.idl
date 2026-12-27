@@ -7,6 +7,12 @@
 interface nsIRequest;
 interface nsIStreamLoader;
 
+%{C++
+    #include "Taint.h"
+%}
+
+native StringTaint(StringTaint);
+
 [scriptable, uuid(359F7990-D4E9-11d3-A1A5-0050041CAF44)]
 interface nsIStreamLoaderObserver : nsISupports
 {
@@ -73,4 +79,9 @@ interface nsIStreamLoader : nsIThreadRetargetableStreamListener
      * null after the request has finished loading.
      */
     readonly attribute nsIRequest request;
+
+    /**
+     * Foxhound: the taint of the loaded data, by bytes.
+     */
+    [noscript] readonly attribute StringTaint taint;
 };

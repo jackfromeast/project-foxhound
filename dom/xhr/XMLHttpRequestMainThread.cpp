@@ -14,9 +14,9 @@
 #ifndef XP_WIN
 #  include <unistd.h>
 #endif
-#include "nsTaintingUtils.h"
 #include "GeckoProfiler.h"
 #include "MultipartBlobImpl.h"
+#include "TaintUTF8.h"
 #include "XMLHttpRequestUpload.h"
 #include "js/ArrayBuffer.h"  // JS::{Create,Release}MappedArrayBufferContents,New{,Mapped}ArrayBufferWithContents
 #include "js/JSON.h"         // JS_ParseJSON
@@ -108,6 +108,7 @@
 #include "nsStreamListenerWrapper.h"
 #include "nsStreamUtils.h"
 #include "nsStringStream.h"
+#include "nsTaintingUtils.h"
 #include "nsThreadUtils.h"
 #include "nsVariant.h"
 #include "nsWrapperCacheInlines.h"
@@ -666,9 +667,6 @@ nsresult XMLHttpRequestMainThread::AppendToResponseText(
 
     auto handle = handleOrErr.unwrap();
 
-    // Foxhound: propagate taint. TODO(samuel) deal with encoding
-    helper.AppendTaintAt(len, aTaint);
-
     uint32_t result;
     size_t read;
     size_t written;
@@ -676,6 +674,14 @@ nsresult XMLHttpRequestMainThread::AppendToResponseText(
         mDecoder->DecodeToUTF16(aBuffer, handle.AsSpan().From(len), aLast);
     MOZ_ASSERT(result == kInputEmpty);
     MOZ_ASSERT(read == aBuffer.Length());
+    // Foxhound: propagate taint.
+    if (aTaint.hasTaint()) {
+      const nsDependentCSubstring chunk(AsChars(aBuffer));
+      helper.AppendTaintAt(len,
+                           mDecoder->Encoding() == UTF_8_ENCODING
+                               ? TaintOfDecoded(chunk, aTaint, written, true)
+                               : aTaint.safeSubTaint(0, written));
+    }
     len += written;
     MOZ_ASSERT(len <= destBufferLen.value());
     handle.Finish(len, false);

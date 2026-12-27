@@ -1,0 +1,223 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a text keeps its taint when it is loaded from a blob: or data: URL</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = value => String.tainted(value, "location.hash");
+      const type = "text/javascript";
+      const urlOf = (...parts) => URL.createObjectURL(new Blob(parts, {type}));
+
+      // A string with the characters that come from an input between « and », and
+      // those with other marks between ‹ and ›, unless they have the one of the
+      // read.
+      function marked(str, read) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          const steps = flow.map(({operation}) => operation).filter(name => name != "function");
+          const isInput = steps.includes("location.hash");
+          if (isInput || steps[0] != read) {
+            const [open, close] = isInput ? "«»" : "‹›";
+            out += str.slice(at, begin) + open + str.slice(begin, end) + close;
+            at = end;
+          }
+        }
+        return out + str.slice(at);
+      }
+
+      async function load(tag, attributes) {
+        const element = Object.assign(document.createElement(tag), attributes);
+        const loaded = new Promise((resolve, reject) => {
+          element.onload = resolve;
+          element.onerror = () => reject(new Error("no load"));
+        });
+        document.body.append(element);
+        await loaded;
+        return element;
+      }
+
+      async function runScript(src, attributes) {
+        window.ran = null;
+        await load("script", {...attributes, src});
+        return marked(window.ran);
+      }
+
+      const codeOf = (text, before = "") => `${before}window.ran = "${text}";`;
+
+      add_task(async function test_script_of_a_blob() {
+        const code = codeOf("a" + T("in") + "b");
+        for (const [what, url, expected] of [
+          ["one text", urlOf(code), "a«in»b"],
+          ["characters of several bytes", urlOf(codeOf("é" + T("in\u{1F600}é") + "b", "/*é\u{1F600}*/")), "é«in\u{1F600}é»b"],
+          ["a byte order mark", urlOf("\uFEFF" + code), "a«in»b"],
+          ["several parts", urlOf("window.ran", ' = "é', T("in"), new TextEncoder().encode("é"), new Blob([T("two"), '"'])), "é«in»é«two»"],
+          ["a part of a blob", URL.createObjectURL(new Blob(["é--", code, "--"]).slice(4, -2, type)), "a«in»b"],
+          ["line breaks of the system", URL.createObjectURL(new Blob(["//\r\n\r\n" + code], {type, endings: "native"})), "a«in»b"],
+          ["no input", urlOf(codeOf("a")), "a"],
+        ]) {
+          is(await runScript(url), expected, `a script of ${what}`);
+          is(await runScript(url, {type: "module"}), expected, `a module of ${what}`);
+        }
+      });
+
+      // The browser reads the address of a script by itself. Only a read of the page
+      // is a step of a flow.
+      add_task(async function test_address_that_the_page_does_not_read() {
+        const stepsOf = str => Array.from(str.taint, ({flow}) => flow.map(({operation}) => operation)).flat();
+        const code = codeOf("a" + T("in") + "b");
+        for (const [what, src] of [["data:", "data:text/javascript," + code], ["blob:", urlOf(code)]]) {
+          for (const attributes of [{}, {type: "module"}]) {
+            const script = await load("script", {...attributes, src});
+            is(marked(window.ran), "a«in»b", `a script of a ${what} URL`);
+            ok(!stepsOf(window.ran).includes("element.attribute"), `no read in the flow of a ${what} URL, ${JSON.stringify(attributes)}`);
+            ok(stepsOf(script.src).includes("element.attribute"), `script.src is a read, ${what}`);
+            ok(stepsOf(script.getAttribute("src")).includes("element.attribute"), `getAttribute() is a read, ${what}`);
+          }
+        }
+        const frame = await load("iframe", {src: "data:text/html," + T("in")});
+        ok(stepsOf(frame.src).includes("element.attribute"), "iframe.src is a read");
+      });
+
+      const READ = "XMLHttpRequest.response";
+
+      // A stream comes in pieces of 4,096 bytes, whose bounds are inside of a
+      // character here.
+      const LONG = [0, 1, 2, 3].map(pad => "x".repeat(pad) + "\u{1F600}".repeat(2500));
+
+      add_task(async function test_long_blob() {
+        for (const [pad, long] of LONG.entries()) {
+          is(await runScript(urlOf(codeOf("é" + T("in") + "b", `/*${long}*/`))), "é«in»b", `a long script with ${pad} characters in front`);
+        }
+        // An input that is longer than a piece stays one range.
+        const input = "x\u{1F600}".repeat(1800);
+        is(await runScript(urlOf(codeOf("é" + T(input)))), `é«${input}»`, "a long input");
+        is(window.ran.taint.length, 1, "the ranges of a long input");
+        // A longer one is code and no value. Its pieces have to be one range for
+        // this to be seen.
+        const code = "x".repeat(10001);
+        is(await runScript(urlOf(codeOf("a" + T(code)))), "a" + code, "an input that is too long for a value");
+      });
+
+      add_task(async function test_script_of_a_data_url() {
+        for (const [what, url, expected] of [
+          ["plain", "data:text/javascript," + codeOf("a" + T("in") + "b"), "a«in»b"],
+          ["escaped", "data:text/javascript;charset=utf-8," + encodeURIComponent(codeOf("é" + T("in é") + "%")), "é«in é»%"],
+          ["not escaped", "data:text/javascript;charset=utf-8," + codeOf("é" + T("iné") + "b"), "é«iné»b"],
+          // Twelve bytes in front of the input, three in it: groups of its own.
+          ["base64", "data:text/javascript;base64," + btoa("window.ran='" + T("inp") + "';"), "«inp»"],
+          ["without an input", "data:text/javascript," + codeOf("a%41"), "aA"],
+        ]) {
+          is(await runScript(url), expected, `a data: URL, ${what}`);
+        }
+      });
+
+      // Code that the page fetched has a source on each character. Its literals
+      // show only what an attacker can fill, and the Blob tells the whole flow.
+      add_task(async function test_fetched_code() {
+        const F = text => String.tainted(text, "fetch.text()");
+        const dataOf = code => "data:text/javascript;charset=utf-8," + encodeURIComponent(code);
+        const reports = [];
+        const listen = ({detail}) => { reports.push(detail); };
+        addEventListener("__taintreport", listen);
+        for (const [what, code, expected] of [
+          ["fetched code", F(codeOf("own")), "own"],
+          ["fetched code with an input", F('window.ran = "a') + T("in") + F('b"'), "a«in»b"],
+        ]) {
+          reports.length = 0;
+          const url = urlOf(code);
+          const report = reports.find(({sink}) => sink == "Blob");
+          is(report?.str.taint[0].flow.at(-1).operation, "fetch.text()", `the report of ${what}`);
+          is(await runScript(url), expected, `a script of ${what}`);
+          is(await runScript(url, {type: "module"}), expected, `a module of ${what}`);
+          is(await runScript(dataOf(code)), expected, `a data: URL of ${what}`);
+        }
+        removeEventListener("__taintreport", listen);
+      });
+
+      // These read their address with the mark of its attribute.
+      add_task(async function test_other_elements() {
+        for (const [text, expected] of [["own", "own"], ["a" + T("in"), "a«in»"]]) {
+          const url = "data:text/javascript," + codeOf(text);
+          const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          const script = document.createElementNS("http://www.w3.org/2000/svg", "script");
+          script.setAttribute("href", url);
+          window.ran = null;
+          const loaded = new Promise(resolve => { script.onload = resolve; });
+          svg.append(script);
+          document.body.append(svg);
+          await loaded;
+          is(marked(window.ran), expected, `a script in an image, ${expected}`);
+
+          const module = url + "//module";
+          const link = Object.assign(document.createElement("link"), {rel: "modulepreload", href: module});
+          document.head.append(link);
+          is(await runScript(module, {type: "module"}), expected, `a module that is loaded ahead, ${expected}`);
+        }
+      });
+
+      add_task(async function test_request_for_a_data_url() {
+        const request = new XMLHttpRequest();
+        request.open("GET", "data:text/plain;charset=utf-8,é" + T("in") + "b");
+        await new Promise(resolve => {
+          request.onload = resolve;
+          request.send();
+        });
+        is(marked(request.responseText, READ), "é«in»b", "a request for a data: URL");
+      });
+
+      add_task(async function test_request() {
+        for (const [pad, long] of ["", ...LONG].entries()) {
+          const request = new XMLHttpRequest();
+          request.open("GET", urlOf(long + "é" + T("in") + "b"));
+          await new Promise(resolve => {
+            request.onload = resolve;
+            request.send();
+          });
+          is(marked(request.responseText, READ).slice(long.length), "é«in»b", `a request for a blob: URL, text ${pad}`);
+        }
+      });
+
+      // The encoding that the document names is not the one that the parser
+      // began with, that of the page, so it decodes the text once more.
+      add_task(async function test_document_with_another_encoding() {
+        for (const before of ["", "é", "<!--" + "x".repeat(900) + "-->"]) {
+          const html = `<!doctype html>${before}<meta charset="windows-1252"><body><p>é${T("in")}b</p>é${T("two")}`;
+          const frame = await load("iframe", {src: URL.createObjectURL(new Blob([html], {type: "text/html"}))});
+          is(frame.contentDocument.characterSet, "windows-1252", "the encoding");
+          is(marked(frame.contentDocument.querySelector("p").textContent), "Ã©«in»b", `a text after ${before.slice(0, 8)}`);
+          is(marked(frame.contentDocument.body.textContent).slice(-7), "Ã©«two»", `the text behind it, after ${before.slice(0, 8)}`);
+        }
+      });
+
+      // Without an encoding of its own or of its page the parser begins with UTF-8,
+      // guesses another one after 1,024 bytes, and decodes them once more.
+      add_task(async function test_document_without_an_encoding() {
+        const code = String(marked).replace(/[^\0-\x7f]/g, c => "\\u" + c.charCodeAt().toString(16).padStart(4, "0"));
+        const html = `<p>é${T("in")}b</p>${"<i>é</i>".repeat(300)}<script>${code};
+          parent.postMessage([document.characterSet, marked(document.querySelector("p").textContent)].join(), "*");</` + "script>";
+        const answer = new Promise(resolve => {
+          addEventListener("message", ({data}) => resolve(data), {once: true});
+        });
+        const frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.src = URL.createObjectURL(new Blob([html], {type: "text/html"}));
+        document.body.append(frame);
+        is(await answer, "windows-1252,Ã©«in»b", "a document whose encoding is guessed");
+      });
+
+      add_task(async function test_document() {
+        for (const [pad, long] of ["", ...LONG].entries()) {
+          const html = `<!doctype html><meta charset="utf-8"><body><!--${long}--><p title="é${T("own")}">é${T("in")}b</p>`;
+          const frame = await load("iframe", {src: URL.createObjectURL(new Blob([html], {type: "text/html"}))});
+          const p = frame.contentDocument.querySelector("p");
+          is(marked(p.textContent), "é«in»b", `a document of a blob: URL, text ${pad}`);
+          is(marked(p.title, "element.attribute"), "é«own»", `its attribute, text ${pad}`);
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

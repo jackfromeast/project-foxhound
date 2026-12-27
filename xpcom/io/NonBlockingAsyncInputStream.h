@@ -13,6 +13,7 @@
 #include "nsICloneableInputStream.h"
 #include "nsIIPCSerializableInputStream.h"
 #include "nsISeekableStream.h"
+#include "nsITaintawareInputStream.h"
 
 // This class aims to wrap a non-blocking and non-async inputStream and expose
 // it as nsIAsyncInputStream.
@@ -25,7 +26,8 @@ namespace mozilla {
 class NonBlockingAsyncInputStream final : public nsIAsyncInputStream,
                                           public nsICloneableInputStream,
                                           public nsIIPCSerializableInputStream,
-                                          public nsISeekableStream {
+                                          public nsISeekableStream,
+                                          public nsITaintawareInputStream {
  public:
   NS_DECL_THREADSAFE_ISUPPORTS
   NS_DECL_NSIINPUTSTREAM
@@ -34,6 +36,7 @@ class NonBlockingAsyncInputStream final : public nsIAsyncInputStream,
   NS_DECL_NSIIPCSERIALIZABLEINPUTSTREAM
   NS_DECL_NSISEEKABLESTREAM
   NS_DECL_NSITELLABLESTREAM
+  NS_DECL_NSITAINTAWAREINPUTSTREAM
 
   // |aInputStream| must be a non-blocking, non-async inputSteam.
   static nsresult Create(already_AddRefed<nsIInputStream> aInputStream,
@@ -57,6 +60,7 @@ class NonBlockingAsyncInputStream final : public nsIAsyncInputStream,
       mWeakIPCSerializableInputStream;
   nsISeekableStream* MOZ_NON_OWNING_REF mWeakSeekableInputStream;
   nsITellableStream* MOZ_NON_OWNING_REF mWeakTellableInputStream;
+  nsITaintawareInputStream* MOZ_NON_OWNING_REF mWeakTaintawareInputStream;
 
   Mutex mLock;
 

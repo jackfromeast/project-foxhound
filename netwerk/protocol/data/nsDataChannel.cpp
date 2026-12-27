@@ -38,8 +38,8 @@ const nsACString& Unescape(const nsACString& aStr, nsACString& aBuffer,
   MOZ_ASSERT(rv);
 
   bool appended = false;
-  *rv = NS_UnescapeURL(aStr.Data(), aStr.Length(), /* aFlags = */ 0, aBuffer,
-                       appended, mozilla::fallible);
+  *rv = NS_UnescapeURL(aStr.Data(), aStr.Length(), aStr.Taint(),
+                       /* aFlags = */ 0, aBuffer, appended, mozilla::fallible);
   if (NS_FAILED(*rv) || !appended) {
     return aStr;
   }

@@ -38,4 +38,13 @@ SafeStringTaint TaintOfBytes(std::string_view text, const StringTaint& taint,
 SafeStringTaint TaintOfCharacters(std::string_view text,
                                   const StringTaint& taint);
 
+// The taint of the |written| units, UTF-16 or bytes, that a decoder made of
+// |chunk|, a piece of a stream. |taint| counts the bytes of the piece. Its
+// first character can have begun in the piece before, its last one can end in
+// the next piece, and a byte order mark is left out. In the |last| piece a
+// character without its end became a replacement character.
+SafeStringTaint TaintOfDecoded(std::string_view chunk, const StringTaint& taint,
+                               uint32_t written, bool toUTF16,
+                               bool last = false);
+
 #endif

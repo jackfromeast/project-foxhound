@@ -665,9 +665,11 @@ nsresult nsFrameLoader::ReallyStartLoadingInternal() {
       loadState->SetPolicyContainer(policyContainer);
     }
 
+    // Foxhound: a mark of the attribute would be one of the whole document.
     nsAutoString srcdoc;
     bool isSrcdoc = mOwnerContent->IsHTMLElement(nsGkAtoms::iframe) &&
-                    mOwnerContent->GetAttr(nsGkAtoms::srcdoc, srcdoc);
+                    mOwnerContent->GetAttr(nsGkAtoms::srcdoc, srcdoc,
+                                           /* doTainting = */ false);
 
     if (isSrcdoc) {
       loadState->SetSrcdocData(srcdoc);
@@ -2316,10 +2318,12 @@ void nsFrameLoader::GetURL(nsString& aURL, nsIPrincipal** aTriggeringPrincipal,
   nsCOMPtr<nsIPolicyContainer> policyContainer =
       mOwnerContent->GetPolicyContainer();
 
+  // Foxhound: a mark of the attribute would be one of the whole document of a
+  // data: URL.
   if (mOwnerContent->IsHTMLElement(nsGkAtoms::object)) {
-    mOwnerContent->GetAttr(nsGkAtoms::data, aURL);
+    mOwnerContent->GetAttr(nsGkAtoms::data, aURL, /* doTainting = */ false);
   } else {
-    mOwnerContent->GetAttr(nsGkAtoms::src, aURL);
+    mOwnerContent->GetAttr(nsGkAtoms::src, aURL, /* doTainting = */ false);
     if (RefPtr<nsGenericHTMLFrameElement> frame =
             do_QueryObject(mOwnerContent)) {
       nsCOMPtr<nsIPrincipal> srcPrincipal = frame->GetSrcTriggeringPrincipal();

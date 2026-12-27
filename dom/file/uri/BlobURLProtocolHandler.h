@@ -74,6 +74,10 @@ class BlobURLProtocolHandler final : public nsIProtocolHandler,
 
   static bool HasDataEntryTypeBlob(const nsACString& aUri);
 
+  // Foxhound: the taint of the text behind a blob URL that this process made,
+  // by bytes. A blob from another process has none.
+  static SafeStringTaint GetTaint(const nsACString& aUri);
+
   static bool GetDataEntry(const nsACString& aUri, BlobImpl** aBlobImpl,
                            nsIPrincipal* aLoadingPrincipal,
                            nsIPrincipal* aTriggeringPrincipal,

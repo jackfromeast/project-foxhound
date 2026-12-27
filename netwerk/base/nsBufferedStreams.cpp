@@ -301,6 +301,7 @@ NS_INTERFACE_MAP_BEGIN(nsBufferedInputStream)
                                      mIsAsyncInputStreamLength)
   NS_INTERFACE_MAP_ENTRY_CONDITIONAL(nsIInputStreamLengthCallback,
                                      mIsAsyncInputStreamLength)
+  NS_INTERFACE_MAP_ENTRY_CONDITIONAL(nsITaintawareInputStream, mIsTaintaware)
   NS_IMPL_QUERY_CLASSINFO(nsBufferedInputStream)
 NS_INTERFACE_MAP_END_INHERITING(nsBufferedStream)
 
@@ -341,6 +342,11 @@ nsBufferedInputStream::Init(nsIInputStream* stream, uint32_t bufferSize) {
   {
     nsCOMPtr<nsIAsyncInputStreamLength> stream = do_QueryInterface(mStream);
     mIsAsyncInputStreamLength = !!stream;
+  }
+
+  {
+    nsCOMPtr<nsITaintawareInputStream> stream = do_QueryInterface(mStream);
+    mIsTaintaware = !!stream;
   }
 
   return NS_OK;
@@ -435,6 +441,30 @@ nsBufferedInputStream::Read(char* buf, uint32_t count, uint32_t* result) {
 NS_IMETHODIMP
 nsBufferedInputStream::ReadSegments(nsWriteSegmentFun writer, void* closure,
                                     uint32_t count, uint32_t* result) {
+  return ReadSegmentsInternal(writer, nullptr, closure, count, result);
+}
+
+NS_IMETHODIMP
+nsBufferedInputStream::TaintedReadSegments(nsWriteTaintedSegmentFun writer,
+                                           void* closure, uint32_t count,
+                                           uint32_t* result) {
+  return ReadSegmentsInternal(nullptr, writer, closure, count, result);
+}
+
+NS_IMETHODIMP
+nsBufferedInputStream::TaintedRead(char* buf, uint32_t count,
+                                   StringTaint* taint, uint32_t* result) {
+  if (mBufferDisabled) {
+    return Read(buf, count, result);
+  }
+  TaintedBuffer buffer(buf, taint);
+  return TaintedReadSegments(NS_TaintedCopySegmentToBuffer, &buffer, count,
+                             result);
+}
+
+nsresult nsBufferedInputStream::ReadSegmentsInternal(
+    nsWriteSegmentFun writer, nsWriteTaintedSegmentFun taintedWriter,
+    void* closure, uint32_t count, uint32_t* result) {
   *result = 0;
 
   if (!mStream) {
@@ -447,8 +477,14 @@ nsBufferedInputStream::ReadSegments(nsWriteSegmentFun writer, void* closure,
     uint32_t amt = std::min(count, mFillPoint - mCursor);
     if (amt > 0) {
       uint32_t read = 0;
-      rv = writer(static_cast<nsIBufferedInputStream*>(this), closure,
-                  mBuffer + mCursor, *result, amt, &read);
+      if (writer) {
+        rv = writer(static_cast<nsIBufferedInputStream*>(this), closure,
+                    mBuffer + mCursor, *result, amt, &read);
+      } else {
+        rv = taintedWriter(this, closure, mBuffer + mCursor, *result, amt,
+                           mBufferTaint.safeSubTaint(mCursor, mCursor + amt),
+                           &read);
+      }
       if (NS_FAILED(rv)) {
         // errors returned from the writer end here!
         rv = NS_OK;
@@ -498,12 +534,25 @@ nsBufferedInputStream::Fill() {
     // b               c         f     s
     memcpy(mBuffer, mBuffer + mCursor, rem);
   }
+  if (mBufferTaint.hasTaint()) {
+    mBufferTaint = mBufferTaint.safeSubTaint(mCursor, mCursor + rem);
+  }
   mBufferStartOffset += mCursor;
   mFillPoint = rem;
   mCursor = 0;
 
   uint32_t amt;
-  rv = Source()->Read(mBuffer + mFillPoint, mBufferSize - mFillPoint, &amt);
+  if (mIsTaintaware) {
+    nsCOMPtr<nsITaintawareInputStream> source = do_QueryInterface(mStream);
+    SafeStringTaint taint;
+    rv = source->TaintedRead(mBuffer + mFillPoint, mBufferSize - mFillPoint,
+                             &taint, &amt);
+    if (NS_SUCCEEDED(rv)) {
+      mBufferTaint.concat(taint, mFillPoint);
+    }
+  } else {
+    rv = Source()->Read(mBuffer + mFillPoint, mBufferSize - mFillPoint, &amt);
+  }
   if (NS_FAILED(rv)) {
     return rv;
   }

@@ -5,6 +5,7 @@
 #include "nsStreamLoader.h"
 #include "nsIInputStream.h"
 #include "nsIChannel.h"
+#include "nsITaintawareInputStream.h"
 #include "nsError.h"
 #include "mozilla/ProfilerLabels.h"
 
@@ -42,6 +43,12 @@ NS_IMETHODIMP
 nsStreamLoader::GetRequest(nsIRequest** aRequest) {
   nsCOMPtr<nsIRequest> req = mRequest;
   req.forget(aRequest);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsStreamLoader::GetTaint(StringTaint* aTaint) {
+  *aTaint = mTaint.safeCopy();
   return NS_OK;
 }
 
@@ -117,17 +124,35 @@ nsresult nsStreamLoader::WriteSegmentFun(nsIInputStream* inStr, void* closure,
   return NS_OK;
 }
 
+nsresult nsStreamLoader::WriteTaintedSegmentFun(
+    nsITaintawareInputStream* inStr, void* closure, const char* fromSegment,
+    uint32_t toOffset, uint32_t count, const StringTaint& taint,
+    uint32_t* writeCount) {
+  nsStreamLoader* self = (nsStreamLoader*)closure;
+  self->mTaint.concat(taint, self->mData.length());
+  return WriteSegmentFun(nullptr, closure, fromSegment, toOffset, count,
+                         writeCount);
+}
+
 NS_IMETHODIMP
 nsStreamLoader::OnDataAvailable(nsIRequest* request, nsIInputStream* inStr,
                                 uint64_t sourceOffset, uint32_t count) {
   uint32_t countRead;
-  nsresult rv = inStr->ReadSegments(WriteSegmentFun, this, count, &countRead);
+  nsCOMPtr<nsITaintawareInputStream> taintStream = do_QueryInterface(inStr);
+  nsresult rv =
+      taintStream
+          ? taintStream->TaintedReadSegments(WriteTaintedSegmentFun, this,
+                                             count, &countRead)
+          : inStr->ReadSegments(WriteSegmentFun, this, count, &countRead);
   NS_ENSURE_SUCCESS(rv, rv);
   mBytesRead += countRead;
   return NS_OK;
 }
 
-void nsStreamLoader::ReleaseData() { mData.clearAndFree(); }
+void nsStreamLoader::ReleaseData() {
+  mData.clearAndFree();
+  mTaint.clear();
+}
 
 NS_IMETHODIMP
 nsStreamLoader::CheckListenerChain() { return NS_OK; }

@@ -29,7 +29,9 @@ and [String functions](https://developer.mozilla.org/en/docs/Web/JavaScript/Refe
 
 Taint offsets in a UTF-8 Gecko string count UTF-16 characters, as in the JavaScript string it came from (`taint/TaintUTF8.h`). A port keeps the taint of its digits. The address of a document keeps the taint of the text that `history.replaceState`, `pushState` or `location.hash` made it of, wherever a page reads it: `location`, `document.URL`, `document.baseURI`, the `url` of a history entry and the `destination.url` of a navigate event. An input in the origin of that text is dropped, since a page can only write the origin that it has.
 
-Known gaps. On a page in a legacy encoding, the taint of a query that holds non-ASCII text can be on characters beside its own.
+A text that a page loads from a URL of its own keeps its taint: a `blob:` URL that the process of the page made, as a script, a module, a document or an `XMLHttpRequest`, and a `data:` URL as a script, a document or an `XMLHttpRequest`. Both also as the code of a worker, by `importScripts` and by `import`. A script keeps only what an attacker can fill, so code that the page fetched and loads from such a URL has no taint on its literals. `fetch()` and a worklet do not take it over, and neither does the document of a `data:` URL after a reload. A style sheet has no taint, wherever its text is from. A document keeps the taint of its text, and that of a `srcdoc` the taint of the attribute, with every source, as `innerHTML` does with the same text. A link or a form that opens a `data:` URL passes on only what an attacker can fill.
+
+Known gaps. On a page in a legacy encoding, the taint of a query that holds non-ASCII text can be on characters beside its own. In a stream with bytes that are no valid UTF-8, the characters behind them in the same piece, of at most 4,096 bytes, can have the taint of a neighbor.
 
 ## Languages
 

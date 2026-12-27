@@ -1,0 +1,112 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the document of a data: URL keeps the taint of its text</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = value => String.tainted(value, "location.hash");
+
+      // A string with the characters that come from an input between « and », and
+      // those with other marks between ‹ and ›. The frames have it too, since the
+      // page cannot look into them.
+      function marked(str) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          const [open, close] = flow.some(({operation}) => operation == "location.hash") ? "«»" : "‹›";
+          out += str.slice(at, begin) + open + str.slice(begin, end) + close;
+          at = end;
+        }
+        return out + str.slice(at);
+      }
+
+      // The text of its paragraph, one of its script, and the end of its address.
+      const documentOf = text => `<p>${text}</p><script>${marked};
+        parent.postMessage([document.querySelector("p").textContent, "${text}"].map(marked).join(), "*");</` + "script>";
+      const TYPE = "data:text/html;charset=utf-8,";
+
+      async function answerOf(add) {
+        const answer = new Promise(resolve => {
+          addEventListener("message", ({data}) => resolve(data), {once: true});
+        });
+        add();
+        return answer;
+      }
+
+      const add = (tag, attribute, url) => () => {
+        const element = document.createElement(tag);
+        element.setAttribute(attribute, url);
+        document.body.append(element);
+        return element;
+      };
+
+      add_task(async function test_document() {
+        for (const [what, url, expected] of [
+          ["escaped", TYPE + encodeURIComponent(documentOf("é" + T("in\u{1F600}") + "b")), "é«in\u{1F600}»b"],
+          ["not escaped", TYPE + documentOf("é" + T("in") + "b"), "é«in»b"],
+          ["with an encoding of its own", "data:text/html," + encodeURIComponent('<meta charset="utf-8">' + documentOf("é" + T("in") + "b")), "é«in»b"],
+          ["without an input", TYPE + encodeURIComponent(documentOf("own")), "own"],
+        ]) {
+          for (const [tag, attribute] of [["iframe", "src"], ["object", "data"], ["embed", "src"]]) {
+            is(await answerOf(add(tag, attribute, url)), `${expected},${expected}`, `${tag}, ${what}`);
+          }
+        }
+      });
+
+      // A link and a form read their address with the mark of the attribute, and
+      // that of the way to the element. Neither is one of the document.
+      add_task(async function test_link_and_form() {
+        const there = document.createElement("iframe");
+        there.name = "there";
+        document.body.append(there);
+        const SVG = "http://www.w3.org/2000/svg";
+        const goThere = {
+          link(url) {
+            const link = Object.assign(document.createElement("a"), {href: url, target: "there"});
+            document.body.append(link);
+            link.click();
+          },
+          "link that was looked up"(url) {
+            const div = document.body.appendChild(document.createElement("div"));
+            div.innerHTML = '<a id="looked-up" target="there"></a>';
+            document.querySelector("#looked-up").setAttribute("href", url);
+            document.getElementById("looked-up").click();
+            div.remove();
+          },
+          "link in an image"(url) {
+            const link = document.createElementNS(SVG, "a");
+            link.setAttribute("href", url);
+            link.setAttribute("target", "there");
+            document.body.appendChild(document.createElementNS(SVG, "svg")).append(link);
+            link.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+          },
+          form(url) {
+            const form = Object.assign(document.createElement("form"), {action: url, target: "there", method: "post"});
+            document.body.append(form);
+            form.submit();
+          },
+        };
+        const whole = T(TYPE + encodeURIComponent(documentOf("own")));
+        for (const [how, go] of Object.entries(goThere)) {
+          for (const [text, expected] of [["own", "own"], ["a" + T("in") + "b", "a«in»b"]]) {
+            const url = TYPE + encodeURIComponent(documentOf(text));
+            is(await answerOf(() => go(url)), `${expected},${expected}`, `a ${how}, ${expected}`);
+          }
+          is(await answerOf(() => go(whole)), "«own»,«own»", `a ${how} whose address is an input`);
+        }
+      });
+
+      add_task(async function test_navigation() {
+        const url = TYPE + encodeURIComponent(documentOf("a" + T("in")));
+        const frame = add("iframe", "src", "frame.html")();
+        await new Promise(resolve => { frame.onload = resolve; });
+        is(await answerOf(() => { frame.contentWindow.location = url; }), "a«in»,a«in»", "a frame that goes there");
+        const plain = TYPE + encodeURIComponent(documentOf("ain"));
+        is(await answerOf(() => { frame.src = plain; }), "ain,ain", "an equal text without an input");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -1,0 +1,130 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the code of a worker keeps its taint when it comes from a blob: or data: URL</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = value => String.tainted(value, "location.hash");
+      const type = "text/javascript";
+      const urlOf = (...parts) => URL.createObjectURL(new Blob(parts, {type}));
+
+      // A string with the characters that come from an input between « and », and
+      // those with other marks between ‹ and ›. The workers have it too.
+      function marked(str) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          const [open, close] = flow.some(({operation}) => operation == "location.hash") ? "«»" : "‹›";
+          out += str.slice(at, begin) + open + str.slice(begin, end) + close;
+          at = end;
+        }
+        return out + str.slice(at);
+      }
+
+      function answerOf(url, options) {
+        const worker = new Worker(url, options);
+        return new Promise((resolve, reject) => {
+          worker.onmessage = ({data}) => resolve(data);
+          worker.onerror = ({message}) => reject(new Error(message));
+        }).finally(() => worker.terminate());
+      }
+
+      // What a worker that is made of |parts| says about its own text.
+      const TELL = `const marked = ${marked};`;
+      const codeOf = (text, before = "") => `${before}${TELL}postMessage(marked("${text}"));`;
+
+      const TEXTS = [
+        ["one text", [codeOf("a" + T("in") + "b")], "a«in»b"],
+        ["characters of several bytes", [codeOf("é" + T("in\u{1F600}é") + "b", "/*é\u{1F600}*/")], "é«in\u{1F600}é»b"],
+        ["a byte order mark", ["\uFEFF" + codeOf("a" + T("in") + "b")], "a«in»b"],
+        ["several parts", [TELL, 'postMessage(marked("é', T("in"), new TextEncoder().encode("é"), T("two"), '"))'], "é«in»é«two»"],
+        ["no input", [codeOf("a")], "a"],
+      ];
+
+      add_task(async function test_worker_of_a_blob() {
+        for (const [what, parts, expected] of TEXTS) {
+          for (const kind of ["classic", "module"]) {
+            is(await answerOf(urlOf(...parts), {type: kind}), expected, `a ${kind} worker of ${what}`);
+          }
+        }
+      });
+
+      // Code that the page fetched has a source on each character. Its literals
+      // show only what an attacker can fill.
+      add_task(async function test_fetched_code() {
+        const F = text => String.tainted(text, "fetch.text()");
+        const [before, after] = codeOf("a|b").split("|");
+        for (const [code, expected] of [[F(codeOf("own")), "own"], [F(before) + T("in") + F(after), "a«in»b"]]) {
+          is(await answerOf(urlOf(code)), expected, `a worker of fetched code, ${expected}`);
+          is(await answerOf(urlOf(code), {type: "module"}), expected, `a module worker of fetched code, ${expected}`);
+        }
+      });
+
+      // A stream comes in pieces of 4,096 bytes, whose bounds are inside of a
+      // character here.
+      add_task(async function test_long_code() {
+        for (const pad of [0, 1, 2, 3]) {
+          const long = `/*${"x".repeat(pad)}${"\u{1F600}".repeat(2500)}*/`;
+          is(await answerOf(urlOf(codeOf("é" + T("in") + "b", long))), "é«in»b", `a long code with ${pad} characters in front`);
+        }
+      });
+
+      // The end of the blob is inside of the last character of a comment.
+      add_task(async function test_cut_character() {
+        const blob = new Blob([codeOf("a" + T("in") + "b"), "//", T("\u{1F600}")]);
+        is(await answerOf(URL.createObjectURL(blob.slice(0, -1, type))), "a«in»b", "a code that ends inside of a character");
+      });
+
+      add_task(async function test_revoked_url() {
+        const url = urlOf(codeOf("a" + T("in")));
+        const answer = answerOf(url);
+        URL.revokeObjectURL(url);
+        is(await answer, "a«in»", "a URL that is revoked at once");
+      });
+
+      add_task(async function test_import_scripts() {
+        const given = `self.given = "é${T("in")}b";`;
+        const load = (...urls) => answerOf(urlOf(`${TELL}importScripts(${urls.map(url => JSON.stringify(url))});postMessage(marked(given));`));
+        is(await load(urlOf(given)), "é«in»b", "importScripts of a blob: URL");
+        is(await load(urlOf("1"), urlOf(given)), "é«in»b", "the second of two");
+        is(await load(urlOf('self.given = "own";')), "own", "without an input");
+        const own = `const url = code => URL.createObjectURL(new Blob([code], {type: "${type}"}));`;
+        is(await answerOf(urlOf(`${TELL}${own}importScripts(url('self.given = "a${T("in")}"'));postMessage(marked(given));`)),
+           "a«in»", "a blob: URL that the worker made");
+        is(await answerOf(urlOf(`${TELL}importScripts("data:text/javascript,self.given='a${T("in")}'");postMessage(marked(given));`)),
+           "a«in»", "a data: URL in the code of the worker");
+        is(await answerOf(urlOf(`${TELL}importScripts("data:text/javascript,self.given='own'");postMessage(marked(given));`)),
+           "own", "a data: URL without an input");
+      });
+
+      add_task(async function test_import_of_a_module() {
+        const module = urlOf(`export default "é${T("in")}b";`);
+        is(await answerOf(urlOf(`import given from "${module}";${TELL}postMessage(marked(given));`), {type: "module"}),
+           "é«in»b", "a module that a worker imports");
+        is(await answerOf(urlOf(`${TELL}import("${module}").then(given => postMessage(marked(given.default)));`), {type: "module"}),
+           "é«in»b", "one that it imports later");
+      });
+
+      add_task(async function test_worker_in_a_worker() {
+        const inner = codeOf("a" + T("in"));
+        const outer = `const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(inner)}])));worker.onmessage = ({data}) => postMessage(data);`;
+        is(await answerOf(urlOf(outer)), "a«in»", "a worker that a worker makes");
+      });
+
+      add_task(async function test_worker_of_a_data_url() {
+        const text = "é" + T("in é") + "b";
+        for (const [what, url, expected] of [
+          ["escaped", "data:text/javascript;charset=utf-8," + encodeURIComponent(codeOf(text)), "é«in é»b"],
+          // The input begins and ends with a group of three bytes.
+          ["base64", "data:text/javascript;base64," + btoa("postMessage(JSON.stringify(Array.from('" + T("inp") + "'.taint,({begin,end})=>[begin,end])))"), "[[0,3]]"],
+          ["without an input", "data:text/javascript;charset=utf-8," + encodeURIComponent(codeOf("own")), "own"],
+        ]) {
+          is(await answerOf(url), expected, `a worker of a data: URL, ${what}`);
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

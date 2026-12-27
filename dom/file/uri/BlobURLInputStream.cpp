@@ -25,6 +25,7 @@ NS_INTERFACE_MAP_BEGIN(BlobURLInputStream)
   NS_INTERFACE_MAP_ENTRY(nsIInputStreamLength)
   NS_INTERFACE_MAP_ENTRY(nsIAsyncInputStreamLength)
   NS_INTERFACE_MAP_ENTRY(nsIInputStreamCallback)
+  NS_INTERFACE_MAP_ENTRY(nsITaintawareInputStream)
   NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsISupports, nsIAsyncInputStream)
 NS_INTERFACE_MAP_END
 
@@ -112,6 +113,9 @@ NS_IMETHODIMP BlobURLInputStream::Read(char* aBuffer, uint32_t aCount,
   if (mState == State::READY) {
     MOZ_ASSERT(mAsyncInputStream);
     nsresult rv = mAsyncInputStream->Read(aBuffer, aCount, aReadCount);
+    if (NS_SUCCEEDED(rv) && aReadCount) {
+      mReadCount += *aReadCount;
+    }
     if (NS_SUCCEEDED(rv) && aReadCount && !*aReadCount) {
       mState = State::CLOSED;
       ReleaseUnderlyingStream(lock);
@@ -127,6 +131,24 @@ NS_IMETHODIMP BlobURLInputStream::ReadSegments(nsWriteSegmentFun aWriter,
                                                uint32_t* aResult) {
   // This means the caller will have to wrap the stream in an
   // nsBufferedInputStream in order to use ReadSegments
+  return NS_ERROR_NOT_IMPLEMENTED;
+}
+
+// from nsITaintawareInputStream interface
+NS_IMETHODIMP BlobURLInputStream::TaintedRead(char* aBuffer, uint32_t aCount,
+                                              StringTaint* aTaint,
+                                              uint32_t* aReadCount) {
+  nsresult rv = Read(aBuffer, aCount, aReadCount);
+  if (NS_SUCCEEDED(rv)) {
+    MutexAutoLock lock(mStateMachineMutex);
+    *aTaint = mTaint.safeSubTaint(mReadCount - *aReadCount, mReadCount);
+  }
+  return rv;
+}
+
+NS_IMETHODIMP BlobURLInputStream::TaintedReadSegments(
+    nsWriteTaintedSegmentFun aWriter, void* aClosure, uint32_t aCount,
+    uint32_t* aResult) {
   return NS_ERROR_NOT_IMPLEMENTED;
 }
 
@@ -359,6 +381,8 @@ void BlobURLInputStream::RetrieveBlobData(const MutexAutoLock& aProofOfLock) {
 
   MOZ_ASSERT(mState == State::WAITING);
 
+  mTaint = BlobURLProtocolHandler::GetTaint(mBlobURLSpec);
+
   auto cleanupOnEarlyExit = MakeScopeExit([&] {
     mState = State::ERROR;
     if (NS_SUCCEEDED(mError)) {
@@ -522,6 +546,7 @@ nsresult BlobURLInputStream::StoreBlobImplStream(
     }
 
     blobImpl = slice;
+    mTaint = mTaint.safeSubTaint(start, end + 1);
   }
 
   mChannel->GetContentType(channelContentType);

@@ -45,6 +45,12 @@ static_assert(AttackerSourceBit("StorageEvent") != 0u &&
                   AttackerSourceBit("sessionStorage.getItem") != 0u,
               "stored sources must be in kAttackerSources");
 
+// AttackerSourceBit searches a list of names when it is called at run time, so
+// code that runs often compares with constants.
+inline constexpr uint32_t kReflectionSourceMask =
+    AttackerSourceBit("server.reflection");
+static_assert(kReflectionSourceMask != 0u);
+
 // A zone marks so many objects that only hold an input as a value, or whose
 // names come out of a cookie or the storage, such as the rows of a cache.
 inline constexpr uint32_t kMaxMarkedObjectsPerZone = 4096;

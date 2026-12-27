@@ -210,7 +210,7 @@ static bool MarkInputObject(JSContext* cx, HandleObject obj,
   }
   const bool canBeQuery =
       (ofKey && (attackerSourceMask & ~kStoredSourceMask) != 0u) ||
-      (attackerSourceMask & AttackerSourceBit("server.reflection")) != 0u;
+      (attackerSourceMask & kReflectionSourceMask) != 0u;
   if (table.count() >=
       (canBeQuery ? kMaxInputKeyObjectsPerZone : kMaxMarkedObjectsPerZone)) {
     zone->noteDroppedZoneMark();

@@ -120,8 +120,7 @@ uint32_t InputRank(uint32_t mask) {
   if ((mask & kMessageSourceMask) != 0u) {
     return 4;
   }
-  if ((mask & kCompareSourceMask & ~AttackerSourceBit("server.reflection")) !=
-      0u) {
+  if ((mask & kCompareSourceMask & ~kReflectionSourceMask) != 0u) {
     return 3;
   }
   if ((mask & kCompareSourceMask) != 0u) {

@@ -10070,8 +10070,43 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   sc->inputRecords.push_back(std::move(r));
 }
 
+// Foxhound: the shell has no events. It hands a taint report to the function
+// dispatchEvent of the global, if a test has put one there.
+static bool ShellTaintReport(JSContext* cx, const JS::TaintReport& report,
+                             MutableHandleValue detail) {
+  RootedObject global(cx, JS::CurrentGlobalOrNull(cx));
+  RootedValue dispatch(cx);
+  if (!JS_GetProperty(cx, global, "dispatchEvent", &dispatch) ||
+      !dispatch.isObject() || !JS::IsCallable(&dispatch.toObject())) {
+    return false;
+  }
+
+  RootedObject info(cx, JS_NewPlainObject(cx));
+  RootedObject event(cx, JS_NewPlainObject(cx));
+  RootedString sink(cx, JS_NewStringCopyZ(cx, report.sink));
+  RootedValue stack(cx, ObjectOrNullValue(report.stack));
+  if (!info || !event || !sink ||
+      !JS_DefineProperty(cx, info, "str", report.str, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, info, "sink", sink, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, info, "stack", stack, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, info, "timestamp", report.timestamp,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, event, "info", info, JSPROP_ENUMERATE)) {
+    return false;
+  }
+
+  RootedValue arg(cx, ObjectValue(*event));
+  RootedValue ignored(cx);
+  if (!JS_CallFunctionValue(cx, nullptr, dispatch, HandleValueArray(arg),
+                            &ignored)) {
+    return false;
+  }
+  detail.setObject(*info);
+  return true;
+}
+
 static const JS::InputReportCallbacks shellInputReportCallbacks = {
-    ShellInputReport, nullptr};
+    ShellInputReport, ShellTaintReport};
 
 static bool SetInputRecording(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);

@@ -165,6 +165,26 @@
         }
       });
 
+      // A text that is written anew gets one flow for each input, not the steps
+      // of every mark in it.
+      add_task(function test_steps_of_a_rewritten_text() {
+        // Each character has a range and a flow of its own.
+        const byCharacter = text => Array.from(text, (_, i) => text.slice(i, i + 1)).join("");
+        const input = length => byCharacter(T("a".repeat(length))) + byCharacter(T("b".repeat(length), "two"));
+        is(input(500).taint.length, 1000, "the input has a range for each character");
+        const longest = Math.max(...Array.from(input(500).taint, ({flow}) => flow.length));
+        const texts = {
+          "a parameter": new URLSearchParams("q=%FF" + input(500)).get("q"),
+          "a label of a host": new URL("https://" + input(20) + "é/").hostname,
+        };
+        for (const [what, text] of Object.entries(texts)) {
+          is(text.taint.length, 1, `${what} has one range`);
+          const flow = text.taint[0]?.flow ?? [];
+          isDeeply([...new Set(inputsOf(flow))].sort(), ["one", "two"], `${what} has both inputs`);
+          ok(flow.length <= 2 * longest + 10, `${what} has ${flow.length} steps, a character of it had at most ${longest}`);
+        }
+      });
+
       add_task(function test_two_inputs() {
         const sourceOf = (str, text) => {
           const at = str.indexOf(text);

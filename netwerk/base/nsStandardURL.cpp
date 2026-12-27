@@ -502,13 +502,10 @@ static SafeStringTaint NormalizedHostTaint(const nsACString& aBefore,
     }
   }
   SafeStringTaint out = aBefore.Taint().safeSubTaint(0, head);
-  SafeStringTaint rewritten;
-  for (const TaintRange& range : aBefore.Taint()) {
-    if (range.begin() < beforeLen - tail && range.end() > head) {
-      rewritten.overlay(0, afterLen - tail - head, range.flow());
-    }
-  }
-  out.concat(rewritten, head);
+  out.concat(
+      net_MergedTaint(aBefore.Taint().safeSubTaint(head, beforeLen - tail),
+                      afterLen - tail - head),
+      head);
   out.concat(aBefore.Taint().safeSubTaint(beforeLen - tail, beforeLen),
              afterLen - tail);
   return out;
@@ -568,10 +565,7 @@ static auto CoalesceDirs(const char* aSpec, char* aPath, StringTaint& aTaint) {
   const nsAutoCString before(aPath);
   auto result = net_CoalesceDirs(aPath);
   if (!before.Equals(aPath)) {
-    uint32_t offset = 0;
-    for (const char* at = aSpec; at != aPath; at++) {
-      offset += net_UTF16Length(*at);
-    }
+    const uint32_t offset = net_UTF16Length(Span(aSpec, aPath - aSpec));
     SafeStringTaint taint = CoalescedPathTaint(
         before, aTaint.safeSubTaint(offset, offset + before.Length()));
     aTaint.clearAfter(offset);
@@ -2676,6 +2670,10 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
   }
 
   out.Adopt(result);
+  if (taint.hasTaint()) {
+    // Foxhound: the text ends at a NUL, the taint does not.
+    taint.clearAfter(net_UTF16Length(out));
+  }
   out.AssignTaint(taint);
   return NS_OK;
 }

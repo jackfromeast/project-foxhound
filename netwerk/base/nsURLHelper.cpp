@@ -1134,6 +1134,34 @@ static void AssignMaybeInvalidUTF8String(const nsACString& aSource,
   }
 }
 
+SafeStringTaint net_MergedTaint(const StringTaint& aTaint, uint32_t aLength) {
+  SafeStringTaint merged;
+  nsTArray<const TaintOperation*> inputs;
+  for (const TaintRange& range : aTaint) {
+    bool hasNewInput = false;
+    for (TaintNode& node : range.flow()) {
+      const TaintOperation& operation = node.operation();
+      if (node.parent() && !operation.isSource()) {
+        continue;
+      }
+      const bool isKnown = std::any_of(
+          inputs.cbegin(), inputs.cend(), [&](const TaintOperation* aInput) {
+            return aInput == &operation ||
+                   (!strcmp(aInput->name(), operation.name()) &&
+                    aInput->arguments() == operation.arguments());
+          });
+      if (!isKnown) {
+        inputs.AppendElement(&operation);
+        hasNewInput = true;
+      }
+    }
+    if (hasNewInput) {
+      merged.overlay(0, aLength, range.flow());
+    }
+  }
+  return merged;
+}
+
 namespace mozilla {
 
 bool URLParams::Has(const nsACString& aName) {
@@ -1288,14 +1316,7 @@ void URLParams::DecodeString(const nsACString& aInput, nsACString& aOutput) {
     // it, so each of them gets all taint.
     const SafeStringTaint taint(aOutput.Taint());
     AssignMaybeInvalidUTF8String(aOutput, aOutput);
-    uint32_t length = 0;
-    for (const char c : Span(aOutput)) {
-      length += net_UTF16Length(c);
-    }
-    aOutput.Taint().clear();
-    for (const TaintRange& range : taint) {
-      aOutput.Taint().overlay(0, length, range.flow());
-    }
+    aOutput.AssignTaint(net_MergedTaint(taint, net_UTF16Length(aOutput)));
     return;
   }
   AssignMaybeInvalidUTF8String(aOutput, aOutput);

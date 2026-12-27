@@ -236,6 +236,10 @@ extern JS_PUBLIC_API void FlushJITAndCachesForInputObjects(JSContext* cx);
 // Drains the count of objects skipped in |zone| due to the per-zone mark cap.
 extern JS_PUBLIC_API uint32_t TakeDroppedZoneMarkCount(JS::Zone* zone);
 
+// Drains the count of objects in |zone| with more names of inputs than an
+// object keeps, so that each of their names counts as one of an input.
+extern JS_PUBLIC_API uint32_t TakeFullInputNamesCount(JS::Zone* zone);
+
 }  // namespace JS
 
 #endif  // js_friend_TaintInputReport_h

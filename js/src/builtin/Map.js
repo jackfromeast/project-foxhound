@@ -185,8 +185,8 @@ function MapGroupBy(items, callbackfn) {
       callFunction(std_Map_set, map, key, [value]);
     } else {
       DefineDataProperty(elements, elements.length, value);
+      MarkInputObjectOfOldKey(map, key);
     }
-    MaybeMarkInputObjectFromKey(map, key);
 
     // GroupBy, step 6.j.
     k += 1;

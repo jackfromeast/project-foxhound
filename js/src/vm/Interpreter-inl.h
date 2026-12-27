@@ -549,9 +549,8 @@ static MOZ_ALWAYS_INLINE bool InitElemOperation(JSContext* cx, jsbytecode* pc,
   MOZ_ASSERT(!val.isMagic(JS_ELEMENTS_HOLE));
 
   RootedId id(cx);
-  uint32_t keyMask = 0u;
-  TaintFlow keyFlow;
-  if (!ToPropertyKeyAndExtractTaint(cx, idval, &id, &keyMask, &keyFlow)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, idval, obj, &id, &keyMark)) {
     return false;
   }
 
@@ -559,8 +558,8 @@ static MOZ_ALWAYS_INLINE bool InitElemOperation(JSContext* cx, jsbytecode* pc,
   if (!DefineDataProperty(cx, obj, id, val, flags)) {
     return false;
   }
-  if (MOZ_UNLIKELY(keyMask != 0u)) {
-    return MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key);
+  if (MOZ_UNLIKELY(keyMark.isSome())) {
+    return MarkInputObject(cx, obj, std::move(*keyMark));
   }
   return true;
 }

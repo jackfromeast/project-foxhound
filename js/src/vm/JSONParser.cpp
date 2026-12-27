@@ -747,13 +747,16 @@ inline bool JSONFullParseHandlerAnyChar::finishObject(
     return false;
   }
 
-  if (jsonAttackerMask != 0 &&
-      !MaybeMarkInputObject(
-          cx, obj, jsonAttackerMask,
-          jsonKeyMask != 0u ? jsonKeyFlow : jsonRepresentativeFlow,
-          jsonKeyMask != 0u ? InputMarkVia::JsonParse
-                            : InputMarkVia::JsonValue)) {
-    return false;
+  if (jsonAttackerMask != 0) {
+    InputObjectMetadata mark;
+    mark.taintSourceMask = jsonAttackerMask;
+    mark.via = InputMarkVia::JsonParse;
+    mark.hasInputKey = mark.isEveryKeyInput = jsonKeyMask != 0u;
+    mark.representativeFlow =
+        jsonKeyMask != 0u ? jsonKeyFlow : jsonRepresentativeFlow;
+    if (!MarkInputObject(cx, obj, std::move(mark))) {
+      return false;
+    }
   }
 
   vp.setObject(*obj);

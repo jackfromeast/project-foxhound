@@ -323,9 +323,6 @@ function ObjectOrReflectDefineProperty(obj, propertyKey, attributes, strict) {
     result = DefineProperty(obj, propertyKey, attrs, undefined, undefined, strict);
   }
 
-  if (result) {
-    MaybeMarkInputObjectFromKey(obj, propertyKey);
-  }
   return result;
 }
 
@@ -426,8 +423,8 @@ function ObjectGroupBy(items, callbackfn) {
       DefineDataProperty(obj, key, [value]);
     } else {
       DefineDataProperty(elements, elements.length, value);
+      MarkInputObjectOfOldKey(obj, key);
     }
-    MaybeMarkInputObjectFromKey(obj, key);
 
     // GroupBy, step 6.j.
     k += 1;

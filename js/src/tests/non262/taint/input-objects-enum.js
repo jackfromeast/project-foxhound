@@ -103,13 +103,11 @@ function testDeleteDuringForIn() {
 }
 
 function testSameShapeDistinctFlows() {
-  const fromSearch = {};
+  const fromSearch = {beta: 2};
   fromSearch[String.tainted("alpha", "location.search")] = 1;
-  fromSearch.beta = 2;
 
-  const fromHash = {};
+  const fromHash = {beta: 2};
   fromHash[String.tainted("alpha", "location.hash")] = 1;
-  fromHash.beta = 2;
 
   function keysLoop(o) {
     let last = "";
@@ -128,7 +126,7 @@ function testSameShapeDistinctFlows() {
   }
 
   // Warm with unmarked object of matching property names first.
-  const clean = {alpha: 1, beta: 2};
+  const clean = {beta: 2, alpha: 1};
   for (let i = 0; i < 3000; i++) {
     assertNotTainted(keysLoop(clean));
     assertNotTainted(forInLoop(clean));
@@ -165,7 +163,11 @@ function testPrototypeChainAndWrappers() {
   // for...in observes the marked prototype on the chain.
   const seen = [];
   for (const k in child) {
-    assertHasSource(k, "location.hash", "proto for...in " + k);
+    if (k === "own") {
+      assertNotTainted(k);
+    } else {
+      assertHasSource(k, "location.hash", "proto for...in " + k);
+    }
     seen.push(k);
   }
   assertEq(seen.join(","), "own,inherited");
@@ -175,7 +177,7 @@ function testPrototypeChainAndWrappers() {
   const emptyMarkedProto = JSON.parse(String.tainted("{}", "location.search"));
   const childOfEmpty = Object.setPrototypeOf({onlyOwn: 1}, emptyMarkedProto);
   for (const k in childOfEmpty) {
-    assertHasSource(k, "location.search", "empty proto for...in " + k);
+    assertNotTainted(k);
   }
 
   // Same-realm scripted Proxy and cross-compartment wrapper.

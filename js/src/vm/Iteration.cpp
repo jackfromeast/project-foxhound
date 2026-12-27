@@ -952,29 +952,11 @@ NativeIterator::NativeIterator(JSContext* cx,
   // from |propIter| which will be tenured.
   AutoSelectGCHeap gcHeap(cx);
 
-  TaintFlow inputKeyFlow;
+  mozilla::Maybe<InputNamesOfListing> inputNames;
   if (MOZ_UNLIKELY(InputObjectsEnabled()) && objBeingIterated) {
-    JSObject* marked = nullptr;
-    if (forObjectKeys) {
-      marked = UnwrapInputObjectSource(objBeingIterated);
-      if (marked && !marked->hasFlag(ObjectFlag::IsInputObject)) {
-        marked = nullptr;
-      }
-    } else {
-      marked = FindInputObjectOnProtoChain(objBeingIterated);
-      if (!marked) {
-        JSObject* unwrapped = UnwrapInputObjectSource(objBeingIterated);
-        if (unwrapped && unwrapped != objBeingIterated) {
-          marked = FindInputObjectOnProtoChain(unwrapped);
-        }
-      }
-    }
-    if (marked) {
-      LookupInputKeyFlow(marked, &inputKeyFlow,
-                         forObjectKeys ? "Object.keys" : "for...in");
-    }
+    InputNamesOfListing::find(objBeingIterated, forObjectKeys, &inputNames);
   }
-  MOZ_ASSERT_IF(inputKeyFlow.head() != nullptr, !hasActualIndices);
+  MOZ_ASSERT_IF(inputNames.isSome(), !hasActualIndices);
 
   bool maybeNeedGC = !gc::IsInsideNursery(propIter);
   uint64_t gcNumber = cx->runtime()->gc.gcNumber();
@@ -985,9 +967,10 @@ NativeIterator::NativeIterator(JSContext* cx,
       *hadError = true;
       return;
     }
-    if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && str->length() > 0) {
-      Rooted<JSLinearString*> keyRoot(cx, str);
-      str = CloneAndTaintKey(cx, keyRoot, inputKeyFlow, gcHeap);
+    if (MOZ_UNLIKELY(inputNames.isSome())) {
+      Rooted<JSLinearString*> name(cx, str);
+      str = NameWithTaint(
+          cx, name, inputNames->taintOf(objBeingIterated, props[i]), gcHeap);
       if (!str) {
         *hadError = true;
         return;

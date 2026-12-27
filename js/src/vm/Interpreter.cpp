@@ -3154,11 +3154,10 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       }
 
       ReservedRooted<jsid> id(&rootId0);
-      uint32_t keyMask = 0u;
-      TaintFlow keyFlow;
+      mozilla::Maybe<InputObjectMetadata> keyMark;
       if (MOZ_UNLIKELY(InputObjectsEnabled())) {
-        if (!ToPropertyKeyAndExtractTaint(cx, REGS.stackHandleAt(-2), &id,
-                                          &keyMask, &keyFlow)) {
+        if (!ToPropertyKeyOfWrite(cx, REGS.stackHandleAt(-2), obj, &id,
+                                  &keyMark)) {
           goto error;
         }
       } else {
@@ -3171,9 +3170,8 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
                                      &succeeded)) {
         goto error;
       }
-      if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
-        if (!MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
-                                            InputMarkVia::Key)) {
+      if (MOZ_UNLIKELY(keyMark.isSome() && succeeded)) {
+        if (!MarkInputObjectOfReceiver(cx, receiver, keyMark)) {
           goto error;
         }
       }
@@ -3201,11 +3199,10 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       }
 
       ReservedRooted<jsid> id(&rootId0);
-      uint32_t keyMask = 0u;
-      TaintFlow keyFlow;
+      mozilla::Maybe<InputObjectMetadata> keyMark;
       if (MOZ_UNLIKELY(InputObjectsEnabled())) {
-        if (!ToPropertyKeyAndExtractTaint(cx, REGS.stackHandleAt(-3), &id,
-                                          &keyMask, &keyFlow)) {
+        if (!ToPropertyKeyOfWrite(cx, REGS.stackHandleAt(-3), nullptr, &id,
+                                  &keyMark)) {
           goto error;
         }
       } else {
@@ -3218,9 +3215,8 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
                                      &succeeded)) {
         goto error;
       }
-      if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
-        if (!MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
-                                            InputMarkVia::Key)) {
+      if (MOZ_UNLIKELY(keyMark.isSome() && succeeded)) {
+        if (!MarkInputObjectOfReceiver(cx, receiver, keyMark)) {
           goto error;
         }
       }
@@ -4859,9 +4855,8 @@ template bool js::DelElemOperation<false>(JSContext*, HandleValue, HandleValue,
 bool js::SetObjectElement(JSContext* cx, HandleObject obj, HandleValue index,
                           HandleValue value, bool strict) {
   RootedId id(cx);
-  uint32_t keyMask = 0u;
-  TaintFlow keyFlow;
-  if (!ToPropertyKeyAndExtractTaint(cx, index, &id, &keyMask, &keyFlow)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, index, obj, &id, &keyMark)) {
     return false;
   }
   RootedValue receiver(cx, ObjectValue(*obj));
@@ -4870,8 +4865,8 @@ bool js::SetObjectElement(JSContext* cx, HandleObject obj, HandleValue index,
                                  &succeeded)) {
     return false;
   }
-  if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
-    return MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key);
+  if (MOZ_UNLIKELY(keyMark.isSome() && succeeded)) {
+    return MarkInputObject(cx, obj, std::move(*keyMark));
   }
   return true;
 }
@@ -4880,9 +4875,9 @@ bool js::SetObjectElementWithReceiver(JSContext* cx, HandleObject obj,
                                       HandleValue index, HandleValue value,
                                       HandleValue receiver, bool strict) {
   RootedId id(cx);
-  uint32_t keyMask = 0u;
-  TaintFlow keyFlow;
-  if (!ToPropertyKeyAndExtractTaint(cx, index, &id, &keyMask, &keyFlow)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, index, TargetOfWrite(obj, receiver), &id,
+                            &keyMark)) {
     return false;
   }
   bool succeeded = false;
@@ -4890,9 +4885,8 @@ bool js::SetObjectElementWithReceiver(JSContext* cx, HandleObject obj,
                                  &succeeded)) {
     return false;
   }
-  if (MOZ_UNLIKELY(keyMask != 0u && succeeded)) {
-    return MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
-                                          InputMarkVia::Key);
+  if (MOZ_UNLIKELY(keyMark.isSome() && succeeded)) {
+    return MarkInputObjectOfReceiver(cx, receiver, keyMark);
   }
   return true;
 }
@@ -5066,17 +5060,16 @@ bool js::InitElemGetterSetterOperation(JSContext* cx, jsbytecode* pc,
                                        HandleObject obj, HandleValue idval,
                                        HandleObject val) {
   RootedId id(cx);
-  uint32_t keyMask = 0u;
-  TaintFlow keyFlow;
-  if (!ToPropertyKeyAndExtractTaint(cx, idval, &id, &keyMask, &keyFlow)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, idval, obj, &id, &keyMark)) {
     return false;
   }
 
   if (!InitGetterSetterOperation(cx, pc, obj, id, val)) {
     return false;
   }
-  if (MOZ_UNLIKELY(keyMask != 0u)) {
-    return MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key);
+  if (MOZ_UNLIKELY(keyMark.isSome())) {
+    return MarkInputObject(cx, obj, std::move(*keyMark));
   }
   return true;
 }

@@ -305,8 +305,8 @@ add_task(async function test_collections_edge_cases_and_gczeal() {
       let sawOwn = false;
       for (const k in child) {
         sawOwn = true;
-        if (k !== "ownProp" || k.taint.length === 0) {
-          throw new Error("empty marked proto for...in key untainted");
+        if (k !== "ownProp" || k.taint.length !== 0) {
+          throw new Error("a name of the page has the taint of the prototype");
         }
       }
       if (!sawOwn || "ownProp".taint.length !== 0) {

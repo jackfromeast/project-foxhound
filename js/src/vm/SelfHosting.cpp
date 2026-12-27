@@ -471,9 +471,8 @@ static bool intrinsic_DefineDataProperty(JSContext* cx, unsigned argc,
 
   RootedObject obj(cx, &args[0].toObject());
   RootedId id(cx);
-  uint32_t keyMask;
-  TaintFlow keyFlow;
-  if (!ToPropertyKeyAndExtractTaint(cx, args[1], &id, &keyMask, &keyFlow)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, args[1], obj, &id, &keyMark)) {
     return false;
   }
   RootedValue value(cx, args[2]);
@@ -509,7 +508,7 @@ static bool intrinsic_DefineDataProperty(JSContext* cx, unsigned argc,
   if (!DefineProperty(cx, obj, id, desc)) {
     return false;
   }
-  if (!MaybeMarkInputObject(cx, obj, keyMask, keyFlow, InputMarkVia::Key)) {
+  if (keyMark && !MarkInputObject(cx, obj, std::move(*keyMark))) {
     return false;
   }
 
@@ -529,7 +528,8 @@ static bool intrinsic_DefineProperty(JSContext* cx, unsigned argc, Value* vp) {
 
   RootedObject obj(cx, &args[0].toObject());
   RootedId id(cx);
-  if (!PrimitiveValueToId<CanGC>(cx, args[1], &id)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, args[1], obj, &id, &keyMark)) {
     return false;
   }
 
@@ -593,24 +593,27 @@ static bool intrinsic_DefineProperty(JSContext* cx, unsigned argc, Value* vp) {
     return result.reportError(cx, obj, id);
   }
 
-  if (result.ok() &&
-      !MaybeMarkInputObjectFromValue(cx, obj, args[1], InputMarkVia::Key)) {
+  if (keyMark && result.ok() &&
+      !MarkInputObject(cx, obj, std::move(*keyMark))) {
     return false;
   }
   args.rval().setBoolean(result.ok());
   return true;
 }
 
-static bool intrinsic_MaybeMarkInputObjectFromKey(JSContext* cx, unsigned argc,
-                                                  Value* vp) {
+// Marks an object or a Map for a key that it has already and that an input
+// could have been another one of.
+static bool intrinsic_MarkInputObjectOfOldKey(JSContext* cx, unsigned argc,
+                                              Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() == 2);
   MOZ_ASSERT(args[0].isObject());
 
   RootedObject obj(cx, &args[0].toObject());
-  InputMarkVia via =
-      obj->is<MapObject>() ? InputMarkVia::MapKey : InputMarkVia::Key;
-  if (!MaybeMarkInputObjectFromValue(cx, obj, args[1], via)) {
+  if (!MaybeMarkInputObjectFromValue(
+          cx, obj, args[1],
+          obj->is<MapObject>() ? InputMarkVia::MapKey : InputMarkVia::Key,
+          /* isNewKey = */ false)) {
     return false;
   }
   args.rval().setUndefined();
@@ -683,7 +686,8 @@ static bool intrinsic_PropagateInputObjectMarkIfMarked(JSContext* cx,
       const bool dstWasMarked = dst->hasFlag(ObjectFlag::IsInputObject);
       InputMarkVia via =
           dst->is<SetObject>() ? InputMarkVia::SetCopy : InputMarkVia::MapKey;
-      if (!PropagateInputObjectMark(cx, dst, src, via, !dstWasMarked)) {
+      if (!PropagateInputObjectMark(cx, dst, src, via, !dstWasMarked,
+                                    /* withNames = */ true)) {
         return false;
       }
     }
@@ -795,22 +799,14 @@ static bool intrinsic_GetNextMapEntryForIterator(JSContext* cx, unsigned argc,
   if (!done && MOZ_UNLIKELY(InputObjectsEnabled()) &&
       mapIterator->kind() != MapIteratorObject::Kind::Values) {
     MapObject* target = mapIterator->target();
-    TaintFlow flow;
+    mozilla::Maybe<InputNameTaints> taints;
     if (target->hasFlag(ObjectFlag::IsInputObject) &&
-        LookupInputKeyFlow(target, &flow)) {
-      Value keyVal = result->getDenseElement(0);
-      if (keyVal.isString() && keyVal.toString()->length() > 0) {
-        Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
-        if (!key) {
-          return false;
-        }
-        JSLinearString* copy = CloneAndTaintKey(
-            cx, key, TaintFlow::extend(flow, TaintOperation("Map.entries")));
-        if (!copy) {
-          return false;
-        }
-        result->setDenseElement(0, StringValue(copy));
+        LookupInputNames(target, &taints, "Map.entries")) {
+      RootedValue key(cx, result->getDenseElement(0));
+      if (!AddTaintOfName(cx, &key, *taints)) {
+        return false;
       }
+      result->setDenseElement(0, key);
     }
   }
 
@@ -846,22 +842,14 @@ static bool intrinsic_GetNextSetEntryForIterator(JSContext* cx, unsigned argc,
   bool done = SetIteratorObject::next(setIterator, result);
   if (!done && MOZ_UNLIKELY(InputObjectsEnabled())) {
     SetObject* target = setIterator->target();
-    TaintFlow flow;
+    mozilla::Maybe<InputNameTaints> taints;
     if (target->hasFlag(ObjectFlag::IsInputObject) &&
-        LookupInputKeyFlow(target, &flow)) {
-      Value keyVal = result->getDenseElement(0);
-      if (keyVal.isString() && keyVal.toString()->length() > 0) {
-        Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
-        if (!key) {
-          return false;
-        }
-        JSLinearString* copy = CloneAndTaintKey(
-            cx, key, TaintFlow::extend(flow, TaintOperation("Set.values")));
-        if (!copy) {
-          return false;
-        }
-        result->setDenseElement(0, StringValue(copy));
+        LookupInputNames(target, &taints, "Set.values")) {
+      RootedValue key(cx, result->getDenseElement(0));
+      if (!AddTaintOfName(cx, &key, *taints)) {
+        return false;
       }
+      result->setDenseElement(0, key);
     }
   }
 
@@ -1680,10 +1668,10 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
   RootedObject target(cx, &args[0].toObject());
   RootedObject from(cx, &args[1].toObject());
   RootedObject excludedItems(cx, args[2].toObjectOrNull());
-  const bool targetWasMarked = target->hasFlag(ObjectFlag::IsInputObject);
 
   if (from->is<NativeObject>() && target->is<PlainObject>() &&
       (!excludedItems || excludedItems->is<PlainObject>())) {
+    const InputMarkOfCopy mark(target, from);
     bool optimized;
     if (!CopyDataPropertiesNative(
             cx, target.as<PlainObject>(), from.as<NativeObject>(),
@@ -1693,8 +1681,7 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
     }
 
     if (optimized) {
-      if (!PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread,
-                                    !targetWasMarked)) {
+      if (!mark.finish(cx, target, InputMarkVia::Spread)) {
         return false;
       }
       args.rval().setNull();
@@ -1707,8 +1694,9 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
                           args.rval())) {
     return false;
   }
+  // The names in this list have their taint, for the script that copies them.
   return PropagateInputObjectMark(cx, target, from, InputMarkVia::Spread,
-                                  !targetWasMarked);
+                                  !target->hasFlag(ObjectFlag::IsInputObject));
 }
 
 static bool intrinsic_GetPropertySuppressed(JSContext* cx, unsigned argc,
@@ -1911,7 +1899,8 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     IntrinsicAddTaintOperation),
     JS_INLINABLE_FN("AddTaintOperationFull", taint_addTaintOperation<true>, 2,
                     0, IntrinsicAddTaintOperation),
-    JS_FN("AddTaintOperationToElements", taint_addTaintOperationToElements, 3, 0),
+    JS_FN("AddTaintOperationToElements", taint_addTaintOperationToElements, 3,
+          0),
     JS_INLINABLE_FN("ArrayIteratorPrototypeOptimizable",
                     intrinsic_ArrayIteratorPrototypeOptimizable, 0, 0,
                     IntrinsicArrayIteratorPrototypeOptimizable),
@@ -2095,8 +2084,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     intrinsic_IsTypedArrayConstructor, 1, 0,
                     IntrinsicIsTypedArrayConstructor),
     JS_FN("MapGetSuppressed", intrinsic_MapGetSuppressed, 2, 0),
-    JS_FN("MaybeMarkInputObjectFromKey", intrinsic_MaybeMarkInputObjectFromKey,
-          2, 0),
+    JS_FN("MarkInputObjectOfOldKey", intrinsic_MarkInputObjectOfOldKey, 2, 0),
     JS_INLINABLE_FN("NewArrayIterator", intrinsic_NewArrayIterator, 0, 0,
                     IntrinsicNewArrayIterator),
     JS_FN("NewAsyncIteratorHelper", intrinsic_NewAsyncIteratorHelper, 0, 0),

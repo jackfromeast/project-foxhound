@@ -3,9 +3,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// The keys of an input object carry its taint when an attacker can have chosen
-// one of them. Those of an object that only holds an input as a value are words
-// of the page.
+// The keys of an input object that an input wrote carry its taint. Those of an
+// object that only holds an input as a value are words of the page.
 
 const input = text => String.tainted(text, "location.search");
 // Text of a source that is no input, as the page's own markup is.
@@ -25,13 +24,15 @@ const WAYS = {
   },
 };
 
-function assertKeys(object, isInput, what) {
+// |ofPage| has the keys of the page in an object with a key of an input.
+function assertKeys(object, isInput, what, ofPage = []) {
   assertEq(isInputObject(object), true, what);
   for (const [way, keysOf] of Object.entries(WAYS)) {
     const keys = keysOf(object);
     assertEq(keys.length > 0, true, what);
     for (const key of keys) {
-      assertEq(key.taint.length > 0, isInput, `${what}, ${way}: ${key}`);
+      assertEq(key.taint.length > 0, isInput && !ofPage.includes(key),
+               `${what}, ${way}: ${key}`);
     }
   }
 }
@@ -67,11 +68,11 @@ function namesOfAnInput() {
   const query = Object.fromEntries([[input("view"), input("grid")]]);
   assertKeys(query, true, "a parsed query");
   assertKeys({[input("view")]: 1}, true, "a computed name");
-  assertKeys({page: 1, ...query}, true, "its names beside others");
-  assertKeys(Object.assign({href: input("/x")}, query), true, "both");
+  assertKeys({page: 1, ...query}, true, "its names beside others", ["page"]);
+  assertKeys(Object.assign({href: input("/x")}, query), true, "both", ["href"]);
   const later = {href: input("/x")};
   later[input("view")] = 1;
-  assertKeys(later, true, "a name after a value");
+  assertKeys(later, true, "a name after a value", ["href"]);
   assertKeys(deserialize(serialize(query)), true, "a clone");
   assertKeys(JSON.parse(JSON.stringify(query)), true, "a query through JSON");
   assertKeys(JSON.parse(input('{"a":1}')), true, "a JSON text");

@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include "mozilla/HashTable.h"
 #include "mozilla/ScopeExit.h"
 
 #include "jsapi.h"
@@ -10,6 +11,7 @@
 #include "js/Array.h"
 #include "js/PropertyAndElement.h"
 #include "jsapi-tests/tests.h"
+#include "vm/InputObject.h"
 
 // An operation gives no source by itself.
 static TaintOperation SourceOperation(const char* name) {
@@ -72,3 +74,46 @@ bool checkNames(const char* code, const char* operation) {
   return true;
 }
 END_TEST(testInputObject_NamesShareOneNode)
+
+// So do the parts of names of several inputs: one node for each input.
+BEGIN_TEST(testInputObject_PartsShareNodes) {
+  const bool wasEnabled = JS::GetInputObjectsEnabled();
+  JS::SetInputObjectsEnabled(true);
+  auto restore = mozilla::MakeScopeExit(
+      [wasEnabled] { JS::SetInputObjectsEnabled(wasEnabled); });
+
+  CHECK(defineInput("path", "location.pathname"));
+  CHECK(defineInput("query", "location.search"));
+  EXEC(
+      "var o = {[('x' + path + query).repeat(25)]: 1, [path + query]: 2, "
+      "plain: 3};");
+  JS::RootedValue names(cx);
+  EVAL("Object.keys(o)", &names);
+  JS::RootedObject array(cx, &names.toObject());
+
+  mozilla::HashSet<const TaintNode*> nodes;
+  JS::RootedValue name(cx);
+  uint32_t index = 0;
+  for (const size_t wanted : {js::InputNames::MaxParts, size_t(2), size_t(0)}) {
+    CHECK(JS_GetElement(cx, array, index++, &name));
+    size_t ranges = 0;
+    for (const TaintRange& range : JS_GetStringTaint(name.toString())) {
+      ranges++;
+      CHECK(nodes.put(range.flow().head()));
+    }
+    CHECK_EQUAL(ranges, wanted);
+  }
+  CHECK_EQUAL(nodes.count(), 2u);
+  return true;
+}
+
+bool defineInput(const char* name, const char* source) {
+  JS::RootedString text(cx, JS_NewStringCopyZ(cx, name));
+  CHECK(text);
+  JS_SetStringTaint(
+      cx, text,
+      SafeStringTaint(0, uint32_t(strlen(name)), SourceOperation(source)));
+  CHECK(JS_DefineProperty(cx, global, name, text, JSPROP_ENUMERATE));
+  return true;
+}
+END_TEST(testInputObject_PartsShareNodes)

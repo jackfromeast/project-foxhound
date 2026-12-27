@@ -268,14 +268,14 @@ function testIteratorsUniversalStubLiveAndExhausted() {
     cleanSet.forEach(v => { assertNotTainted(v); });
   }
 
-  // Marked Map and Set must bypass universal stub and clone non-atom tainted keys.
+  // Marked Map and Set must bypass universal stub and clone the keys of an input.
   const markedMap = new Map([
     [attacker("mx", "location.search"), "cleanVal"],
     ["", "emptyKeyVal"],
     ["other", attacker("taintedVal", "location.hash")],
   ]);
   for (const k of markedMap.keys()) {
-    if (k === "") {
+    if (k !== "mx") {
       assertNotTainted(k);
     } else {
       assertTainted(k);
@@ -283,16 +283,12 @@ function testIteratorsUniversalStubLiveAndExhausted() {
     }
   }
   for (const [k] of markedMap.entries()) {
-    if (k !== "") {
-      assertTainted(k);
-    }
+    assertEq(k.taint.length > 0, k === "mx");
   }
   const forEachKeys = [];
   markedMap.forEach((v, k) => {
     forEachKeys.push(k);
-    if (k !== "") {
-      assertTainted(k);
-    }
+    assertEq(k.taint.length > 0, k === "mx");
   });
   assertEq(forEachKeys.length, 3);
 
@@ -332,7 +328,7 @@ function testIteratorsUniversalStubLiveAndExhausted() {
   liveMap.set(attacker("third", "location.search"), 3);
   const step2 = mapIter.next();
   assertEq(step2.value, "second");
-  assertTainted(step2.value);
+  assertNotTainted(step2.value);
   const step3 = mapIter.next();
   assertEq(step3.value, "third");
   assertTainted(step3.value);
@@ -349,7 +345,7 @@ function testIteratorsUniversalStubLiveAndExhausted() {
   liveSet.add(attacker("third", "location.search"));
   const s2 = setIter.next();
   assertEq(s2.value, "second");
-  assertTainted(s2.value);
+  assertNotTainted(s2.value);
   const s3 = setIter.next();
   assertEq(s3.value, "third");
   assertTainted(s3.value);
@@ -454,7 +450,7 @@ function runGcSlice() {
     const u = s.union(new Set(["z"]));
     assertEq(isInputObject(u), true);
     for (const v of u.values()) {
-      assertTainted(v);
+      assertEq(v.taint.length > 0, v !== "z");
     }
   }
 }

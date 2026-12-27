@@ -47,7 +47,7 @@ add_task(async function test_input_object_budgets() {
     for (const name of ["compared_inputs", "other_keys", "other_inputs"]) {
       ok(batches.every(batch => !(name in batch)), `no event has an empty ${name}`);
     }
-    for (const name of ["reflection_values", "compared_inputs_budget"]) {
+    for (const name of ["object_names_cap", "reflection_values", "compared_inputs_budget"]) {
       ok(batches.every(batch => !(name in batch.dropped)), `no event has a ${name} of 0`);
     }
 
@@ -62,6 +62,15 @@ add_task(async function test_input_object_budgets() {
     await new Promise(resolve => setTimeout(resolve, 0));
     ok(batches.some(batch => batch.dropped.zone_mark_cap > 0),
        "per-zone mark cap is reported");
+
+    const names = {};
+    for (let i = 0; i <= 256; i++) {
+      names[input + i] = i;
+    }
+    is(location.search, input, "a source read flushes full tables of names");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    is(batches.at(-1).dropped.object_names_cap, 1,
+       "an object with more names of inputs than it tells is reported");
   } finally {
     window.removeEventListener("__inputreport", onReport);
     history.replaceState(null, "", originalURL);

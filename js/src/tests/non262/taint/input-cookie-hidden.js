@@ -117,20 +117,28 @@ function keysOfACookie() {
   }
 }
 
+// Other names of the object are told, unless nothing says which is which.
 function namesOfACookie() {
-  for (const make of [
-    () => ({[cookie("sid")]: 1}),
-    () => ({[cookie("sid")]: 1, [input("view")]: 2}),
-    () => ({[input("view")]: 2, [cookie("sid")]: 1}),
-    () => Object.assign({[input("view")]: 2}, {[cookie("sid")]: 1}),
-    () => again({[input("view")]: 2, [cookie("sid")]: 1}),
-    () => deserialize(serialize({[input("view")]: 2, [cookie("sid")]: 1})),
+  for (const [make, told] of [
+    [() => ({[cookie("sid")]: 1}), ""],
+    [() => ({[cookie("sid")]: 1, [input("view")]: 2}), "view"],
+    [() => ({[input("view")]: 2, [cookie("sid")]: 1}), "view"],
+    [() => Object.assign({[input("view")]: 2}, {[cookie("sid")]: 1}), "view"],
+    [() => again({[input("view")]: 2, [cookie("sid")]: 1}), ""],
+    [() => deserialize(serialize({[input("view")]: 2, [cookie("sid")]: 1})), ""],
   ]) {
     const object = make();
     assertEq(isOfCookie(Object.keys(object).find(key => key === "sid").taint[0].flow),
              true, `${make}`);
-    assertEq(countReads(object => { for (const key in object) object[key]; },
-                        object), 0, `${make}`);
+    setInputRecording(true);
+    for (let i = 0; i < ROUNDS; i++) {
+      for (const key in object) {
+        object[key];
+      }
+    }
+    const keys = drainInputRecords().map(record => record.key);
+    setInputRecording(false);
+    assertEq([...new Set(keys)].join(), told, `${make}`);
   }
 }
 

@@ -5,17 +5,17 @@
 #ifndef builtin_MapObject_h
 #define builtin_MapObject_h
 
+#include "mozilla/Maybe.h"
 #include "mozilla/MemoryReporting.h"
 
 #include "builtin/OrderedHashTableObject.h"
 #include "vm/JSObject.h"
 #include "vm/NativeObject.h"
 
-class TaintFlow;
-
 namespace js {
 
 enum class InputMarkVia : uint8_t;
+struct InputObjectMetadata;
 
 /*
  * Comparing two ropes for equality can fail. The js::HashTable template
@@ -197,12 +197,9 @@ class MapObject : public OrderedHashMapObject {
   [[nodiscard]] bool setWithHashableKey(JSContext* cx, const HashableValue& key,
                                         const Value& value);
 
-  [[nodiscard]] bool tryOptimizeCtorWithIterable(JSContext* cx,
-                                                 const Value& iterableVal,
-                                                 bool* optimized,
-                                                 uint32_t* outMask,
-                                                 TaintFlow* outFlow,
-                                                 InputMarkVia* outVia);
+  [[nodiscard]] bool tryOptimizeCtorWithIterable(
+      JSContext* cx, const Value& iterableVal, bool* optimized,
+      mozilla::Maybe<InputObjectMetadata>* outMark);
 
   static bool finishInit(JSContext* cx, HandleObject ctor, HandleObject proto);
 
@@ -327,11 +324,9 @@ class SetObject : public OrderedHashSetObject {
   [[nodiscard]] bool addHashableValue(JSContext* cx,
                                       const HashableValue& value);
 
-  [[nodiscard]] bool tryOptimizeCtorWithIterable(JSContext* cx,
-                                                 const Value& iterableVal,
-                                                 bool* optimized,
-                                                 uint32_t* outMask,
-                                                 TaintFlow* outFlow);
+  [[nodiscard]] bool tryOptimizeCtorWithIterable(
+      JSContext* cx, const Value& iterableVal, bool* optimized,
+      mozilla::Maybe<InputObjectMetadata>* outMark);
 
   static bool finishInit(JSContext* cx, HandleObject ctor, HandleObject proto);
 

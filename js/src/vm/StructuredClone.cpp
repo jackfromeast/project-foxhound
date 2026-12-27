@@ -2051,20 +2051,12 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
 
 static bool TaintIndexedDBCollectionKeys(JSContext* cx,
                                          MutableHandle<GCVector<Value>> entries,
-                                         size_t stride, const TaintFlow& flow) {
+                                         size_t stride,
+                                         InputNameTaints& taints) {
   for (size_t i = 0; i < entries.length(); i += stride) {
-    Value entry = entries[i];
-    if (entry.isString() && entry.toString()->length() > 0 &&
-        !entry.toString()->isTainted()) {
-      Rooted<JSLinearString*> key(cx, entry.toString()->ensureLinear(cx));
-      if (!key) {
-        return false;
-      }
-      JSLinearString* copy = CloneAndTaintKey(cx, key, flow);
-      if (!copy) {
-        return false;
-      }
-      entries[i].setString(copy);
+    if (entries[i].isString() && !entries[i].toString()->isTainted() &&
+        !AddTaintOfName(cx, entries[i], taints)) {
+      return false;
     }
   }
   return true;
@@ -2151,7 +2143,7 @@ bool JSStructuredCloneWriter::traverseObject(HandleObject obj, ESClass cls) {
 // value1 beginning and end.
 bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
   Rooted<GCVector<Value>> newEntries(context(), GCVector<Value>(context()));
-  TaintFlow idbKeyFlow;
+  mozilla::Maybe<InputNameTaints> nameTaints;
   const bool forIndexedDB =
       output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB;
   {
@@ -2160,7 +2152,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Map.entries");
+      LookupInputNames(unwrapped, &nameTaints, "Map.entries");
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->getKeysAndValuesInterleaved(&newEntries)) {
@@ -2170,8 +2162,8 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
   if (!context()->compartment()->wrap(context(), &newEntries)) {
     return false;
   }
-  if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow)) {
+  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, *nameTaints)) {
     return false;
   }
 
@@ -2197,7 +2189,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
 // before the next value is begun.
 bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
   Rooted<GCVector<Value>> keys(context(), GCVector<Value>(context()));
-  TaintFlow idbKeyFlow;
+  mozilla::Maybe<InputNameTaints> nameTaints;
   const bool forIndexedDB =
       output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB;
   {
@@ -2206,7 +2198,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Set.values");
+      LookupInputNames(unwrapped, &nameTaints, "Set.values");
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->keys(&keys)) {
@@ -2216,8 +2208,8 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
   if (!context()->compartment()->wrap(context(), &keys)) {
     return false;
   }
-  if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow)) {
+  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+      !TaintIndexedDBCollectionKeys(context(), &keys, 1, *nameTaints)) {
     return false;
   }
 

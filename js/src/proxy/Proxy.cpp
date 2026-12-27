@@ -535,14 +535,32 @@ bool js::ProxyGetProperty(JSContext* cx, HandleObject proxy, HandleId id,
   return Proxy::getInternal(cx, proxy, receiver, id, vp);
 }
 
+bool js::ProxyGetPropertyByTaintedKey(JSContext* cx, HandleObject proxy,
+                                      HandleValue receiver, HandleValue key,
+                                      MutableHandleValue vp) {
+  MOZ_ASSERT(IsTaintedKeyOfTrap(proxy, key));
+  AutoCheckRecursionLimit recursion(cx);
+  if (!recursion.check(cx)) {
+    return false;
+  }
+  RootedId id(cx);
+  return ToPropertyKey(cx, key, &id) &&
+         ScriptedProxyHandler::singleton.getByKey(cx, proxy, receiver, id, key,
+                                                  vp);
+}
+
 bool js::ProxyGetPropertyByValue(JSContext* cx, HandleObject proxy,
                                  HandleValue idVal, MutableHandleValue vp) {
+  RootedValue receiver(cx, ObjectValue(*proxy));
+  if (IsTaintedKeyOfTrap(proxy, idVal)) {
+    return ProxyGetPropertyByTaintedKey(cx, proxy, receiver, idVal, vp);
+  }
+
   RootedId id(cx);
   if (!ToPropertyKey(cx, idVal, &id)) {
     return false;
   }
 
-  RootedValue receiver(cx, ObjectValue(*proxy));
   return Proxy::getInternal(cx, proxy, receiver, id, vp);
 }
 

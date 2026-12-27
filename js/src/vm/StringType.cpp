@@ -1452,11 +1452,16 @@ JSString* js::ConcatStrings(
       // but not which one this range is, so record the side per range. Without it
       // a consumer replaying the flow cannot place the value back in its original
       // position when the operands' text does not identify them.
+      auto withSide = [&op](const char16_t* side) {
+        return std::make_shared<const TaintOperation>(
+            JS::TaintOperationConcatWithSide(op, side));
+      };
+      const SharedTaintOperation ofLeft = withSide(u"L");
+      const SharedTaintOperation ofRight = withSide(u"R");
       str->taint().extendPerRange([&](const TaintRange& range) {
-        const char16_t* side = range.end() <= leftLength     ? u"L"
-                               : range.begin() >= leftLength ? u"R"
-                                                             : u"LR";
-        return JS::TaintOperationConcatWithSide(op, side);
+        return range.end() <= leftLength     ? ofLeft
+               : range.begin() >= leftLength ? ofRight
+                                             : withSide(u"LR");
       });
     } else {
       str->taint().extend(op);

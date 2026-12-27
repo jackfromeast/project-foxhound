@@ -13,6 +13,7 @@
 #include "js/CharacterEncoding.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/PropertyDescriptor.h"    // JS::FromPropertyDescriptor
+#include "proxy/Proxy.h"
 #include "vm/EqualityOperations.h"    // js::SameValue
 #include "vm/Interpreter.h"           // js::Call
 #include "vm/JSFunction.h"
@@ -1108,6 +1109,13 @@ bool ScriptedProxyHandler::has(JSContext* cx, HandleObject proxy, HandleId id,
 bool ScriptedProxyHandler::get(JSContext* cx, HandleObject proxy,
                                HandleValue receiver, HandleId id,
                                MutableHandleValue vp) const {
+  return getByKey(cx, proxy, receiver, id, JS::UndefinedHandleValue, vp);
+}
+
+bool ScriptedProxyHandler::getByKey(JSContext* cx, HandleObject proxy,
+                                    HandleValue receiver, HandleId id,
+                                    HandleValue key,
+                                    MutableHandleValue vp) const {
   // Steps 2-4.
   RootedObject handler(cx, ScriptedProxyHandler::handlerObject(proxy));
   if (!handler) {
@@ -1128,12 +1136,15 @@ bool ScriptedProxyHandler::get(JSContext* cx, HandleObject proxy,
 
   // Step 7.
   if (trap.isUndefined()) {
+    if (IsTaintedKeyOfTrap(target, key)) {
+      return ProxyGetPropertyByTaintedKey(cx, target, receiver, key, vp);
+    }
     return GetProperty(cx, target, receiver, id, vp);
   }
 
   // Step 8.
-  RootedValue value(cx);
-  if (!IdToStringOrSymbol(cx, id, &value)) {
+  RootedValue value(cx, key);
+  if (value.isUndefined() && !IdToStringOrSymbol(cx, id, &value)) {
     return false;
   }
 

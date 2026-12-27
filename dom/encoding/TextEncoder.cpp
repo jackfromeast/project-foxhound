@@ -16,10 +16,7 @@ void TextEncoder::Encode(JSContext* aCx, JS::Handle<JSObject*> aObj,
                          ErrorResult& aRv) {
   JSAutoRealm ar(aCx, aObj);
   if (aUtf8String.isTainted()) {
-    RememberTaintedBytes(
-        mozilla::Span(reinterpret_cast<const uint8_t*>(aUtf8String.BeginReading()),
-                      aUtf8String.Length()),
-        aUtf8String.Taint());
+    RememberTaintedUtf8(aUtf8String);
   }
   JSObject* outView = Uint8Array::Create(aCx, aUtf8String, aRv);
   if (aRv.Failed()) {

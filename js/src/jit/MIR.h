@@ -5873,8 +5873,12 @@ class MBigIntPtrBitNot : public MUnaryInstruction, public NoTypePolicy::Data {
 class MConcat : public MBinaryInstruction,
                 public MixPolicy<ConvertToStringPolicy<0>,
                                  ConvertToStringPolicy<1>>::Data {
-  MConcat(MDefinition* left, MDefinition* right)
-      : MBinaryInstruction(classOpcode, left, right) {
+  // Foxhound: the place of the join in the page's code. The tracked site is the
+  // one of its block, or of the place to which the join was moved.
+  const BytecodeSite* place_;
+
+  MConcat(MDefinition* left, MDefinition* right, const BytecodeSite* place)
+      : MBinaryInstruction(classOpcode, left, right), place_(place) {
     // At least one input should be definitely string
     MOZ_ASSERT(left->type() == MIRType::String ||
                right->type() == MIRType::String);
@@ -5886,6 +5890,8 @@ class MConcat : public MBinaryInstruction,
  public:
   INSTRUCTION_HEADER(Concat)
   TRIVIAL_NEW_WRAPPERS
+
+  const BytecodeSite* place() const { return place_; }
 
   MDefinition* foldsTo(TempAllocator& alloc) override;
   bool congruentTo(const MDefinition* ins) const override {

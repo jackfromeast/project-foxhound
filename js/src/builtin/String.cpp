@@ -310,16 +310,20 @@ construct_taint_flow(JSContext* cx, HandleValue nodes, TaintNode** flow)
 
   MOZ_ASSERT(length <= 0x7fffffff);
   for (int32_t i = length - 1; i >= 0; --i) {
-    if (!JS_GetElement(cx, flow_object, i, &v))
+    if (!JS_GetElement(cx, flow_object, i, &v)) {
+      dropFlow();
       return false;
+    }
     if (!v.isObject()) {
       dropFlow();
       return true;
     }
     RootedObject node(cx, &v.toObject());
 
-    if (!JS_GetProperty(cx, node, "operation", &v))
+    if (!JS_GetProperty(cx, node, "operation", &v)) {
+      dropFlow();
       return false;
+    }
     if (!v.isString()) {
       dropFlow();
       return true;
@@ -328,8 +332,10 @@ construct_taint_flow(JSContext* cx, HandleValue nodes, TaintNode** flow)
 
     // TODO process arguments as well
     UniqueChars op_str = JS_EncodeStringToUTF8(cx, operation);
-    if (!op_str)
+    if (!op_str) {
+      dropFlow();
       return false;
+    }
 
     *flow = new TaintNode(*flow, TaintOperation(op_str.get()));
     if ((*flow)->parent())

@@ -329,6 +329,26 @@ bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow) {
   return outFlow->head() != nullptr;
 }
 
+void js::LookupCookieFlow(JSObject* obj, TaintFlow* outFlow) {
+  if (MOZ_LIKELY(!InputObjectsEnabled())) {
+    return;
+  }
+  JSObject* unwrapped = UnwrapInputObjectSource(obj);
+  if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+    return;
+  }
+  const InputObjectMetadata* meta =
+      unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
+  if (!meta || (meta->taintSourceMask & kSecretAttackerSourceMask) == 0u) {
+    return;
+  }
+  // The flow of the mark can be that of a key out of another source.
+  const TaintNode* head = meta->representativeFlow.head();
+  *outFlow = head && (head->attackerSourceMask() & kSecretAttackerSourceMask)
+                 ? meta->representativeFlow
+                 : SyntheticFlowForAttackerMask(meta->taintSourceMask);
+}
+
 JSLinearString* js::CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
                                      const TaintFlow& flow, const char* opName,
                                      gc::Heap heap) {

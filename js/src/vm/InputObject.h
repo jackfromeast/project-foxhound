@@ -252,6 +252,10 @@ TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
 // The flow that the enumerated keys of |obj| carry, if they carry one.
 bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
 
+// The flow of a cookie that |obj| got as a key or a value, if it got one. What
+// it holds now can be a number out of that cookie, which carries no taint.
+void LookupCookieFlow(JSObject* obj, TaintFlow* outFlow);
+
 JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
                                  const TaintFlow& flow, const char* opName,
                                  gc::Heap heap = gc::Heap::Default);

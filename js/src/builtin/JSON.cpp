@@ -280,6 +280,9 @@ class StringifyContext {
   const RootedIdVector& propertyList;
   uint32_t depth;
   bool maybeSafely;
+  // Foxhound: the flow of a cookie that the object being written, or one around
+  // it, got. Its numbers and booleans carry it into the text.
+  TaintFlow cookieFlow;
 };
 
 } /* anonymous namespace */
@@ -508,6 +511,11 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
   if (!detect.foundCycle(cx)) {
     return false;
   }
+
+  const TaintFlow outerCookieFlow = scx->cookieFlow;
+  auto leave =
+      mozilla::MakeScopeExit([&] { scx->cookieFlow = outerCookieFlow; });
+  LookupCookieFlow(obj, &scx->cookieFlow);
 
   // The brace carries the taint of an attacker's keys, which JSON.parse marks
   // the object by.
@@ -753,6 +761,21 @@ static bool SerializeJSONArray(JSContext* cx, HandleObject obj,
   return scx->sb.append(']');
 }
 
+// Foxhound: writes a value that carries no taint itself, with that of
+// |scx->cookieFlow|.
+template <typename Append>
+static bool AppendWithCookieFlow(StringifyContext* scx, Append append) {
+  const size_t start = scx->sb.length();
+  if (!append()) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(scx->cookieFlow.head() != nullptr)) {
+    scx->sb.taint().append(
+        TaintRange(start, scx->sb.length(), scx->cookieFlow));
+  }
+  return true;
+}
+
 /* https://262.ecma-international.org/14.0/#sec-serializejsonproperty */
 static bool SerializeJSONProperty(JSContext* cx, const Value& v,
                                   StringifyContext* scx) {
@@ -785,7 +808,9 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
 
   /* Steps 6-7. */
   if (v.isBoolean()) {
-    return v.toBoolean() ? scx->sb.append("true") : scx->sb.append("false");
+    return AppendWithCookieFlow(scx, [&] {
+      return v.toBoolean() ? scx->sb.append("true") : scx->sb.append("false");
+    });
   }
 
   /* Step 9. */
@@ -799,7 +824,8 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
       }
     }
 
-    return NumberValueToStringBuilder(v, scx->sb);
+    return AppendWithCookieFlow(
+        scx, [&] { return NumberValueToStringBuilder(v, scx->sb); });
   }
 
   /* Step 10. */

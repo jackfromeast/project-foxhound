@@ -86,6 +86,55 @@
         }
       });
 
+      // In a worker the URL code runs off the main thread.
+      add_task(async function test_setters_in_a_worker() {
+        const cases = SETTERS.map(([start, change]) => `[${start}, ${change}]`);
+        const code = `
+          const faults = [];
+          const ok = (isTrue, message) => { if (!isTrue) faults.push(message); };
+          const T = ${T}, inputsOf = ${inputsOf};
+          ${marked}
+          const results = [${cases}].map(([start, change]) => {
+            const u = new URL(start());
+            change(u);
+            return marked(u.href);
+          });
+          postMessage({results, faults});`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const {results, faults} = await new Promise((resolve, reject) => {
+          worker.onmessage = e => resolve(e.data);
+          worker.onerror = e => reject(new Error(e.message));
+        });
+        worker.terminate();
+        isDeeply(faults, [], "in a worker, every range lies inside its URL");
+        SETTERS.forEach(([, change, expected], i) => is(results[i], expected, `in a worker, ${change}`));
+      });
+
+      // After location.hash the document stays and reads the new URL. The other
+      // setters of location leave it, so nothing reads what they made.
+      add_task(async function test_location_hash() {
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "frame.html";
+        document.body.append(frame);
+        await loaded;
+        const {history, location, navigation} = frame.contentWindow;
+        history.replaceState(null, "", "/f?q=" + T("in") + "#h");
+        for (const [value, expected] of [
+          ["n" + T("ew"), "#n«ew»"],
+          ["#a b" + T("x y") + "c", "#a%20b«x%20y»c"],
+          ["é" + T("z"), "#%C3%A9«z»"],
+          ["own", "#own"],
+        ]) {
+          const destination = new Promise(resolve => { navigation.onnavigate = e => resolve(e.destination.url); });
+          location.hash = value;
+          is(marked(location.hash), expected, `location.hash after ${value}`);
+          is(marked(location.href), `${location.origin}/f?q=«in»${expected}`, `location.href after ${value}`);
+          todo_is(marked(await destination), `${location.origin}/f?q=«in»${expected}`, "destination.url of the navigate event");
+        }
+        frame.remove();
+      });
+
       const PARAMS = [
         [u => { u.searchParams.set("other", "1"); }, "https://a.test/p?q=«in»&z=1&other=1#h«ash»"],
         [u => { u.searchParams.set("q", "own"); }, "https://a.test/p?q=own&z=1#h«ash»"],
@@ -143,6 +192,10 @@
         // Characters before the taint are escaped.
         [() => new URL("/é" + T("x"), "https://a.test/"), "https://a.test/%C3%A9«x»"],
         [() => link("https://a.test/é/" + T("xé") + "y?é=" + T("z")), "https://a.test/%C3%A9/«x%C3%A9»y?%C3%A9=«z»"],
+
+        // Whitespace at the end goes away.
+        [() => new URL("https://a.test/é" + T(" ")), "https://a.test/%C3%A9"],
+        [() => new URL("https://a.test/p?é" + T("x\u0001")), "https://a.test/p?%C3%A9«x»"],
 
         // Dot segments go away.
         [() => new URL("../" + T("x"), "https://a.test/b/c/d"), "https://a.test/b/«x»"],
@@ -211,11 +264,19 @@
       });
 
       add_task(function test_known_failures() {
-        // Needs a rule that the page's own host is no input. Without it every
-        // URL that a page builds on location.href gets a tainted host.
-        todo_is(marked(new URL("/p", "https://" + T("host") + ".test/x").href), "https://«host».test/p", "the host of the base");
+        // A relative URL takes over no taint of its base, except with a new
+        // fragment alone. The page's own origin needs a source of its own
+        // first, or every URL that a page builds on location.href is tainted
+        // like an input.
+        const base = "https://" + T("host") + ".test/" + T("dir") + "/f?q=" + T("val");
+        todo_is(marked(new URL("", base).href), "https://«host».test/«dir»/f?q=«val»", "an empty URL and its base");
+        todo_is(marked(new URL("?n", base).href), "https://«host».test/«dir»/f?n", "a query and its base");
+        todo_is(marked(new URL("x", base).href), "https://«host».test/«dir»/x", "a file name and its base");
+        todo_is(marked(new URL("/p", base).href), "https://«host».test/p", "a path and its base");
         todo_isnot(performance.getEntriesByType("navigation")[0].name.taint.length, 0, "the name of a performance entry");
         todo_is(marked(new URL("https://a.test:" + T("81")).host), "a.test:«81»", "a port");
+        todo_is(marked(new URL("https://a.test/" + T("file.js")).href), "https://a.test/«file.js»", "the dot of a file name");
+        todo_is(marked(new URL("javascript:é" + T(" ")).href), "javascript:%C3%A9", "a space that goes away behind a character of two bytes");
         todo_is(marked(new URL("/é\t" + T("x"), "https://a.test/").href), "https://a.test/%C3%A9«x»", "a tab behind a character of two bytes");
       });
     </script>

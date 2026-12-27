@@ -17,6 +17,7 @@
 #include "vm/BigIntType.h"
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/GlobalObject.h"
+#include "vm/InputCompare.h"
 #include "vm/InputObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
@@ -905,6 +906,9 @@ bool MapObject::get_impl(JSContext* cx, const CallArgs& args) {
     RecordInputCollectionRead(cx, mapObj, key, found,
                               found ? &args.rval().get() : nullptr, "Map",
                               "MapGet");
+  } else if (MayRecordInputLookup(key)) {
+    RecordInputLookup(cx, mapObj, key, mozilla::Some(found),
+                      InputLookupOp::MapGet);
   }
   return true;
 }
@@ -935,6 +939,9 @@ bool MapObject::has_impl(JSContext* cx, const CallArgs& args) {
   if (MOZ_UNLIKELY(InputObjectsEnabled() &&
                    mapObj->hasFlag(ObjectFlag::IsInputObject))) {
     RecordInputCollectionRead(cx, mapObj, key, found, nullptr, "Map", "MapHas");
+  } else if (MayRecordInputLookup(key)) {
+    RecordInputLookup(cx, mapObj, key, mozilla::Some(found),
+                      InputLookupOp::MapHas);
   }
   args.rval().setBoolean(found);
   return true;
@@ -1669,6 +1676,9 @@ bool SetObject::has_impl(JSContext* cx, const CallArgs& args) {
   if (MOZ_UNLIKELY(InputObjectsEnabled() &&
                    setObj->hasFlag(ObjectFlag::IsInputObject))) {
     RecordInputCollectionRead(cx, setObj, key, found, nullptr, "Set", "SetHas");
+  } else if (MayRecordInputLookup(key)) {
+    RecordInputLookup(cx, setObj, key, mozilla::Some(found),
+                      InputLookupOp::SetHas);
   }
   args.rval().setBoolean(found);
   return true;

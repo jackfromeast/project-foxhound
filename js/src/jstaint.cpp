@@ -1036,6 +1036,14 @@ void JS::SetInputComparisonsEnabled(bool enabled) {
 
 bool JS::GetInputComparisonsEnabled() { return js::gInputComparisonsEnabled; }
 
+mozilla::Atomic<bool, mozilla::Relaxed> js::gInputLookupsEnabled(false);
+
+void JS::SetInputLookupsEnabled(bool enabled) {
+  js::gInputLookupsEnabled = enabled;
+}
+
+bool JS::GetInputLookupsEnabled() { return js::gInputLookupsEnabled; }
+
 mozilla::Atomic<bool, mozilla::Relaxed> js::gInputCompareCookies(false);
 
 void JS::SetInputCompareCookies(bool enabled) {

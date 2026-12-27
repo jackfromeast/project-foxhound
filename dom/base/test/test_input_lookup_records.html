@@ -1,0 +1,349 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Records of lookups in the tables of a page</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+const PREFS = [
+  ["tainting.active", true],
+  ["tainting.input_report.enabled", true],
+];
+
+function tick() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function collect() {
+  const batches = [];
+  const onReport = event => batches.push(event.detail);
+  window.addEventListener("__inputreport", onReport);
+  const lookups = () => batches.flatMap(b => b.records)
+    .filter(r => r.kind === "lookup");
+  return {
+    batches,
+    lookups,
+    at: name => lookups().filter(r => r.site.function === name),
+    dropped: () => batches.at(-1).dropped,
+    stop: () => window.removeEventListener("__inputreport", onReport),
+  };
+}
+
+// Runs a task with the prefs and a collector, and takes both back.
+async function recording(prefs, run) {
+  await SpecialPowers.pushPrefEnv({set: [...PREFS, ...prefs]});
+  const report = collect();
+  try {
+    await run(report);
+  } finally {
+    report.stop();
+    await SpecialPowers.popPrefEnv();
+  }
+}
+
+// Gives |use| a text of the address.
+async function withText(text, use) {
+  const originalURL = location.href;
+  history.replaceState(null, "", "?" + new URLSearchParams({fx: text}));
+  try {
+    await use(new URLSearchParams(location.search).get("fx"));
+    await tick();
+  } finally {
+    history.replaceState(null, "", originalURL);
+  }
+}
+
+function postAndHandle(data, handler) {
+  return new Promise(resolve => {
+    window.addEventListener("message", event => {
+      handler(event);
+      resolve(tick());
+    }, {once: true});
+    window.postMessage(data, "*");
+  });
+}
+
+const handlers = {
+  open() { return "opened"; },
+  close() { return "closed"; },
+};
+
+function dispatch(event) {
+  return handlers[event.data.type]?.(event.data);
+}
+
+add_task(async function test_record_of_a_message() {
+  await recording([], async report => {
+    await postAndHandle({type: "fxdecoy"}, dispatch);
+    const records = report.at("dispatch");
+    is(records.length, 1, "one lookup, one record");
+    const [r] = records;
+    is(r.kind, "lookup", "kind");
+    is(r.source, "object", "source");
+    is(r.operation, "GetElem", "operation");
+    is(r.key, null, "no key");
+    is(r.present, false, "not in the table");
+    is(r.excerpt, "fxdecoy", "the text that was looked up");
+    is(r.table, "Object", "the constructor of the table");
+    is(JSON.stringify(r.names), '["open","close"]', "the names of the table");
+    is(r.names_total, 2, "how many it has");
+    ok(!("names_cut" in r), "no name is cut");
+    is(JSON.stringify(r.taint_sources), '["MessageEvent"]', "the source");
+    ok(typeof r.seq === "number" && typeof r.tier === "string",
+       "a sequence number and a tier");
+  });
+});
+
+const routes = new Map([["home", 1], ["detail", 2]]);
+const steps = {first: 1, second: 2};
+const origins = new Set(["https://trusted.example"]);
+
+function route(name) { return routes.get(name); }
+function isStep(name) { return name in steps; }
+function hasStep(name) { return Object.hasOwn(steps, name); }
+function isKnown(name) { return routes.has(name); }
+function isTrusted(event) { return origins.has(event.origin); }
+function ofWindow(name) { return window[name]; }
+function ofElement(name) { return document.body.dataset[name]; }
+
+add_task(async function test_each_kind_of_table() {
+  await recording([], async report => {
+    await withText("detail", name => {
+      route(name);
+      isStep(name);
+      hasStep(name);
+      isKnown(name);
+      ofWindow(name);
+      ofElement(name);
+    });
+    await withText("document", ofWindow);
+    await postAndHandle("", isTrusted);
+    for (const [name, source, operation, present, table, names] of [
+      ["route", "Map", "MapGet", true, "Map", "home,detail"],
+      ["isKnown", "Map", "MapHas", true, "Map", "home,detail"],
+      ["isStep", "object", "In", false, "Object", "first,second"],
+      ["hasStep", "object", "HasOwn", false, "Object", "first,second"],
+      ["isTrusted", "Set", "SetHas", false, "Set", "https://trusted.example"],
+      ["ofElement", "object", "GetElem", false, "DOMStringMap", ""],
+    ]) {
+      const [r] = report.at(name);
+      ok(r, `${name} makes a record`);
+      is(`${r?.source} ${r?.operation} ${r?.present} ${r?.table} ${r?.names}`,
+         `${source} ${operation} ${present} ${table} ${names}`, name);
+    }
+    is(report.at("isTrusted")[0].taint_sources.join(), "MessageEvent.origin",
+       "the origin of a message is an input");
+    const ofWindows = report.at("ofWindow");
+    is(ofWindows.map(r => `${r.table} ${r.present} ${r.names_total}`).join(),
+       "Window false 0,Window true 0", "a window gives no names");
+  });
+});
+
+function run(element, name) { return element[name]?.(); }
+
+add_task(async function test_a_custom_element() {
+  customElements.define("fx-panel", class FxPanel extends HTMLElement {
+    open() { return "opened"; }
+    close() {}
+  });
+  await recording([], async report => {
+    const panel = document.createElement("fx-panel");
+    await withText("open", name => {
+      is(run(panel, name), "opened", "the method still runs");
+      run(document.body, name);
+    });
+    const [ofPanel, ofBody] = report.at("run");
+    is(`${ofPanel.table} ${ofPanel.names} of ${ofPanel.names_total}`,
+       "FxPanel constructor,open,close of 3", "the methods of its class");
+    is(ofPanel.present, true, "one was found");
+    is(`${ofBody.table} ${ofBody.names_total}`, "HTMLBodyElement 0",
+       "another element gives none");
+  });
+});
+
+function pick(table, name) { return table[name]; }
+
+add_task(async function test_places_tables_and_values() {
+  await recording([], async report => {
+    const views = {home: 1, detail: 2};
+    for (const text of ["one", "two", "one", "home"]) {
+      await withText(text, name => {
+        pick(views, name);
+        pick({...views}, name);
+      });
+    }
+    const records = report.at("pick");
+    is(records.map(r => `${r.excerpt} ${r.present}`).join(),
+       "one false,two false,home true",
+       "a record for each text and result, however many objects are alike");
+    const counts = new Map(report.batches.flatMap(b => b.counts));
+    is(counts.get(records[0].seq), 4, "with the lookups of its own text");
+    is(counts.get(records[1].seq), 2, "and of the other one");
+  });
+});
+
+function decode(table, text) {
+  let found = 0;
+  for (const char of text) {
+    found += table[char] ? 1 : 0;
+  }
+  return found;
+}
+
+add_task(async function test_a_loop_over_the_characters() {
+  await recording([], async report => {
+    const table = {a: 1, b: 2, c: 3};
+    // Two tables take turns at one place, and one gets a name on the way.
+    await withText("abcxyz".repeat(200), text => {
+      is(decode(table, text), 600, "half of the characters are names");
+      is(decode({...table, x: 4}, text), 800, "one more in another table");
+      table.x = 4;
+      is(decode(table, text), 800, "and in the first one");
+    });
+    const records = report.at("decode");
+    const counts = new Map(report.batches.flatMap(b =>
+      [...b.counts, ...b.other_values.map(([seq, n]) => ["other" + seq, n])]));
+    const totals = {};
+    for (const r of records) {
+      const of = `${r.names_total} ${r.present}`;
+      totals[of] = (totals[of] ?? 0) + (counts.get(r.seq) ?? 1) +
+        (counts.get("other" + r.seq) ?? 0);
+    }
+    is(JSON.stringify(Object.entries(totals).sort()),
+       JSON.stringify([["3 false", 600], ["3 true", 600], ["4 false", 800],
+                       ["4 true", 1600]]),
+       "every lookup is counted, at its table and result");
+    is(records.map(r => `${r.names_total} ${r.excerpt}`).join(),
+       "3 a,3 b,3 c,3 x,3 y,3 z,4 a,4 b,4 c,4 x,4 y,4 z",
+       "with a record for each character");
+  });
+});
+
+function fill(table, name) { return table[name]; }
+
+add_task(async function test_tables_of_one_place() {
+  await recording([], async report => {
+    await withText("fxdecoy", name => {
+      const table = {};
+      for (let i = 0; i < 12; i++) {
+        table["name" + i] = i;
+        fill(table, name);
+      }
+    });
+    is(report.at("fill").map(r => r.names_total).join(), "1,2,3,4,5,6,7,8",
+       "a place keeps its first 8 tables");
+    is(report.dropped().lookup_site_cap, 4, "the others are counted");
+    is(report.dropped().lookup_budget, 0, "none for the budget");
+  });
+});
+
+function ofLong(table, name) { return table[name]; }
+
+add_task(async function test_long_names_and_lists() {
+  await recording([], async report => {
+    const long = "x".repeat(100);
+    const names = Array.from({length: 100}, (_, i) => "name" + i);
+    await withText("fxdecoy", name => {
+      ofLong(Object.fromEntries(names.map(n => [n, 1])), name);
+      ofLong({[long]: 1}, name);
+    });
+    const [many, cut] = report.at("ofLong");
+    is(many.names.length, 64, "at most 64 names");
+    is(many.names_total, 100, "of all");
+    is(cut.names[0], long.slice(0, 64), "each at most 64 characters");
+    is(cut.names_cut, true, "and says so");
+  });
+});
+
+function many(table, name) { return table[name]; }
+
+add_task(async function test_budget() {
+  await recording([], async report => {
+    const sites = Array.from({length: 1000}, () => new Function("t", "n",
+      "return t[n];"));
+    await withText("fxdecoy", name => {
+      const table = Object.fromEntries(Array.from({length: 64}, (_, i) =>
+        [String(i).padStart(60, "n"), 1]));
+      sites.forEach(site => site(table, name));
+      name === "beside";
+    });
+    const kept = report.lookups().length;
+    ok(kept > 50 && kept < 1000, `${kept} lookups fit between two events`);
+    is(report.dropped().lookup_budget, 1000 - kept, "the others are counted");
+    ok(report.batches.flatMap(b => b.records).some(r => r.key === "beside" &&
+                                                        r.excerpt),
+       "and take nothing from the other records");
+    await withText("fxdecoy", name => many({a: 1}, name));
+    is(report.at("many").length, 1, "the next event has room again");
+  });
+});
+
+function ofCookie(name) { return handlers[name]; }
+function ofCookieOff(name) { return handlers[name]; }
+
+add_task(async function test_cookies() {
+  document.cookie = "fxview=grid";
+  const cookie = () => document.cookie.split("fxview=")[1].split(";")[0];
+  try {
+    await recording([], async report => {
+      ofCookie(cookie());
+      await SpecialPowers.pushPrefEnv({set: [
+        ["tainting.input_comparisons.cookies", false],
+      ]});
+      ofCookieOff(cookie());
+      await SpecialPowers.popPrefEnv();
+      await tick();
+      const [r] = report.at("ofCookie");
+      is(r?.excerpt, null, "the value of a cookie is in no record");
+      is(r?.names.join(), "open,close", "the names are");
+      is(r?.taint_sources.join(), "document.cookie", "the source");
+      is(report.at("ofCookieOff").length, 0, "nothing without the pref");
+    });
+  } finally {
+    document.cookie = "fxview=; max-age=0";
+  }
+});
+
+function whileOff(name) { return handlers[name]; }
+
+add_task(async function test_pref() {
+  await recording([["tainting.input_lookups.enabled", false]], async report => {
+    await withText("fxdecoy", name => {
+      for (let i = 0; i < 5000; i++) {
+        whileOff(name);
+      }
+    });
+    is(report.lookups().length, 0, "no record with the pref off");
+    await SpecialPowers.pushPrefEnv({set: [
+      ["tainting.input_lookups.enabled", true],
+    ]});
+    await withText("fxdecoy", whileOff);
+    is(report.at("whileOff").length, 1, "one after it is on, in warm code");
+    await SpecialPowers.popPrefEnv();
+  });
+});
+
+add_task(async function test_worker() {
+  await recording([], async report => {
+    const source = "const jobs = {start: 1, stop: 2};" +
+      "function run(k) { return jobs[k] || self[k]; }" +
+      "onmessage = e => { run(e.data); postMessage('done'); };";
+    const url = URL.createObjectURL(new Blob([source]));
+    const worker = new Worker(url);
+    const answered = new Promise(resolve => worker.onmessage = resolve);
+    await withText("fxdecoy", async name => {
+      worker.postMessage(name);
+      await answered;
+    });
+    for (let i = 0; i < 200 && report.at("run").length < 2; i++) {
+      await tick();
+    }
+    const records = report.at("run");
+    is(records.map(r => `${r.table} ${r.names}`).join(" | "),
+       "Object start,stop | DedicatedWorkerGlobalScope ",
+       "the lookups of a worker reach its window");
+    ok(records.every(r => typeof r.worker === "number"), "and name the worker");
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  });
+});
+</script>

@@ -932,7 +932,13 @@ JSObject* NewStringObject(JSContext* cx, HandleString str) {
 
 bool OperatorIn(JSContext* cx, HandleValue key, HandleObject obj, bool* out) {
   RootedId id(cx);
-  return ToPropertyKey(cx, key, &id) && HasProperty(cx, obj, id, out);
+  if (!ToPropertyKey(cx, key, &id) || !HasProperty(cx, obj, id, out)) {
+    return false;
+  }
+  if (MayRecordInputLookup(key)) {
+    RecordInputLookup(cx, obj, key, mozilla::Some(*out), InputLookupOp::In);
+  }
+  return true;
 }
 
 bool GetIntrinsicValue(JSContext* cx, Handle<PropertyName*> name,

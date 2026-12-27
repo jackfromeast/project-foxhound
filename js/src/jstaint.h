@@ -181,6 +181,10 @@ extern mozilla::Atomic<bool, mozilla::Relaxed> gInputComparisonsEnabled;
 
 inline bool InputComparisonsEnabled() { return gInputComparisonsEnabled; }
 
+extern mozilla::Atomic<bool, mozilla::Relaxed> gInputLookupsEnabled;
+
+inline bool InputLookupsEnabled() { return gInputLookupsEnabled; }
+
 extern mozilla::Atomic<bool, mozilla::Relaxed> gInputCompareCookies;
 
 inline bool InputCompareCookies() { return gInputCompareCookies; }

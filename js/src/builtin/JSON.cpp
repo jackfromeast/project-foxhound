@@ -283,6 +283,9 @@ class StringifyContext {
   // Foxhound: the flow of a cookie that the object being written, or one around
   // it, got. Its numbers and booleans carry it into the text.
   TaintFlow cookieFlow;
+  // Where the last of these ended, as long as only separators of a list follow.
+  // A list of numbers then has one range and not one for each of them.
+  size_t cookieEnd = 0;
 };
 
 } /* anonymous namespace */
@@ -513,9 +516,12 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
   }
 
   const TaintFlow outerCookieFlow = scx->cookieFlow;
-  auto leave =
-      mozilla::MakeScopeExit([&] { scx->cookieFlow = outerCookieFlow; });
+  auto leave = mozilla::MakeScopeExit([&] {
+    scx->cookieFlow = outerCookieFlow;
+    scx->cookieEnd = 0;
+  });
   LookupCookieFlow(obj, &scx->cookieFlow);
+  scx->cookieEnd = 0;
 
   // The brace carries the taint of an attacker's keys, which JSON.parse marks
   // the object by.
@@ -608,6 +614,7 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
       return false;
     }
 
+    scx->cookieEnd = 0;
     if (!QuoteJSONString(cx, scx->sb, s) || !scx->sb.append(':') ||
         !(scx->gap.empty() || scx->sb.append(' ')) ||
         !SerializeJSONProperty(cx, outputValue, scx)) {
@@ -770,8 +777,11 @@ static bool AppendWithCookieFlow(StringifyContext* scx, Append append) {
     return false;
   }
   if (MOZ_UNLIKELY(scx->cookieFlow.head() != nullptr)) {
-    scx->sb.taint().append(
-        TaintRange(start, scx->sb.length(), scx->cookieFlow));
+    // Joins the last range when it begins at its end.
+    const size_t end = scx->sb.length();
+    scx->sb.taint().append(TaintRange(scx->cookieEnd ? scx->cookieEnd : start,
+                                      end, scx->cookieFlow));
+    scx->cookieEnd = end;
   }
   return true;
 }
@@ -798,6 +808,7 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
 
   /* Step 8. */
   if (v.isString()) {
+    scx->cookieEnd = 0;
     return QuoteJSONString(cx, scx->sb, v.toString());
   }
 
@@ -847,6 +858,7 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
   /* https://tc39.es/proposal-json-parse-with-source/#sec-serializejsonproperty
    * Step 4a.*/
   if (JSString* rawJSON = MaybeGetRawJSON(cx, obj)) {
+    scx->cookieEnd = 0;
     return scx->sb.append(rawJSON);
   }
 

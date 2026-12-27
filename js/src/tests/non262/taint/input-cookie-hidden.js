@@ -57,6 +57,17 @@ function numbersInJSON() {
   }
   const page = JSON.stringify({n: 5, q: input("x"), on: true, more: [6]});
   assertEq(page.taint.map(({begin, end}) => page.slice(begin, end)).join(), "x");
+  // A list has one range, which leaves out the texts and the names in it.
+  const times = Array.from({length: 1000}, (_, i) => i);
+  const long = {c: cookie("text"), times, more: [1, input("x"), [2, 3], {a: 4}, 5]};
+  for (const indent of [0, 2]) {
+    const text = JSON.stringify(long, null, indent);
+    assertEq(text.taint.map(({begin, end}) => text.slice(begin, end)
+      .replace(/\s/g, "")).join(" | "),
+             `text | ${times} | 1 | x | 2,3 | 4 | 5`);
+    assertEq(JSON.stringify(JSON.parse(text)), JSON.stringify(long));
+  }
+
   const both = JSON.stringify([value, {n: 5}]);
   assertEq(both.taint.some(({end}) => end > both.lastIndexOf("{")), false,
            "an object behind that of the cookie");

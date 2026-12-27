@@ -596,6 +596,7 @@ void JS::PrintJsonTaint(JSContext* cx, JSString* str, HandleValue location,
       json.beginObject();
       json.property("operation", op.name());
       json.boolProperty("source", op.isSource());
+      json.boolProperty("repeats", node.repeats());
 
       const TaintLocation& loc = op.location();
       json.beginObjectProperty("location");

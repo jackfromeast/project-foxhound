@@ -165,12 +165,14 @@ void XPathGenerator::Generate(const nsINode* aNode, nsAString& aResult, bool doT
   GetNameAttribute(aNode, nodeNameAttribute, doTainting);
   for (const mozilla::dom::Element* e = aNode->GetPreviousElementSibling(); e;
        e = e->GetPreviousElementSibling()) {
+    if (!e->LocalName().Equals(nodeLocalName)) {
+      continue;
+    }
     nsAutoString elementNamespaceURI;
     e->GetNamespaceURI(elementNamespaceURI);
     nsAutoString elementNameAttribute;
     GetNameAttribute(e, elementNameAttribute, doTainting);
-    if (e->LocalName().Equals(nodeLocalName) &&
-        elementNamespaceURI.Equals(nodeNamespaceURI) &&
+    if (elementNamespaceURI.Equals(nodeNamespaceURI) &&
         (nodeNameAttribute.IsEmpty() ||
          elementNameAttribute.Equals(nodeNameAttribute))) {
       ++count;
@@ -189,6 +191,6 @@ void XPathGenerator::Generate(const nsINode* aNode, nsAString& aResult, bool doT
     countPart.AppendInt(count);
     countPart.AppendLiteral(u"]");
   }
-  Generate(aNode->GetParentNode(), aResult);
+  Generate(aNode->GetParentNode(), aResult, doTainting);
   aResult.Append(u"/"_ns + tag + namePart + countPart);
 }

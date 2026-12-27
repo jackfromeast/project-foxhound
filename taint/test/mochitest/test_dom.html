@@ -236,6 +236,20 @@
 
       });
 
+      // The path of an element, and what a read of its attribute adds to it.
+      add_task(async function test_path_of_an_element() {
+          const box = document.createElement("div");
+          document.body.append(box);
+          box.innerHTML = `<div id="path-top"><p></p><b name="n"></b><p><i class="a"></i><b></b><i class="b"></i></p></div>`;
+          const [first, second] = box.getElementsByTagName("i");
+          const pathOf = (value) => value.taint[0].flow.find(({operation}) => operation === "element.attribute").arguments;
+          is(pathOf(first.className).join(" "), `//xhtml:div[@id='path-top']/xhtml:p[2]/xhtml:i class="a"`, "first");
+          is(pathOf(second.className).join(" "), `//xhtml:div[@id='path-top']/xhtml:p[2]/xhtml:i[2] class="b"`, "second");
+          is(pathOf(box.querySelector("b").getAttribute("name")).join(" "),
+             `//xhtml:div[@id='path-top']/xhtml:b[@name='n'] name="n"`, "with a name");
+          box.remove();
+      });
+
       add_task(async function test_node_normalize() {
         const wrapper = document.createElement("div");
 

@@ -58,3 +58,17 @@ A node never changes once it is made, so a text that took a flow before the loop
 The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A structured clone, a message and a literal in evaluated code do not share: each of their nodes has a copy of its own.
 
 A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
+
+
+## Text without taint
+
+Nearly every text of a page has no taint, so such a text costs one test and nothing else. Code that changes a text follows these rules:
+
+1. Ask `isTainted()` before a `TaintOperation` or its arguments are made. The place in the script alone takes longer than most string methods.
+2. Do not copy a text only to add an operation to the copy, when there is none to add.
+3. A stub of compiled code tests with `guardNotTaintedString`, and leaves a tainted text to the native that records the operation.
+4. The functions of `StringTaint` that every string runs through have the test in the header, so a string without taint makes no call.
+
+A script that writes `text.taint = [...]` changes the string itself, so each variable that holds this string sees the ranges. By rule 2 the result of a `replace` without a match, or of a `padStart` with nothing to fill, is the string that it was called on. A character of `split("")` or of a `for...of` loop is an atom, and a write to its `taint` does nothing. `String.tainted(text)` gives a string of its own.
+
+What stays: a `JSString` is one pointer larger, and each short-lived one that C++ makes is noted for the next minor collection, which frees its taint.

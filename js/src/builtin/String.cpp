@@ -4083,8 +4083,7 @@ static JSString* ReplaceStringRaw(JSContext* cx, HandleString string,
   }
 
   if (match < 0) {
-    // Foxhound: copy string to add taint operation later on
-    return NewDependentString(cx, string, 0, string->length());
+    return string;
   }
 
   Rooted<JSLinearString*> repl(cx, replacement->ensureLinear(cx));
@@ -4119,9 +4118,9 @@ JSString* js::str_replace_string_raw(JSContext* cx, HandleString string,
                                      HandleString replacement) {
   RootedString result(cx, ReplaceStringRaw(cx, string, pattern, replacement));
 
-  // Foxhound: when the replacement covers the whole string the result is the
-  // replacement itself. Copy it, the caller records its taint operation on
-  // the result.
+  // Foxhound: without a match the result is the string itself, and when the
+  // replacement covers the whole string it is the replacement. Copy a tainted
+  // one, the caller records its taint operation on the result.
   if (result && result->isTainted() &&
       (result == string || result == replacement)) {
     return NewDependentString(cx, result, 0, result->length());
@@ -4161,13 +4160,18 @@ static bool ReplaceAllInternal(const AutoCheckCannotGC& nogc,
     }
   }
 
+  // Foxhound: asked once, so that a text without taint pays nothing for a match.
+  const bool tainted = string->isTainted() || replaceString->isTainted();
+
   int32_t position = startPosition;
   do {
     // Step 14.c.
     // Append the substring before the current match.
 
     // Foxhound - first append taint for the substring before the current match
-    result.taint().concat(string->taint().safeSubTaint(endOfLastMatch, position), result.length());
+    if (tainted) {
+      result.taint().concat(string->taint().safeSubTaint(endOfLastMatch, position), result.length());
+    }
 
     if (!result.append(strChars + endOfLastMatch, position - endOfLastMatch)) {
       return false;
@@ -4183,7 +4187,9 @@ static bool ReplaceAllInternal(const AutoCheckCannotGC& nogc,
         return false;
       }
     } else {
-      result.taint().concat(replaceString->taint(), result.length());
+      if (tainted) {
+        result.taint().concat(replaceString->taint(), result.length());
+      }
       if (!result.append(repChars, replaceLength)) {
         return false;
       }
@@ -4199,7 +4205,9 @@ static bool ReplaceAllInternal(const AutoCheckCannotGC& nogc,
 
   // Foxhound: append the final taint
   // Foxhound - first append taint for the substring before the current match
-  result.taint().concat(string->taint().safeSubTaint(endOfLastMatch, stringLength), result.length());
+  if (tainted) {
+    result.taint().concat(string->taint().safeSubTaint(endOfLastMatch, stringLength), result.length());
+  }
 
   // Step 15.
   // Append the substring after the last match.
@@ -4228,8 +4236,10 @@ static JSString* ReplaceAll(JSContext* cx, JSLinearString* string,
 
   // Nothing to replace, so return early.
   if (position < 0) {
-    // Foxhound: copy string to add taint operation later on
-    return NewDependentString(cx, string, 0, string->length());
+    // Foxhound: copy a tainted string to add the taint operation later on
+    return string->isTainted()
+               ? NewDependentString(cx, string, 0, string->length())
+               : string;
   }
 
   // Steps 11, 12 moved into ReplaceAll_internal.
@@ -4401,8 +4411,9 @@ JSString* js::str_replaceAll_string_raw(JSContext* cx, HandleString string,
 
   // Directly return when we're guaranteed to find no match.
   if (searchLength > stringLength) {
-    // Foxhound: copy string to add taint operation later on
-    return NewDependentString(cx, string, 0, stringLength);
+    // Foxhound: copy a tainted string to add the taint operation later on
+    return string->isTainted() ? NewDependentString(cx, string, 0, stringLength)
+                               : string;
   }
 
   Rooted<JSLinearString*> str(cx, string->ensureLinear(cx));
@@ -4591,8 +4602,7 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
     return NewDenseEmptyArray(cx);
   }
 
-  // Foxhound: not needed
-  //  js::StaticStrings& staticStrings = cx->staticStrings();
+  js::StaticStrings& staticStrings = cx->staticStrings();
   uint32_t resultlen = (limit < strLength ? limit : strLength);
   size_t count = 0;
       
@@ -4608,11 +4618,14 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
   // Foxhound removing check on atom type
   splits->ensureDenseInitializedLength(0, resultlen);
 
+  // Foxhound: an atom can hold no taint, so a tainted text gives strings of its
+  // own.
+  const bool tainted = str->isTainted();
   for (size_t i = 0; i < resultlen; ++i) {
-    // Foxhound: code modified to avoid atoms, and added rooting because TaintLocationFromContext can trigger a GC.
-    JS::Rooted<JSString*> sub(cx, NewDependentString(cx, str, i, 1));
-    // was:
-    // JSString* sub = staticStrings.getUnitStringForElement(cx, str, i);
+    // Foxhound: rooted because TaintLocationFromContext can trigger a GC.
+    JS::Rooted<JSString*> sub(
+        cx, tainted ? NewDependentString(cx, str, i, 1)
+                    : staticStrings.getUnitStringForElement(cx, str, i));
     if (!sub) {
       return nullptr;
     }
@@ -4656,8 +4669,13 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
   }
   splits->ensureDenseInitializedLength(0, count + 1);
 
-  TaintOperation op("split", TaintLocationFromContext(cx),
-                    {std::u16string(1, patCh)});
+  // Foxhound: a text without taint must not pay for the operation, whose
+  // location costs more than the whole split.
+  mozilla::Maybe<TaintOperation> op;
+  if (str->isTainted()) {
+    op.emplace("split", TaintLocationFromContext(cx),
+               std::vector<std::u16string>{std::u16string(1, patCh)});
+  }
 
   // Add substrings.
   uint32_t splitsIndex = 0;
@@ -4685,7 +4703,7 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
     }
     // Foxhound: extend taint flow
     if(sub->isTainted()) {
-      sub->taint().extend(op);
+      sub->taint().extend(*op);
     }
     splits->initDenseElement(splitsIndex++, StringValue(sub));
     lastEndIndex = index + 1;
@@ -4700,7 +4718,7 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
   }
   // Foxhound: extend taint flow
   if(sub->isTainted()) {
-    sub->taint().extend(op);
+    sub->taint().extend(*op);
   }
 
   splits->initDenseElement(splitsIndex++, StringValue(sub));
@@ -4767,15 +4785,9 @@ static const JSFunctionSpec string_methods[] = {
     JS_INLINABLE_FN("lastIndexOf", str_lastIndexOf, 1, 0, StringLastIndexOf),
     JS_INLINABLE_FN("startsWith", str_startsWith, 1, 0, StringStartsWith),
     JS_INLINABLE_FN("endsWith", str_endsWith, 1, 0, StringEndsWith),
-    // Foxhound: deliberately not inlinable. Warp transpiles the trim inline
-    // cache into a linearize/trim-index/substring sequence that propagates the
-    // taint but records no trim operation, so the operation disappeared from a
-    // flow as soon as the script got hot. The baseline and Ion caches go
-    // through js::StringTrim, which does record it, and so does this native.
-    // Costs roughly 2.4x on a trim microbenchmark, about 28ns per call.
-    JS_FN("trim", str_trim, 0, 0),
-    JS_FN("trimStart", str_trimStart, 0, 0),
-    JS_FN("trimEnd", str_trimEnd, 0, 0),
+    JS_INLINABLE_FN("trim", str_trim, 0, 0, StringTrim),
+    JS_INLINABLE_FN("trimStart", str_trimStart, 0, 0, StringTrimStart),
+    JS_INLINABLE_FN("trimEnd", str_trimEnd, 0, 0, StringTrimEnd),
     JS_INLINABLE_FN("toLocaleLowerCase", str_toLocaleLowerCase, 0, 0,
                     StringToLocaleLowerCase),
     JS_INLINABLE_FN("toLocaleUpperCase", str_toLocaleUpperCase, 0, 0,

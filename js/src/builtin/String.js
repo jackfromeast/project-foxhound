@@ -874,9 +874,8 @@ function StringIteratorNext() {
 
   UnsafeSetReservedSlot(obj, ITERATOR_SLOT_NEXT_INDEX, index + charCount);
 
-  var value = CopyString(callFunction(std_String_fromCodePoint, null, codePoint));
-  SetTaintForSubString(value, S, index, index + charCount);
-  result.value = value;
+  var value = callFunction(std_String_fromCodePoint, null, codePoint);
+  result.value = CopyStringWithTaintOf(value, S, index, index + charCount);
 
   return result;
 }

@@ -296,11 +296,12 @@ static TaintOperation GetTaintOperation(JSContext *cx, const char* name, const n
 static TaintOperation GetTaintOperation(JSContext *cx, const char* name, const nsTArray<nsString> &args)
 {
   if (cx && JS::CurrentGlobalOrNull(cx)) {
-    JS::Rooted<JS::Value> argval(cx);
-
-    if (mozilla::dom::ToJSValue(cx, args, &argval)) {
-      return JS_GetTaintOperationFullArgs(cx, name, argval);
+    std::vector<std::u16string> texts;
+    texts.reserve(args.Length());
+    for (const nsString& arg : args) {
+      texts.emplace_back(arg.get(), arg.Length());
     }
+    return TaintOperation(name, JS_GetTaintLocation(cx), std::move(texts));
   }
 
   return TaintOperation(name);

@@ -1589,16 +1589,18 @@ static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
   return true;
 }
 
-// Foxhound: Returns a copy of the given string.
+// Foxhound: Gives a tainted string a copy, so that an operation added to the
+// result leaves the string itself alone. One without taint gets no operation
+// and needs no copy.
 static bool
 taint_copyString(JSContext* cx, unsigned argc, Value* vp)
 {
-    // String, operation, args...
     CallArgs args = CallArgsFromVp(argc, vp);
 
     RootedString str(cx, args[0].toString());
-    if (!str) {
-        return false;
+    if (!str->isTainted()) {
+        args.rval().setString(str);
+        return true;
     }
 
     JSString* res = NewDependentString(cx, str, 0, str->length());
@@ -1610,26 +1612,28 @@ taint_copyString(JSContext* cx, unsigned argc, Value* vp)
     return true;
 }
 
+// Foxhound: Gives |str| the taint that |source| has from |begin| to |end|. The
+// result is a copy, since |str| can be shared, or |str| itself when |source| has
+// no taint.
 static bool
-taint_setTaintForSubString(JSContext* cx, unsigned argc, Value* vp)
+taint_copyStringWithTaintOf(JSContext* cx, unsigned argc, Value* vp)
 {
-    // dstStr, srcStr, begin, end
+    // str, source, begin, end
     CallArgs args = CallArgsFromVp(argc, vp);
 
-    RootedString dstStr(cx, args[0].toString());
-    if (!dstStr) {
-        return false;
+    RootedString str(cx, args[0].toString());
+    RootedString source(cx, args[1].toString());
+    if (!source->isTainted()) {
+        args.rval().setString(str);
+        return true;
     }
 
-    RootedString srcStr(cx, args[1].toString());
-    if (!srcStr) {
+    JSString* res = NewDependentString(cx, str, 0, str->length());
+    if (!res) {
         return false;
     }
-
-    int32_t begin = args[2].toInt32();
-    int32_t end = args[3].toInt32();
-
-    dstStr->setTaint(srcStr->Taint().safeSubTaint(begin, end));
+    res->setTaint(cx, source->taint().safeSubTaint(args[2].toInt32(), args[3].toInt32()));
+    args.rval().setString(res);
 
     return true;
 }
@@ -1886,8 +1890,10 @@ static bool intrinsic_CanBeHeldWeakly(JSContext* cx, unsigned argc, Value* vp) {
 
 static const JSFunctionSpec intrinsic_functions[] = {
     // Intrinsic helper functions
-    JS_FN("AddTaintOperation", taint_addTaintOperation<false>, 2, 0),
-    JS_FN("AddTaintOperationFull", taint_addTaintOperation<true>, 2, 0),
+    JS_INLINABLE_FN("AddTaintOperation", taint_addTaintOperation<false>, 2, 0,
+                    IntrinsicAddTaintOperation),
+    JS_INLINABLE_FN("AddTaintOperationFull", taint_addTaintOperation<true>, 2,
+                    0, IntrinsicAddTaintOperation),
     JS_FN("AddTaintOperationToElements", taint_addTaintOperationToElements, 3, 0),
     JS_INLINABLE_FN("ArrayIteratorPrototypeOptimizable",
                     intrinsic_ArrayIteratorPrototypeOptimizable, 0, 0,
@@ -1944,6 +1950,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_FN("CopyDataPropertiesOrGetOwnKeys",
           intrinsic_CopyDataPropertiesOrGetOwnKeys, 3, 0),
     JS_FN("CopyString", taint_copyString, 1, 0),
+    JS_FN("CopyStringWithTaintOf", taint_copyStringWithTaintOf, 4, 0),
     JS_FN("CreateAsyncFromSyncIterator", intrinsic_CreateAsyncFromSyncIterator,
           2, 0),
     JS_FN("CreateMapIterationResultPair",
@@ -2119,7 +2126,6 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("SameValue", js::obj_is, 2, 0, ObjectIs),
     JS_FN("SetCopy", SetObject::copy, 1, 0),
     JS_FN("SetHasSuppressed", intrinsic_SetHasSuppressed, 2, 0),
-    JS_FN("SetTaintForSubString", taint_setTaintForSubString, 4, 0),
     JS_FN("StringReplaceAllString", intrinsic_StringReplaceAllString, 3, 0),
     JS_INLINABLE_FN("StringReplaceString", intrinsic_StringReplaceString, 3, 0,
                     IntrinsicStringReplaceString),

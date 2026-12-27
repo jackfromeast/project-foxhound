@@ -1633,15 +1633,20 @@ struct Reader {
   nsString mInputUrl;
 };
 
-Maybe<Reader> FindReader(JSContext* aCx) {
+Maybe<Reader> FindReader(JSContext* aCx,
+                         const JS::InputReadSite* aSite = nullptr) {
   if (!StaticPrefs::tainting_active() || !aCx ||
       JS::IsInTaintReportDispatch(aCx)) {
     return Nothing();
   }
   Reader reader;
   JS::InputReadSite& site = reader.mSite;
-  if (!JS::GetInputReadSite(aCx, &site) || site.introducedByDebugger ||
-      !site.realm) {
+  if (aSite) {
+    site = *aSite;
+  } else if (!JS::GetInputReadSite(aCx, &site)) {
+    return Nothing();
+  }
+  if (site.introducedByDebugger || !site.realm) {
     return Nothing();
   }
   if (site.filename && strcmp(site.filename, "taint_reporting.js") == 0) {
@@ -1922,7 +1927,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     return;
   }
   if (aRecord.table) {
-    Maybe<Reader> reader = FindReader(aCx);
+    Maybe<Reader> reader = FindReader(aCx, aRecord.site);
     if (!reader || reader->mGlobal->EnsureInputReports().CountRecentLookup(
                        aRecord, reader->mSite)) {
       return;
@@ -1982,7 +1987,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (LacksAttackerSource(read)) {
     return;
   }
-  Maybe<Reader> reader = FindReader(aCx);
+  Maybe<Reader> reader = FindReader(aCx, aRecord.site);
   if (!reader) {
     return;
   }

@@ -23,6 +23,8 @@
 
 namespace JS {
 
+struct InputReadSite;
+
 // Converts a char into the argument type for a taint operation.
 std::u16string taintarg_char(JSContext* cx, const char16_t str);
 
@@ -173,6 +175,8 @@ void StripCompareOnlyTaint(StringTaint& taint);
 
 namespace js {
 
+class AllFramesIter;
+
 extern mozilla::Atomic<bool, mozilla::Relaxed> gInputObjectsEnabled;
 
 inline bool InputObjectsEnabled() { return gInputObjectsEnabled; }
@@ -196,6 +200,9 @@ void RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
 void RecordInputCollectionRead(JSContext* cx, JSObject* marked, HandleValue key,
                                bool present, const Value* value,
                                const char* source, const char* operation);
+
+// Reads the site of |frame|. Returns false for one that has none of its own.
+bool ReadSiteOfFrame(AllFramesIter& frame, JS::InputReadSite* site);
 
 // JS::HashInputText of a string.
 uint32_t HashInputString(const JSLinearString* str);

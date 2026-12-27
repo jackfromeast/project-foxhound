@@ -10056,6 +10056,12 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (!JS::GetInputReadSite(cx, &site)) {
     return;
   }
+  MOZ_RELEASE_ASSERT(!record.site ||
+                     (record.site->sourceId == site.sourceId &&
+                      record.site->sourceStart == site.sourceStart &&
+                      record.site->pcOffset == site.pcOffset &&
+                      record.site->tier == site.tier &&
+                      record.site->realm == site.realm));
   TaintLocation location = JS::TaintLocationFromContext(cx);
   ShellContext::InputRecord r;
   r.kind = record.kind ? record.kind : "";

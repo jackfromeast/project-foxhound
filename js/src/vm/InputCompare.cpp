@@ -132,10 +132,14 @@ uint32_t NeedleMask(uint32_t needleMask, uint32_t inputMask) {
 // skipped. Returns false when there is no page frame or a self-hosted frame
 // has no name.
 template <typename Visit>
-bool WalkSelfHostedFrames(JSContext* cx, Visit visit) {
+bool WalkSelfHostedFrames(JSContext* cx, Visit visit,
+                          JS::InputReadSite* site = nullptr) {
   JS::AutoSuppressGCAnalysis nogc(cx);
   for (AllFramesIter iter(cx); !iter.done(); ++iter) {
     if (!iter.hasScript() || !iter.script()->selfHosted()) {
+      if (site) {
+        ReadSiteOfFrame(iter, site);
+      }
       return true;
     }
     if (!iter.isFunctionFrame()) {
@@ -303,13 +307,17 @@ struct SelfHostedFrames {
   size_t count = 0;
 };
 
-bool ReadSelfHostedFrames(JSContext* cx, SelfHostedFrames* frames) {
-  return WalkSelfHostedFrames(cx, [frames](PropertyName* name) {
-    if (frames->count < SelfHostedFrames::Max) {
-      frames->names[frames->count] = name;
-    }
-    frames->count++;
-  });
+bool ReadSelfHostedFrames(JSContext* cx, SelfHostedFrames* frames,
+                          JS::InputReadSite* site = nullptr) {
+  return WalkSelfHostedFrames(
+      cx,
+      [frames](PropertyName* name) {
+        if (frames->count < SelfHostedFrames::Max) {
+          frames->names[frames->count] = name;
+        }
+        frames->count++;
+      },
+      site);
 }
 
 bool IsOnlyFrame(const SelfHostedFrames& frames, const char* name) {
@@ -464,9 +472,9 @@ InputTableNames NamesFor(InputLookupOp op) {
 
 // Whether the page itself makes the lookup, for HasOwn through one of the two
 // methods that end in it.
-bool IsLookupOfPage(JSContext* cx, InputLookupOp op) {
+bool IsLookupOfPage(JSContext* cx, InputLookupOp op, JS::InputReadSite* site) {
   SelfHostedFrames frames;
-  if (!ReadSelfHostedFrames(cx, &frames)) {
+  if (!ReadSelfHostedFrames(cx, &frames, site)) {
     return false;
   }
   return op == InputLookupOp::HasOwn
@@ -760,7 +768,13 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
     return;
   }
   const uint32_t mask = LookupMask(table, text, NamesFor(op));
-  if (mask == 0u || !IsLookupOfPage(cx, op)) {
+  if (mask == 0u) {
+    return;
+  }
+  // This can collect garbage, and the site is valid until then.
+  const bool present = found ? *found : HasPropertyPure(cx, table, text);
+  JS::InputReadSite site;
+  if (!IsLookupOfPage(cx, op, &site)) {
     return;
   }
   InputTableReader reader(table, NamesFor(op));
@@ -773,12 +787,13 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
   record.kind = "lookup";
   record.source = info.source;
   record.operation = info.operation;
-  record.present = found ? *found : HasPropertyPure(cx, table, text);
+  record.present = present;
   record.taintSourceMask = mask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
   record.valueLength = CopyStringPrefix(text, excerpt);
   record.value = excerpt;
   record.valueHash = HashInputString(text);
   record.table = &reader;
+  record.site = site.filename ? &site : nullptr;
   JS::ReportInputRecord(cx, record);
 }

@@ -127,6 +127,8 @@ struct InputRecord {
   const char* error = nullptr;
   // Of a lookup record.
   const InputTable* table = nullptr;
+  // What GetInputReadSite gives, when the engine has read it already.
+  const InputReadSite* site = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are

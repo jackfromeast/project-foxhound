@@ -959,7 +959,7 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   if (!InputObjectsEnabled() || !marked ||
       !marked->hasFlag(ObjectFlag::IsInputObject) ||
       !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
-      cx->taintReportDispatchDepth > 0) {
+      cx->taintReportDispatchDepth > 0 || IsCookieText(key)) {
     return;
   }
   int32_t intKey = 0;

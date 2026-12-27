@@ -159,6 +159,17 @@ A read, a lookup, an enumeration, a comparison or an error at one place has a re
 
 A place, which is one key read by one operation at one site, records up to five new values at once and gets room for one more each second. A document records 4096 values beside the first one of each place, with at most 1 MiB between two events and none while its other records hold more than 2 MiB. They take nothing from the budgets below. Reads of the values left out count in `other_values`.
 
+## Cookies
+
+Only the reads of `document.cookie` and `cookieStore` show the text of a cookie. No other record shows a piece of one, whatever way it went:
+
+- The `excerpt` of a text that carries a cookie source is null, also when the page got the text back from the storage, a message, `history.state` or a `URLSearchParams`, and for a text that is only partly of a cookie.
+- An object that got a cookie as a name or a value keeps that source when the value is overwritten, and so do its copies, its clones and what `JSON.parse` makes of its text. `JSON.stringify` writes the numbers and booleans of such an object with the taint of the cookie, because a number that `JSON.parse` made of a cookie carries none.
+- A read whose key came out of a cookie makes no record, as `seen[session]` or `params.get(session)`.
+- An enumeration leaves such a name out and sets `names_cut`, and an object with such a name makes no `lookup` record.
+
+This holds as far as the taint does. A number that page code makes of a cookie, as `Number(text)`, or takes out of its object or list is a number as any other. The names of the items of the storage carry no taint, and neither do the names of an object that gets no mark, as a function or one behind the 4096 marks of a zone.
+
 ## Errors
 
 A `throw` record says that a builtin threw an error on a tainted text. It is made whether or not the page catches the error. These records come in `throws`, not in `records`, because a reader that does not know the kind would take them for reads. Its `source` is `string`, its `key` null and `present` true. `operation` names the builtin, `error` is the error as `String(error)` gives it, at most 256 characters, and `excerpt` the text. The site is the place of the call.

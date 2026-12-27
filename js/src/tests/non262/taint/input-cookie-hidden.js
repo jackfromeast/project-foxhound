@@ -1,10 +1,11 @@
-// |reftest| skip-if(!xulRuntime.shell) -- needs setInputObjectsEnabled
+// |reftest| skip-if(!xulRuntime.shell) -- needs setInputRecording
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // No record shows what came out of a cookie. A number of a cookie carries no
 // taint, so its object remembers the cookie, and JSON.stringify marks it again.
+// A key that came out of a cookie makes no property record.
 
 const input = text => String.tainted(text, "location.search");
 const cookie = text => String.tainted(text, "document.cookie");
@@ -61,10 +62,74 @@ function numbersInJSON() {
            "an object behind that of the cookie");
 }
 
+const ROUNDS = 2000;
+
+function countReads(read, holder, key) {
+  setInputRecording(true);
+  for (let i = 0; i < ROUNDS; i++) {
+    read(holder, key);
+  }
+  const records = drainInputRecords().filter(r => r.kind === "property");
+  setInputRecording(false);
+  return records.length;
+}
+
+function keysOfACookie() {
+  const object = () => ({q: input("x"), home: 1});
+  const map = () => new Map([["q", input("x")], ["home", 1]]);
+  const passOn = {get: (target, key) => Reflect.get(target, key),
+                  has: (target, key) => key in target};
+  for (const [code, holder] of [
+    ["holder[key]", object()],
+    ["key in holder", object()],
+    ["Object.hasOwn(holder, key)", object()],
+    ["holder.hasOwnProperty(key)", object()],
+    ["(({[key]: value}) => value)(holder)", object()],
+    ["Reflect.get(holder, key)", object()],
+    ["holder[key]", {__proto__: object()}],
+    ["holder[key]", new Proxy(object(), passOn)],
+    ["holder.get(key)", map()],
+    ["holder.has(key)", map()],
+    ["holder.has(key)", new Set([input("x"), "home"])],
+  ]) {
+    const readOf = () => new Function("holder", "key", `return ${code};`);
+    for (const text of ["home", "missing", "7"]) {
+      const what = `${code} of ${text}`;
+      assertEq(countReads(readOf(), holder, cookie(text)), 0, what);
+      assertEq(countReads(readOf(), holder, input(text)), ROUNDS, what);
+      // The same place, first with a name of the page.
+      const read = readOf();
+      assertEq(countReads(read, holder, text), ROUNDS, what);
+      assertEq(countReads(read, holder, cookie(text)), 0, what);
+      assertEq(countReads(read, holder, text), ROUNDS, what);
+    }
+  }
+}
+
+function namesOfACookie() {
+  for (const make of [
+    () => ({[cookie("sid")]: 1}),
+    () => ({[cookie("sid")]: 1, [input("view")]: 2}),
+    () => ({[input("view")]: 2, [cookie("sid")]: 1}),
+    () => Object.assign({[input("view")]: 2}, {[cookie("sid")]: 1}),
+    () => again({[input("view")]: 2, [cookie("sid")]: 1}),
+    () => deserialize(serialize({[input("view")]: 2, [cookie("sid")]: 1})),
+  ]) {
+    const object = make();
+    assertEq(isOfCookie(Object.keys(object).find(key => key === "sid").taint[0].flow),
+             true, `${make}`);
+    assertEq(countReads(object => { for (const key in object) object[key]; },
+                        object), 0, `${make}`);
+  }
+}
+
 setInputObjectsEnabled(true);
 try {
   numbersInJSON();
+  keysOfACookie();
+  namesOfACookie();
 } finally {
+  setInputRecording(false);
   setInputObjectsEnabled(false);
 }
 

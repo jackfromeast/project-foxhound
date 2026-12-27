@@ -931,6 +931,7 @@ JSObject* NewStringObject(JSContext* cx, HandleString str) {
 }
 
 bool OperatorIn(JSContext* cx, HandleValue key, HandleObject obj, bool* out) {
+  AutoSuppressCookieKeyRecord suppress(cx, key);
   RootedId id(cx);
   if (!ToPropertyKey(cx, key, &id) || !HasProperty(cx, obj, id, out)) {
     return false;

@@ -256,6 +256,13 @@ bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
 // it holds now can be a number out of that cookie, which carries no taint.
 void LookupCookieFlow(JSObject* obj, TaintFlow* outFlow);
 
+// Whether |value| is a text that came out of a cookie, which no record shows.
+inline bool IsCookieText(const Value& value) {
+  return MOZ_UNLIKELY(value.isString() && value.toString()->isTainted()) &&
+         (CollectAttackerSourceMask(value.toString()->taint()) &
+          kSecretAttackerSourceMask) != 0u;
+}
+
 JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
                                  const TaintFlow& flow, const char* opName,
                                  gc::Heap heap = gc::Heap::Default);

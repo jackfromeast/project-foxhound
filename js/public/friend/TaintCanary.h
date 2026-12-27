@@ -40,9 +40,8 @@ extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char16_t> chars);
 extern JS_PUBLIC_API bool HasTaintCanary(mozilla::Span<const char> chars);
 
 // Whether the code running on cx is page code that the canary fallback
-// follows: not a script the debugger introduced, not taint_reporting.js or a
-// report dispatch, not privileged, in the main runtime and with a scripted
-// frame.
+// follows: not a script the debugger introduced, not in a report dispatch, not
+// privileged, in the main runtime and with a scripted frame.
 extern JS_PUBLIC_API bool IsTaintCanaryPageCaller(JSContext* cx);
 
 // Mirrors tainting.active && tainting.source.canary.

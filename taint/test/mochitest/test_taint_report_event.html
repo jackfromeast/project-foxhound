@@ -1,0 +1,125 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the whole event of a taint report</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Collectors read this event. test_input_report_taintreport.html checks
+      // which windows get it.
+
+      const FIELDS = ["subframe", "loc", "parentloc", "referrer", "str", "sink", "stack", "timestamp"];
+
+      function eventsOf(target, run) {
+        const events = [];
+        const listener = event => events.push({
+          event,
+          detail: event.detail,
+          target: event.target,
+          currentTarget: event.currentTarget,
+        });
+        target.addEventListener("__taintreport", listener);
+        run();
+        target.removeEventListener("__taintreport", listener);
+        return events;
+      }
+
+      function checkEvent({event, detail, target, currentTarget}, window, what) {
+        ok(event instanceof window.CustomEvent, `${what}: a CustomEvent`);
+        is([event.type, event.bubbles, event.cancelable, event.composed, event.isTrusted].join(),
+           "__taintreport,true,false,false,false", `${what}: the flags of the event`);
+        is(target, window, `${what}: its target`);
+        is(currentTarget, window, `${what}: its current target`);
+        is(Object.getPrototypeOf(detail), null, `${what}: no prototype`);
+        ok(Object.values(Object.getOwnPropertyDescriptors(detail)).every(
+          d => "value" in d && d.writable && d.enumerable && d.configurable), `${what}: plain fields`);
+      }
+
+      const sourceOf = text => text.taint[0]?.flow.at(-1).operation;
+
+      async function checkWindow(enabled) {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", enabled]]});
+        const on = SpecialPowers.getBoolPref("tainting.input_report.enabled");
+        const what = `input reports ${on ? "on" : "off"}`;
+        const before = Date.now();
+        const events = eventsOf(window, function writer() {
+          document.createElement("p").innerHTML = "x" + String.tainted("<b>y</b>", "window.name");
+        });
+        const after = Date.now();
+        is(events.length, 1, `${what}: one event`);
+        checkEvent(events[0], window, what);
+        const {detail} = events[0];
+        is(Object.keys(detail).join(), [...FIELDS, ...on ? ["doc", "seq"] : []].join(), `${what}: the fields`);
+        is(detail.subframe, false, `${what}: subframe`);
+        is(detail.loc, location.href, `${what}: loc`);
+        is(sourceOf(detail.loc), "location.href", `${what}: loc carries taint, as location.href does`);
+        is(detail.parentloc, parent.location.href, `${what}: parentloc`);
+        is(sourceOf(detail.parentloc), "location.href", `${what}: parentloc carries taint`);
+        is(detail.referrer, document.referrer, `${what}: referrer`);
+        is(sourceOf(detail.referrer), sourceOf(document.referrer), `${what}: the taint of referrer`);
+        is(detail.str, "x<b>y</b>", `${what}: str`);
+        is(detail.str.taint[0].begin, 1, `${what}: the range of str`);
+        is(sourceOf(detail.str), "window.name", `${what}: the source of str`);
+        ok(detail.str.taint[0].flow.find(({operation}) => operation === "innerHTML")?.arguments[0].startsWith("p@"),
+           `${what}: the step of the sink names the element`);
+        is(detail.sink, "innerHTML", `${what}: sink`);
+        ok(String(detail.stack).startsWith("writer@"), `${what}: stack begins at the sink: ${detail.stack}`);
+        ok(before <= detail.timestamp && detail.timestamp <= after, `${what}: timestamp`);
+        if (on) {
+          ok(/^\d+$/.test(detail.doc), `${what}: doc is a number as a text`);
+          is(typeof detail.seq, "number", `${what}: seq`);
+        }
+        await SpecialPowers.popPrefEnv();
+      }
+
+      add_task(async function test_window() {
+        await checkWindow(true);
+        await checkWindow(false);
+      });
+
+      add_task(async function test_other_origin() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        const frame = document.createElement("iframe");
+        frame.src = "data:text/html," + encodeURIComponent(`<p></p><script>
+          addEventListener("__taintreport", ({detail: {parentloc, loc, referrer}}) =>
+            parent.postMessage({parentloc, loc: loc.slice(0, 5), referrer}, "*"));
+          document.querySelector("p").innerHTML = String.tainted("x");<\/script>`);
+        const message = new Promise(resolve => addEventListener("message", resolve, {once: true}));
+        if (SpecialPowers.getBoolPref("tainting.input_report.enabled")) {
+          document.body.append(frame);
+          const {data} = await message;
+          is(data.parentloc, "different origin", "parentloc in a frame of another origin");
+          is(data.loc, "data:", "loc in a frame of another origin");
+          frame.remove();
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_worker() {
+        const code = `
+          addEventListener("__taintreport", event => {
+            const {detail} = event;
+            postMessage({
+              flags: [event instanceof CustomEvent, event.bubbles, event.cancelable, event.isTrusted,
+                      event.target === self, Object.getPrototypeOf(detail)].join(),
+              fields: Object.keys(detail).join(),
+              loc: detail.loc === location.href && detail.loc.taint[0].flow.at(-1).operation,
+              rest: [detail.str, detail.str.taint.length, detail.sink, typeof detail.timestamp, detail.worker].join(),
+              stack: String(detail.stack),
+            });
+          });
+          (function writer() { eval(String.tainted("1")); })();`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const {data} = await new Promise(resolve => { worker.onmessage = resolve; });
+        is(data.flags, "true,false,false,false,true,", "worker: the flags of the event, and no prototype");
+        is(data.fields, "loc,str,sink,stack,timestamp,worker", "worker: the fields");
+        is(data.loc, "WorkerLocation.href", "worker: loc");
+        is(data.rest, "1,1,eval,number,true", "worker: the values");
+        ok(data.stack.startsWith("writer@"), `worker: stack begins at the sink: ${data.stack}`);
+        worker.terminate();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -24,3 +24,9 @@ and [String functions](https://developer.mozilla.org/en/docs/Web/JavaScript/Refe
 4. The setters of a URL and of a link, `location.hash`, and the changes of a URL through its `searchParams`, keep the taint of their value and of the rest of the URL, which moves with its characters. Of `mailto:` and unknown schemes they drop it. The other setters of `location` load a page, which knows no taint of the page before.
 
 Known gaps. A relative URL takes over no taint of its base, so `new URL("", base)`, `new URL("?q", base)`, `new URL("file", base)` and `new URL("/path", base)` lose that of the host, the path and the query. Only `new URL("#hash", base)` keeps it. A port has no taint, and neither have the dot before the extension of a file name, the `name` of a performance entry and the `destination.url` of a navigate event. Taint offsets in a UTF-8 Gecko string count UTF-16 code units, as in the JavaScript string it came from. Hierarchical URLs and `URLSearchParams` count in them, but the others count bytes. So in a `javascript:`, `data:`, `about:` or `blob:` URL each non-ASCII character before a tainted part moves that taint toward the start, and one inside a tainted part cuts characters off its end. Whitespace that goes away at the end of such a URL can leave its taint there. The same shift happens in every URL when a tab or line break stands behind a non-ASCII character, and on a page in a legacy encoding to the taint of a query that holds non-ASCII text.
+
+## Languages
+
+`Intl.ListFormat` keeps the taint of its texts, in `format` and `formatToParts`.
+
+Known gap. The tags and codes of a language, a region, a currency or a time zone lose their taint, in `Intl.Locale`, `Intl.getCanonicalLocales`, `Intl.DisplayNames` and every `resolvedOptions()`. They let only letters, digits, `-`, `_`, `/` and `+` pass.

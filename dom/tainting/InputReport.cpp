@@ -817,7 +817,7 @@ bool CopyTable(JSContext* aCx, const JS::InputTable& aTable,
   aRecord.mNamesTotal = aTable.total();
   aRecord.mHasNames = true;
   JS::Rooted<JSString*> constructor(aCx);
-  JS::RootedIdVector names(aCx);
+  JS::RootedVector<JS::PropertyKey> names(aCx);
   nsAutoJSString text;
   if (!aTable.describe(aCx, &constructor, &names) ||
       !text.init(aCx, constructor)) {

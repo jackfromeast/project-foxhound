@@ -110,7 +110,8 @@ void TextDecoder::Decode(const Optional<BufferSource>& aBuffer,
     DecodeNative(aData, aOptions.mStream, aOutDecodedString, aRv);
     if (!aRv.Failed()) {
       aOutDecodedString.AssignTaint(
-          RecallTaintedBytes(aData, aOutDecodedString.Length()));
+          RecallTaintedBytes(aData, *mDecoder->Encoding(), aOptions.mStream,
+                             aOutDecodedString.Length()));
       MarkTaintOperation(aOutDecodedString, "TextDecoder.decode");
     }
   });

@@ -271,11 +271,13 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
         hash = ss->md5Checksum(cx);
       }
       filename = JS_GetScriptFilename(i.script());
+      const JSContext::TaintSite* site = cx->taintSite;
+      jsbytecode* pc = site && site->script == script ? site->pc : i.pc();
       JS::LimitedColumnNumberOneOrigin column;
-      line = PCToLineNumber(i.script(), i.pc(), &column);
+      line = PCToLineNumber(i.script(), pc, &column);
       pos = column.oneOriginValue();
 
-      next_line = PCToNextLineNumber(i.script(), i.pc(), &column);
+      next_line = PCToNextLineNumber(i.script(), pc, &column);
       next_pos = column.oneOriginValue();
 
     } else {

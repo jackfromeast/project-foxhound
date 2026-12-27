@@ -7,6 +7,7 @@
 #include "mozilla/Attributes.h"
 #include "mozilla/Maybe.h"
 
+#include "gc/Tracer.h"
 #include "js/friend/ErrorMessages.h"  // JSMSG_*
 #include "js/friend/StackLimits.h"  // js::AutoCheckRecursionLimit, js::GetNativeStackLimit
 #include "js/friend/WindowProxy.h"  // js::IsWindow, js::IsWindowProxy, js::ToWindowProxyIfWindow
@@ -16,6 +17,7 @@
 #include "proxy/DeadObjectProxy.h"
 #include "proxy/ScriptedProxyHandler.h"
 #include "vm/Compartment.h"
+#include "vm/InputObject.h"
 #include "vm/Interpreter.h"  // js::CallGetter
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
@@ -416,6 +418,7 @@ bool Proxy::has(JSContext* cx, HandleObject proxy, HandleId id, bool* bp) {
 
 bool js::ProxyHas(JSContext* cx, HandleObject proxy, HandleValue idVal,
                   bool* result) {
+  AutoKeyOfTraps keyOfTraps(cx, idVal);
   RootedId id(cx);
   if (!ToPropertyKey(cx, idVal, &id)) {
     return false;
@@ -457,6 +460,7 @@ bool Proxy::hasOwn(JSContext* cx, HandleObject proxy, HandleId id, bool* bp) {
 
 bool js::ProxyHasOwn(JSContext* cx, HandleObject proxy, HandleValue idVal,
                      bool* result) {
+  AutoKeyOfTraps keyOfTraps(cx, idVal);
   RootedId id(cx);
   if (!ToPropertyKey(cx, idVal, &id)) {
     return false;
@@ -535,27 +539,63 @@ bool js::ProxyGetProperty(JSContext* cx, HandleObject proxy, HandleId id,
   return Proxy::getInternal(cx, proxy, receiver, id, vp);
 }
 
-bool js::ProxyGetPropertyByTaintedKey(JSContext* cx, HandleObject proxy,
-                                      HandleValue receiver, HandleValue key,
-                                      MutableHandleValue vp) {
-  MOZ_ASSERT(IsTaintedKeyOfTrap(proxy, key));
-  AutoCheckRecursionLimit recursion(cx);
-  if (!recursion.check(cx)) {
+void AutoKeyOfTraps::enter() {
+  activation_ = cx_->activation();
+  if (activation_) {
+    text_ = key_.isString() ? key_.toString() : nullptr;
+    outer_ = cx_->keyOfTraps;
+    cx_->keyOfTraps = this;
+  }
+}
+
+void AutoKeyOfTraps::leave() {
+  MOZ_ASSERT(cx_->keyOfTraps == this);
+  cx_->keyOfTraps = outer_;
+}
+
+bool AutoKeyOfTraps::giveTaint(JSContext* cx, MutableHandleValue name) {
+  const AutoKeyOfTraps* operation = cx->keyOfTraps;
+  if (MOZ_LIKELY(!operation) || !operation->text_ || !name.isString() ||
+      operation->activation_ != cx->activation()) {
+    return true;
+  }
+  RootedString key(cx, operation->text_->ensureLinear(cx));
+  if (!key) {
     return false;
   }
-  RootedId id(cx);
-  return ToPropertyKey(cx, key, &id) &&
-         ScriptedProxyHandler::singleton.getByKey(cx, proxy, receiver, id, key,
-                                                  vp);
+  // The operation can ask for more names than its own.
+  if (!EqualStrings(&key->asLinear(), &name.toString()->asLinear())) {
+    return true;
+  }
+  if (!cx->compartment()->wrap(cx, &key)) {
+    return false;
+  }
+  name.setString(key);
+  return true;
+}
+
+void AutoKeyOfTraps::noteText(JSContext* cx, HandleValue key,
+                              HandleValue text) {
+  AutoKeyOfTraps* operation = cx->keyOfTraps;
+  if (operation && operation->activation_ == cx->activation() &&
+      operation->key_.get() == key.get() && text.isString() &&
+      text.toString()->isTainted()) {
+    operation->text_ = text.toString();
+  }
+}
+
+void AutoKeyOfTraps::trace(JSTracer* trc, AutoKeyOfTraps* innermost) {
+  for (AutoKeyOfTraps* it = innermost; it; it = it->outer_) {
+    if (it->text_) {
+      TraceRoot(trc, &it->text_, "AutoKeyOfTraps text");
+    }
+  }
 }
 
 bool js::ProxyGetPropertyByValue(JSContext* cx, HandleObject proxy,
                                  HandleValue idVal, MutableHandleValue vp) {
   RootedValue receiver(cx, ObjectValue(*proxy));
-  if (IsTaintedKeyOfTrap(proxy, idVal)) {
-    return ProxyGetPropertyByTaintedKey(cx, proxy, receiver, idVal, vp);
-  }
-
+  AutoKeyOfTraps keyOfTraps(cx, idVal);
   RootedId id(cx);
   if (!ToPropertyKey(cx, idVal, &id)) {
     return false;
@@ -627,14 +667,20 @@ bool js::ProxySetProperty(JSContext* cx, HandleObject proxy, HandleId id,
 bool js::ProxySetPropertyByValue(JSContext* cx, HandleObject proxy,
                                  HandleValue idVal, HandleValue val,
                                  bool strict) {
+  AutoKeyOfTraps keyOfTraps(cx, idVal);
   RootedId id(cx);
-  if (!ToPropertyKey(cx, idVal, &id)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  if (!ToPropertyKeyOfWrite(cx, idVal, proxy, &id, &keyMark)) {
     return false;
   }
 
   ObjectOpResult result;
   RootedValue receiver(cx, ObjectValue(*proxy));
   if (!Proxy::setInternal(cx, proxy, id, val, receiver, result)) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(keyMark.isSome() && result.ok()) &&
+      !MarkInputObjectOfWrite(cx, proxy, id, std::move(*keyMark))) {
     return false;
   }
   return result.checkStrictModeError(cx, proxy, id, strict);

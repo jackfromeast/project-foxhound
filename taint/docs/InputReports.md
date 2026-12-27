@@ -96,6 +96,7 @@ The engine keeps a property name, and a string that is a key of a `Map` or an it
 6. The names of an object with the same sources share the flow of the first of them.
 7. A JSON text has these names with their taint, and `JSON.parse` finds each of them there and adds its step. For an object that an input wrote as a whole, `JSON.stringify` also leaves the flow on the `{`, where only `JSON.parse` sees it: sinks, `taint` and records do not. Only a text with such an object of a cookie counts as one of a cookie.
 8. An object tells 256 names and 32 sets of sources, and 32 parts of each name. What lies behind these parts counts as one with the last of them. When an object gets more names, each of its names counts as one of an input, and `object_names_cap` counts the object.
+9. A write to a proxy of the page marks the object behind it, when this object has the name then.
 
 Names, keys of a `Map` and items of a `Set` have taint only while input reports and `tainting.input_objects.enabled` are on.
 

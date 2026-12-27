@@ -16,6 +16,7 @@
 #include "js/friend/TaintInputReport.h"
 #include "js/StableStringChars.h"
 #include "js/Wrapper.h"
+#include "proxy/Proxy.h"
 #include "proxy/ScriptedProxyHandler.h"
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
@@ -454,6 +455,14 @@ static bool HasOwnName(JSObject* obj, PropertyKey id) {
          native->containsPure(id);
 }
 
+JSObject* js::ObjectBehindProxy(JSObject* obj) {
+  if (MOZ_LIKELY(!IsScriptedProxy(obj))) {
+    return obj;
+  }
+  JSObject* behind = UnwrapInputObjectSource(obj);
+  return behind && behind->compartment() == obj->compartment() ? behind : obj;
+}
+
 // Notes the text |key|, of which a write makes |id|. A |target| that has a mark
 // gets it at once, any other object after the write. Never GCs.
 static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
@@ -466,12 +475,14 @@ static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
   JS::Zone* zone = key->zone();
   bool isNew = true;
   if (target) {
+    const bool isProxy = IsScriptedProxy(target);
+    target = ObjectBehindProxy(target);
     if (!IsMarkableInputObject(target)) {
       return;
     }
     zone = target->zone();
     isNew = !HasOwnName(target, id);
-    if (target->hasFlag(ObjectFlag::IsInputObject)) {
+    if (target->hasFlag(ObjectFlag::IsInputObject) && !isProxy) {
       if (InputObjectMetadata* meta =
               zone->inputObjectMetadata().lookup(target)) {
         const bool isKnown = !isNew && meta->hasInputKey &&
@@ -489,6 +500,16 @@ static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
   }
   outMark->emplace();
   (*outMark)->addKey(zone, name, key->taint(), isNew);
+}
+
+bool js::MarkInputObjectOfWrite(JSContext* cx, JSObject* target, PropertyKey id,
+                                InputObjectMetadata&& mark) {
+  RootedObject owner(cx, ObjectBehindProxy(target));
+  // A trap can have done anything else with the name.
+  if (owner != target && !HasOwnName(owner, id)) {
+    return true;
+  }
+  return MarkInputObject(cx, owner, std::move(mark));
 }
 
 void js::AccumulateInputKey(JSContext* cx, JSString* key, bool isNew,
@@ -849,8 +870,11 @@ bool js::ToPropertyKeyOfWrite(JSContext* cx, HandleValue argument,
     return ToPropertyKey(cx, argument, id);
   }
   RootedValue key(cx, argument);
-  if (key.isObject() && !ToPrimitiveSlow(cx, JSTYPE_STRING, &key)) {
-    return false;
+  if (key.isObject()) {
+    if (!ToPrimitiveSlow(cx, JSTYPE_STRING, &key)) {
+      return false;
+    }
+    AutoKeyOfTraps::noteText(cx, argument, key);
   }
   if (!PrimitiveValueToId<CanGC>(cx, key, id)) {
     return false;

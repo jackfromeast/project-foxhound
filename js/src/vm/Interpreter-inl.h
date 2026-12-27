@@ -185,6 +185,7 @@ inline bool HasOwnProperty(JSContext* cx, HandleValue val, HandleValue idValue,
   }
 
   AutoSuppressCookieKeyRecord suppress(cx, idValue);
+  AutoKeyOfTraps keyOfTraps(cx, idValue);
 
   // Step 1.
   RootedId key(cx);
@@ -366,15 +367,13 @@ static MOZ_ALWAYS_INLINE bool ToPropertyKeyOperation(JSContext* cx,
   }
 
   RootedValue primitive(cx, idval);
-  if (MOZ_UNLIKELY(InputObjectsEnabled() || InputLookupsEnabled())) {
-    if (primitive.isObject() &&
-        !ToPrimitiveSlow(cx, JSTYPE_STRING, &primitive)) {
-      return false;
-    }
-    if (primitive.isString() && primitive.toString()->isTainted()) {
-      res.set(primitive);
-      return true;
-    }
+  if (primitive.isObject() && !ToPrimitiveSlow(cx, JSTYPE_STRING, &primitive)) {
+    return false;
+  }
+  // Foxhound: an id has no taint.
+  if (MOZ_UNLIKELY(primitive.isString() && primitive.toString()->isTainted())) {
+    res.set(primitive);
+    return true;
   }
 
   RootedId id(cx);
@@ -393,14 +392,8 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
   MOZ_ASSERT_IF(op == JSOp::GetElem, obj == &receiver.toObject());
 
   AutoSuppressCookieKeyRecord suppress(cx, key);
+  AutoKeyOfTraps keyOfTraps(cx, key);
   do {
-    if (IsTaintedKeyOfTrap(obj, key)) {
-      if (!ProxyGetPropertyByTaintedKey(cx, obj, receiver, key, res)) {
-        return false;
-      }
-      break;
-    }
-
     uint32_t index;
     if (IsDefinitelyIndex(key, &index)) {
       if (GetElementNoGC(cx, obj, receiver, index, res.address())) {
@@ -459,6 +452,7 @@ static MOZ_ALWAYS_INLINE bool GetPrimitiveElementOperation(
     return false;
   }
 
+  AutoKeyOfTraps keyOfTraps(cx, key);
   do {
     uint32_t index;
     if (IsDefinitelyIndex(key, &index)) {

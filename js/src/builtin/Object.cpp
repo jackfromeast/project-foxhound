@@ -126,6 +126,7 @@ bool js::obj_propertyIsEnumerable(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   /* Step 1. */
+  AutoKeyOfTraps keyOfTraps(cx, idValue);
   RootedId idRoot(cx);
   if (!ToPropertyKey(cx, idValue, &idRoot)) {
     return false;
@@ -1161,6 +1162,43 @@ static bool TryAssignNative(JSContext* cx, HandleObject to, HandleObject from,
   return true;
 }
 
+// Foxhound: the taint that the names of a copied object take with them, also to
+// a proxy and its traps.
+class MOZ_STACK_CLASS InputNamesOfCopy {
+ public:
+  InputNamesOfCopy(JSContext* cx, HandleObject from) : key_(cx) {
+    LookupInputNames(from, &names_, nullptr);
+  }
+
+  // Notes the name |id|, which is written to |to| now. The key is undefined
+  // when no input wrote it.
+  bool note(JSContext* cx, HandleObject to, MutableHandleId id) {
+    key_.setUndefined();
+    mark_.reset();
+    if (MOZ_LIKELY(names_.isNothing()) || id.isSymbol()) {
+      return true;
+    }
+    JSString* name = IdToString(cx, id);
+    if (!name) {
+      return false;
+    }
+    key_.setString(name);
+    return AddTaintOfName(cx, &key_, *names_) &&
+           ToPropertyKeyOfWrite(cx, key_, to, id, &mark_);
+  }
+  HandleValue key() const { return key_; }
+
+  bool finish(JSContext* cx, HandleObject to, HandleId id) {
+    return MOZ_LIKELY(!mark_) ||
+           MarkInputObjectOfWrite(cx, to, id, std::move(*mark_));
+  }
+
+ private:
+  Maybe<InputNameTaints> names_;
+  Maybe<InputObjectMetadata> mark_;
+  RootedValue key_;
+};
+
 static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
   // Step 4.b.ii.
   RootedIdVector keys(cx);
@@ -1172,6 +1210,7 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
   // Step 4.c.
   RootedId nextKey(cx);
   RootedValue propValue(cx);
+  InputNamesOfCopy names(cx, from);
   for (size_t i = 0, len = keys.length(); i < len; i++) {
     nextKey = keys[i];
 
@@ -1193,7 +1232,12 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
     }
 
     // Step 4.c.ii.2.
-    if (MOZ_UNLIKELY(!SetProperty(cx, to, nextKey, propValue))) {
+    if (!names.note(cx, to, &nextKey)) {
+      return false;
+    }
+    AutoKeyOfTraps keyOfTraps(cx, names.key());
+    if (MOZ_UNLIKELY(!SetProperty(cx, to, nextKey, propValue)) ||
+        !names.finish(cx, to, nextKey)) {
       return false;
     }
   }
@@ -1363,11 +1407,18 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
     }
   }
 
+  InputNamesOfCopy names(cx, props);
+
   // Step 6.
   *failedOnWindowProxy = false;
   for (size_t i = 0, len = descriptors.length(); i < len; i++) {
+    if (!names.note(cx, obj, descriptorKeys[i])) {
+      return false;
+    }
+    AutoKeyOfTraps keyOfTraps(cx, names.key());
     ObjectOpResult result;
-    if (!DefineProperty(cx, obj, descriptorKeys[i], descriptors[i], result)) {
+    if (!DefineProperty(cx, obj, descriptorKeys[i], descriptors[i], result) ||
+        !names.finish(cx, obj, descriptorKeys[i])) {
       return false;
     }
 
@@ -1512,6 +1563,7 @@ bool js::GetOwnPropertyDescriptorToArray(JSContext* cx, unsigned argc,
   }
 
   // Step 2.
+  AutoKeyOfTraps keyOfTraps(cx, args[1]);
   RootedId id(cx);
   if (!ToPropertyKey(cx, args[1], &id)) {
     return false;

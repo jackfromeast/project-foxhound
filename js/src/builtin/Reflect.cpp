@@ -36,6 +36,7 @@ static bool Reflect_deleteProperty(JSContext* cx, unsigned argc, Value* vp) {
 
   // Steps 2-3.
   RootedValue propertyKey(cx, args.get(1));
+  AutoKeyOfTraps keyOfTraps(cx, propertyKey);
   RootedId key(cx);
   if (!ToPropertyKey(cx, propertyKey, &key)) {
     return false;
@@ -144,6 +145,7 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
 
   // Steps 2-3.
   RootedValue propertyKey(cx, args.get(1));
+  AutoKeyOfTraps keyOfTraps(cx, propertyKey);
   RootedId key(cx);
   mozilla::Maybe<InputObjectMetadata> keyMark;
   // Step 4, which nothing in between can see.
@@ -159,8 +161,9 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
   if (!SetProperty(cx, target, key, value, receiver, result)) {
     return false;
   }
-  if (MOZ_UNLIKELY(keyMark.isSome() && result.ok())) {
-    if (!MarkInputObjectOfReceiver(cx, receiver, keyMark)) {
+  if (MOZ_UNLIKELY(keyMark.isSome() && result.ok()) && receiver.isObject()) {
+    if (!MarkInputObjectOfWrite(cx, &receiver.toObject(), key,
+                                std::move(*keyMark))) {
       return false;
     }
   }

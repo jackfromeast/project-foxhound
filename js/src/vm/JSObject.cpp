@@ -41,6 +41,7 @@
 #include "js/UbiNode.h"
 #include "js/Wrapper.h"
 #include "proxy/DeadObjectProxy.h"
+#include "proxy/Proxy.h"
 #include "util/Memory.h"
 #include "util/Text.h"
 #include "util/WindowsWrapper.h"
@@ -2100,6 +2101,7 @@ bool js::ToPropertyKeySlow(JSContext* cx, HandleValue argument,
   if (!ToPrimitiveSlow(cx, JSTYPE_STRING, &key)) {
     return false;
   }
+  AutoKeyOfTraps::noteText(cx, argument, key);
 
   // Steps 3-4.
   return PrimitiveValueToId<CanGC>(cx, key, result);

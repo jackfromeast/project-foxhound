@@ -415,27 +415,27 @@ JSLinearString* NameWithTaint(JSContext* cx, Handle<JSLinearString*> name,
 bool AddTaintOfName(JSContext* cx, MutableHandleValue name,
                     InputNameTaints& taints);
 
-// Makes the |id| of a key that the page writes. The object that gets the key is
-// to get |outMark| after the write, if there is one. |target| is that object,
-// or null when it can be another one.
+// Makes the |id| of a key that the page writes. |outMark| is for
+// MarkInputObjectOfWrite, if there is one. |target| is the object that gets the
+// key, or a proxy in front of it, or null when it can be another one.
 bool ToPropertyKeyOfWrite(JSContext* cx, HandleValue argument,
                           HandleObject target, MutableHandleId id,
                           mozilla::Maybe<InputObjectMetadata>* outMark);
 
+// The object that |obj| is or, as a proxy of the page, stands in front of.
+JSObject* ObjectBehindProxy(JSObject* obj);
+
 // The target of a write to |obj| with |receiver|, as above.
 inline HandleObject TargetOfWrite(HandleObject obj, const Value& receiver) {
-  return receiver.isObject() && &receiver.toObject() == obj ? obj : nullptr;
+  return receiver.isObject() && (&receiver.toObject() == obj ||
+                                 ObjectBehindProxy(&receiver.toObject()) == obj)
+             ? obj
+             : nullptr;
 }
 
-inline bool MarkInputObjectOfReceiver(
-    JSContext* cx, HandleValue receiver,
-    mozilla::Maybe<InputObjectMetadata>& mark) {
-  if (MOZ_LIKELY(!mark) || !receiver.isObject()) {
-    return true;
-  }
-  RootedObject obj(cx, &receiver.toObject());
-  return MarkInputObject(cx, obj, std::move(*mark));
-}
+// Marks |target|, or the object behind it when it has the name |id| now.
+bool MarkInputObjectOfWrite(JSContext* cx, JSObject* target, PropertyKey id,
+                            InputObjectMetadata&& mark);
 
 }  // namespace js
 

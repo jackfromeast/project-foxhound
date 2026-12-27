@@ -504,6 +504,13 @@ bool ScriptedProxyHandler::isExtensible(JSContext* cx, HandleObject proxy,
   return true;
 }
 
+// Foxhound: the name that a trap is asked for, as a string or a symbol. It has
+// the taint of the key that the page used.
+static bool NameForTrap(JSContext* cx, HandleId id, MutableHandleValue name) {
+  return IdToStringOrSymbol(cx, id, name) &&
+         AutoKeyOfTraps::giveTaint(cx, name);
+}
+
 // ES8 rev 0c1bd3004329336774cbc90de727cd0cf5f11e93
 // 9.5.5 Proxy.[[GetOwnProperty]](P)
 bool ScriptedProxyHandler::getOwnPropertyDescriptor(
@@ -534,7 +541,7 @@ bool ScriptedProxyHandler::getOwnPropertyDescriptor(
 
   // Step 8.
   RootedValue propKey(cx);
-  if (!IdToStringOrSymbol(cx, id, &propKey)) {
+  if (!NameForTrap(cx, id, &propKey)) {
     return false;
   }
 
@@ -669,7 +676,7 @@ bool ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy,
 
   // Step 9.
   RootedValue propKey(cx);
-  if (!IdToStringOrSymbol(cx, id, &propKey)) {
+  if (!NameForTrap(cx, id, &propKey)) {
     return false;
   }
 
@@ -983,7 +990,7 @@ bool ScriptedProxyHandler::delete_(JSContext* cx, HandleObject proxy,
   bool booleanTrapResult;
   {
     RootedValue value(cx);
-    if (!IdToStringOrSymbol(cx, id, &value)) {
+    if (!NameForTrap(cx, id, &value)) {
       return false;
     }
 
@@ -1059,7 +1066,7 @@ bool ScriptedProxyHandler::has(JSContext* cx, HandleObject proxy, HandleId id,
 
   // Step 8.
   RootedValue value(cx);
-  if (!IdToStringOrSymbol(cx, id, &value)) {
+  if (!NameForTrap(cx, id, &value)) {
     return false;
   }
 
@@ -1109,13 +1116,6 @@ bool ScriptedProxyHandler::has(JSContext* cx, HandleObject proxy, HandleId id,
 bool ScriptedProxyHandler::get(JSContext* cx, HandleObject proxy,
                                HandleValue receiver, HandleId id,
                                MutableHandleValue vp) const {
-  return getByKey(cx, proxy, receiver, id, JS::UndefinedHandleValue, vp);
-}
-
-bool ScriptedProxyHandler::getByKey(JSContext* cx, HandleObject proxy,
-                                    HandleValue receiver, HandleId id,
-                                    HandleValue key,
-                                    MutableHandleValue vp) const {
   // Steps 2-4.
   RootedObject handler(cx, ScriptedProxyHandler::handlerObject(proxy));
   if (!handler) {
@@ -1136,15 +1136,12 @@ bool ScriptedProxyHandler::getByKey(JSContext* cx, HandleObject proxy,
 
   // Step 7.
   if (trap.isUndefined()) {
-    if (IsTaintedKeyOfTrap(target, key)) {
-      return ProxyGetPropertyByTaintedKey(cx, target, receiver, key, vp);
-    }
     return GetProperty(cx, target, receiver, id, vp);
   }
 
   // Step 8.
-  RootedValue value(cx, key);
-  if (value.isUndefined() && !IdToStringOrSymbol(cx, id, &value)) {
+  RootedValue value(cx);
+  if (!NameForTrap(cx, id, &value)) {
     return false;
   }
 
@@ -1255,7 +1252,7 @@ bool ScriptedProxyHandler::set(JSContext* cx, HandleObject proxy, HandleId id,
 
   // Step 8.
   RootedValue value(cx);
-  if (!IdToStringOrSymbol(cx, id, &value)) {
+  if (!NameForTrap(cx, id, &value)) {
     return false;
   }
 

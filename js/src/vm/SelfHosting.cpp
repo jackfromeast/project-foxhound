@@ -469,6 +469,7 @@ static bool intrinsic_DefineDataProperty(JSContext* cx, unsigned argc,
   MOZ_ASSERT(args[0].isObject());
   MOZ_RELEASE_ASSERT(args[3].isInt32());
 
+  AutoKeyOfTraps keyOfTraps(cx, args[1]);
   RootedObject obj(cx, &args[0].toObject());
   RootedId id(cx);
   mozilla::Maybe<InputObjectMetadata> keyMark;
@@ -526,6 +527,7 @@ static bool intrinsic_DefineProperty(JSContext* cx, unsigned argc, Value* vp) {
   MOZ_RELEASE_ASSERT(args[2].isInt32());
   MOZ_ASSERT(args[5].isBoolean());
 
+  AutoKeyOfTraps keyOfTraps(cx, args[1]);
   RootedObject obj(cx, &args[0].toObject());
   RootedId id(cx);
   mozilla::Maybe<InputObjectMetadata> keyMark;
@@ -594,7 +596,7 @@ static bool intrinsic_DefineProperty(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   if (keyMark && result.ok() &&
-      !MarkInputObject(cx, obj, std::move(*keyMark))) {
+      !MarkInputObjectOfWrite(cx, obj, id, std::move(*keyMark))) {
     return false;
   }
   args.rval().setBoolean(result.ok());

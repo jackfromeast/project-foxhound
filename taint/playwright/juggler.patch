@@ -1,0 +1,23 @@
+Repairs Juggler, the part of Playwright that drives the browser. build.sh
+applies this patch after the files of Playwright, and stops when it no longer
+fits a new version.
+
+1. FrameTree.js: a document that belongs to no pending navigation gets its
+   execution contexts too: the page of a refused or dropped load, and the text
+   of a javascript: address. Without them evaluate() and close() never answer,
+   and init scripts and bindings are missing.
+
+diff --git a/juggler/content/FrameTree.js b/juggler/content/FrameTree.js
+index edf89e5..c0a9240 100644
+--- a/juggler/content/FrameTree.js
++++ b/juggler/content/FrameTree.js
+@@ -251,6 +251,9 @@ export class FrameTree {
+     if (frame._pendingNavigationId) {
+       docShell.QueryInterface(Ci.nsIWebNavigation);
+       this._frameNavigationCommitted(frame, docShell.currentURI.spec);
++    } else {
++      // The page of a failed load, or the text of a javascript: address.
++      frame._initializeExecutionContexts();
+     }
+     if (frame === this._mainFrame) {
+       helper.removeListeners(this._dragEventListeners);

@@ -110,14 +110,19 @@
         SETTERS.forEach(([, change, expected], i) => is(results[i], expected, `in a worker, ${change}`));
       });
 
-      // After location.hash the document stays and reads the new URL. The other
-      // setters of location leave it, so nothing reads what they made.
-      add_task(async function test_location_hash() {
+      async function openFrame() {
         const frame = document.createElement("iframe");
         const loaded = new Promise(resolve => { frame.onload = resolve; });
         frame.src = "frame.html";
         document.body.append(frame);
         await loaded;
+        return frame;
+      }
+
+      // After location.hash the document stays and reads the new URL. The other
+      // setters of location leave it, so nothing reads what they made.
+      add_task(async function test_location_hash() {
+        const frame = await openFrame();
         const {history, location, navigation} = frame.contentWindow;
         history.replaceState(null, "", "/f?q=" + T("in") + "#h");
         for (const [value, expected] of [
@@ -133,6 +138,40 @@
           todo_is(marked(await destination), `${location.origin}/f?q=«in»${expected}`, "destination.url of the navigate event");
         }
         frame.remove();
+      });
+
+      // A page that reads its URL, changes it and writes it back, as routers do.
+      // Known failure: every round adds its steps to the flow, without a bound.
+      // A browser allows 1,000 such changes in 10 seconds, so 900 do not wait.
+      const LOOPS = {
+        "searchParams and replaceState": ({history, location}, round) => {
+          const u = new URL(location.href);
+          u.searchParams.set("n", round);
+          history.replaceState(null, "", u.href);
+        },
+        "location.hash": ({location}, round) => {
+          location.hash = location.hash.slice(0, 5) + round;
+        },
+      };
+
+      add_task(async function test_steps_of_a_url_written_back() {
+        for (const [name, change] of Object.entries(LOOPS)) {
+          const frame = await openFrame();
+          const win = frame.contentWindow;
+          win.history.replaceState(null, "", "/f?q=" + T("in") + "&n=0#" + T("hash"));
+          const steps = {};
+          for (let round = 1; round <= 900; round++) {
+            change(win, round);
+            if (round % 300 === 0) {
+              steps[round] = Math.max(...Array.from(win.location.href.taint, ({flow}) => flow.length));
+            }
+          }
+          const after = marked(win.location.href);
+          ok(after.includes("?q=«in»") && after.includes("#«hash"), `${name}: the inputs are still there: ${after}`);
+          // Whatever a bound is, the flow has reached it after 600 rounds.
+          todo_is(steps[900], steps[600], `${name}: steps after 900 and after 600 rounds, ${steps[300]} after 300`);
+          frame.remove();
+        }
       });
 
       const PARAMS = [

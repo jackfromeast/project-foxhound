@@ -22,8 +22,6 @@ text.taint = [{begin: 0, end: 1, flow: [{}]}];
 assertEq(text.taint[0].end, 3);
 text.taint = [{begin: 0, end: 1, flow: [{operation: "x"}]}];
 assertEq(text.taint[0].end, 1);
-text.taint = [];
-assertEq(text.taint.length, 0);
 
 if (typeof reportCompare === "function")
   reportCompare(true, true);

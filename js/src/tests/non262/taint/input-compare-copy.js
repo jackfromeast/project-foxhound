@@ -3,8 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The key and the excerpt of a comparison record are copied from ropes of
-// any depth without flattening them: the first 257 units of the needle and
-// the first 128 of the input.
+// any depth: the first 257 units of the needle without flattening it, and 128 of
+// the input, from its start or from shortly before its first tainted character.
 
 function attacker(value) {
   return String.tainted(value, "location.search");
@@ -78,12 +78,49 @@ function twoByteTest() {
   assertEq(inputRecord.value, "\u00e9t\u00e9\u20ac");
 }
 
+function excerptTest() {
+  const text = "0123456789".repeat(30);
+  // Where the input begins, and where the excerpt does.
+  for (const [at, begin] of [[0, 0], [63, 0], [64, 32], [200, 168], [300, 268]]) {
+    const {value, valueBegin} =
+      recordOf(() => equal(text.slice(0, at) + attacker("<x>") + text, "y"));
+    const whole = text.slice(0, at) + "<x>" + text;
+    assertEq(valueBegin, begin, `an input at ${at}`);
+    assertEq(value, whole.slice(begin, begin + 128), `an input at ${at}`);
+    assertEq(value.includes("<x>"), true, `an input at ${at} is visible`);
+  }
+  const end = recordOf(() => equal(text + attacker("<x>"), "y"));
+  assertEq(end.value, text.slice(268) + "<x>", "an input at the end");
+
+  // Taint that is no input does not count.
+  const other = String.tainted("z", "element.attribute");
+  const mixed = recordOf(() => equal(other + text + attacker("<x>"), "y"));
+  assertEq(mixed.value, text.slice(268) + "<x>", "behind another taint");
+
+  // The other one of two inputs has the same excerpt, whatever its source is.
+  const stored = String.tainted("<x>", "localStorage.getItem");
+  const two = recordOf(() => equal(attacker("y"), text + stored));
+  assertEq(two.key, null);
+  assertEq(two.otherValue, text.slice(268) + "<x>", "another input");
+  assertEq(two.otherValueBegin, 268);
+
+  // A pair of surrogates stays whole.
+  const wide = "\ud83d\ude00".repeat(40);
+  const odd = recordOf(() => equal("a" + wide + attacker("<x>"), "y"));
+  assertEq(odd.valueBegin % 2, 1);
+  assertEq(odd.value, wide.slice(-32) + "<x>");
+  const even = recordOf(() => equal(wide + "a" + attacker("<x>"), "y"));
+  assertEq(even.valueBegin, 48);
+  assertEq(even.value, wide.slice(48) + "a<x>");
+}
+
 if (typeof setInputComparisonsEnabled === "function") {
   setInputComparisonsEnabled(true);
   try {
     longNeedleTest();
     deepRopeTest();
     twoByteTest();
+    excerptTest();
   } finally {
     setInputRecording(false);
     setInputComparisonsEnabled(false);

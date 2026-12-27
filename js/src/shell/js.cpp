@@ -10099,6 +10099,7 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (record.value) {
     r.value.assign(record.value, record.valueLength);
   }
+  r.valueBegin = record.valueBegin;
   r.valueHash = record.valueHash;
   AppendSourceNames(record.taintSourceMask | record.compareOnlySourceMask,
                     &r.taintSources);
@@ -10106,6 +10107,7 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   r.hasOtherValue = record.otherValue != nullptr;
   if (record.otherValue) {
     r.otherValue.assign(record.otherValue, record.otherValueLength);
+    r.otherValueBegin = record.otherValueBegin;
   }
   if (record.table && !ReadInputTable(cx, *record.table, &r)) {
     JS_ClearPendingException(cx);
@@ -10293,6 +10295,8 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
           cx, JS_NewUCStringCopyN(cx, r.value.data(), r.value.size()));
       if (!value ||
           !JS_DefineProperty(cx, obj, "value", value, JSPROP_ENUMERATE) ||
+          !JS_DefineProperty(cx, obj, "valueBegin", r.valueBegin,
+                             JSPROP_ENUMERATE) ||
           !JS_DefineProperty(cx, obj, "valueHash", r.valueHash,
                              JSPROP_ENUMERATE)) {
         return false;
@@ -10307,7 +10311,9 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
       RootedString other(cx, JS_NewUCStringCopyN(cx, r.otherValue.data(),
                                                  r.otherValue.size()));
       if (!other ||
-          !JS_DefineProperty(cx, obj, "otherValue", other, JSPROP_ENUMERATE)) {
+          !JS_DefineProperty(cx, obj, "otherValue", other, JSPROP_ENUMERATE) ||
+          !JS_DefineProperty(cx, obj, "otherValueBegin", r.otherValueBegin,
+                             JSPROP_ENUMERATE)) {
         return false;
       }
     }

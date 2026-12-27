@@ -12,6 +12,7 @@
 
 #include "builtin/Number.h"
 #include "js/friend/TaintInputReport.h"
+#include "util/Unicode.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/FrameIter.h"
 #include "vm/InputObject.h"
@@ -66,6 +67,10 @@ uint32_t InputSourceMask() {
 // copied. Excerpts are cut at 128.
 constexpr size_t kKeyCopyLimit = 257;
 constexpr size_t kExcerptCopyLimit = 128;
+
+// An excerpt begins so many units before an input that stands behind the first
+// half of what fits into it.
+constexpr size_t kExcerptLead = 32;
 
 // Array searches report at most this many pairs whose needle is an element,
 // beyond the 96 needles per Array search site that Gecko keeps, and the pair that
@@ -247,13 +252,75 @@ bool IsOriginForInput(uint32_t needleMask, uint32_t inputMask) {
          (inputMask & kCompareSourceMask) != 0u;
 }
 
+// Each of them makes a string one of two inputs.
+constexpr uint32_t kAnySourceMask =
+    kValidAttackerSourceMask | kCompareOnlySourceMask;
+
+// Where the excerpt of a text begins: at its start, or shortly before its first
+// character with one of these sources when only that shows it.
+size_t ExcerptBegin(const JSLinearString* text, uint32_t sources) {
+  for (const TaintRange& range : text->taint()) {
+    const TaintNode* head = range.flow().head();
+    if (!head || (head->sourceMask() & sources) == 0u) {
+      continue;
+    }
+    if (range.begin() < kExcerptCopyLimit / 2) {
+      return 0;
+    }
+    const size_t begin = range.begin() - kExcerptLead;
+    return unicode::IsTrailSurrogate(text->latin1OrTwoByteChar(begin))
+               ? begin - 1
+               : begin;
+  }
+  return 0;
+}
+
+struct Excerpt {
+  size_t length = 0;
+  size_t begin = 0;
+  // Of the whole text.
+  uint32_t hash = 0;
+};
+
+Excerpt CopyExcerpt(JSString* text, uint32_t sources,
+                    char16_t (&dst)[kExcerptCopyLimit]) {
+  Excerpt excerpt;
+  // Without a context the flattening neither collects nor reports an error.
+  JSLinearString* linear = text->ensureLinear(nullptr);
+  if (!linear) {
+    excerpt.length = CopyStringPrefix(text, dst);
+    return excerpt;
+  }
+  excerpt.hash = HashInputString(linear);
+  excerpt.begin = ExcerptBegin(linear, sources);
+  excerpt.length =
+      std::min(kExcerptCopyLimit, linear->length() - excerpt.begin);
+  JS::AutoCheckCannotGC nogc;
+  if (linear->hasLatin1Chars()) {
+    std::copy_n(linear->latin1Chars(nogc) + excerpt.begin, excerpt.length, dst);
+  } else {
+    std::copy_n(linear->twoByteChars(nogc) + excerpt.begin, excerpt.length,
+                dst);
+  }
+  return excerpt;
+}
+
+// Sets the value of a record to an excerpt of the input |text|.
+void SetValue(JS::InputRecord& record, JSString* text,
+              char16_t (&chars)[kExcerptCopyLimit]) {
+  const Excerpt excerpt = CopyExcerpt(text, InputSourceMask(), chars);
+  record.value = chars;
+  record.valueLength = excerpt.length;
+  record.valueBegin = excerpt.begin;
+  record.valueHash = excerpt.hash;
+}
+
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
             JSString* needle, bool present, OpInfo info,
             const char* flags = nullptr, const char* needleType = nullptr) {
   char16_t key[kKeyCopyLimit];
   char16_t excerpt[kExcerptCopyLimit];
   char16_t otherExcerpt[kExcerptCopyLimit];
-  size_t excerptLength = CopyStringPrefix(haystack, excerpt);
 
   JS::InputRecord record;
   record.kind = "compare";
@@ -268,21 +335,16 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
     record.keyLength = CopyStringPrefix(needle, key);
     record.hasKey = true;
   } else if ((record.otherSourceMask & kSecretAttackerSourceMask) == 0u) {
+    const Excerpt other = CopyExcerpt(needle, kAnySourceMask, otherExcerpt);
     record.otherValue = otherExcerpt;
-    record.otherValueLength = CopyStringPrefix(needle, otherExcerpt);
-    if (JSLinearString* linear = needle->ensureLinear(nullptr)) {
-      record.otherValueHash = HashInputString(linear);
-    }
+    record.otherValueLength = other.length;
+    record.otherValueBegin = other.begin;
+    record.otherValueHash = other.hash;
   }
   record.present = present;
   record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
-  record.value = excerpt;
-  record.valueLength = excerptLength;
-  // Without a context the flattening neither collects nor reports an error.
-  if (JSLinearString* linear = haystack->ensureLinear(nullptr)) {
-    record.valueHash = HashInputString(linear);
-  }
+  SetValue(record, haystack, excerpt);
   record.inputTaint = &haystack->taint();
   JS::ReportInputRecord(cx, record);
 }
@@ -827,9 +889,7 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
   record.present = present;
   record.taintSourceMask = mask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
-  record.valueLength = CopyStringPrefix(text, excerpt);
-  record.value = excerpt;
-  record.valueHash = HashInputString(text);
+  SetValue(record, text, excerpt);
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;
   JS::ReportInputRecord(cx, record);

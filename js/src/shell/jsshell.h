@@ -270,6 +270,7 @@ struct ShellContext {
     std::string error;
     bool hasValue;
     std::u16string value;
+    uint32_t valueBegin;
     uint32_t valueHash;
     // The names of the record's attacker and compare-only sources.
     std::vector<std::string> taintSources;
@@ -277,6 +278,7 @@ struct ShellContext {
     std::vector<std::string> otherSources;
     bool hasOtherValue;
     std::u16string otherValue;
+    uint32_t otherValueBegin;
     // The table of a lookup record.
     std::u16string table;
     std::vector<std::u16string> names;

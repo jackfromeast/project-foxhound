@@ -76,17 +76,20 @@ struct InputRead {
   const nsAString* mValue = nullptr;
   const nsACString* mValueUTF8 = nullptr;
   const char* mValueTag = nullptr;
-  // JS::HashInputText of the text when mValue is only its start.
+  // Where mValue begins in its text.
+  uint32_t mValueBegin = 0;
+  // JS::HashInputText of the text when mValue is only a part of it.
   Maybe<uint32_t> mValueHash;
   // Of a compare record: the taint of the input.
   const StringTaint* mInputTaint = nullptr;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // Of a comparison of two inputs: the sources of the other one. When it is no
-  // key, also its text for the excerpt unless it is of a cookie, and
-  // JS::HashInputText of all of it.
+  // key, also its text for the excerpt unless it is of a cookie, where that
+  // begins, and JS::HashInputText of all of it.
   const nsTArray<nsCString>* mOtherSources = nullptr;
   const nsAString* mOtherValue = nullptr;
+  uint32_t mOtherValueBegin = 0;
   uint32_t mOtherHash = 0;
 
   bool HasOtherInput() const {

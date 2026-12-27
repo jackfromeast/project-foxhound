@@ -271,10 +271,12 @@ struct InputReportRecord {
   nsTArray<nsCString> mTaintSources;
   bool mHasExcerpt = false;
   nsString mExcerpt;
+  uint32_t mExcerptBegin = 0;
   // Of a comparison of two inputs, about the other one.
   nsTArray<nsCString> mOtherSources;
   bool mHasOtherExcerpt = false;
   nsString mOtherExcerpt;
+  uint32_t mOtherExcerptBegin = 0;
   nsString mFilename;
   uint32_t mLine = 0;
   uint32_t mPos = 0;
@@ -703,13 +705,21 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
     return false;
   }
   if (aRecord.IsOfTwoInputs() &&
-      (aRecord.mHasOtherExcerpt
-           ? !DefineString(aCx, obj, "other_excerpt", aRecord.mOtherExcerpt)
-           : !DefineNull(aCx, obj, "other_excerpt"))) {
+      ((aRecord.mHasOtherExcerpt
+            ? !DefineString(aCx, obj, "other_excerpt", aRecord.mOtherExcerpt)
+            : !DefineNull(aCx, obj, "other_excerpt")) ||
+       (aRecord.mOtherExcerptBegin != 0 &&
+        !JS_DefineProperty(aCx, obj, "other_excerpt_at",
+                           aRecord.mOtherExcerptBegin, JSPROP_ENUMERATE)))) {
     return false;
   }
   if (aRecord.mHasExcerpt ? !DefineString(aCx, obj, "excerpt", aRecord.mExcerpt)
                           : !DefineNull(aCx, obj, "excerpt")) {
+    return false;
+  }
+  if (aRecord.mExcerptBegin != 0 &&
+      !JS_DefineProperty(aCx, obj, "excerpt_at", aRecord.mExcerptBegin,
+                         JSPROP_ENUMERATE)) {
     return false;
   }
   if (!aRecord.mHasSite) {
@@ -1103,6 +1113,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     record.mHasOtherExcerpt = true;
     CopyUntainted(*aRead.mOtherValue, record.mOtherExcerpt);
     CutTo(record.mOtherExcerpt, kExcerptCut);
+    record.mOtherExcerptBegin = aRead.mOtherValueBegin;
   }
   if (wantsExcerpt && !hasRoomForExcerpt) {
     mDropped.mExcerpt++;
@@ -1111,6 +1122,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     record.mHasExcerpt = true;
     CopyUntainted(*aRead.mValue, record.mExcerpt);
     CutTo(record.mExcerpt, kExcerptCut);
+    record.mExcerptBegin = aRead.mValueBegin;
   } else if (aRead.mValueUTF8) {
     record.mHasExcerpt = true;
     CopyUntaintedUTF8(*aRead.mValueUTF8, record.mExcerpt);
@@ -2181,6 +2193,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (aRecord.otherValue) {
     otherValue.Assign(aRecord.otherValue, aRecord.otherValueLength);
     read.mOtherValue = &otherValue;
+    read.mOtherValueBegin = aRecord.otherValueBegin;
   }
   read.mInputTaint = aRecord.inputTaint;
   const bool isOfInput = read.mKind == InputReportKind::Compare || read.mLookup;
@@ -2194,6 +2207,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     if (aRecord.value) {
       value.Assign(aRecord.value, aRecord.valueLength);
       read.mValue = &value;
+      read.mValueBegin = aRecord.valueBegin;
       read.mValueHash = Some(aRecord.valueHash);
     } else {
       read.mValueTag = aRecord.valueTag;

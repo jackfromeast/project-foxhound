@@ -58,6 +58,11 @@ class ScriptedProxyHandler : public NurseryAllocableProxyHandler {
   virtual bool get(JSContext* cx, JS::HandleObject proxy,
                    JS::HandleValue receiver, JS::HandleId id,
                    JS::MutableHandleValue vp) const override;
+  // Foxhound: get() that gives the trap |key|, the tainted text of |id|, unless
+  // it is undefined. An id carries no taint.
+  bool getByKey(JSContext* cx, JS::HandleObject proxy, JS::HandleValue receiver,
+                JS::HandleId id, JS::HandleValue key,
+                JS::MutableHandleValue vp) const;
   virtual bool set(JSContext* cx, JS::HandleObject proxy, JS::HandleId id,
                    JS::HandleValue v, JS::HandleValue receiver,
                    JS::ObjectOpResult& result) const override;

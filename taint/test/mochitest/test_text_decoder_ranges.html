@@ -1,0 +1,162 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The taint of bytes that TextDecoder makes a text of</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+const input = text => String.tainted(text, "location.search");
+
+// The tainted parts of a text, as [begin, end].
+function rangesOf(text) {
+  const ranges = [];
+  for (const {begin, end} of text.taint) {
+    if (ranges.at(-1)?.[1] === begin) {
+      ranges.at(-1)[1] = end;
+    } else {
+      ranges.push([begin, end]);
+    }
+  }
+  return JSON.stringify(ranges);
+}
+
+const encode = text => new TextEncoder().encode(text);
+const decode = bytes => new TextDecoder().decode(bytes);
+
+// Each has characters of one, two, three and four bytes around the inputs.
+const TEXTS = [
+  ["one input", "li, div, " + input("canary") + ", span"],
+  ["an input of all lengths", "a\u00e9\u6f22\u{1f600}" + input("x\u00e9\u6f22\u{1f600}y") +
+    "\u{1f600}\u6f22\u00e9z"],
+  ["two inputs", "\u6f22" + input("first") + "\u{1f600}\u{1f600}" + input("second") + "\u00e9"],
+  ["nothing but an input", input("\u{1f600}all\u00e9")],
+];
+
+add_task(function test_whole_texts() {
+  for (const [name, text] of TEXTS) {
+    const decoded = decode(encode(text));
+    is(decoded, text, `${name}: the same text`);
+    is(rangesOf(decoded), rangesOf(text), `${name}: the same ranges`);
+  }
+});
+
+add_task(function test_parts() {
+  const text = "li, div, Gift ideas " + input("canary") + " and more words";
+  const bytes = encode(text);
+  const at = text.indexOf("canary");
+  for (const [from, to] of [[0, 7], [0, at], [at + 6, text.length], [at - 4, at + 3],
+                            [at + 2, at + 6], [at - 2, at + 12]]) {
+    const wanted = rangesOf(text.slice(from, to));
+    for (const [how, part] of [["subarray", bytes.subarray(from, to)],
+                               ["slice", bytes.slice(from, to)],
+                               ["a new array", new Uint8Array([...bytes].slice(from, to))]]) {
+      is(rangesOf(decode(part)), wanted, `${how} from ${from} to ${to}`);
+    }
+  }
+});
+
+add_task(function test_chunks_of_a_stream() {
+  const filler = "f\u00fcller ".repeat(3);
+  for (const [name, inner] of TEXTS) {
+    const text = filler + inner + filler;
+    const bytes = encode(text);
+    const wrong = [];
+    // At least four bytes in each chunk, since shorter ones are not remembered.
+    for (let cut = 4; cut <= bytes.length - 4; cut++) {
+      const decoder = new TextDecoder();
+      const joined = decoder.decode(bytes.subarray(0, cut), {stream: true}) +
+        decoder.decode(bytes.subarray(cut));
+      if (joined !== text || rangesOf(joined) !== rangesOf(text)) {
+        wrong.push(`${cut}: ${rangesOf(joined)}`);
+      }
+    }
+    is(wrong.join(), "", `${name}: exact wherever a stream is cut`);
+  }
+});
+
+add_task(function test_cut_without_a_stream() {
+  for (const character of ["\u00e9", "\u6f22", "\u{1f600}"]) {
+    const bytes = encode(character + "li, " + input("canary") + ", div" + character);
+    for (let cut = 1; cut < encode(character).length; cut++) {
+      for (const [from, to] of [[cut, bytes.length], [0, -cut], [cut, -cut]]) {
+        const decoded = decode(bytes.slice(from, to));
+        const at = decoded.indexOf("canary");
+        is(rangesOf(decoded), `[[${at},${at + 6}]]`, `${character} from ${from} to ${to}`);
+      }
+    }
+  }
+  const cutInput = decode(encode("li, " + input("\u6f22")).slice(0, -1));
+  is(rangesOf(cutInput), "[[4,5]]", "what is left of a character of an input");
+});
+
+add_task(function test_a_byte_order_mark() {
+  const bytes = encode("\ufeff" + input("canary") + ", div");
+  is(rangesOf(decode(bytes)), "[[0,6]]", "it is no part of the text");
+  is(rangesOf(new TextDecoder("utf-8", {ignoreBOM: true}).decode(bytes)), "[[1,7]]", "it is one");
+  const decoder = new TextDecoder();
+  decoder.decode(bytes.subarray(0, 2), {stream: true});
+  is(rangesOf(decoder.decode(bytes.subarray(2))), "[[0,6]]", "a stream cut inside of it");
+  is(rangesOf(decode(encode(input("\ufeffcanary") + ", div"))), "[[0,6]]", "one of an input");
+});
+
+add_task(function test_half_of_a_pair() {
+  const [high, low] = "\u{1f600}".split("");
+  is(rangesOf(decode(encode("li" + high + input(low)))), "[[2,4]]", "the second half is an input");
+  is(rangesOf(decode(encode("li" + input(high) + low))), "[[2,4]]", "the first half is one");
+});
+
+add_task(function test_the_same_words_twice() {
+  const text = "home, home, " + input("home");
+  is(rangesOf(decode(encode(text).subarray(12))), "[[0,4]]",
+     "a part that is an input stays one, though the page has the word too");
+});
+
+const bytesOf = binary => Uint8Array.from(binary, c => c.charCodeAt(0));
+
+add_task(function test_bytes_of_base64() {
+  const base64 = btoa(String.fromCharCode(...encode("li, caf\u00e9 \u6f22, div")));
+  is(rangesOf(decode(bytesOf(atob(input(base64))))), "[[0,15]]",
+     "all of a decoded input");
+  // Twelve characters of base64 are nine bytes.
+  const partly = atob(base64.slice(0, 12) + input(base64.slice(12)));
+  is(rangesOf(decode(bytesOf(partly))), "[[8,15]]", "the part that is one");
+  const inCharacter = atob(base64.slice(0, 16) + input(base64.slice(16)));
+  is(rangesOf(decode(bytesOf(inCharacter))), "[[9,15]]",
+     "a character is an input when one of its bytes is");
+});
+
+// The bytes of |page| and then those of the input |value|, both as binary
+// strings of whole groups of three bytes.
+const bytesOfTwo = (page, value) => bytesOf(atob(btoa(page) + input(btoa(value))));
+
+add_task(function test_other_encodings() {
+  const utf16 = text => Array.from(text, c => c + "\0").join("");
+  const json = '{"theme":"dark","q":"';
+  const wide = new TextDecoder("utf-16le").decode(bytesOfTwo(utf16(json), utf16('canary"}')));
+  is(wide, json + 'canary"}', "the same text in UTF-16");
+  is(rangesOf(wide), `[[0,${wide.length}]]`, "all of a text whose places nobody knows");
+  const chinese = new TextDecoder("gbk").decode(bytesOfTwo("\xb0\xa1".repeat(12), "canary"));
+  is(rangesOf(chinese), "[[0,18]]", "all of one in GBK");
+  const western = bytesOfTwo("caf\xe9 \xe9", "canary");
+  is(rangesOf(new TextDecoder("windows-1252").decode(western)), "[[6,12]]",
+     "each byte is a character");
+  is(rangesOf(decode(bytesOfTwo("\x80".repeat(6), "canary"))), "[[0,12]]",
+     "all of a text with bytes that are no UTF-8");
+});
+
+const sourcesOf = text => [...new Set([...text.taint].flatMap(range => range.flow)
+  .filter(step => step.source).map(step => step.operation))].sort().join();
+
+add_task(function test_two_inputs_in_another_encoding() {
+  const [first, second] = ["f\0i\0x\0", "s\0n\0d\0"].map(btoa);
+  const text = new TextDecoder("utf-16le").decode(bytesOf(atob(btoa("l\0i\0,\0") +
+    String.tainted(first, "location.hash") + input(second))));
+  is(text, "li,fixsnd", "the same text");
+  is(rangesOf(text), "[[0,9]]", "all of it");
+  is(sourcesOf(text), "location.hash,location.search", "from both inputs");
+  const short = encode(String.tainted("x", "location.hash") + input("\u6f22\u6f22\u6f22\u6f22"));
+  is(sourcesOf(new TextDecoder("gbk").decode(short)), "location.hash,location.search",
+     "also when the first one is one character long");
+});
+</script>

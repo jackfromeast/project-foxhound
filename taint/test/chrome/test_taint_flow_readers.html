@@ -1,0 +1,39 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>The Foxhound panel shows that a step of a flow repeats</title>
+    <script src="chrome://mochikit/content/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="chrome://mochikit/content/tests/SimpleTest/test.css"/>
+    <script>
+      const { require } = ChromeUtils.importESModule(
+          "resource://devtools/shared/loader/Loader.sys.mjs");
+      const { toRow } = require("devtools/client/foxhound/src/records");
+      const collector = {};
+      Services.scriptloader.loadSubScript(
+          "resource://devtools/shared/foxhound/FoxhoundCollector.js", collector);
+
+      // The steps that the panel shows of a text that a loop built, from the
+      // record that the collector makes of it.
+      function shownSteps(rounds) {
+        let text = String.tainted("a", "location.search");
+        for (let i = 0; i < rounds; i++) {
+          text += "b";
+        }
+        const ranges = Object.create(collector.FoxhoundCollector.prototype)
+            ._covDescribeTaint(text.taint, text);
+        const row = toRow({kind: "taint_report", sink: "innerHTML", ranges,
+                           value: "", valueLength: 0, frameUrl: ""}, 1);
+        return row.flows[0].steps.map(step => step.operation).join();
+      }
+
+      add_task(function test_steps_of_the_panel() {
+        is(shownSteps(3), "location.search,concat,concat,concat", "three joins");
+        is(shownSteps(50),
+           "location.search,concat,concat,concat,concat (repeats)", "a loop");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -1796,14 +1796,19 @@ AttachDecision GetPropIRGenerator::tryAttachGenericProxy(
     writer.guardIsNotDOMProxy(objId);
   }
 
-  if (cacheKind_ == CacheKind::GetProp || mode_ == ICState::Mode::Specialized) {
+  // Foxhound: an id carries no taint, so a trap of the page gets the key
+  // itself.
+  const bool isKeyOfTrap =
+      cacheKind_ == CacheKind::GetElem && obj->handler()->isScripted();
+  if (cacheKind_ == CacheKind::GetProp ||
+      (mode_ == ICState::Mode::Specialized && !isKeyOfTrap)) {
     MOZ_ASSERT(!isSuper());
     maybeEmitIdGuard(id);
     writer.proxyGetResult(objId, id);
   } else {
     // Attach a stub that handles every id.
     MOZ_ASSERT(cacheKind_ == CacheKind::GetElem);
-    MOZ_ASSERT(mode_ == ICState::Mode::Megamorphic);
+    MOZ_ASSERT(mode_ == ICState::Mode::Megamorphic || isKeyOfTrap);
     MOZ_ASSERT(!isSuper());
     writer.proxyGetByValueResult(objId, getElemKeyValueId());
   }

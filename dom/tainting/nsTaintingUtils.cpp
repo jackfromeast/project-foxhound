@@ -11,6 +11,7 @@
 #include "mozilla/dom/ScriptSettings.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 #include <string_view>
 #include <utility>
@@ -1453,6 +1454,7 @@ struct TaintedBytes {
   nsTArray<uint8_t> mBytes;
   // Its ranges count bytes.
   SafeStringTaint mTaint;
+  bool mIsAnswer = false;
 };
 
 // Walks along the characters of UTF-8 and counts their UTF-16 units.
@@ -1499,11 +1501,34 @@ class Utf8Walk {
 };
 
 constexpr size_t kTaintedBytesEntries = 32;
-constexpr size_t kTaintedBytesMax = 1 << 20;
+// A page can fetch many answers, and they must not push out the other texts.
+constexpr ptrdiff_t kTaintedAnswers = 4;
 
 nsTArray<TaintedBytes>& TaintedBytesRing() {
   static nsTArray<TaintedBytes> sRing;
   return sRing;
+}
+
+// Where |aBytes| begin in |aKept|, at |aFrom| or behind it but before |aLimit|.
+Maybe<size_t> FindBytes(mozilla::Span<const uint8_t> aKept,
+                        mozilla::Span<const uint8_t> aBytes, size_t aFrom,
+                        size_t aLimit) {
+  if (aBytes.Length() > aKept.Length()) {
+    return Nothing();
+  }
+  const uint8_t* const limit =
+      aKept.Elements() +
+      std::min(aLimit, aKept.Length() - aBytes.Length() + 1);
+  for (const uint8_t* at = aKept.Elements() + aFrom; at < limit; at++) {
+    at = static_cast<const uint8_t*>(memchr(at, aBytes[0], limit - at));
+    if (!at) {
+      break;
+    }
+    if (memcmp(at, aBytes.Elements(), aBytes.Length()) == 0) {
+      return Some(at - aKept.Elements());
+    }
+  }
+  return Nothing();
 }
 
 // Bytes |mStart| to |mEnd| of |mKept| are the input of a decoder that gave a
@@ -1596,13 +1621,20 @@ Maybe<SafeStringTaint> TaintOfUtf8(const DecodedPart& aPart, bool aStream) {
 }  // namespace
 
 static void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
-                                 const StringTaint& aTaint) {
+                                 const StringTaint& aTaint,
+                                 bool aIsAnswer = false) {
   if (!NS_IsMainThread() || !aTaint.hasTaint() || aBytes.IsEmpty() ||
       aBytes.Length() > kTaintedBytesMax || !StaticPrefs::tainting_active()) {
     return;
   }
   nsTArray<TaintedBytes>& ring = TaintedBytesRing();
-  if (ring.Length() >= kTaintedBytesEntries) {
+  const auto isAnswer = [](const TaintedBytes& aKept) {
+    return aKept.mIsAnswer;
+  };
+  if (aIsAnswer &&
+      std::count_if(ring.begin(), ring.end(), isAnswer) >= kTaintedAnswers) {
+    ring.RemoveElementAt(std::find_if(ring.begin(), ring.end(), isAnswer));
+  } else if (ring.Length() >= kTaintedBytesEntries) {
     ring.RemoveElementAt(0);
   }
   TaintedBytes* entry = ring.AppendElement(fallible);
@@ -1614,6 +1646,12 @@ static void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
     return;
   }
   entry->mTaint = aTaint.safeCopy();
+  entry->mIsAnswer = aIsAnswer;
+}
+
+void RememberTaintedAnswer(mozilla::Span<const uint8_t> aBytes,
+                           const StringTaint& aTaint) {
+  RememberTaintedBytes(aBytes, aTaint, true);
 }
 
 void RememberTaintedUtf8(const nsACString& aText) {
@@ -1663,14 +1701,9 @@ SafeStringTaint RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
       const size_t from = std::max(
           searched,
           range.begin() - std::min<size_t>(range.begin(), aBytes.Length() - 1));
-      const auto end =
-          kept.begin() +
-          std::min(kept.Length(), range.end() - 1 + aBytes.Length());
-      const auto found =
-          std::search(kept.begin() + from, end, aBytes.begin(), aBytes.end());
-      if (found != end) {
-        const size_t start = found - kept.begin();
-        const DecodedPart part{ring[i], start, start + aBytes.Length(),
+      const Maybe<size_t> start = FindBytes(kept, aBytes, from, range.end());
+      if (start) {
+        const DecodedPart part{ring[i], *start, *start + aBytes.Length(),
                                aDecodedLength};
         if (aEncoding.IsSingleByte()) {
           return ring[i].mTaint.safeSubTaint(part.mStart, part.mEnd);

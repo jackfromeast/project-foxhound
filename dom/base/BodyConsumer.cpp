@@ -622,20 +622,33 @@ void BodyConsumer::DispatchContinueConsumeBlobBody(
   (void)NS_WARN_IF(!r->Dispatch(aWorkerRef->Private()));
 }
 
-void BodyConsumer::ScanReflections(nsAString& aText) {
+template <typename CharT>
+void BodyConsumer::ScanReflections(Span<const CharT> aText,
+                                   StringTaint& aTaint) {
   nsPIDOMWindowInner* inner = mGlobal ? mGlobal->GetAsInnerWindow() : nullptr;
   if (!inner || !InputReflectionsEnabled()) {
     return;
   }
   ReflectionScanner scanner(mReflectionData);
   nsTArray<ReflectionMatcher::Match> matches;
-  scanner.Scan(inner->GetExtantDoc(),
-               Span(aText.BeginReading(), aText.Length()), 0,
-               ReflectionWhere::ResponseBody, &matches);
+  scanner.Scan(inner->GetExtantDoc(), aText, 0, ReflectionWhere::ResponseBody,
+               &matches);
   if (!matches.IsEmpty()) {
     scanner.Overlay(inner->GetExtantDoc(), matches, 0,
-                    ReflectionWhere::ResponseBody, aText.Taint());
+                    ReflectionWhere::ResponseBody, aTaint);
   }
+}
+
+// Foxhound: bytes carry no taint, so those of an answer that writes an input
+// back are remembered for a TextDecoder. A longer answer would not be, and
+// looking through a large file takes long.
+void BodyConsumer::RememberReflections(Span<const uint8_t> aBytes) {
+  if (aBytes.Length() > kTaintedBytesMax) {
+    return;
+  }
+  SafeStringTaint taint;
+  ScanReflections(AsChars(aBytes), taint);
+  RememberTaintedAnswer(aBytes, taint);
 }
 
 /*
@@ -701,6 +714,9 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
 
   switch (mConsumeType) {
     case ConsumeType::ArrayBuffer: {
+      if (MOZ_UNLIKELY(mReflectionData)) {
+        RememberReflections(Span(resultPtr.get(), aResultLength));
+      }
       JS::Rooted<JSObject*> arrayBuffer(cx);
       BodyUtil::ConsumeArrayBuffer(cx, &arrayBuffer, aResultLength,
                                    std::move(resultPtr), error);
@@ -715,6 +731,9 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
       break;
     }
     case ConsumeType::Bytes: {
+      if (MOZ_UNLIKELY(mReflectionData)) {
+        RememberReflections(Span(resultPtr.get(), aResultLength));
+      }
       JS::Rooted<JSObject*> bytes(cx);
       BodyUtil::ConsumeBytes(cx, &bytes, aResultLength, std::move(resultPtr),
                              error);
@@ -745,14 +764,14 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
           MarkTaintSource(decoded, "fetch.text()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
           if (MOZ_UNLIKELY(mReflectionData)) {
-            ScanReflections(decoded);
+            ScanReflections(Span<const char16_t>(decoded), decoded.Taint());
           }
           localPromise->MaybeResolve(decoded);
         } else {
           MarkTaintSource(decoded, "fetch.json()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
           if (MOZ_UNLIKELY(mReflectionData)) {
-            ScanReflections(decoded);
+            ScanReflections(Span<const char16_t>(decoded), decoded.Taint());
           }
           JS::Rooted<JS::Value> json(cx);
           BodyUtil::ConsumeJson(cx, &json, decoded, error);

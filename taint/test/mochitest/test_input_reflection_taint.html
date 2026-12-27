@@ -270,6 +270,13 @@
       const win = frame.contentWindow;
       await win.eval(`(async () => {
         window.fxFetched = await (await fetch("${SJS}?mode=api&q=fxfetchq01")).json();
+        window.fxDecoded = {};
+        for (const kind of ["arrayBuffer", "bytes"]) {
+          const answer = await fetch("${SJS}?mode=api&q=fxfetchq01");
+          fxDecoded[kind] = new TextDecoder().decode(await answer[kind]());
+        }
+        const own = await fetch("${SJS}?mode=api&q=fxNotInUrl8");
+        window.fxOwnBytes = new TextDecoder().decode(await own.arrayBuffer());
         window.fxXhr = await new Promise(resolve => {
           const xhr = new XMLHttpRequest();
           xhr.open("GET", "${SJS}?mode=api&q=fxxhrval02");
@@ -289,6 +296,13 @@
       })()`);
       await settle(50);
       reflected(frame, `fxFetched.q`, "fetch().json()");
+      for (const kind of ["arrayBuffer", "bytes"]) {
+        const ops = reflected(frame, `fxDecoded.${kind}`, `TextDecoder on fetch().${kind}()`);
+        ok(ops.includes("TextDecoder.decode"), `${kind}: it went through the decoder`);
+        is(frame.contentWindow.eval(`fxDecoded.${kind}.taint.map(({begin, end}) => fxDecoded.${kind}.slice(begin, end)).join()`),
+           "fxfetchq01", `${kind}: the reflected characters alone`);
+      }
+      notReflected(frame, `fxOwnBytes`, "bytes with a value the page URL never carried");
       reflected(frame, `fxXhr.q`, "XHR json");
       reflected(frame, `fxText[0]`, "XHR responseText");
       reflected(frame, `fxText[1]`, "a second responseText read");

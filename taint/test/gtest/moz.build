@@ -8,6 +8,7 @@ UNIFIED_SOURCES += [
     "TestAtomTaint.cpp",
     "TestStringTaint.cpp",
     "TestTaintCanary.cpp",
+    "TestTaintStream.cpp",
     "TestURLTaint.cpp",
 ]
 

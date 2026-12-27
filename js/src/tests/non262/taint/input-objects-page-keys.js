@@ -87,13 +87,38 @@ function namesOfAnInput() {
   }
 }
 
+// An object of the page in front of one of an attacker hides none of its names.
+function namesOfAPrototype() {
+  const query = () => Object.fromEntries([[input("view"), 1]]);
+  const later = Object.create(query());
+  later.href = input("/x");
+  function Page() { this.href = input("/x"); }
+  Page.prototype = query();
+  for (const object of [
+    later,
+    Object.setPrototypeOf({href: input("/x")}, query()),
+    {__proto__: query(), href: input("/x")},
+    new Page(),
+    Object.create(Object.setPrototypeOf({href: input("/x")}, query())),
+    new Proxy(new Page(), {}),
+  ]) {
+    const last = WAYS.forIn(object).at(-1);
+    assertEq(last, "view");
+    assertEq(last.taint.length > 0, true, "a name of a prototype");
+  }
+  const page = Object.setPrototypeOf({href: input("/x")}, {title: input("t")});
+  assertEq(WAYS.forIn(page).join(), "href,title");
+  assertKeys(page, false, "a prototype that only holds a value");
+}
+
 setInputObjectsEnabled(true);
 try {
   for (let i = 0; i < 300; i++) {
     wordsOfThePage();
     namesOfAnInput();
+    namesOfAPrototype();
     if (i % 20 === 0) {
-      // A zone holds 4096 input objects, and a round makes about 90.
+      // A zone holds 4096 input objects, and a round makes about 110.
       gc();
     }
   }

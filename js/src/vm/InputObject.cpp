@@ -292,6 +292,12 @@ TaintFlow js::SyntheticFlowForAttackerMask(uint32_t mask) {
   return TaintFlow();
 }
 
+bool js::HasInputKey(JSObject* obj) {
+  const InputObjectMetadata* meta =
+      obj->zone()->inputObjectMetadata().lookup(obj);
+  return meta && meta->hasInputKey;
+}
+
 bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow) {
   if (MOZ_LIKELY(!InputObjectsEnabled()) || !obj) {
     return false;

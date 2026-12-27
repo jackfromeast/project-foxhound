@@ -144,17 +144,30 @@ class InputObjectMetadataMap {
 // GlobalObject, ArrayObject, ProxyObject, DOM objects, and iterators).
 bool IsMarkableInputObject(const JSObject* obj);
 
+// Whether an attacker can have chosen a name of |obj|, which carries a mark.
+bool HasInputKey(JSObject* obj);
+
+// Notes the marked object |cur| of a chain of prototypes. Of several |marked|
+// becomes the first whose names an attacker can have chosen, or else the first.
+template <typename MarkedT>
+void NoteInputObjectOfChain(MarkedT& marked, JSObject* cur) {
+  MOZ_ASSERT(cur->hasFlag(ObjectFlag::IsInputObject));
+  if (!marked || (!HasInputKey(marked) && HasInputKey(cur))) {
+    marked = cur;
+  }
+}
+
 inline JSObject* FindInputObjectOnProtoChain(JSObject* obj) {
-  for (JSObject* cur = obj; cur;) {
+  JSObject* marked = nullptr;
+  for (JSObject* cur = obj; cur; cur = cur->staticPrototype()) {
     if (MOZ_UNLIKELY(cur->hasFlag(ObjectFlag::IsInputObject))) {
-      return cur;
+      NoteInputObjectOfChain(marked, cur);
     }
     if (cur->hasDynamicPrototype()) {
-      return nullptr;
+      break;
     }
-    cur = cur->staticPrototype();
   }
-  return nullptr;
+  return marked;
 }
 
 inline bool HasInputObjectOnProtoChain(const JSObject* obj) {

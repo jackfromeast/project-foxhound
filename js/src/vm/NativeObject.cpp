@@ -2099,9 +2099,8 @@ bool js::NativeHasProperty(JSContext* cx, Handle<NativeObject*> obj,
       return false;
     }
 
-    if (!firstMarked && InputObjectsEnabled() &&
-        pobj->hasFlag(ObjectFlag::IsInputObject)) {
-      firstMarked = pobj;
+    if (InputObjectsEnabled() && pobj->hasFlag(ObjectFlag::IsInputObject)) {
+      NoteInputObjectOfChain(firstMarked, pobj);
     }
 
     // Step 2.
@@ -2393,9 +2392,8 @@ static MOZ_ALWAYS_INLINE bool NativeGetPropertyInline(
     }
 
     if constexpr (allowGC == AllowGC::CanGC) {
-      if (!firstMarked && InputObjectsEnabled() &&
-          pobj->hasFlag(ObjectFlag::IsInputObject)) {
-        firstMarked = pobj;
+      if (InputObjectsEnabled() && pobj->hasFlag(ObjectFlag::IsInputObject)) {
+        NoteInputObjectOfChain(firstMarked, pobj);
       }
     }
 

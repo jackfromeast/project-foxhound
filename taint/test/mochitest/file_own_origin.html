@@ -1,7 +1,13 @@
 <!DOCTYPE HTML>
 <meta charset="utf-8">
 <script>
-  // Tells its parent the taint of its address, for test_location_own_host.html.
-  parent.postMessage(Array.from(location.href.taint, ({begin, end, flow}) =>
-    `${begin}-${end} ${Array.from(flow).find(step => step.source).operation}`).join(), "*");
+  // Tells its parent the taint of its addresses, for test_location_own_host.html.
+  const rangesOf = text => Array.from(text.taint, ({begin, end, flow}) =>
+    `${begin}-${end} ${Array.from(flow).find(step => step.source).operation}`).join();
+  parent.postMessage({
+    origin: location.origin,
+    href: location.href, hrefRanges: rangesOf(location.href),
+    uri: document.documentURI, uriRanges: rangesOf(document.documentURI),
+    base: document.baseURI, baseRanges: rangesOf(document.baseURI),
+  }, "*");
 </script>

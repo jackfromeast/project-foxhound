@@ -25,12 +25,26 @@
 
       const OWN = window.origin.length;
 
+      const split = (address, source, own = OWN) => `0-${own} location.origin,${own}-${address.length} ${source}`;
+      const whole = (address, source) => `0-${address.length} ${source}`;
+
       function checkSplit(address, source, what) {
-        is(rangesOf(address), `0-${OWN} location.origin,${OWN}-${address.length} ${source}`, what);
+        is(rangesOf(address), split(address, source), what);
       }
 
       function checkWhole(address, source, what) {
-        is(rangesOf(address), `0-${address.length} ${source}`, what);
+        is(rangesOf(address), whole(address, source), what);
+      }
+
+      // The message of a page in a frame, which may be on another origin.
+      async function messageOf(src, attributes = {}) {
+        let answer = new Promise(resolve => addEventListener("message", resolve, {once: true}));
+        let frame = document.createElement("iframe");
+        Object.assign(frame, attributes, {src});
+        document.body.appendChild(frame);
+        let {data} = await answer;
+        frame.remove();
+        return data;
       }
 
       async function withFrame(attributes, check) {
@@ -101,22 +115,48 @@
       });
 
       add_task(async function test_pages_with_an_opaque_origin() {
-        async function rangesIn(src) {
-          let answer = new Promise(resolve => addEventListener("message", resolve, {once: true}));
-          let frame = document.createElement("iframe");
-          frame.sandbox = "allow-scripts";
-          frame.src = src;
-          document.body.appendChild(frame);
-          let {data} = await answer;
-          frame.remove();
-          return data;
-        }
         let code = `${RANGES} parent.postMessage(fxRanges(location.href), "*");`;
         let data = `data:text/html,<script>${encodeURIComponent(code)}<\/script>`;
-        is(await rangesIn(data), `0-${data.length} location.href`, "data:");
-        let page = new URL("file_own_origin.html", location).href;
-        is(await rangesIn(page), `0-${OWN} location.origin,${OWN}-${page.length} location.href`,
-           "a page of this origin in a sandbox");
+        is(await messageOf(data, {sandbox: "allow-scripts"}), whole(data, "location.href"), "data:");
+        let page = await messageOf("file_own_origin.html", {sandbox: "allow-scripts"});
+        is(page.hrefRanges, split(page.href, "location.href"), "a page of this origin in a sandbox");
+      });
+
+      // A link can set the user name, which location.href leaves out.
+      add_task(async function test_a_user_name() {
+        let address = new URL("file_own_origin.html", location);
+        address.username = "fxuser";
+        address.password = "fxpass";
+        let page = await messageOf(address.href);
+        is(page.uri, address.href, "the address has the user name");
+        is(page.uriRanges, whole(page.uri, "document.documentURI"), "document.documentURI with a user name");
+        is(page.baseRanges, whole(page.base, "document.baseURI"), "document.baseURI with a user name");
+        is(page.hrefRanges, split(page.href, "location.href"), "location.href without it");
+      });
+
+      add_task(async function test_a_host_with_other_letters() {
+        let address = "http://sub2.\u00e4lt.mochi.test:8888/tests/taint/test/mochitest/file_own_origin.html";
+        let page = await messageOf(address);
+        let own = page.origin.length;
+        ok(page.href.startsWith("http://sub2.xn--lt-uia.mochi.test:8888/"), `the host is in ASCII: ${page.href}`);
+        is(page.hrefRanges, split(page.href, "location.href", own), "location.href");
+        is(page.uriRanges, split(page.uri, "document.documentURI", own), "document.documentURI");
+        is(page.baseRanges, split(page.base, "document.baseURI", own), "document.baseURI");
+      });
+
+      add_task(async function test_documents_of_requests() {
+        async function documentAt(address) {
+          let request = new XMLHttpRequest();
+          request.open("GET", address);
+          request.responseType = "document";
+          await new Promise(resolve => { request.onloadend = resolve; request.send(); });
+          return request.responseXML;
+        }
+        let own = await documentAt("file_own_origin.html");
+        checkSplit(own.URL, "document.documentURI", "a document of this origin");
+        let other = await documentAt("http://example.org/tests/taint/test/mochitest/file_own_origin.html");
+        checkWhole(other.URL, "document.documentURI", "a document of another origin");
+        checkWhole(other.baseURI, "document.baseURI", "the base of a document of another origin");
       });
 
       add_task(async function test_a_base_element() {
@@ -135,6 +175,8 @@
             Array.from(flow).find(step => step.source).operation);
           is([...new Set(sources)].join(), "location.href", "every range of an address that an input gave");
           ok(taintOperationsOf(win.location.href).has("window.name"), "the address has the input");
+          win.history.pushState(null, "", "/fxpushed");
+          checkSplit(win.location.href, "location.href", "an address that the page gave itself");
         });
       });
 
@@ -149,8 +191,17 @@
         let blob = URL.createObjectURL(new Blob([code]));
         is(await rangesIn(blob), `${blob}|0-${blob.length} WorkerLocation.href`, "a worker of a blob:");
         let script = new URL("own_origin_worker.js", location).href;
-        is(await rangesIn(script), `${script}|0-${OWN} location.origin,${OWN}-${script.length} WorkerLocation.href`,
+        is(await rangesIn(script), `${script}|${split(script, "WorkerLocation.href")}`,
            "a worker of a script of the page");
+        // With the host as the user name the address begins like the origin.
+        let [host, port] = [location.hostname, location.port];
+        host.untaint();
+        port.untaint();
+        let user = new URL(script);
+        user.username = host;
+        user.password = port;
+        is(await rangesIn(user.href), `${user.href}|${whole(user.href, "WorkerLocation.href")}`,
+           "a worker of a script with a user name");
       });
 
       add_task(async function test_prefs() {
@@ -172,6 +223,14 @@
         let title = document.querySelector(selector).getAttribute("title");
         ok(taintOperationsOf(title).has("location.href"), "the attribute has the input of the selector");
         element.remove();
+      });
+
+      // A decoder that gives a text the taint of its first range would lose the
+      // input behind the origin.
+      add_task(async function test_a_decoded_address() {
+        let decoded = new TextDecoder().decode(new TextEncoder().encode(location.href));
+        ok(taintOperationsOf(decoded.slice(OWN)).has("location.href"), "the path of a decoded address is an input");
+        ok(!taintOperationsOf(decoded.slice(0, OWN)).has("location.href"), "its origin is none");
       });
 
       add_task(async function test_what_a_page_does_with_its_own_host() {

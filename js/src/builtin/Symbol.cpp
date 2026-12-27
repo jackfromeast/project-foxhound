@@ -229,7 +229,11 @@ bool SymbolObject::descriptionGetter_impl(JSContext* cx, const CallArgs& args) {
 
   // Step 3.
   // Return the symbol's description if present, otherwise return undefined.
-  if (JSString* str = sym->description()) {
+  if (sym->description()) {
+    JSLinearString* str = SymbolDescription(cx, sym);
+    if (!str) {
+      return false;
+    }
     args.rval().setString(str);
   } else {
     args.rval().setUndefined();

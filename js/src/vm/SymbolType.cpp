@@ -37,6 +37,12 @@ Symbol* Symbol::new_(JSContext* cx, JS::SymbolCode code,
   if (sym) {
     cx->markAtom(sym);
   }
+  if (sym && MOZ_UNLIKELY(description && description->isTainted()) &&
+      !cx->runtime()->symbolTaints().putNew(
+          sym, SymbolTaint{description->taint().safeCopy()})) {
+    ReportOutOfMemory(cx);
+    return nullptr;
+  }
   return sym;
 }
 
@@ -177,6 +183,25 @@ void Symbol::dumpPropertyName(js::GenericPrinter& out) const {
 }
 #endif  // defined(DEBUG) || defined(JS_JITSPEW) || defined(JS_TAINTSPEW)
 
+JSLinearString* js::SymbolDescription(JSContext* cx, Symbol* sym) {
+  const SymbolTaintMap& taints = cx->runtime()->symbolTaints();
+  if (MOZ_LIKELY(taints.empty())) {
+    return sym->description();
+  }
+  auto entry = taints.lookup(sym);
+  if (!entry) {
+    return sym->description();
+  }
+  const SafeStringTaint taint = entry->value().taint;
+  Rooted<JSLinearString*> description(cx, sym->description());
+  JSLinearString* copy =
+      NewDependentString(cx, description, 0, description->length());
+  if (copy) {
+    copy->setTaint(cx, taint);
+  }
+  return copy;
+}
+
 bool js::SymbolDescriptiveString(JSContext* cx, Symbol* sym,
                                  MutableHandleValue result) {
   // steps 2-5
@@ -184,8 +209,9 @@ bool js::SymbolDescriptiveString(JSContext* cx, Symbol* sym,
   if (!sb.append("Symbol(")) {
     return false;
   }
-  if (JSAtom* desc = sym->description()) {
-    if (!sb.append(desc)) {
+  if (sym->description()) {
+    JSLinearString* desc = SymbolDescription(cx, sym);
+    if (!desc || !sb.append(desc)) {
       return false;
     }
   }

@@ -841,6 +841,10 @@ struct JSRuntime {
   // can only be done from the main thread.
   js::MainThreadOrGCTaskData<js::SymbolRegistry> symbolRegistry_;
 
+  // Foxhound: the taint of the descriptions of symbols, for those that have
+  // one.
+  js::MainThreadOrGCTaskData<js::SymbolTaintMap> symbolTaints_;
+
   js::WriteOnceData<js::FrozenAtomSet*> permanentAtoms_;
 
  public:
@@ -873,6 +877,7 @@ struct JSRuntime {
   bool activeGCInAtomsZone();
 
   js::SymbolRegistry& symbolRegistry() { return symbolRegistry_.ref(); }
+  js::SymbolTaintMap& symbolTaints() { return symbolTaints_.ref(); }
 
   // Permanent atoms are fixed during initialization of the runtime and are
   // not modified or collected until the runtime is destroyed. These may be

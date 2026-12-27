@@ -5937,7 +5937,8 @@ void nsGlobalWindowOuter::PostMessageMozOuter(JSContext* aCx,
   JS::CloneDataPolicy clonePolicy;
 
   // Foxhound: window.postMessage sink
-  PostMessageSink sink(aCx, aMessage, aTargetOrigin, clonePolicy);
+  PostMessageSink sink(aCx, "window.postMessage", aMessage, aTargetOrigin);
+  sink.AddTo(clonePolicy);
 
   if (GetDocGroup() && callerAgentClusterId.isSome() &&
       GetDocGroup()->AgentClusterId().Equals(callerAgentClusterId.value())) {

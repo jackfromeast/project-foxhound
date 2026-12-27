@@ -124,8 +124,10 @@ constexpr TaintPref kSourcePrefs[] = {
 };
 
 constexpr TaintPref kSinkPrefs[] = {
+    {"BroadcastChannel.postMessage", StaticPrefs::tainting_sink_BroadcastChannel_postMessage},
     {"EventSource", StaticPrefs::tainting_sink_EventSource},
     {"Function.ctor", StaticPrefs::tainting_sink_Function_ctor},
+    {"MessagePort.postMessage", StaticPrefs::tainting_sink_MessagePort_postMessage},
     {"Range.createContextualFragment(fragment)", StaticPrefs::tainting_sink_Range_createContextualFragment_fragment},
     {"WebSocket", StaticPrefs::tainting_sink_WebSocket},
     {"WebSocket.send", StaticPrefs::tainting_sink_WebSocket_send},
@@ -1145,21 +1147,23 @@ bool CanReportTaintSink(JSContext* aCx, const char* aName) {
   return isSinkActive(aName) && NS_SUCCEEDED(CheckReportable(aCx));
 }
 
-PostMessageSink::PostMessageSink(JSContext* aCx, JS::Handle<JS::Value> aMessage,
-                                 const nsAString& aTargetOrigin,
-                                 JS::CloneDataPolicy& aPolicy)
-    : mTarget(aCx), mTargetString(aCx) {
-  static constexpr char kSink[] = "window.postMessage";
-  if (!CanReportTaintSink(aCx, kSink)) {
+PostMessageSink::PostMessageSink(JSContext* aCx, const char* aSink,
+                                 JS::Handle<JS::Value> aMessage,
+                                 const nsAString& aArgument)
+    : mArgument(aCx), mArgumentString(aCx) {
+  if (!CanReportTaintSink(aCx, aSink)) {
     return;
   }
-  if (!mozilla::dom::ToJSValue(aCx, aTargetOrigin, &mTarget)) {
+  if (!mozilla::dom::ToJSValue(aCx, aArgument, &mArgument)) {
     JS_ClearPendingException(aCx);
     return;
   }
-  mTargetString = mTarget.toString();
-  mTexts.emplace(aCx, kSink, mTargetString, aMessage.isString());
-  aPolicy.setTaintSinkTexts(mTexts.ptr());
+  mArgumentString = mArgument.toString();
+  mTexts.emplace(aCx, aSink, mArgumentString, aMessage.isString());
+}
+
+void PostMessageSink::AddTo(JS::CloneDataPolicy& aPolicy) {
+  aPolicy.setTaintSinkTexts(mTexts.ptrOr(nullptr));
 }
 
 void PostMessageSink::Report() {

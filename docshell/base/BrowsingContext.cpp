@@ -3005,7 +3005,8 @@ void BrowsingContext::PostMessageMoz(JSContext* aCx,
   }
 
   // Foxhound: window.postMessage sink
-  PostMessageSink sink(aCx, aMessage, aTargetOrigin, clonePolicy);
+  PostMessageSink sink(aCx, "window.postMessage", aMessage, aTargetOrigin);
+  sink.AddTo(clonePolicy);
 
   // We will see if the message is required to be in the same process or it can
   // be in the different process after Write().

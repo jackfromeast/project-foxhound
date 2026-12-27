@@ -25,6 +25,7 @@
 #include "mozilla/ipc/PBackgroundChild.h"
 #include "nsGlobalWindowInner.h"
 #include "nsICookieJarSettings.h"
+#include "nsTaintingUtils.h"
 
 #ifdef XP_WIN
 #  undef PostMessage
@@ -413,8 +414,10 @@ void BroadcastChannel::PostMessage(JSContext* aCx,
   auto data = MakeNotNull<RefPtr<SharedMessageBody>>(
       StructuredCloneHolder::TransferringNotSupported, agentClusterId);
 
+  // Foxhound: BroadcastChannel.postMessage sink
+  PostMessageSink sink(aCx, "BroadcastChannel.postMessage", aMessage, mChannel);
   data->Write(aCx, aMessage, JS::UndefinedHandleValue, mPortUUID,
-              mRefMessageBodyService, aRv);
+              mRefMessageBodyService, sink, aRv);
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
@@ -422,6 +425,7 @@ void BroadcastChannel::PostMessage(JSContext* aCx,
   RemoveDocFromBFCache();
 
   mActor->SendPostMessage(data);
+  sink.Report();
 }
 
 void BroadcastChannel::Close() {

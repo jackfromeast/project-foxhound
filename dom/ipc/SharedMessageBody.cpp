@@ -10,6 +10,7 @@
 #include "mozilla/dom/RefMessageBodyService.h"
 #include "mozilla/ipc/BackgroundChild.h"
 #include "mozilla/ipc/BackgroundParent.h"
+#include "nsTaintingUtils.h"
 #include "xpcpublic.h"
 
 namespace mozilla {
@@ -30,7 +31,7 @@ SharedMessageBody::~SharedMessageBody() = default;
 void SharedMessageBody::Write(JSContext* aCx, JS::Handle<JS::Value> aValue,
                               JS::Handle<JS::Value> aTransfers, nsID& aPortID,
                               RefMessageBodyService* aRefMessageBodyService,
-                              ErrorResult& aRv) {
+                              PostMessageSink& aSink, ErrorResult& aRv) {
   MOZ_ASSERT(!mCloneData && !mRefData);
   MOZ_ASSERT(aRefMessageBodyService);
 
@@ -45,6 +46,7 @@ void SharedMessageBody::Write(JSContext* aCx, JS::Handle<JS::Value> aValue,
   if (global->IsSharedMemoryAllowed()) {
     cloneDataPolicy.allowSharedMemoryObjects();
   }
+  aSink.AddTo(cloneDataPolicy);
 
   mCloneData = MakeRefPtr<ipc::StructuredCloneData>(
       JS::StructuredCloneScope::UnknownDestination, mSupportsTransferring);

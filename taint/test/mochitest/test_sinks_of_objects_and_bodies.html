@@ -217,6 +217,41 @@
         }
       });
 
+      add_task(async function test_ports_and_channels() {
+        const {port1, port2} = new MessageChannel();
+        const [from, to] = [new BroadcastChannel("fxown"), new BroadcastChannel("fxown")];
+        for (let [sink, sender, receiver, argument] of [
+          ["MessagePort.postMessage", port1, port2, ""],
+          ["BroadcastChannel.postMessage", from, to, "fxown"],
+        ]) {
+          for (let what of ["a text", "an object"]) {
+            let text = input();
+            let arrived = new Promise(resolve => { receiver.onmessage = ({data}) => resolve(data); });
+            is((await reportsOf(() => sender.postMessage(what === "a text" ? text : {deep: [{text}]}))).join(),
+               `${sink}: ${text}`, `${sink} of ${what}`);
+            is(argumentsOf(reports[0]).join(), argument, `${sink} of ${what}: the argument`);
+            let data = await arrived;
+            let sent = what === "a text" ? data : data.deep[0].text;
+            is(sent.taint.flatMap(({flow}) => flow).filter(({operation}) => operation === sink).length, 1,
+               `${sink} of ${what}: one step in what is sent`);
+            is(text.taint.flatMap(({flow}) => flow).filter(({operation}) => operation === sink).length, 0,
+               `${sink} of ${what}: none in the page's text`);
+          }
+          is((await reportsOf(() => sender.postMessage({text: "own"}))).length, 0, `${sink} without an input`);
+          is((await reportsOf(() => { try { sender.postMessage({text: input(), own() {}}); } catch {} })).length, 0,
+             `${sink} of what cannot be sent`);
+        }
+        // The report comes when the message is on its way.
+        let text = input();
+        let arrived = new Promise(resolve => { port2.onmessage = ({data}) => resolve(data); });
+        addEventListener("__taintreport", () => port1.close(), {once: true});
+        is((await reportsOf(() => port1.postMessage(text))).length, 1, "a listener of the report that closes the port");
+        is(await arrived, String(text), "the message arrives");
+        is((await reportsOf(() => port1.postMessage(input()))).length, 0, "a port that is closed sends nothing");
+        from.close();
+        to.close();
+      });
+
       // A message that is sent again and again leaves no steps in the page's text.
       add_task(async function test_steps() {
         const stepsOf = text => text.taint.flatMap(({flow}) => flow)

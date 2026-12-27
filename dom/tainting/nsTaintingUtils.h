@@ -181,20 +181,22 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
 // Foxhound: whether a report of the sink can go out now.
 bool CanReportTaintSink(JSContext* aCx, const char* aName);
 
-// Foxhound: the window.postMessage sink, for a window of this process and of
-// another one. The texts are known once the message was written with |aPolicy|,
-// with what its getters gave and without what is not sent. Report() comes after
-// that, and does not come for a message that cannot be sent.
+// Foxhound: a sink that sends a message, to a window of this process or of
+// another one, to a port or to a channel. The texts are known once the message
+// was written with the policy that AddTo() gets, with what its getters gave and
+// without what is not sent. Report() comes after that, and does not come for a
+// message that is not sent. The step of the sink has |aArgument|.
 class MOZ_RAII PostMessageSink final {
  public:
-  PostMessageSink(JSContext* aCx, JS::Handle<JS::Value> aMessage,
-                  const nsAString& aTargetOrigin, JS::CloneDataPolicy& aPolicy);
+  PostMessageSink(JSContext* aCx, const char* aSink,
+                  JS::Handle<JS::Value> aMessage, const nsAString& aArgument);
+  void AddTo(JS::CloneDataPolicy& aPolicy);
   void Report();
 
  private:
   // |mTexts| has roots too and ends first.
-  JS::Rooted<JS::Value> mTarget;
-  JS::Rooted<JSString*> mTargetString;
+  JS::Rooted<JS::Value> mArgument;
+  JS::Rooted<JSString*> mArgumentString;
   mozilla::Maybe<JS::TaintSinkTexts> mTexts;
 };
 

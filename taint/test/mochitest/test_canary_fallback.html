@@ -67,8 +67,14 @@
     // One driver per tainting.sink.* sink. Each passes VALUE, or a string with
     // TOKEN where VALUE is not a valid argument, to the sink once.
     const SINKS = {
+      "BroadcastChannel.postMessage": () => {
+        const channel = new BroadcastChannel("canary");
+        channel.postMessage(VALUE);
+        channel.close();
+      },
       "EventSource": () => new EventSource("x?" + TOKEN).close(),
       "Function.ctor": () => new Function(`/*${VALUE}*/`),
+      "MessagePort.postMessage": () => new MessageChannel().port1.postMessage(VALUE),
       "Range.createContextualFragment(fragment)": () =>
         document.createRange().createContextualFragment(VALUE),
       "WebSocket": () => new WebSocket("ws://mochi.test:8888/" + TOKEN).close(),

@@ -28,6 +28,7 @@
 #include "nsContentUtils.h"
 #include "nsGlobalWindowInner.h"
 #include "nsPresContext.h"
+#include "nsTaintingUtils.h"
 
 #ifdef XP_WIN
 #  undef PostMessage
@@ -323,12 +324,25 @@ void MessagePort::PostMessage(JSContext* aCx, JS::Handle<JS::Value> aMessage,
   auto data = MakeNotNull<RefPtr<SharedMessageBody>>(
       StructuredCloneHolder::TransferringSupported, agentClusterId);
 
+  // Foxhound: MessagePort.postMessage sink
+  PostMessageSink sink(aCx, "MessagePort.postMessage", aMessage, u""_ns);
   data->Write(aCx, aMessage, transferable, mIdentifier->uuid(),
-              mRefMessageBodyService, aRv);
+              mRefMessageBodyService, sink, aRv);
 
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
+
+  // Foxhound: it reports at the end, since a listener of the report can close
+  // the port, and only a message that is sent.
+  const bool isSent = mState <= eStateEntangled &&
+                      mState != eStateEntanglingForDisentangle &&
+                      mState != eStateEntanglingForClose;
+  auto report = MakeScopeExit([&] {
+    if (isSent) {
+      sink.Report();
+    }
+  });
 
   // This message has to be ignored.
   if (mState > eStateEntangled) {

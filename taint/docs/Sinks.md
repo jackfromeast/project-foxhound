@@ -162,14 +162,15 @@ address is shown:
 
 | Sink | Value | Texts |
 |---|---|---|
-| `window.postMessage`, also to a window of another site | an object | all that are sent: at any depth, also what a getter gave, in `Map`s, `Set`s and errors |
+| `window.postMessage`, also to a window of another site, `MessagePort.postMessage`, `BroadcastChannel.postMessage` | an object | all that are sent: at any depth, also what a getter gave, in `Map`s, `Set`s and errors |
 | `fetch.body`, `XMLHttpRequest.send`, `navigator.sendBeacon(body)` | `FormData` | each field name and each value that is a text |
 | the same three | `URLSearchParams` | the parameters as they are sent, as one text |
 
 The set is that of the attacker sources of all ranges of the text. Other sources
 do not count, and texts that hold only a canary token are one set, whatever the
 token. The arguments of the sink's step are the target origin of the message or
-the address of the request, and, when a report does not show everything, what is
+the address of the request, the name of the channel or for a port an empty text,
+and, when a report does not show everything, what is
 left out:
 
 | Text | Meaning |
@@ -184,12 +185,16 @@ marks when the page makes the object, and the content of an `ArrayBuffer`, a
 `Blob` or a file is not looked at. A message, a body or a parameter that is a
 text is reported as before, with taint from any source.
 
-The step of `window.postMessage` goes to the texts that are sent and to the one
-in the report. A text of the page never gets the step of a sink, since it would
-have one more after each use.
+The step of a message goes to the texts that are sent and to the one in the
+report. A text of the page never gets the step of a sink, since it would have one
+more after each use.
 
-There is no report for `postMessage` of a `MessagePort`, a `BroadcastChannel` or
-a worker.
+`postMessage` of a worker is no sink. The worker is code of the page, where the
+text keeps its marks. A port that is closed sends nothing and has no report. The `port` of
+a shared worker is a port like any other and has a report. So has a chunk that a
+page writes into a stream that it has sent away, since it goes through a port: the
+report says `MessagePort.postMessage`, though the page called `write`. `postMessage`
+of a service worker and of its clients has none.
 
 ## Sinks in a worker
 

@@ -19461,12 +19461,22 @@
   value: true
   mirror: always
 
+- name: tainting.sink.BroadcastChannel.postMessage
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.EventSource
   type: RelaxedAtomicBool
   value: true
   mirror: always
 
 - name: tainting.sink.Function.ctor
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.MessagePort.postMessage
   type: RelaxedAtomicBool
   value: true
   mirror: always

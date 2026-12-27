@@ -208,7 +208,11 @@ static bool MarkInputObject(JSContext* cx, HandleObject obj,
     }
     return true;
   }
-  if (table.count() >= kMaxMarkedObjectsPerZone) {
+  const bool canBeQuery =
+      ofKey ||
+      (attackerSourceMask & AttackerSourceBit("server.reflection")) != 0u;
+  if (table.count() >=
+      (canBeQuery ? kMaxInputKeyObjectsPerZone : kMaxMarkedObjectsPerZone)) {
     zone->noteDroppedZoneMark();
     return true;
   }
@@ -238,9 +242,33 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
                          IsOfInputKey(via), 0);
 }
 
+// Whether |obj| has the two names of the result of an iterator and no other.
+static bool IsIteratorResult(JSContext* cx, JSObject* obj) {
+  if (!obj->is<PlainObject>()) {
+    return false;
+  }
+  NativeShape* shape = obj->as<PlainObject>().shape();
+  if (shape->isDictionary() || shape->propMapLength() != 2 ||
+      shape->propMap()->hasPrevious()) {
+    return false;
+  }
+  ShapePropertyIter<NoGC> iter(shape);
+  const PropertyKey last = iter->key();
+  iter++;
+  const PropertyKey first = iter->key();
+  const PropertyKey value = NameToId(cx->names().value);
+  const PropertyKey done = NameToId(cx->names().done);
+  return (first == value && last == done) || (first == done && last == value);
+}
+
 bool js::MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
                                             JSString* str, InputMarkVia via) {
   if (!IsMarkableInputObject(obj)) {
+    return true;
+  }
+  // A loop over a tainted text makes one for each character. Code asks it for
+  // these two names only, so a mark would tell nothing.
+  if (via == InputMarkVia::Value && IsIteratorResult(cx, obj)) {
     return true;
   }
   TaintFlow flow;

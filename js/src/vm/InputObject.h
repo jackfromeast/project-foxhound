@@ -33,6 +33,12 @@ class JSTracer;
 namespace js {
 
 inline constexpr uint32_t kMaxMarkedObjectsPerZone = 4096;
+// Objects with a key that an attacker can have chosen, such as a parsed query or
+// a message, get a mark up to this number, so that the objects that only hold an
+// input as a value never keep them out. So do objects with a value that a server
+// wrote back: when that is the query as the server parsed it, its names have no
+// taint, and only what code asks for in vain tells that it is a query.
+inline constexpr uint32_t kMaxInputKeyObjectsPerZone = 16384;
 
 enum class InputMarkVia : uint8_t {
   Key,

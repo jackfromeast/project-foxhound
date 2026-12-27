@@ -336,7 +336,8 @@ bool js::HasInputKey(JSObject* obj) {
   return meta && meta->hasInputKey;
 }
 
-bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow) {
+bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow,
+                            const char* opName) {
   if (MOZ_LIKELY(!InputObjectsEnabled()) || !obj) {
     return false;
   }
@@ -353,6 +354,9 @@ bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow) {
     *outFlow = meta->representativeFlow;
   } else {
     *outFlow = SyntheticFlowForAttackerMask(meta->taintSourceMask);
+  }
+  if (outFlow->head() && opName) {
+    outFlow->extend(TaintOperation(opName));
   }
   return outFlow->head() != nullptr;
 }
@@ -378,8 +382,7 @@ void js::LookupCookieFlow(JSObject* obj, TaintFlow* outFlow) {
 }
 
 JSLinearString* js::CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
-                                     const TaintFlow& flow, const char* opName,
-                                     gc::Heap heap) {
+                                     const TaintFlow& flow, gc::Heap heap) {
   // NewStringCopyN(len=0) returns permanent atom cx->emptyString(), and
   // JSString::setTaint forbids empty strings.
   if (!InputObjectsEnabled() || !key || key->length() == 0 || !flow.head()) {
@@ -401,8 +404,7 @@ JSLinearString* js::CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
     return nullptr;
   }
   MOZ_ASSERT(!copy->isAtom());
-  SafeStringTaint taint(TaintFlow::extend(flow, TaintOperation(opName)),
-                        copy->length());
+  SafeStringTaint taint(flow, copy->length());
   copy->setTaint(cx, taint);
   return copy;
 }

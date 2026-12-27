@@ -1976,8 +1976,7 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
 
 static bool TaintIndexedDBCollectionKeys(JSContext* cx,
                                          MutableHandle<GCVector<Value>> entries,
-                                         size_t stride, const TaintFlow& flow,
-                                         const char* opName) {
+                                         size_t stride, const TaintFlow& flow) {
   for (size_t i = 0; i < entries.length(); i += stride) {
     Value entry = entries[i];
     if (entry.isString() && entry.toString()->length() > 0 &&
@@ -1986,7 +1985,7 @@ static bool TaintIndexedDBCollectionKeys(JSContext* cx,
       if (!key) {
         return false;
       }
-      JSLinearString* copy = CloneAndTaintKey(cx, key, flow, opName);
+      JSLinearString* copy = CloneAndTaintKey(cx, key, flow);
       if (!copy) {
         return false;
       }
@@ -2086,7 +2085,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow);
+      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Map.entries");
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->getKeysAndValuesInterleaved(&newEntries)) {
@@ -2097,8 +2096,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
     return false;
   }
   if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow,
-                                    "Map.entries")) {
+      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow)) {
     return false;
   }
 
@@ -2133,7 +2131,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow);
+      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Set.values");
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->keys(&keys)) {
@@ -2144,8 +2142,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
     return false;
   }
   if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow,
-                                    "Set.values")) {
+      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow)) {
     return false;
   }
 

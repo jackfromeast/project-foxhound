@@ -277,8 +277,10 @@ bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
 
 TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
 
-// The flow that the enumerated keys of |obj| carry, if they carry one.
-bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
+// The flow that the keys of |obj| carry, if they carry one. An enumeration
+// gives its name and extends the flow once, since all of its keys share it.
+bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow,
+                        const char* opName = nullptr);
 
 // The flow of a cookie that |obj| got as a key or a value, if it got one. What
 // it holds now can be a number out of that cookie, which carries no taint.
@@ -292,7 +294,7 @@ inline bool IsCookieText(const Value& value) {
 }
 
 JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
-                                 const TaintFlow& flow, const char* opName,
+                                 const TaintFlow& flow,
                                  gc::Heap heap = gc::Heap::Default);
 
 bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,

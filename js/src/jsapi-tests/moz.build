@@ -76,6 +76,7 @@ UNIFIED_SOURCES += [
     "testHashTable.cpp",
     "testIndexToString.cpp",
     "testInformalValueTypeName.cpp",
+    "testInputObject.cpp",
     "testInt128.cpp",
     "testIntern.cpp",
     "testIntlAvailableLocales.cpp",

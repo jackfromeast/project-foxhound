@@ -476,11 +476,12 @@ bool IsLookupOfPage(JSContext* cx, InputLookupOp op) {
 }
 
 // The source mask of a key whose lookup in |table| is recorded, or else 0.
-uint32_t LookupMask(JSContext* cx, JSObject* table, JSLinearString* key) {
+uint32_t LookupMask(JSObject* table, JSLinearString* key,
+                    InputTableNames names) {
   uint32_t index;
   // An object that holds attacker text makes property records.
   if (table->hasFlag(ObjectFlag::IsInputObject) || key->empty() ||
-      key->isIndex(&index)) {
+      (names == InputTableNames::Properties && key->isIndex(&index))) {
     return 0u;
   }
   return DirectedInputMask(key, nullptr);
@@ -758,7 +759,7 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
     cx->clearPendingException();
     return;
   }
-  const uint32_t mask = LookupMask(cx, table, text);
+  const uint32_t mask = LookupMask(table, text, NamesFor(op));
   if (mask == 0u || !IsLookupOfPage(cx, op)) {
     return;
   }

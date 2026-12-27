@@ -18,6 +18,7 @@
 #include "builtin/ModuleObject.h"
 #include "builtin/OrderedHashTableObject.h"
 #include "js/friend/WindowProxy.h"
+#include "js/Proxy.h"
 #include "vm/ArgumentsObject.h"
 #include "vm/ArrayObject.h"
 #include "vm/GlobalObject.h"
@@ -225,30 +226,36 @@ bool HasNamesOfItsShape(JSObject* table, InputTableNames names) {
                      !IsPrototypeOfPage(&proto->as<NativeObject>())));
 }
 
-}  // namespace
-
-bool InputTableReader::isTable() const {
-  return names_ == InputTableNames::Keys ||
-         (!table_->is<ArrayObject>() && !table_->is<TypedArrayObject>() &&
-          !table_->is<ArgumentsObject>() && !table_->is<StringObject>());
+// An object that holds a list, whose other names tell nothing.
+bool IsList(JSObject* obj) {
+  return obj->is<ArrayObject>() || obj->is<TypedArrayObject>() ||
+         obj->is<ArgumentsObject>() || obj->is<StringObject>();
 }
 
-bool InputTableReader::givesNames() const {
-  return names_ == InputTableNames::Keys ||
-         table_->is<ModuleNamespaceObject>() ||
-         (table_->is<NativeObject>() && !table_->is<GlobalObject>());
+bool GivesNames(JSObject* obj, InputTableNames names) {
+  return names == InputTableNames::Keys || obj->is<ModuleNamespaceObject>() ||
+         (obj->is<NativeObject>() && !obj->is<GlobalObject>() && !IsList(obj));
+}
+
+}  // namespace
+
+JSObject* InputTableReader::named() const {
+  JSObject* obj = table_;
+  while (IsScriptedProxy(obj) && obj->as<ProxyObject>().target()) {
+    obj = obj->as<ProxyObject>().target();
+  }
+  return obj;
 }
 
 bool InputTableReader::read(JSContext* cx) {
-  if (!isTable()) {
+  if (names_ == InputTableNames::Properties && IsList(table_)) {
     return false;
   }
-  if (!givesNames()) {
-    hash_ = mozilla::HashString(NameOfClass(table_));
-    return true;
+  if (GivesNames(named(), names_)) {
+    readNames(cx);
   }
-  readNames(cx);
-  if (total_ == 0 && table_->getClass()->isDOMClass()) {
+  if (total_ == 0 && (table_->is<ProxyObject>() || table_->is<GlobalObject>() ||
+                      table_->getClass()->isDOMClass())) {
     hash_ = mozilla::HashString(NameOfClass(table_));
     return true;
   }
@@ -270,7 +277,7 @@ void InputTableReader::readNames(JSContext* cx) {
     }
   }
   mozilla::HashNumber hash = 0;
-  total_ = WalkNames<kMaxNames>(cx, table_, names_, [&hash](jsid id) {
+  total_ = WalkNames<kMaxNames>(cx, named(), names_, [&hash](jsid id) {
     hash = mozilla::AddToHash(
         hash, id.isInt() ? uint32_t(id.toInt()) : id.toAtom()->hash());
   });
@@ -292,7 +299,7 @@ bool InputTableReader::describe(JSContext* cx,
     if (!names.reserve(std::min(size_t(total_), kMaxNames))) {
       return false;
     }
-    WalkNames<kMaxNames>(cx, table_, names_,
+    WalkNames<kMaxNames>(cx, named(), names_,
                          [&names](jsid id) { names.infallibleAppend(id); });
     constructor.set(ConstructorName(cx, table_));
   }

@@ -259,6 +259,51 @@ add_task(async function test_long_names_and_lists() {
   });
 });
 
+function ofCollection(collection, name) { return collection.has(name); }
+
+add_task(async function test_large_collections_and_numbers() {
+  await recording([], async report => {
+    const texts = Array.from({length: 100}, (_, i) => "name" + i);
+    const others = [1, 2, null, {}];
+    const behind = [3, 4, undefined, {}];
+    await withText("500", name => {
+      ofCollection(new Set([...others, ...texts.slice(0, 64), ...behind]), name);
+      ofCollection(new Set([...others, ...texts, ...behind]), name);
+      ofCollection(new Map([["200", 1], ["404", 2]]), name);
+      ofCollection({200: 1, 404: 2, has(k) { return this[k]; }}, name);
+    });
+    const [upTo64, large, numbers] = report.at("ofCollection");
+    is(upTo64.names_total, 64, "all texts are counted up to 64 of them");
+    is(large.names_total, 104,
+       "the walk ends at the next one, and all keys behind it count");
+    is(large.names.join(), texts.slice(0, 64).join(), "with the first 64 names");
+    is(`${numbers.table} ${numbers.names}`, "Map 200,404",
+       "a Map with numbers for names is a table");
+    is(report.lookups().length, 3, "an object with them is a list");
+  });
+});
+
+function ofState(state, name) { return state[name]; }
+
+add_task(async function test_a_table_behind_a_proxy() {
+  await recording([], async report => {
+    let calls = 0;
+    const handler = {get(...args) { calls++; return Reflect.get(...args); }};
+    const state = new Proxy({home: 1, cart: 2}, handler);
+    await withText("fxdecoy", name => {
+      ofState(state, name);
+      ofState(new Proxy({view: 1}, {}), name);
+      ofState(new Proxy(new Proxy({nested: 1}, handler), {}), name);
+      ofState(new Proxy([1], {}), name);
+    });
+    is(report.at("ofState").map(r => `${r.table} ${r.names} of ${r.names_total}`)
+         .join("; "),
+       "Proxy home,cart of 2; Proxy view of 1; Proxy nested of 1; Proxy  of 0",
+       "it has the names of its target");
+    is(calls, 2, "only the lookups run the trap");
+  });
+});
+
 function many(table, name) { return table[name]; }
 
 add_task(async function test_budget() {

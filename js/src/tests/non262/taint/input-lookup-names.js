@@ -135,8 +135,8 @@ function noCodeOfThePage() {
   }));
   const r = lookup(watched);
   assertEq(r.table, "Proxy");
-  assertEq(r.names.length, 0, "a proxy gives no names");
-  assertEq(r.namesTotal, 0);
+  assertEq(r.names.join(), "home", "a proxy gives the names of its target");
+  assertEq(r.namesTotal, 1);
   assertEq(r.present, false);
   assertEq(traps.join(), "get", "the traps of the lookup alone");
   const heir = lookup(Object.create(watched, {own: {value: 1}}));

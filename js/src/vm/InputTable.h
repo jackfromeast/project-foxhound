@@ -38,8 +38,9 @@ class MOZ_STACK_CLASS InputTableReader final : public JS::InputTable {
 
   // Counts the names. Returns false for an object that is no table: one without
   // a name, an array, a typed array, a String object or an arguments object. A
-  // proxy and a global are tables that give no names, and an object of the DOM
-  // gives those of the page's prototypes, such as a custom element has.
+  // proxy of the page gives the names of its target. Another proxy and a global
+  // are tables that give no names, and an object of the DOM gives those of the
+  // page's prototypes, such as a custom element has.
   [[nodiscard]] bool read(JSContext* cx);
 
   bool describe(JSContext* cx, JS::MutableHandle<JSString*> constructor,
@@ -48,8 +49,8 @@ class MOZ_STACK_CLASS InputTableReader final : public JS::InputTable {
  private:
   static constexpr size_t kMaxNames = 64;
 
-  bool givesNames() const;
-  bool isTable() const;
+  // The object whose names count.
+  JSObject* named() const;
   void readNames(JSContext* cx);
 
   JS::HandleObject table_;

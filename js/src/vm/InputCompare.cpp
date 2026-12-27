@@ -49,9 +49,7 @@ static_assert(AttackerSourceBit("StorageEvent") != 0u &&
 constexpr uint32_t kCompareSourceMask =
     kValidAttackerSourceMask & ~kStorageAttackerSourceMask;
 
-// A string is an input when it carries one of these sources. A needle carries
-// no source of SourceMask at all, so a cookie or storage value is never a key,
-// with one exception: see NeedleMask.
+// A string is an input when it carries one of these sources.
 constexpr uint32_t kInputSourceMask =
     kCompareSourceMask | kCompareOnlySourceMask;
 
@@ -117,16 +115,38 @@ uint32_t SourceMask(const JSString* str) {
   return str->isTainted() ? CollectSourceMask(str->taint()) : 0u;
 }
 
-// The mask that decides whether a string can be the needle against an input
-// with inputMask. A string with only a compare-only source, a message origin,
-// is the needle of an attacker input, as it was before the origin carried a
-// source: `e.origin !== params.get("parentOrigin")` keys the origin.
-uint32_t NeedleMask(uint32_t needleMask, uint32_t inputMask) {
-  if (needleMask == kCompareOnlySourceMask &&
-      (inputMask & kCompareSourceMask) != 0u) {
-    return 0u;
+constexpr uint32_t kMessageSourceMask =
+    AttackerSourceBit("MessageEvent") |
+    AttackerSourceBit("WebSocket.MessageEvent.data");
+
+// Of two strings with sources the higher one is the input of the record, and the
+// other one its needle: a message, which can come at any time, before what the
+// page was opened with, before what a server wrote back, before the origin of a
+// message. A cookie or a storage value is only ever the needle of these.
+uint32_t InputRank(uint32_t mask) {
+  if ((mask & kMessageSourceMask) != 0u) {
+    return 4;
   }
-  return needleMask;
+  if ((mask & kCompareSourceMask & ~AttackerSourceBit("server.reflection")) !=
+      0u) {
+    return 3;
+  }
+  if ((mask & kCompareSourceMask) != 0u) {
+    return 2;
+  }
+  return (mask & kCompareOnlySourceMask) != 0u ? 1 : 0;
+}
+
+// Whether the first of two strings is the input. Of two with the same rank it is.
+bool IsFirstTheInput(uint32_t firstMask, uint32_t secondMask) {
+  return firstMask != 0u &&
+         (secondMask == 0u || InputRank(firstMask) >= InputRank(secondMask));
+}
+
+// Whether a string is an input whose comparison with this needle is recorded.
+bool IsRecordedInput(uint32_t mask, uint32_t needleMask) {
+  return needleMask == 0u ? (mask & InputSourceMask()) != 0u
+                          : InputRank(mask) != 0;
 }
 
 // Walks the self-hosted frames between the record point and the page frame,
@@ -219,12 +239,20 @@ size_t CopyStringPrefix(JSString* root, char16_t (&dst)[Cap]) {
   return written;
 }
 
+// Whether a needle is the origin of a message and its input an attacker string,
+// as in `e.origin !== params.get("parentOrigin")`. Of all needles that are inputs
+// themselves this one is a key, as readers know it.
+bool IsOriginForInput(uint32_t needleMask, uint32_t inputMask) {
+  return needleMask == kCompareOnlySourceMask &&
+         (inputMask & kCompareSourceMask) != 0u;
+}
+
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
             JSString* needle, bool present, OpInfo info,
             const char* flags = nullptr, const char* needleType = nullptr) {
   char16_t key[kKeyCopyLimit];
   char16_t excerpt[kExcerptCopyLimit];
-  size_t keyLength = CopyStringPrefix(needle, key);
+  char16_t otherExcerpt[kExcerptCopyLimit];
   size_t excerptLength = CopyStringPrefix(haystack, excerpt);
 
   JS::InputRecord record;
@@ -233,9 +261,19 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.operation = info.operation;
   record.flags = flags;
   record.needleType = needleType;
-  record.key = key;
-  record.keyLength = keyLength;
-  record.hasKey = true;
+  record.otherSourceMask = SourceMask(needle);
+  if (record.otherSourceMask == 0u ||
+      IsOriginForInput(record.otherSourceMask, haystackMask)) {
+    record.key = key;
+    record.keyLength = CopyStringPrefix(needle, key);
+    record.hasKey = true;
+  } else if ((record.otherSourceMask & kSecretAttackerSourceMask) == 0u) {
+    record.otherValue = otherExcerpt;
+    record.otherValueLength = CopyStringPrefix(needle, otherExcerpt);
+    if (JSLinearString* linear = needle->ensureLinear(nullptr)) {
+      record.otherValueHash = HashInputString(linear);
+    }
+  }
   record.present = present;
   record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
@@ -249,28 +287,23 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   JS::ReportInputRecord(cx, record);
 }
 
-// A symmetric pair: exactly one side carries a source, which must be one
-// whose comparisons are recorded. Returns whether it was reported.
+// A symmetric pair. Returns whether it was reported.
 bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
                 InputCompareOp op) {
   if (lhs == rhs || !RecordGateOpen(cx)) {
     return false;
   }
-  uint32_t lhsMask = SourceMask(lhs);
-  uint32_t rhsMask = SourceMask(rhs);
-  if (lhsMask != 0u && rhsMask != 0u) {
-    uint32_t lhsAsNeedle = NeedleMask(lhsMask, rhsMask);
-    rhsMask = NeedleMask(rhsMask, lhsMask);
-    lhsMask = lhsAsNeedle;
-  }
-  if ((lhsMask != 0u) == (rhsMask != 0u)) {
+  const uint32_t lhsMask = SourceMask(lhs);
+  const uint32_t rhsMask = SourceMask(rhs);
+  if ((lhsMask | rhsMask) == 0u) {
     return false;
   }
-  JSString* haystack = lhsMask != 0u ? lhs : rhs;
-  JSString* needle = lhsMask != 0u ? rhs : lhs;
-  uint32_t mask = lhsMask | rhsMask;
-  if ((mask & InputSourceMask()) == 0u || needle->empty() ||
-      !IsPageLevel(cx)) {
+  const bool isLhsInput = IsFirstTheInput(lhsMask, rhsMask);
+  JSString* haystack = isLhsInput ? lhs : rhs;
+  JSString* needle = isLhsInput ? rhs : lhs;
+  const uint32_t mask = isLhsInput ? lhsMask : rhsMask;
+  if (!IsRecordedInput(mask, isLhsInput ? rhsMask : lhsMask) ||
+      needle->empty() || !IsPageLevel(cx)) {
     return false;
   }
   Report(cx, haystack, mask, needle, equal, InfoOf(op));
@@ -278,14 +311,13 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
 }
 
 // The source mask of a directed operation's input, or 0 when the operation is
-// not recorded: the input needs a recorded source, and the needle none.
+// not recorded.
 uint32_t DirectedInputMask(JSString* input, JSString* needle) {
-  uint32_t mask = SourceMask(input);
-  if ((mask & InputSourceMask()) == 0u ||
-      (needle && NeedleMask(SourceMask(needle), mask) != 0u)) {
+  const uint32_t mask = SourceMask(input);
+  if (mask == 0u) {
     return 0u;
   }
-  return mask;
+  return IsRecordedInput(mask, needle ? SourceMask(needle) : 0u) ? mask : 0u;
 }
 
 // Reports |input|, whose mask is |mask|, compared with |number|, after the
@@ -560,7 +592,7 @@ void js::RecordInputCompareArrayElement(JSContext* cx, HandleValue element,
                                         HandleValue searchElement, bool equal,
                                         InputCompareOp op) {
   if (element.isString() && searchElement.isString()) {
-    RecordPair(cx, element.toString(), searchElement.toString(), equal, op);
+    RecordPair(cx, searchElement.toString(), element.toString(), equal, op);
   } else if (element.isNumber() && searchElement.isString()) {
     RootedString input(cx, searchElement.toString());
     RecordInputCompareNumber(cx, input, element.toNumber(), equal, op);
@@ -745,12 +777,10 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
         return;
       }
       // When the needle is the search element, one miss tells as much as
-      // many. A message origin searched for is the needle of an attacker
-      // element.
-      bool searchIsNeedle =
-          !searchIsInput || NeedleMask(searchMask, SourceMask(element)) == 0u;
+      // many.
+      bool searchIsNeedle = !IsFirstTheInput(searchMask, SourceMask(element));
       bool skip = !equal && (searchIsNeedle ? recordedMiss : isFull);
-      if (!skip && RecordPair(cx, element, search, equal, op)) {
+      if (!skip && RecordPair(cx, search, element, equal, op)) {
         recordedMiss = recordedMiss || (searchIsNeedle && !equal);
         recorded += searchIsNeedle ? 0 : 1;
       }

@@ -273,6 +273,10 @@ struct ShellContext {
     uint32_t valueHash;
     // The names of the record's attacker and compare-only sources.
     std::vector<std::string> taintSources;
+    // Of a comparison of two inputs, about the other one.
+    std::vector<std::string> otherSources;
+    bool hasOtherValue;
+    std::u16string otherValue;
     // The table of a lookup record.
     std::u16string table;
     std::vector<std::u16string> names;

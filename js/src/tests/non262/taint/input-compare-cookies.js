@@ -97,9 +97,10 @@ function recordsTest() {
 }
 
 function silentTest() {
-  assertSilent(warm(bothSides, String.tainted("csrf", "location.search"),
-                    cookie("csrf")),
-               "a cookie needle never becomes a key");
+  assertEveryCall(warm(bothSides, String.tainted("csrf", "location.search"),
+                       cookie("csrf")), 1,
+                  {operation: "StrictEq", key: null, present: true},
+                  "a cookie needle never becomes a key");
   assertSilent(warm(bothSides, cookie("a"), cookie("b")), "two cookie inputs");
   assertSilent(warm(strictEq, String.tainted("consent",
                                              "localStorage.getItem")),

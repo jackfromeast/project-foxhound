@@ -82,6 +82,16 @@ struct InputRead {
   const StringTaint* mInputTaint = nullptr;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
+  // Of a comparison of two inputs: the sources of the other one. When it is no
+  // key, also its text for the excerpt unless it is of a cookie, and
+  // JS::HashInputText of all of it.
+  const nsTArray<nsCString>* mOtherSources = nullptr;
+  const nsAString* mOtherValue = nullptr;
+  uint32_t mOtherHash = 0;
+
+  bool HasOtherInput() const {
+    return mOtherSources && !mOtherSources->IsEmpty();
+  }
   // A derived object is an input only when it carries an attacker source.
   bool mNeedsAttackerSource = false;
   // A compare or lookup record whose input carries no attacker source but

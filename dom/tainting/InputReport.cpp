@@ -269,6 +269,10 @@ struct InputReportRecord {
   nsTArray<nsCString> mTaintSources;
   bool mHasExcerpt = false;
   nsString mExcerpt;
+  // Of a comparison of two inputs, about the other one.
+  nsTArray<nsCString> mOtherSources;
+  bool mHasOtherExcerpt = false;
+  nsString mOtherExcerpt;
   nsString mFilename;
   uint32_t mLine = 0;
   uint32_t mPos = 0;
@@ -292,18 +296,24 @@ struct InputReportRecord {
   // Whether its place had a record of another value before.
   bool mIsLaterValue = false;
 
+  // Whether it has another input in place of a key.
+  bool IsOfTwoInputs() const { return !mHasKey && !mOtherSources.IsEmpty(); }
+
   size_t Bytes() const {
     size_t bytes = sizeof(*this) +
                    2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
                         mFunction.Length() + mOrigin.Length() +
                         mInputUrl.Length() + mWorkerUrl.Length() +
-                        mCanary.Length() + mError.Length() + mTable.Length()) +
+                        mCanary.Length() + mError.Length() + mTable.Length() +
+                        mOtherExcerpt.Length()) +
                    mScriptHash.Length() + mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
     }
-    for (const nsCString& source : mTaintSources) {
-      bytes += kEntryOverhead + source.Length();
+    for (const auto* sources : {&mTaintSources, &mOtherSources}) {
+      for (const nsCString& source : *sources) {
+        bytes += kEntryOverhead + source.Length();
+      }
     }
     return bytes;
   }
@@ -442,9 +452,9 @@ class InputReportBuffer final {
   Maybe<Admission> AdmitLookup(uint32_t aTable, const nsCString& aSite);
   Nothing Drop(uint32_t& aCounter);
   bool LeavesNeedleOut(const nsCString& aSite, HashNumber aInput,
-                       const InputReportRecord& aRecord);
-  void NoteNeedle(const nsCString& aSite, HashNumber aInput,
-                  const InputReportRecord& aRecord);
+                       HashNumber aNeedle, const InputReportRecord& aRecord);
+  void NoteNeedle(const nsCString& aSite, HashNumber aInput, HashNumber aNeedle,
+                  uint64_t aSeq);
   bool CountRepeat(ReadPlace& aPlace, HashNumber aValue, uint32_t aReads,
                    InputReportKind aKind);
   bool HasRoomForValue(InputReportKind aKind) const;
@@ -686,6 +696,16 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
   if (!DefineAsciiStrings(aCx, obj, "taint_sources", aRecord.mTaintSources)) {
     return false;
   }
+  if (!aRecord.mOtherSources.IsEmpty() &&
+      !DefineAsciiStrings(aCx, obj, "other_sources", aRecord.mOtherSources)) {
+    return false;
+  }
+  if (aRecord.IsOfTwoInputs() &&
+      (aRecord.mHasOtherExcerpt
+           ? !DefineString(aCx, obj, "other_excerpt", aRecord.mOtherExcerpt)
+           : !DefineNull(aCx, obj, "other_excerpt"))) {
+    return false;
+  }
   if (aRecord.mHasExcerpt ? !DefineString(aCx, obj, "excerpt", aRecord.mExcerpt)
                           : !DefineNull(aCx, obj, "excerpt")) {
     return false;
@@ -850,11 +870,16 @@ const std::u16string* AskedName(const StringTaint& aTaint) {
 }
 
 // Tells the inputs that one place compares apart, by their sources and the name
-// that they were asked for with, as far as their flows have one.
+// that they were asked for with, as far as their flows have one. Comparisons with
+// other inputs, whose texts can change all the time, count apart from those with
+// constants.
 HashNumber HashOfInput(const InputRead& aRead) {
   HashNumber hash = 0;
-  for (const nsCString& source : *aRead.mTaintSources) {
-    hash = AddToHash(hash, HashString(source));
+  for (const auto* sources : {aRead.mTaintSources, aRead.mOtherSources}) {
+    hash = AddToHash(hash, 0);
+    for (const nsCString& source : *sources) {
+      hash = AddToHash(hash, HashString(source));
+    }
   }
   if (const std::u16string* name =
           aRead.mInputTaint ? AskedName(*aRead.mInputTaint) : nullptr) {
@@ -971,6 +996,13 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (aRead.mCookieInput) {
     distinctKey.AppendLiteral("|cookie");
   }
+  if (aRead.HasOtherInput()) {
+    distinctKey.AppendPrintf("|%u", aRead.mOtherHash);
+    for (const nsCString& source : *aRead.mOtherSources) {
+      distinctKey.AppendLiteral("|");
+      distinctKey.Append(source);
+    }
+  }
   nsAutoCString dedupKey(distinctKey);
   dedupKey.AppendPrintf("|%s|%u:%u:%u", record.mOperation, aSite.sourceId,
                         aSite.sourceStart, aSite.pcOffset);
@@ -1008,8 +1040,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   const bool isCompare = record.mKind == InputReportKind::Compare;
   const HashNumber input = isCompare ? HashOfInput(aRead) : 0;
+  const HashNumber needle = record.mHasKey || !aRead.HasOtherInput()
+                                ? HashString(record.mKey)
+                                : aRead.mOtherHash;
   if (isCompare && !isLaterValue &&
-      LeavesNeedleOut(compareSite, input, record)) {
+      LeavesNeedleOut(compareSite, input, needle, record)) {
     return;
   }
   // A later value is of a place that was admitted with its first.
@@ -1053,10 +1088,19 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (aRead.mTaintSources) {
     record.mTaintSources = aRead.mTaintSources->Clone();
   }
+  if (aRead.mOtherSources) {
+    record.mOtherSources = aRead.mOtherSources->Clone();
+  }
 
   // Excerpts are the first thing dropped under byte pressure.
   bool wantsExcerpt = aRead.mValue || aRead.mValueUTF8 || aRead.mValueTag;
-  if (wantsExcerpt && mBytes > kByteCap / 2) {
+  const bool hasRoomForExcerpt = mBytes <= kByteCap / 2;
+  if (aRead.mOtherValue && hasRoomForExcerpt) {
+    record.mHasOtherExcerpt = true;
+    CopyUntainted(*aRead.mOtherValue, record.mOtherExcerpt);
+    CutTo(record.mOtherExcerpt, kExcerptCut);
+  }
+  if (wantsExcerpt && !hasRoomForExcerpt) {
     mDropped.mExcerpt++;
     mDroppedChanged = true;
   } else if (aRead.mValue) {
@@ -1125,7 +1169,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   record.mSeq = mNextSeq++;
   if (isCompare) {
-    NoteNeedle(compareSite, input, record);
+    NoteNeedle(compareSite, input, needle, record.mSeq);
   }
   ReadPlace* place = mPlaces.GetOrInsertNew(dedupKey);
   place->TakeRoom();
@@ -1213,7 +1257,7 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::AdmitLookup(
 // Whether a place that compares an input with a long list leaves the needle of
 // this record out. It keeps the first ones, and each needle that matched.
 bool InputReportBuffer::LeavesNeedleOut(const nsCString& aSite,
-                                        HashNumber aInput,
+                                        HashNumber aInput, HashNumber aNeedle,
                                         const InputReportRecord& aRecord) {
   ComparePlace* place = mComparePlaces.Get(aSite);
   ComparePlace::Input* input = place ? place->Find(aInput) : nullptr;
@@ -1224,7 +1268,7 @@ bool InputReportBuffer::LeavesNeedleOut(const nsCString& aSite,
                            ? kMaxNeedlesPerArraySearch
                            : kMaxNeedlesPerInput;
   if (input->mNeedles.Count() < cap ||
-      input->mNeedles.Contains(HashString(aRecord.mKey))) {
+      input->mNeedles.Contains(aNeedle)) {
     return false;
   }
   input->mLeftOut++;
@@ -1237,17 +1281,17 @@ bool InputReportBuffer::LeavesNeedleOut(const nsCString& aSite,
   return true;
 }
 
-// Notes the needle of a compare record at its place.
+// Notes the needle of the compare record |aSeq| at its place.
 void InputReportBuffer::NoteNeedle(const nsCString& aSite, HashNumber aInput,
-                                   const InputReportRecord& aRecord) {
+                                   HashNumber aNeedle, uint64_t aSeq) {
   ComparePlace* place = mComparePlaces.GetOrInsertNew(aSite);
   ComparePlace::Input* input = place->Find(aInput);
   if (!input) {
     input = place->mInputs.AppendElement();
     input->mHash = aInput;
-    input->mSeq = double(aRecord.mSeq);
+    input->mSeq = double(aSeq);
   }
-  input->mNeedles.Insert(HashString(aRecord.mKey));
+  input->mNeedles.Insert(aNeedle);
 }
 
 void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
@@ -1660,19 +1704,23 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     JSContext* cx = jsapi.cx();
     JS::Rooted<JSObject*> detail(cx, NewNullProtoObject(cx));
     JS::Rooted<JSObject*> records(cx, JS::NewArrayObject(cx, 0));
-    // A list of their own, because a reader of |records| that does not know
-    // the kind takes such a record for a read.
+    // Lists of their own, because a reader of |records| that does not know them
+    // takes a throw for a read, and the missing key of a comparison of two
+    // inputs for an empty constant.
     JS::Rooted<JSObject*> throws(cx, JS::NewArrayObject(cx, 0));
+    JS::Rooted<JSObject*> comparedInputs(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> dropped(cx);
-    if (!detail || !records || !throws || !workers) {
+    if (!detail || !records || !throws || !comparedInputs || !workers) {
       JS_ClearPendingException(cx);
       CountLostBatch(aRecords.Length(), aSubframe);
       return;
     }
     // Only the workers of this batch, indexed per batch.
     nsTArray<nsString> workerUrls;
+    uint32_t recordCount = 0;
     uint32_t throwCount = 0;
+    uint32_t comparedCount = 0;
     for (uint32_t i = 0; i < aRecords.Length(); i++) {
       int32_t worker = -1;
       if (!aRecords[i].mWorkerUrl.IsEmpty()) {
@@ -1685,8 +1733,13 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
       }
       JS::Rooted<JSObject*> record(cx);
       const bool isThrow = aRecords[i].mKind == InputReportKind::Throw;
-      JS::Handle<JSObject*> list = isThrow ? throws : records;
-      const uint32_t index = isThrow ? throwCount++ : i - throwCount;
+      const bool isOfTwoInputs = aRecords[i].IsOfTwoInputs();
+      JS::Handle<JSObject*> list = isThrow         ? throws
+                                   : isOfTwoInputs ? comparedInputs
+                                                   : records;
+      const uint32_t index = isThrow         ? throwCount++
+                             : isOfTwoInputs ? comparedCount++
+                                             : recordCount++;
       if (!RecordToJS(cx, aRecords[i], worker, &record) ||
           !JS_DefineElement(cx, list, index, record, JSPROP_ENUMERATE)) {
         JS_ClearPendingException(cx);
@@ -1709,6 +1762,8 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     PageUrl(aReaderDoc, pageUrl);
     if (!JS_DefineProperty(cx, detail, "records", records, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, detail, "throws", throws, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, detail, "compared_inputs", comparedInputs,
+                           JSPROP_ENUMERATE) ||
         !DefineCounts(cx, detail, "counts", aGrown.mCounts) ||
         !DefineCounts(cx, detail, "other_values", aGrown.mOthers) ||
         !DefineCounts(cx, detail, "other_keys", aGrown.mOtherKeys) ||
@@ -2112,6 +2167,15 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   AppendSourceNames(aRecord.taintSourceMask | aRecord.compareOnlySourceMask,
                     sources);
   read.mTaintSources = &sources;
+  nsTArray<nsCString> otherSources;
+  AppendSourceNames(aRecord.otherSourceMask, otherSources);
+  read.mOtherSources = &otherSources;
+  read.mOtherHash = aRecord.otherValueHash;
+  nsString otherValue;
+  if (aRecord.otherValue) {
+    otherValue.Assign(aRecord.otherValue, aRecord.otherValueLength);
+    read.mOtherValue = &otherValue;
+  }
   read.mInputTaint = aRecord.inputTaint;
   const bool isOfInput = read.mKind == InputReportKind::Compare || read.mLookup;
   read.mNeedsAttackerSource =

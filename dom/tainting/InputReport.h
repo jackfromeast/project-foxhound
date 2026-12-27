@@ -78,6 +78,8 @@ struct InputRead {
   const char* mValueTag = nullptr;
   // JS::HashInputText of the text when mValue is only its start.
   Maybe<uint32_t> mValueHash;
+  // Of a compare record: the taint of the input.
+  const StringTaint* mInputTaint = nullptr;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // A derived object is an input only when it carries an attacker source.

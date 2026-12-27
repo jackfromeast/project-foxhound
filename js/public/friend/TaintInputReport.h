@@ -25,6 +25,8 @@
 
 #include "js/TypeDecls.h"
 
+class StringTaint;
+
 namespace JS {
 
 // The tier of the frame that read an input.
@@ -116,6 +118,8 @@ struct InputRecord {
   size_t valueLength = 0;
   // HashInputText of the text of which |value| is the start.
   uint32_t valueHash = 0;
+  // Of a compare record: the taint of the input. Valid until the next GC.
+  const StringTaint* inputTaint = nullptr;
   const char* valueTag = nullptr;
   uint64_t markId = 0;
   const char* via = nullptr;

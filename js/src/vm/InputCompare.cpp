@@ -70,7 +70,8 @@ constexpr size_t kKeyCopyLimit = 257;
 constexpr size_t kExcerptCopyLimit = 128;
 
 // Array searches report at most this many pairs whose needle is an element,
-// beyond the 96 needles per Array search site that Gecko keeps.
+// beyond the 96 needles per Array search site that Gecko keeps, and the pair that
+// matched wherever it stands.
 constexpr uint32_t kMaxArrayElementNeedles = 256;
 
 // A TableSwitch reports at most this many case values per run, the needles
@@ -244,6 +245,7 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   if (JSLinearString* linear = haystack->ensureLinear(nullptr)) {
     record.valueHash = HashInputString(linear);
   }
+  record.inputTaint = &haystack->taint();
   JS::ReportInputRecord(cx, record);
 }
 
@@ -730,11 +732,11 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
       break;
     }
     const Value& v = nobj->getDenseElement(i);
-    if (numberMask != 0u && v.isNumber() && !std::isnan(v.toNumber())) {
+    const bool isFull = recorded >= kMaxArrayElementNeedles;
+    if (numberMask != 0u && !isFull && v.isNumber() &&
+        !std::isnan(v.toNumber())) {
       ReportNumber(cx, search, numberMask, v.toNumber(), false, op);
-      if (++recorded >= kMaxArrayElementNeedles) {
-        return;
-      }
+      recorded++;
     } else if (v.isString()) {
       element = v.toString();
       bool equal = false;
@@ -747,12 +749,10 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
       // element.
       bool searchIsNeedle =
           !searchIsInput || NeedleMask(searchMask, SourceMask(element)) == 0u;
-      bool skip = searchIsNeedle && !equal && recordedMiss;
+      bool skip = !equal && (searchIsNeedle ? recordedMiss : isFull);
       if (!skip && RecordPair(cx, element, search, equal, op)) {
         recordedMiss = recordedMiss || (searchIsNeedle && !equal);
-        if (!searchIsNeedle && ++recorded >= kMaxArrayElementNeedles) {
-          return;
-        }
+        recorded += searchIsNeedle ? 0 : 1;
       }
       if (equal) {
         return;

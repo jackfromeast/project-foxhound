@@ -13600,10 +13600,15 @@ void CodeGenerator::visitSameValue(LSameValue* lir) {
 
 void CodeGenerator::emitConcat(LInstruction* lir, Register lhs, Register rhs,
                                Register output) {
-  using Fn =
-      JSString* (*)(JSContext*, HandleString, HandleString, js::gc::Heap);
-  OutOfLineCode* ool = oolCallVM<Fn, ConcatStrings<CanGC>>(
-      lir, ArgList(lhs, rhs, static_cast<Imm32>(int32_t(gc::Heap::Default))),
+  // Foxhound: a join is no call, so the frame would show the last place at which
+  // the code can be left. The taint of the result needs the place of the join.
+  using Fn = JSString* (*)(JSContext*, HandleString, HandleString, HandleScript,
+                           uint32_t);
+  const BytecodeSite* place = lir->mirRaw()->toConcat()->place();
+  OutOfLineCode* ool = oolCallVM<Fn, ConcatStringsAt>(
+      lir,
+      ArgList(lhs, rhs, ImmGCPtr(place->script()),
+              Imm32(place->script()->pcToOffset(place->pc()))),
       StoreRegisterTo(output));
 
   JitCode* stringConcatStub =

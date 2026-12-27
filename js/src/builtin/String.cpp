@@ -228,6 +228,10 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
       if (!JS_DefineProperty(cx, node, "source", isSource, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
         return false;
 
+      if (taint_node.repeats() &&
+          !JS_DefineProperty(cx, node, "repeats", JS::TrueHandleValue, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+        return false;
+
       // Wrap the location
       RootedObject location(cx, JS_NewObject(cx, nullptr));
       if (!location)
@@ -323,7 +327,8 @@ construct_taint_flow(JSContext* cx, HandleObject flow_object, TaintNode** flow)
     // TODO process arguments as well
     UniqueChars op_str = JS_EncodeStringToUTF8(cx, operation);
 
-    *flow = new TaintNode(*flow, TaintOperation(op_str.get()));
+    *flow = new TaintNode(
+        *flow, std::make_shared<const TaintOperation>(op_str.get()));
     if ((*flow)->parent())
       (*flow)->parent()->release();
   }
@@ -4607,7 +4612,8 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
   }
   splits->ensureDenseInitializedLength(0, count + 1);
 
-  TaintOperation op = TaintOperationFromContext(cx, "split");
+  TaintOperation op("split", TaintLocationFromContext(cx),
+                    {std::u16string(1, patCh)});
 
   // Add substrings.
   uint32_t splitsIndex = 0;

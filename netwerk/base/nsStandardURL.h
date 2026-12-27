@@ -283,8 +283,6 @@ class nsStandardURL : public nsIFileURL,
   bool SegmentIs(const URLSegment& seg1, const char* val,
                  const URLSegment& seg2, bool ignoreCase = false);
 
-  int32_t ReplaceSegment(uint32_t pos, uint32_t len, const char* val,
-                         uint32_t valLen, const StringTaint& taint);
   int32_t ReplaceSegment(uint32_t pos, uint32_t len, const nsACString& val);
 
   nsresult ParseURL(const char* spec, int32_t specLen);

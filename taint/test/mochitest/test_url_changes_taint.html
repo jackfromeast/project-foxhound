@@ -1,0 +1,205 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that every change of a URL keeps the taint on its characters</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = (value, source = "one") => String.tainted(value, source);
+
+      // The inputs of this test in a flow. The URL of a link also has the
+      // source of its attribute.
+      const inputsOf = flow => Array.from(flow, step => step.operation).filter(name => ["one", "two"].includes(name));
+
+      // A string with the characters that come from an input between « and ».
+      function marked(str) {
+        const isMarked = Array(str.length).fill(false);
+        for (const range of str.taint) {
+          if (!inputsOf(range.flow).length) {
+            continue;
+          }
+          ok(range.begin < range.end && range.end <= str.length,
+             `range [${range.begin}, ${range.end}) lies inside ${JSON.stringify(str)}`);
+          isMarked.fill(true, range.begin, range.end);
+        }
+        return Array.from({length: str.length}, (_, i) =>
+          (isMarked[i] && !isMarked[i - 1] ? "«" : "") + str[i] +
+          (isMarked[i] && !isMarked[i + 1] ? "»" : "")).join("");
+      }
+
+      function link(href) {
+        const a = document.createElement("a");
+        a.href = href;
+        return a;
+      }
+
+      // The start, a change of it, and the URL after it. Each runs on a URL
+      // object and on a link.
+      const START = () => "https://a.test/p?q=" + T("in") + "&z=1#h" + T("ash");
+      const SETTERS = [
+        // The part was there or not, and the value has its sign or lacks it.
+        [START, u => { u.search = "?n=" + T("ew") + "&m"; }, "https://a.test/p?n=«ew»&m#h«ash»"],
+        [START, u => { u.search = "n=" + T("ew") + "&m"; }, "https://a.test/p?n=«ew»&m#h«ash»"],
+        [() => "https://a.test/p#h" + T("ash"), u => { u.search = T("new"); }, "https://a.test/p?«new»#h«ash»"],
+        [() => "https://a.test/p?#h" + T("ash"), u => { u.search = "?" + T("new"); }, "https://a.test/p?«new»#h«ash»"],
+        [START, u => { u.hash = "#n" + T("ew") + "m"; }, "https://a.test/p?q=«in»&z=1#n«ew»m"],
+        [START, u => { u.hash = "n" + T("ew") + "m"; }, "https://a.test/p?q=«in»&z=1#n«ew»m"],
+        [() => "https://a.test/p", u => { u.hash = T("new"); }, "https://a.test/p#«new»"],
+        [() => "https://a.test/" + T("p"), u => { u.hash = "#" + T("new"); }, "https://a.test/«p»#«new»"],
+        [START, u => { u.pathname = "n/" + T("ew"); }, "https://a.test/n/«ew»?q=«in»&z=1#h«ash»"],
+        [START, u => { u.pathname = "/n/" + T("ew") + "/m.js"; }, "https://a.test/n/«ew»/m.js?q=«in»&z=1#h«ash»"],
+        [START, u => { u.host = T("longer") + ".test:81"; }, "https://«longer».test:81/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.hostname = "b." + T("c"); }, "https://b.«c»/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.port = "8080"; }, "https://a.test:8080/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.protocol = "http"; }, "http://a.test/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.username = T("me"); }, "https://«me»@a.test/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.password = "p" + T("w"); }, "https://:p«w»@a.test/p?q=«in»&z=1#h«ash»"],
+
+        // Characters of one and of several bytes are escaped.
+        [START, u => { u.search = "?a b=" + T("e w") + "&m"; }, "https://a.test/p?a%20b=«e%20w»&m#h«ash»"],
+        [START, u => { u.search = "?é=" + T("éw") + "&m"; }, "https://a.test/p?%C3%A9=«%C3%A9w»&m#h«ash»"],
+        [START, u => { u.hash = "a b" + T("c d") + "é"; }, "https://a.test/p?q=«in»&z=1#a%20b«c%20d»%C3%A9"],
+        [START, u => { u.hash = "\u{1F600}" + T("x\u{1F600}y") + "z"; },
+         "https://a.test/p?q=«in»&z=1#%F0%9F%98%80«x%F0%9F%98%80y»z"],
+        [START, u => { u.pathname = "/é a/" + T("bé c") + ".d"; },
+         "https://a.test/%C3%A9%20a/«b%C3%A9%20c».d?q=«in»&z=1#h«ash»"],
+
+        // A part is removed.
+        [START, u => { u.search = ""; }, "https://a.test/p#h«ash»"],
+        [START, u => { u.hash = ""; }, "https://a.test/p?q=«in»&z=1"],
+        [START, u => { u.pathname = ""; }, "https://a.test/?q=«in»&z=1#h«ash»"],
+        [() => "https://a:b@a.test/" + T("p"), u => { u.username = ""; u.password = ""; }, "https://a.test/«p»"],
+        [() => "https://a.test:81/" + T("p"), u => { u.port = ""; }, "https://a.test/«p»"],
+
+        // The dot segments of a path are removed.
+        [START, u => { u.pathname = "/a/../" + T("b/./c/../d") + "/e"; }, "https://a.test/«b/d»/e?q=«in»&z=1#h«ash»"],
+        [START, u => { u.pathname = "/" + T("a") + "/%2E./" + T("b"); }, "https://a.test/«b»?q=«in»&z=1#h«ash»"],
+      ];
+
+      add_task(function test_setters() {
+        for (const [start, change, expected] of SETTERS) {
+          for (const u of [new URL(start()), link(start())]) {
+            change(u);
+            is(marked(u.href), expected, `${u.constructor.name}, ${change}`);
+          }
+        }
+      });
+
+      const PARAMS = [
+        [u => { u.searchParams.set("other", "1"); }, "https://a.test/p?q=«in»&z=1&other=1#h«ash»"],
+        [u => { u.searchParams.set("q", "own"); }, "https://a.test/p?q=own&z=1#h«ash»"],
+        [u => { u.searchParams.set("z", T("a b&") + "c"); }, "https://a.test/p?q=«in»&z=«a+b%26»c#h«ash»"],
+        [u => { u.searchParams.append("é" + T("k"), "é" + T("é") + "é"); },
+         "https://a.test/p?q=«in»&z=1&%C3%A9«k»=%C3%A9«%C3%A9»%C3%A9#h«ash»"],
+        [u => { u.searchParams.delete("z"); }, "https://a.test/p?q=«in»#h«ash»"],
+        [u => { u.searchParams.delete("q"); }, "https://a.test/p?z=1#h«ash»"],
+        [u => { u.searchParams.append("a", T("x")); u.searchParams.sort(); }, "https://a.test/p?a=«x»&q=«in»&z=1#h«ash»"],
+        [u => { u.searchParams.delete("q"); u.searchParams.delete("z"); }, "https://a.test/p#h«ash»"],
+      ];
+
+      add_task(function test_search_params() {
+        for (const [change, expected] of PARAMS) {
+          const u = new URL(START());
+          change(u);
+          is(marked(u.href), expected, `${change}`);
+          is(marked(u.searchParams.toString()), marked(u.search).replace("?", ""), `${change}: toString()`);
+        }
+        const u = new URL("https://a.test/");
+        u.searchParams.append("n", T("ew"));
+        is(marked(u.href), "https://a.test/?n=«ew»", "the first parameter of a URL");
+      });
+
+      add_task(function test_values_of_search_params() {
+        const values = init => Array.from(new URLSearchParams(init), pair => pair.map(marked).join("="));
+        isDeeply(values("%C3%A9%F0%9F%98%80" + T("k") + "=a+b" + T("+%C3%A9") + "c&&n=" + T("v")),
+                 ["é\u{1F600}«k»=a b« é»c", "n=«v»"], "escaped parameters");
+        isDeeply(values("é\u{1F600}" + T("k") + "=é" + T("é") + "c&é&n=" + T("v")),
+                 ["é\u{1F600}«k»=é«é»c", "é=", "n=«v»"], "parameters with characters of several bytes");
+        isDeeply(values("q=a%FF%C3" + T("b") + "c%AA"), ["q=«a\uFFFD\uFFFDbc\uFFFD»"], "a parameter that is no UTF-8 is tainted as a whole");
+      });
+
+      const PARSED = [
+        // The scheme comes from the base.
+        [() => new URL("//" + T("host"), "https://a.test/b"), "https://«host»/"],
+        [() => new URL("\\\\" + T("host") + "\\p", "https://a.test/b"), "https://«host»/p"],
+        [() => new URL("//b.test/" + T("path"), "https://a.test/b"), "https://b.test/«path»"],
+        [() => link("//b.test/" + T("path")), `${location.protocol}//b.test/«path»`],
+        [() => new URL("https:" + T("path"), "https://a.test/b/c"), "https://a.test/b/«path»"],
+
+        // Only the fragment is new.
+        [() => new URL("#" + T("x"), "https://a.test/p"), "https://a.test/p#«x»"],
+        [() => new URL("#a b" + T("x") + "c", "https://a.test/p#old"), "https://a.test/p#a%20b«x»c"],
+
+        // The host is written in another way.
+        [() => new URL("https://" + T("HoSt") + ".Test/p"), "https://«host».test/p"],
+        [() => new URL(T("HTTPS") + "://A.test/" + T("p")), "«https»://a.test/«p»"],
+        [() => new URL("https://www." + T("é") + "x.test/" + T("p")), "https://www.«xn--x-9fa».test/«p»"],
+        [() => new URL("https://www.é.test/" + T("p")), "https://www.xn--9ca.test/«p»"],
+        [() => new URL("https://" + T("%61b") + ".test/"), "https://«ab».test/"],
+        [() => new URL("https://" + T("0x7f.1") + "/"), "https://«127.0.0.1»/"],
+        [() => new URL("https://" + T("[0:0::1]") + "/"), "https://«[::1]»/"],
+
+        // Characters before the taint are escaped.
+        [() => new URL("/é" + T("x"), "https://a.test/"), "https://a.test/%C3%A9«x»"],
+        [() => link("https://a.test/é/" + T("xé") + "y?é=" + T("z")), "https://a.test/%C3%A9/«x%C3%A9»y?%C3%A9=«z»"],
+
+        // Dot segments go away.
+        [() => new URL("../" + T("x"), "https://a.test/b/c/d"), "https://a.test/b/«x»"],
+        [() => new URL("é/../" + T("x") + "/./é/" + T("y") + "/..?/../" + T("z"), "https://a.test/b/"),
+         "https://a.test/b/«x»/%C3%A9/?/../«z»"],
+        [() => new URL("//é.test/a/../" + T("x"), "https://a.test/"), "https://xn--9ca.test/«x»"],
+      ];
+
+      add_task(function test_parsed() {
+        for (const [parse, expected] of PARSED) {
+          is(marked(parse().href), expected, `${parse}`);
+        }
+      });
+
+      add_task(function test_parts() {
+        const href = "https://u:" + T("w") + "@" + T("Host") + ":81/é" + T("p") + "?q=" + T("é") + "#a b" + T("c");
+        for (const u of [new URL(href), link(href)]) {
+          is([u.origin, u.password, u.host, u.hostname, u.pathname, u.search, u.hash].map(marked).join(" "),
+             "https://«host»:81 «w» «host»:81 «host» /%C3%A9«p» ?q=«%C3%A9» #a%20b«c»", `the parts of a ${u.constructor.name}`);
+        }
+      });
+
+      add_task(function test_two_inputs() {
+        const sourceOf = (str, text) => {
+          const at = str.indexOf(text);
+          const range = Array.from(str.taint).find(({begin, end}) => begin <= at && end >= at + text.length);
+          return range ? inputsOf(range.flow).join() : "none";
+        };
+        const u = new URL("https://a.test/" + T("keep", "one") + "/../" + T("keep", "two") + "?q=" + T("first", "one"));
+        u.searchParams.append("r", T("second", "two"));
+        u.hash = T("third", "one");
+        for (const [text, source] of [["keep", "two"], ["first", "one"], ["second", "two"], ["third", "one"]]) {
+          is(sourceOf(u.href, text), source, `the input of ${text} in ${u.href}`);
+        }
+      });
+
+      add_task(function test_without_taint() {
+        const u = new URL("//B.test/é/../c?d e#f", "https://a.test/");
+        u.search = "?é";
+        u.hash = "g";
+        u.host = "É.test";
+        u.pathname = "/x/../y z";
+        u.searchParams.set("k", "é");
+        is(u.href, "https://xn--9ca.test/y%20z?%C3%A9=&k=%C3%A9#g", "the URL is right");
+        is(u.href.taint.length, 0, "and has no taint");
+      });
+
+      add_task(function test_known_failures() {
+        // Needs a rule that the page's own host is no input. Without it every
+        // URL that a page builds on location.href gets a tainted host.
+        todo_is(marked(new URL("/p", "https://" + T("host") + ".test/x").href), "https://«host».test/p", "the host of the base");
+        todo_isnot(performance.getEntriesByType("navigation")[0].name.taint.length, 0, "the name of a performance entry");
+        todo_is(marked(new URL("https://a.test:" + T("81")).host), "a.test:«81»", "a port");
+        todo_is(marked(new URL("/é\t" + T("x"), "https://a.test/").href), "https://a.test/%C3%A9«x»", "a tab behind a character of two bytes");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

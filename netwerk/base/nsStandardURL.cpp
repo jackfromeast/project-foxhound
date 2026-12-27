@@ -91,6 +91,33 @@ const char nsStandardURL::gHostLimitDigits[] = {'/', '\\', '?', '#', 0};
 // nsStandardURL::nsSegmentEncoder
 //----------------------------------------------------------------------------
 
+// Foxhound: the taint of |aSeg| of |aSpec|, by bytes. That of a UTF-8 string
+// counts UTF-16 characters, see net_UTF16Length.
+static SafeStringTaint SegmentTaint(const char* aSpec,
+                                    const StringTaint& aTaint,
+                                    const nsStandardURL::URLSegment& aSeg) {
+  if (!aTaint.hasTaint() || aSeg.mLen <= 0) {
+    return SafeStringTaint();
+  }
+  const uint32_t end = aSeg.mPos + aSeg.mLen;
+  if (IsAscii(Span(aSpec, end))) {
+    return aTaint.safeSubTaint(aSeg.mPos, end);
+  }
+  SafeStringTaint out;
+  const TaintFlow* flow = nullptr;
+  uint32_t offset = 0;
+  for (uint32_t i = 0; i < end; i++) {
+    if (const uint32_t length = net_UTF16Length(aSpec[i])) {
+      flow = aTaint.at(offset);
+      offset += length;
+    }
+    if (flow && i >= aSeg.mPos) {
+      out.append(TaintRange(i - aSeg.mPos, i - aSeg.mPos + 1, *flow));
+    }
+  }
+  return out;
+}
+
 nsStandardURL::nsSegmentEncoder::nsSegmentEncoder(const Encoding* encoding)
     : mEncoding(encoding) {
   if (mEncoding == UTF_8_ENCODING) {
@@ -118,7 +145,7 @@ int32_t nsStandardURL::nsSegmentEncoder::EncodeSegmentCount(
 
   uint32_t origLen = aOut.Length();
   Span<const char> span = Span(aStr + aSeg.mPos, aSeg.mLen);
-  SafeStringTaint subtaint = taint.safeSubTaint(aSeg.mPos, aSeg.mPos + aSeg.mLen);
+  SafeStringTaint subtaint = SegmentTaint(aStr, taint, aSeg);
 
   // first honor the origin charset if appropriate. as an optimization,
   // only do this if the segment is non-ASCII.  Further, if mEncoding is
@@ -434,7 +461,6 @@ nsresult nsStandardURL::NormalizeIDN(const nsACString& aHost,
   mCheckedIfHostA = true;
   nsCString displayHost;  // Intentionally not nsAutoCString to avoid copy when
                           // assigning to field
-  // TODO: Foxhound -> check this function propagates taint                          
   nsresult rv = NS_DomainToDisplayAndASCII(aHost, displayHost, aResult);
   if (NS_FAILED(rv)) {
     return rv;
@@ -447,34 +473,116 @@ nsresult nsStandardURL::NormalizeIDN(const nsACString& aHost,
   return NS_OK;
 }
 
+// Foxhound: the taint of |aAfter|, the normalized form of the host |aBefore|.
+// Labels at both ends that stayed the same but for their case keep theirs. The
+// others are rewritten as a whole, by IDNA or as an IP address, so they get
+// every flow that was in them.
+static SafeStringTaint NormalizedHostTaint(const nsACString& aBefore,
+                                           const nsACString& aAfter) {
+  nsAutoCString before(aBefore);
+  ToLowerCase(before);
+  if (before.Equals(aAfter)) {
+    return aBefore.Taint().safeCopy();
+  }
+  const uint32_t beforeLen = before.Length();
+  const uint32_t afterLen = aAfter.Length();
+  const uint32_t shorter = std::min(beforeLen, afterLen);
+  uint32_t head = 0;
+  for (uint32_t i = 0; i < shorter && before[i] == aAfter[i]; i++) {
+    if (before[i] == '.') {
+      head = i + 1;
+    }
+  }
+  uint32_t tail = 0;
+  for (uint32_t i = 1;
+       i <= shorter - head && before[beforeLen - i] == aAfter[afterLen - i];
+       i++) {
+    if (before[beforeLen - i] == '.') {
+      tail = i;
+    }
+  }
+  SafeStringTaint out = aBefore.Taint().safeSubTaint(0, head);
+  SafeStringTaint rewritten;
+  for (const TaintRange& range : aBefore.Taint()) {
+    if (range.begin() < beforeLen - tail && range.end() > head) {
+      rewritten.overlay(0, afterLen - tail - head, range.flow());
+    }
+  }
+  out.concat(rewritten, head);
+  out.concat(aBefore.Taint().safeSubTaint(beforeLen - tail, beforeLen),
+             afterLen - tail);
+  return out;
+}
 
-// Foxhound: the taint of |aAfter|, a copy of |aBefore| that a URL parser
-// rebuilt by dropping characters (dot segments, repeated slashes). Each tainted
-// run of |aBefore| keeps its flow on the longest suffix of it, at least three
-// characters long, that |aAfter| still holds at or after the previous match.
-static SafeStringTaint RetaintRebuiltString(const nsACString& aBefore,
-                                            const StringTaint& aBeforeTaint,
-                                            const nsACString& aAfter) {
-  SafeStringTaint out;
-  int32_t from = 0;
-  for (const TaintRange& range : aBeforeTaint) {
-    uint32_t begin = range.begin();
-    uint32_t end = std::min<uint32_t>(range.end(), aBefore.Length());
-    for (uint32_t start = begin; start + 3 <= end || (start == begin && start < end); start++) {
-      const nsDependentCSubstring run = Substring(aBefore, start, end - start);
-      int32_t at = aAfter.Find(run, from);
-      if (at >= 0) {
-        out.append(TaintRange(at, at + run.Length(), range.flow()));
-        from = at + run.Length();
-        break;
+// Foxhound: the taint of |aPath| after net_CoalesceDirs. Drops the segments
+// that it drops and keeps the offset of every character that stays.
+static SafeStringTaint CoalescedPathTaint(const nsCString& aPath,
+                                          const StringTaint& aTaint) {
+  nsTArray<uint32_t> kept;
+  nsTArray<uint32_t> segments;
+  uint32_t offset = 0;
+  const char* at = aPath.get();
+  const char* const pathEnd = at + strcspn(at, "?#");
+  const auto keepUntil = [&](const char* aEnd) {
+    for (; at != aEnd; at++) {
+      for (uint32_t i = net_UTF16Length(*at); i > 0; i--) {
+        kept.AppendElement(offset++);
       }
+    }
+  };
+  while (at != pathEnd) {
+    const char* const next = std::find(at + 1, pathEnd, '/');
+    nsAutoCString name(Substring(at + 1, next));
+    name.ReplaceSubstring("%2e"_ns, "."_ns);
+    name.ReplaceSubstring("%2E"_ns, "."_ns);
+    if (!name.EqualsLiteral(".") && !name.EqualsLiteral("..")) {
+      segments.AppendElement(kept.Length());
+      keepUntil(next);
+      continue;
+    }
+    if (name.Length() == 2 && !segments.IsEmpty()) {
+      kept.TruncateLength(segments.PopLastElement());
+    }
+    if (next == pathEnd) {
+      keepUntil(at + 1);
+    }
+    offset += next - at;
+    at = next;
+  }
+  keepUntil(aPath.EndReading());
+
+  SafeStringTaint out;
+  for (uint32_t i = 0; i < kept.Length(); i++) {
+    if (const TaintFlow* flow = aTaint.at(kept[i])) {
+      out.append(TaintRange(i, i + 1, *flow));
     }
   }
   return out;
 }
 
+// Foxhound: net_CoalesceDirs for the path at |aPath| in a spec with |aTaint|.
+static auto CoalesceDirs(const char* aSpec, char* aPath, StringTaint& aTaint) {
+  if (!aTaint.hasTaint()) {
+    return net_CoalesceDirs(aPath);
+  }
+  const nsAutoCString before(aPath);
+  auto result = net_CoalesceDirs(aPath);
+  if (!before.Equals(aPath)) {
+    uint32_t offset = 0;
+    for (const char* at = aSpec; at != aPath; at++) {
+      offset += net_UTF16Length(*at);
+    }
+    SafeStringTaint taint = CoalescedPathTaint(
+        before, aTaint.safeSubTaint(offset, offset + before.Length()));
+    aTaint.clearAfter(offset);
+    aTaint.concat(taint, offset);
+  }
+  return result;
+}
+
 void nsStandardURL::CoalescePath(char* path) {
-  auto resultCoalesceDirs = net_CoalesceDirs(path);
+  auto resultCoalesceDirs =
+      CoalesceDirs(mSpec.BeginReading(), path, mSpec.Taint());
   int32_t newLen = strlen(path);
   if (newLen < mPath.mLen && resultCoalesceDirs) {
     // Obtain indices for the last slash and the end of the basename
@@ -531,7 +639,7 @@ uint32_t nsStandardURL::AppendSegmentToBuf(char* buf, uint32_t i,
     } else {
       memcpy(buf + i, str + segInput.mPos, segInput.mLen);
       // Foxhound: propagate taint
-      bufTaint.concat(strTaint.safeSubTaint(segInput.mPos, segInput.mPos + segInput.mLen), i);
+      bufTaint.concat(SegmentTaint(str, strTaint, segInput), i);
     }
     segOutput.mPos = i;
     i += segOutput.mLen;
@@ -635,10 +743,8 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
   // Note that we don't disallow URLs without a host - file:, etc
   if (mHost.mLen > 0) {
     nsDependentCSubstring tempHost(spec + mHost.mPos, mHost.mLen);
-    SafeStringTaint mHostTaint;
     if (taint.hasTaint()) {
-      mHostTaint = taint.safeSubTaint(mHost.mPos, mHost.mPos + mHost.mLen);
-      tempHost.AssignTaint(mHostTaint);
+      tempHost.AssignTaint(SegmentTaint(spec, taint, mHost));
     }
     nsresult rv;
     bool allowIp = !SegmentIs(spec, mScheme, "resource") &&
@@ -663,6 +769,9 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
         }
         encHost = ipString;
       }
+    }
+    if (tempHost.isTainted()) {
+      encHost.AssignTaint(NormalizedHostTaint(tempHost, encHost));
     }
 
     // NormalizeIDN always copies, if the call was successful.
@@ -839,26 +948,7 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
   }
 
   if (mDirectory.mLen > 0) {
-    // Foxhound: coalescing shifts the characters after a removed dot segment,
-    // so the taint of the path and what follows it is matched again.
-    const uint32_t pathStart = mDirectory.mPos;
-    nsAutoCString pathBefore;
-    SafeStringTaint pathBeforeTaint;
-    const bool pathTainted = mSpec.Taint().hasTaint();
-    if (pathTainted) {
-      pathBefore.Assign(buf + pathStart);
-      pathBeforeTaint = mSpec.Taint().safeSubTaint(pathStart, pathStart + pathBefore.Length());
-    }
-    CoalescePath(buf + pathStart);
-    if (pathTainted) {
-      nsDependentCString pathAfter(buf + pathStart);
-      if (!pathAfter.Equals(pathBefore)) {
-        SafeStringTaint pathAfterTaint =
-            RetaintRebuiltString(pathBefore, pathBeforeTaint, pathAfter);
-        mSpec.Taint().clearAfter(pathStart);
-        mSpec.Taint().concat(pathAfterTaint, pathStart);
-      }
-    }
+    CoalescePath(buf + mDirectory.mPos);
   }
   mSpec.Truncate(strlen(buf));
   NS_ASSERTION(mSpec.Length() <= approxLen,
@@ -925,25 +1015,6 @@ bool nsStandardURL::SegmentIs(const URLSegment& seg1, const char* val,
   }
 
   return !strncmp(mSpec.get() + seg1.mPos, val + seg2.mPos, seg1.mLen);
-}
-
-int32_t nsStandardURL::ReplaceSegment(uint32_t pos, uint32_t len,
-                                      const char* val, uint32_t valLen,
-                                      const StringTaint& taint) {
-  if (val && valLen) {
-    if (len == 0) {
-      mSpec.Insert(val, pos, valLen);
-    } else {
-      mSpec.Replace(pos, len, nsDependentCString(val, valLen));
-      mSpec.Taint().replace(pos, pos + len, valLen, taint);
-    }
-    return valLen - len;
-  }
-
-  // else remove the specified segment
-  mSpec.Cut(pos, len);
-  mSpec.Taint().clearBetween(pos, pos + len);
-  return -int32_t(len);
 }
 
 int32_t nsStandardURL::ReplaceSegment(uint32_t pos, uint32_t len,
@@ -1939,7 +2010,7 @@ nsresult nsStandardURL::SetHostPort(const nsACString& aValue) {
 
   auto onExitGuard = MakeScopeExit([&] { SanityCheck(); });
 
-  nsresult rv = SetHost(Substring(start, iter));
+  nsresult rv = SetHost(Substring(aValue, 0, Distance(start, iter)));
   NS_ENSURE_SUCCESS(rv, rv);
 
   if (iter == end) {
@@ -1977,7 +2048,8 @@ nsresult nsStandardURL::SetHost(const nsACString& input) {
   FindHostLimit(start, end);
 
   nsDependentCSubstring flat(start, end);
-  flat.AssignTaint(hostname.Taint());
+  flat.AssignTaint(SegmentTaint(hostname.get(), hostname.Taint(),
+                                URLSegment(0, flat.Length())));
 
   if (mURLType == URLTYPE_NO_AUTHORITY) {
     if (flat.IsEmpty()) {
@@ -2025,6 +2097,9 @@ nsresult nsStandardURL::SetHost(const nsACString& input) {
       hostBuf = ipString;
     }
   }
+  if (flat.isTainted()) {
+    hostBuf.AssignTaint(NormalizedHostTaint(flat, hostBuf));
+  }
 
   // NormalizeIDN always copies if the call was successful
   len = hostBuf.Length();
@@ -2051,7 +2126,7 @@ nsresult nsStandardURL::SetHost(const nsACString& input) {
     }
   }
 
-  int32_t shift = ReplaceSegment(mHost.mPos, mHost.mLen, hostBuf.get(), len, hostBuf.Taint());
+  int32_t shift = ReplaceSegment(mHost.mPos, mHost.mLen, hostBuf);
 
   if (shift) {
     mHost.mLen = len;
@@ -2159,7 +2234,7 @@ nsresult nsStandardURL::SetPathQueryRef(const nsACString& input) {
   if (!path.IsEmpty()) {
     nsAutoCString spec;
 
-    spec.Assign(mSpec.get(), mPath.mPos);
+    spec.Assign(Substring(mSpec, 0, mPath.mPos));
     if (path.First() != '/') {
       spec.Append('/');
     }
@@ -2511,7 +2586,7 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
     if (relpath[0] == '/' && relpath[1] == '/') {
       // this URL //host/path is almost absolute
       result = AppendToSubstring(mScheme.mPos, mScheme.mLen + 1, relpath);
-      taint.concat(buf.Taint(), mScheme.mLen);
+      taint.concat(buf.Taint(), mScheme.mLen + 1);
     } else {
       // then it must be relative
       relative = true;
@@ -2557,20 +2632,12 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
         }
     }
     result = AppendToSubstring(0, len, realrelpath);
-    taint.concat(buf.Taint().safeSubTaint(offset, relpathLen - offset), len);
+    taint.concat(buf.Taint().safeSubTaint(offset, relpathLen), len);
     // locate result path
     resultPath = result + mPath.mPos;
   }
   if (!result) {
     return NS_ERROR_OUT_OF_MEMORY;
-  }
-
-  // Foxhound: the dot segments coalesced below shift the characters after
-  // them, so the taint is matched again on the rebuilt string.
-  nsAutoCString resultBefore;
-  const bool resultTainted = taint.hasTaint();
-  if (resultTainted) {
-    resultBefore.Assign(result);
   }
 
   if (resultPath) {
@@ -2587,7 +2654,7 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
 
     // Edge case: <C|> against <file:///tmp/mock/path>
     if (resultPath && resultPath[0] == '/') {
-      net_CoalesceDirs(resultPath);
+      CoalesceDirs(result, resultPath, taint);
     }
   } else {
     // locate result path
@@ -2603,20 +2670,11 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
       }
       resultPath = strchr(resultPath, '/');
       if (resultPath) {
-        net_CoalesceDirs(resultPath);
+        CoalesceDirs(result, resultPath, taint);
       }
     }
   }
 
-  // Foxhound: Truncate the taint to the final length of the string
-  // after any directory coalescence. This is not completely accurate
-  // as it doesn't take into account if only part of the relative path
-  // is tainted. Full implementation needs instrumentation of net_CoalesceDirs
-  if (resultTainted && !resultBefore.Equals(result)) {
-    taint = RetaintRebuiltString(resultBefore, taint, nsDependentCString(result));
-  } else {
-    taint.subtaint(0, strlen(result));
-  }
   out.Adopt(result);
   out.AssignTaint(taint);
   return NS_OK;
@@ -2875,24 +2933,25 @@ nsresult nsStandardURL::SetFilePath(const nsACString& input) {
     }
 
     nsSegmentEncoder encoder;
+    bool ignoredOut;
 
     // append encoded filepath components
     if (dirLen > 0) {
-      encoder.EncodeSegment(
-          Substring(filepath + dirPos, filepath + dirPos + dirLen),
-          esc_Directory | esc_AlwaysCopy, spec);
+      encoder.EncodeSegmentCount(
+          filepath, str.Taint(), URLSegment(dirPos, dirLen),
+          esc_Directory | esc_AlwaysCopy, spec, ignoredOut);
     }
     if (baseLen > 0) {
-      encoder.EncodeSegment(
-          Substring(filepath + basePos, filepath + basePos + baseLen),
-          esc_FileBaseName | esc_AlwaysCopy, spec);
+      encoder.EncodeSegmentCount(
+          filepath, str.Taint(), URLSegment(basePos, baseLen),
+          esc_FileBaseName | esc_AlwaysCopy, spec, ignoredOut);
     }
     if (extLen >= 0) {
       spec.Append('.');
       if (extLen > 0) {
-        encoder.EncodeSegment(
-            Substring(filepath + extPos, filepath + extPos + extLen),
-            esc_FileExtension | esc_AlwaysCopy, spec);
+        encoder.EncodeSegmentCount(
+            filepath, str.Taint(), URLSegment(extPos, extLen),
+            esc_FileExtension | esc_AlwaysCopy, spec, ignoredOut);
       }
     }
 
@@ -2936,9 +2995,8 @@ nsresult nsStandardURL::SetQuery(const nsACString& input) {
 nsresult nsStandardURL::SetQueryWithEncoding(const nsACString& input,
                                              const Encoding* encoding) {
   const nsPromiseFlatCString& flat = PromiseFlatCString(input);
-  const char* query = flat.get();
 
-  LOG(("nsStandardURL::SetQuery [query=%s]\n", query));
+  LOG(("nsStandardURL::SetQuery [query=%s]\n", flat.get()));
   auto onExitGuard = MakeScopeExit([&] { SanityCheck(); });
 
   if (IsUTFEncoding(encoding)) {
@@ -2973,12 +3031,7 @@ nsresult nsStandardURL::SetQueryWithEncoding(const nsACString& input,
   nsAutoCString filteredURI(flat);
   filteredURI.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
 
-  query = filteredURI.get();
-  int32_t queryLen = filteredURI.Length();
-  if (query[0] == '?') {
-    query++;
-    queryLen--;
-  }
+  nsDependentCSubstring value(filteredURI, filteredURI.get()[0] == '?' ? 1 : 0);
 
   if (mQuery.mLen < 0) {
     if (mRef.mLen < 0) {
@@ -2996,14 +3049,9 @@ nsresult nsStandardURL::SetQueryWithEncoding(const nsACString& input,
 
   // encode query if necessary
   nsAutoCString buf;
-  bool encoded;
   nsSegmentEncoder encoder(encoding);
-  encoder.EncodeSegmentCount(query, flat.Taint(), URLSegment(0, queryLen), esc_Query, buf,
-                             encoded);
-  if (encoded) {
-    query = buf.get();
-    queryLen = buf.Length();
-  }
+  const nsACString& query = encoder.EncodeSegment(value, esc_Query, buf);
+  int32_t queryLen = query.Length();
 
   // Check the final length after encoding
   if (mSpec.Length() - mQuery.mLen + queryLen >
@@ -3011,7 +3059,7 @@ nsresult nsStandardURL::SetQueryWithEncoding(const nsACString& input,
     return NS_ERROR_MALFORMED_URI;
   }
 
-  int32_t shift = ReplaceSegment(mQuery.mPos, mQuery.mLen, query, queryLen, buf.Taint());
+  int32_t shift = ReplaceSegment(mQuery.mPos, mQuery.mLen, query);
 
   if (shift) {
     mQuery.mLen = queryLen;
@@ -3023,9 +3071,8 @@ nsresult nsStandardURL::SetQueryWithEncoding(const nsACString& input,
 
 nsresult nsStandardURL::SetRef(const nsACString& input) {
   const nsPromiseFlatCString& flat = PromiseFlatCString(input);
-  const char* ref = flat.get();
 
-  LOG(("nsStandardURL::SetRef [ref=%s]\n", ref));
+  LOG(("nsStandardURL::SetRef [ref=%s]\n", flat.get()));
   auto onExitGuard = MakeScopeExit([&] { SanityCheck(); });
 
   if (mPath.mLen < 0) {
@@ -3055,12 +3102,7 @@ nsresult nsStandardURL::SetRef(const nsACString& input) {
   nsAutoCString filteredURI(flat);
   filteredURI.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
 
-  ref = filteredURI.get();
-  int32_t refLen = filteredURI.Length();
-  if (ref[0] == '#') {
-    ref++;
-    refLen--;
-  }
+  nsDependentCSubstring value(filteredURI, filteredURI.get()[0] == '#' ? 1 : 0);
 
   if (mRef.mLen < 0) {
     mSpec.Append('#');
@@ -3073,13 +3115,9 @@ nsresult nsStandardURL::SetRef(const nsACString& input) {
   // `buf` needs to outlive any use of the `ref` pointer.
   nsAutoCString buf;
   // encode ref if necessary
-  bool encoded;
   nsSegmentEncoder encoder;
-  encoder.EncodeSegmentCount(ref, flat.Taint(), URLSegment(0, refLen), esc_Ref, buf, encoded);
-  if (encoded) {
-    ref = buf.get();
-    refLen = buf.Length();
-  }
+  const nsACString& ref = encoder.EncodeSegment(value, esc_Ref, buf);
+  int32_t refLen = ref.Length();
 
   // Check the final length after encoding
   if (mSpec.Length() - mRef.mLen + refLen >
@@ -3087,7 +3125,7 @@ nsresult nsStandardURL::SetRef(const nsACString& input) {
     return NS_ERROR_MALFORMED_URI;
   }
 
-  int32_t shift = ReplaceSegment(mRef.mPos, mRef.mLen, ref, refLen, buf.Taint());
+  int32_t shift = ReplaceSegment(mRef.mPos, mRef.mLen, ref);
   mPath.mLen += shift;
   mRef.mLen = refLen;
   return NS_OK;

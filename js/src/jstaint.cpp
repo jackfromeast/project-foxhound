@@ -265,7 +265,7 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   uint32_t next_line = 0;
   uint32_t next_pos = 0;
   uint32_t scriptStartline = 0;
-  TaintMd5 hash;
+  TaintMd5 hash{};
 
   RootedString function(cx);
 
@@ -279,11 +279,13 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
         hash = ss->md5Checksum(cx);
       }
       filename = JS_GetScriptFilename(i.script());
+      const JSContext::TaintSite* site = cx->taintSite;
+      jsbytecode* pc = site && site->script == script ? site->pc : i.pc();
       JS::LimitedColumnNumberOneOrigin column;
-      line = PCToLineNumber(i.script(), i.pc(), &column);
+      line = PCToLineNumber(i.script(), pc, &column);
       pos = column.oneOriginValue();
 
-      next_line = PCToNextLineNumber(i.script(), i.pc(), &column);
+      next_line = PCToNextLineNumber(i.script(), pc, &column);
       next_pos = column.oneOriginValue();
 
     } else {
@@ -606,6 +608,7 @@ void JS::PrintJsonTaint(JSContext* cx, JSString* str, HandleValue location,
       json.beginObject();
       json.property("operation", op.name());
       json.boolProperty("source", op.isSource());
+      json.boolProperty("repeats", node.repeats());
 
       const TaintLocation& loc = op.location();
       json.beginObjectProperty("location");

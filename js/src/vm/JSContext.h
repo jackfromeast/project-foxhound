@@ -1118,6 +1118,13 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   uint32_t suppressInputObjectRecordDepth_ = 0;
   uint32_t suppressInputCompareRecordDepth_ = 0;
 
+  // Foxhound: the join that optimised code runs (js::jit::ConcatStringsAt).
+  struct TaintSite {
+    JS::Handle<JSScript*> script;
+    jsbytecode* pc;
+  };
+  const TaintSite* taintSite = nullptr;
+
  public:
   JS::PersistentRooted<js::UniquePtr<js::MicroTaskQueueSet>> microTaskQueues;
 }; /* struct JSContext */

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -92,9 +93,8 @@ class TaintLocation {
   TaintLocation(const TaintLocation& other) = default;
   TaintLocation& operator=(const TaintLocation& other) = default;
 
-  // MSVC doesn't let us = default these :(
-  TaintLocation(TaintLocation&& other) noexcept;
-  TaintLocation& operator=(TaintLocation&& other) noexcept;
+  TaintLocation(TaintLocation&& other) noexcept = default;
+  TaintLocation& operator=(TaintLocation&& other) noexcept = default;
 
   const std::u16string& filename() const { return filename_; }
   uint32_t line() const { return line_; }
@@ -119,8 +119,8 @@ class TaintLocation {
 /*
  * An operation performed on tainted data.
  *
- * These could also be shared between taint nodes, but it's most likely not
- * worth the effort.
+ * The nodes of all ranges of a text share one instance, since each operation
+ * adds a node to every range.
  */
 class TaintOperation {
  public:
@@ -144,9 +144,8 @@ class TaintOperation {
   TaintOperation(const TaintOperation& other) = default;
   TaintOperation& operator=(const TaintOperation& other) = default;
 
-  // MSVC doesn't let us = default these :(
-  TaintOperation(TaintOperation&& other) noexcept;
-  TaintOperation& operator=(TaintOperation&& other) noexcept;
+  TaintOperation(TaintOperation&& other) noexcept = default;
+  TaintOperation& operator=(TaintOperation&& other) noexcept = default;
 
   const char* name() const { return name_.c_str(); }
   const std::vector<std::u16string>& arguments() const { return arguments_; }
@@ -156,9 +155,20 @@ class TaintOperation {
   bool isSource() const { return source_; }
   void setSource() { source_ = true; }
 
+  // Whether the operation only moves text, such as a join or a slice. Every
+  // other one changes the characters or tests them.
+  bool movesText() const { return stepOperands_ >= 0; }
+
+  // Whether both are the same step: the same operation at the same place in the
+  // code, with the same function or the same separator. The other operands of a
+  // move are texts and positions, which change from round to round of a loop.
+  bool isSameStepAs(const TaintOperation& other) const;
+
   static void dump(const TaintOperation& op);
 
  private:
+  static int8_t StepOperands(std::string_view name);
+
   // The operation name is owned by this instance. It will be copied from the
   // argument string during construction.
   std::string name_;
@@ -167,19 +177,22 @@ class TaintOperation {
   std::vector<std::u16string> arguments_;
 
   // Is this Operation a Source
-  bool source_;
+  bool source_ = false;
+
+  // How many of its first operands make a move the same step as another one, or
+  // -1 for an operation that does not only move text.
+  int8_t stepOperands_ = StepOperands(name_);
 
   TaintLocation location_;
 };
+
+using SharedTaintOperation = std::shared_ptr<const TaintOperation>;
 
 /*
  * The nodes of the taint flow graph.
  *
  * Each node stores its parent in the graph as well as the operation
  * and its arguments that led to the creation of this node.
- * The operation name and the arguments are stored as plain C strings
- * since this is basically the only common denominator between SpiderMonkey
- * and Gecko.
  *
  * Since we want this code to have a minimum of dependencies (so it can be
  * integrated into other engines) we are implementing our own reference counting
@@ -187,17 +200,10 @@ class TaintOperation {
  */
 class TaintNode {
  public:
-  // Constructing a taint node sets the initial reference count to 1.
-  // Constructs an intermediate node.
-  TaintNode(TaintNode* parent, const TaintOperation& operation);
-  // Constructs a root node.
-  explicit TaintNode(const TaintOperation& operation);
-
-  // Constructing a taint node sets the initial reference count to 1.
-  // Constructs an intermediate node.
-  TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept;
-  // Constructs a root node.
-  explicit TaintNode(TaintOperation&& operation) noexcept;
+  // Constructing a taint node sets the initial reference count to 1. The
+  // parent of a root node is null.
+  TaintNode(TaintNode* parent, SharedTaintOperation operation,
+            bool repeats = false);
 
   // Increments the reference count of this object by one.
   void addref();
@@ -210,7 +216,8 @@ class TaintNode {
   TaintNode* parent() { return parent_; }
 
   // Returns the operation associated with this taint node.
-  const TaintOperation& operation() const { return operation_; }
+  const TaintOperation& operation() const { return *operation_; }
+  const SharedTaintOperation& sharedOperation() const { return operation_; }
 
   // Cached bitmask of kAttackerSources reached through source nodes along this
   // node's ancestry chain.
@@ -222,6 +229,10 @@ class TaintNode {
 
   // Both masks as cached. A child's mask starts from its parent's.
   uint32_t sourceMask() const { return sourceMask_; }
+
+  // Whether the node also stands for all further rounds of its operation
+  // (TaintFlow::extend).
+  bool repeats() const { return repeats_; }
 
  private:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
@@ -236,8 +247,10 @@ class TaintNode {
 
   uint32_t sourceMask_;
 
+  const bool repeats_;
+
   // The operation that led to the creation of this node.
-  TaintOperation operation_;
+  SharedTaintOperation operation_;
 
   // TaintNodes aren't supposed to be copied or assigned to (that's why we
   // refcount them), so these operations are unavailable.
@@ -245,10 +258,8 @@ class TaintNode {
   TaintNode& operator=(const TaintNode& other) = delete;
 };
 
-static_assert(
-    sizeof(void*) != 8 || alignof(TaintOperation) < 8 ||
-        sizeof(TaintNode) == sizeof(void*) + 8 + sizeof(TaintOperation),
-    "sourceMask_ must fit inside existing TaintNode padding on 64-bit");
+static_assert(sizeof(void*) != 8 || sizeof(TaintNode) <= 40,
+              "A text can have thousands of ranges with a node for each step");
 
 // Foxhound: sources an attacker fills directly, or through a write gadget in
 // storage or cookies. Must remain sorted.
@@ -428,15 +439,16 @@ class TaintFlow {
 
   // Constructs a new taint node as child of the current head node and sets
   // the newly constructed node as head of this taint flow.
-  TaintFlow& extend(const TaintOperation& operation);
+  //
+  // A loop that builds a text, such as `s += c`, would so add a node to every
+  // range of the text in every round, and all of them stay alive. So when a loop
+  // only moves text, the same step has four nodes. The fourth says that the step
+  // repeats, and further rounds add none (taint/docs/TaintFlow.md).
+  TaintFlow& extend(SharedTaintOperation operation);
+  TaintFlow& extend(TaintOperation operation);
 
-  // Constructs a new taint node as child of the current head node
-  // does NOT set the newly constructed node as head of this taint flow.
-  TaintFlow& extend(const TaintOperation& operation) const;
-
-  // Constructs a new taint node as child of the current head node and sets
-  // the newly constructed node as head of this taint flow.
-  TaintFlow& extend(TaintOperation&& operation);
+  // As extend(), but always with a node. For flows that are copied.
+  TaintFlow& addNode(SharedTaintOperation operation, bool repeats = false);
 
   // Iterator support
   //
@@ -449,8 +461,7 @@ class TaintFlow {
 
   // Constructs a new taint node as child of the head node in this flow and
   // returns a new taint flow starting at that node.
-  static TaintFlow extend(const TaintFlow& flow,
-                          const TaintOperation& operation);
+  static TaintFlow extend(const TaintFlow& flow, TaintOperation operation);
 
   // Append two taint flows together
   static TaintFlow append(const TaintFlow& first, const TaintFlow& second);
@@ -679,15 +690,11 @@ class StringTaint {
   StringTaint& subtaint(uint32_t index);
 
   // Adds a taint operation to the taint flows of all ranges in this instance.
-  StringTaint& extend(const TaintOperation& operation);
-
-  // Adds a taint operation to the taint flows of all ranges in this instance.
-  // from a taint operation constructor
-  StringTaint& extend(TaintOperation&& operation);
+  StringTaint& extend(TaintOperation operation);
 
   // Adds a taint operation to the taint flows of all ranges in this instance,
-  // building the operation per range rather than sharing one. `opForRange` is
-  // called with each range and returns the operation to add to that range's flow.
+  // which can be another one for each range. `opForRange` is called with each
+  // range and returns the shared operation to add to that range's flow.
   //
   // This exists for operations whose recorded arguments depend on where in the
   // result a range sits, which a single shared operation cannot express: concat

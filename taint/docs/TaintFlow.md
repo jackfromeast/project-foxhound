@@ -19,6 +19,10 @@ These are added during processing of JSString objects in native C++ code. They s
 In theory, they should still be available during JIT execution, however, a few methods are actually "inlined" by the JIT compiler and will thus not be recorded.
 
 
+## Lookups of elements
+
+An element keeps the flow of the first lookup that found it: `getElementById`, `querySelector`, `querySelectorAll`, `getElementsByTagName`, `getElementsByClassName`, `closest` or `elementFromPoint`. It stands under the flow of each attribute that is read from the element. Further lookups add nothing.
+
 ## What a flow leaves out
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.

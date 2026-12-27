@@ -2693,13 +2693,14 @@ class Element : public FragmentOrElement {
   // Array containing all attributes for this element
   AttrArray mAttrs;
 
-  // Foxhound: keep a record of all selector operations
-  TaintList mTaintList;
+  // Foxhound: the flow of the first lookup that found this element, such as
+  // getElementById.
+  TaintFlow mSelectorTaintFlow;
 
  public:
   void TaintSelectorOperation(const char* operation, const nsAString& aElementId);
 
-  const TaintList& GetSelectorTaintFlowList() const { return mTaintList; }
+  const TaintFlow& GetSelectorTaintFlow() const { return mSelectorTaintFlow; }
 };
 
 inline bool Element::HasNonEmptyAttr(int32_t aNameSpaceID,

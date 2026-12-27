@@ -683,10 +683,7 @@ nsresult MarkTaintSourceAttribute(nsAString &str, const char* name, const mozill
 {
   // Check if the element has incoming taint flows
   if (element) {
-    const TaintList& taintList = element->GetSelectorTaintFlowList();
-    if (taintList.hasTaint()) {
-      str.Taint().overlay(0, str.Length(),*taintList.begin());
-    }
+    str.Taint().overlay(0, str.Length(), element->GetSelectorTaintFlow());
   }
   if (nsContentUtils::IsInitialized() && isSourceActive(name)) {
     return MarkTaintSource(str, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, element, str, attr));
@@ -699,10 +696,7 @@ nsresult MarkTaintSourceAttribute(mozilla::dom::DOMString &str, const char* name
 {
   // Check if the element has incoming taint flows
   if (element) {
-    const TaintList& taintList = element->GetSelectorTaintFlowList();
-    if (taintList.hasTaint()) {
-      str.Taint().overlay(0, str.Length(),*taintList.begin());
-    }
+    str.Taint().overlay(0, str.Length(), element->GetSelectorTaintFlow());
   }
   if (nsContentUtils::IsInitialized() && isSourceActive(name)) {
     return MarkTaintSource(str, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, element, str, attr));

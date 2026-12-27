@@ -29,24 +29,34 @@ assertEq(typeof timestamp, "number");
 foxhound_sink("no taint", "innerHTML");
 assertEq(reports.length, 1);
 
-// A report in a report is not made, and an error of the target stays there.
+// A flow of the target itself is reported, but the third one in a row only
+// warned of. An error of the target stays there.
+enableLastWarning();
 for (let i = 0; i < 100; i++) {
   reports.length = 0;
+  clearLastWarning();
   globalThis.dispatchEvent = ({info}) => {
     reports.push(info);
     flow();
     throw new Error("of the target");
   };
   flow();
-  assertEq(reports.length, 1);
+  assertEq(reports.length, 2);
+  assertEq(getLastWarning().message.startsWith(
+    "Tainted flow from location.search into innerHTML! It sent no report"), true);
 }
+clearLastWarning();
+globalThis.dispatchEvent = ({info}) => { reports.push(info); };
+flow();
+assertEq(getLastWarning().message, "Tainted flow from location.search into innerHTML!");
+disableLastWarning();
 
 // The report goes to the global of the sink.
 const other = newGlobal({newCompartment: true});
 other.eval(`void String.prototype; var reports = 0; globalThis.dispatchEvent = () => { reports++; };`);
 other.eval(`foxhound_sink(String.tainted("x"), "innerHTML")`);
 assertEq(other.reports, 1);
-assertEq(reports.length, 1);
+assertEq(reports.length, 3);
 
 // A worker has its own.
 if (helperThreadCount() > 0) {

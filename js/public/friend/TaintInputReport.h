@@ -139,8 +139,9 @@ extern JS_PUBLIC_API void ReportInputRecord(JSContext* cx,
                                             const InputRecord& record);
 
 // Whether a taint or input report is being dispatched on this context. Reads
-// and flows made meanwhile, by a listener, are not recorded, so that a report
-// never feeds itself.
+// made meanwhile, by a listener, are not recorded, so that a report never feeds
+// itself. A flow is still reported, but not within two reports, see
+// JS_ReportTaintSink.
 extern JS_PUBLIC_API bool IsInTaintReportDispatch(JSContext* cx);
 
 class MOZ_RAII JS_PUBLIC_API AutoTaintReportDispatch {

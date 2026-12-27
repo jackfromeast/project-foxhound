@@ -5608,11 +5608,16 @@ static bool ShowReportToDebugger(JSContext* cx, JS::HandleValue detail) {
                               JS::HandleValueArray(detail), &ignored);
 }
 
+// Foxhound: A flow that a listener of a report makes is reported too, but not
+// one within so many reports. A listener that writes into a sink for each
+// report would go on without an end.
+static constexpr uint32_t kMaxNestedTaintReports = 2;
+
 JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
 {
   MOZ_ASSERT(!cx->isExceptionPending());
-  if (!sink || !str || JS::IsInTaintReportDispatch(cx)) {
+  if (!sink || !str) {
     return false;
   }
   // Foxhound: compare-only taint, such as MessageEvent.origin, is for compare
@@ -5687,8 +5692,12 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   // DumpBacktrace(cx);
 
   // Report a warning to show up on the web console
-  JS_ReportWarningUTF8(cx, "Tainted flow from %s into %s!", sourceName.c_str(),
-                       sink);
+  bool tooDeep = cx->taintReportDispatchDepth >= kMaxNestedTaintReports;
+  JS_ReportWarningUTF8(cx, "Tainted flow from %s into %s!%s",
+                       sourceName.c_str(), sink,
+                       tooDeep ? " It sent no report, because a listener of a "
+                                 "report within a report made it."
+                               : "");
   if (cx->isExceptionPending()) {
     return dropReport();
   }
@@ -5700,6 +5709,9 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   }
   if (reportStr != str) {
     reportStr->taint().extend(sinkOperation);
+  }
+  if (tooDeep) {
+    return false;
   }
 
   RootedValue detail(cx);

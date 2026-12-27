@@ -167,7 +167,8 @@ class DocumentReflectionState final {
   bool ScanValue(Document* aDoc, nsAString& aValue, ReflectionWhere aWhere);
 
  private:
-  bool Budget(uint32_t aUnits);
+  // Takes aUnits of a text to scan, or counts the text as left out.
+  bool Budget(Document* aDoc, uint32_t aUnits);
 
   struct Deferred {
     ReflectionRecord mRecord;

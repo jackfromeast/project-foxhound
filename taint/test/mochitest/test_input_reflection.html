@@ -13,12 +13,13 @@
 
     SimpleTest.requestFlakyTimeout("Waits for frames to load and to flush their records.");
 
-    // Header reflections of a document are delivered right after its document
-    // element is inserted, before any of its scripts runs, so a test listens
+    // Header reflections of a document, and the counts of what its answer was not
+    // searched for, are delivered right after its document element is inserted,
+    // before any of its scripts runs, so a test listens
     // from the document-element-inserted observer, as Playwright's init
     // script does from the chrome event that follows it.
     function captureFromInsertion(match) {
-      const state = {records: []};
+      const state = {records: [], dropped: {}};
       const observer = {
         observe(subject) {
           const doc = SpecialPowers.unwrap(subject);
@@ -29,6 +30,7 @@
             if (!e.isTrusted) {
               return;
             }
+            Object.assign(state.dropped, e.detail.dropped);
             for (const r of e.detail.records) {
               if (r.kind === "reflection") {
                 state.records.push(r);
@@ -269,6 +271,41 @@
         is(fxDropped.kind_budget, 0, `${count} values: apart from records`);
         frame.remove();
       }
+    });
+
+    // A redirect says how many values of its address it was not searched for, and
+    // a value above 512 bytes counts as left out.
+    add_task(async function test_values_left_out() {
+      async function droppedOf(query, match = query) {
+        const capture = captureFromInsertion(match);
+        const frame = document.createElement("iframe");
+        frame.src = `${SJS}?${query}`;
+        document.body.appendChild(frame);
+        ok(await until(() => frame.contentWindow.fxLoaded), "loaded");
+        await settle(100);
+        capture.stop();
+        frame.remove();
+        return capture.dropped.reflection_values ?? 0;
+      }
+      const values = n => Array.from({length: n}, (_, i) => `r${i}=fxredir${String(i).padStart(3, "0")}`).join("&");
+      is(await droppedOf(`mode=redirect&${values(128)}`, "mode=landing"), 0, "a redirect with 128 values");
+      is(await droppedOf(`mode=redirect&${values(140)}`, "mode=landing"), 12, "a redirect with 140");
+      const long = length => "fxlong0" + "a".repeat(length - 7);
+      is(await droppedOf(`mode=landing&q=${long(512)}`), 0, "a value of 512 bytes");
+      is(await droppedOf(`mode=landing&q=${long(513)}`), 1, "a value of 513");
+    });
+
+    // The texts of an answer are searched up to 8 MiB, and further ones counted.
+    add_task(async function test_long_answer() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=long&q=fxbehind01`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentWindow.fxLoaded, 30000), "loaded");
+      await settle(100);
+      const {fxRecords, fxDropped} = frame.contentWindow;
+      ok(!fxRecords.some(r => r.where === "text"), "a value behind 8 MiB is not found");
+      ok(fxDropped.kind_budget > 0, "and its text is counted");
+      frame.remove();
     });
 
     // The first of many values of an address is still looked for in a later page.

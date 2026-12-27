@@ -413,7 +413,9 @@ uint32_t AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
   uint32_t leftOut = pairs.Length() - examined;
   for (uint32_t i = 0; i < examined; i++) {
     auto& [key, value] = pairs[i];
-    if (key.IsEmpty() || !IsReflectionCandidateValue(value, aURI, minLength)) {
+    const bool isTooLong = value.Length() > kReflectionMaxValueBytes;
+    if (key.IsEmpty() ||
+        (!isTooLong && !IsReflectionCandidateValue(value, aURI, minLength))) {
       continue;
     }
     bool duplicate = false;
@@ -423,7 +425,7 @@ uint32_t AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
     if (duplicate) {
       continue;
     }
-    if (added == kReflectionMaxCandidatesPerUrl) {
+    if (isTooLong || added == kReflectionMaxCandidatesPerUrl) {
       leftOut++;
       continue;
     }

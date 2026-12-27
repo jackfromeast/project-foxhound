@@ -101,6 +101,15 @@ const MODES = {
     const items = Object.entries(values).map(([key, value]) => `<li id="${escapeHtml(key)}">${escapeHtml(value)}</li>`);
     page(response, `<ul>${items.join("")}</ul>`);
   },
+  long(p, response) {
+    const line = `<p>${"a text of the page. ".repeat(3200)}</p>`;
+    response.setHeader("Content-Type", "text/html; charset=utf-8", false);
+    response.setHeader("Cache-Control", "no-store", false);
+    // The text is too long for send(), which encodes it.
+    response.write(
+      `<!doctype html><html><head>${CAPTURE}</head><body>${line.repeat(140)}<p>${escapeHtml(p.q)}</p><script>window.fxLoaded = true;</script></body></html>`
+    );
+  },
   attributes(p, response) {
     const ids = p.i
       ? `<div id="panel-${escapeHtml(p.i)}" class="tab tab-${escapeHtml(p.i)} active">x</div>`

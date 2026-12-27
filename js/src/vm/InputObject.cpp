@@ -172,10 +172,12 @@ static bool IsOfInputKey(InputMarkVia via) {
   }
 }
 
-bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
-                              uint32_t attackerSourceMask,
-                              const TaintFlow& flow, InputMarkVia via,
-                              uint64_t inheritedMarkId) {
+// Marks |obj|, with a mark ID of its own or that of the object that it is a
+// copy of. |ofKey| says whether an attacker can have chosen a key.
+static bool MarkInputObject(JSContext* cx, HandleObject obj,
+                            uint32_t attackerSourceMask, const TaintFlow& flow,
+                            InputMarkVia via, bool ofKey,
+                            uint64_t inheritedMarkId) {
   if (!InputObjectsEnabled() || attackerSourceMask == 0u) {
     return true;
   }
@@ -192,8 +194,12 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
   const bool wasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
   if (InputObjectMetadata* entry = wasMarked ? table.lookup(obj) : nullptr) {
     entry->taintSourceMask |= attackerSourceMask;
-    entry->hasInputKey |= IsOfInputKey(via);
-    if ((attackerSourceMask & kSecretAttackerSourceMask) != 0u) {
+    // The keys take the flow, so that of a value makes room for that of a key.
+    if (ofKey && !entry->hasInputKey) {
+      entry->hasInputKey = true;
+      entry->representativeFlow = flow;
+    } else if (ofKey == entry->hasInputKey &&
+               (attackerSourceMask & kSecretAttackerSourceMask) != 0u) {
       TaintNode* head = entry->representativeFlow.head();
       if (!head ||
           (head->attackerSourceMask() & kSecretAttackerSourceMask) == 0u) {
@@ -212,7 +218,7 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
                                 : cx->runtime()->nextInputObjectMarkId();
   meta.taintSourceMask = attackerSourceMask;
   meta.via = via;
-  meta.hasInputKey = IsOfInputKey(via);
+  meta.hasInputKey = ofKey;
   meta.representativeFlow = flow;
   if (!table.put(obj, std::move(meta))) {
     ReportOutOfMemory(cx);
@@ -223,6 +229,13 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
     return false;
   }
   return true;
+}
+
+bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
+                              uint32_t attackerSourceMask,
+                              const TaintFlow& flow, InputMarkVia via) {
+  return MarkInputObject(cx, obj, attackerSourceMask, flow, via,
+                         IsOfInputKey(via), 0);
 }
 
 bool js::MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
@@ -256,17 +269,14 @@ bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
   uint32_t mask = srcMeta->taintSourceMask;
   uint64_t markId = srcMeta->markId;
   TaintFlow flow = srcMeta->representativeFlow;
-  InputObjectMetadataMap& table = dst->zone()->inputObjectMetadata();
-  const InputObjectMetadata* known = table.lookup(dst);
-  const bool hasInputKey =
-      srcMeta->hasInputKey || (known && known->hasInputKey);
   const bool sameObject = unwrapped == dst.get();
-  if (!MaybeMarkInputObject(cx, dst, mask, flow, via, markId)) {
+  if (!MarkInputObject(cx, dst, mask, flow, via, srcMeta->hasInputKey,
+                       markId)) {
     return false;
   }
-  if (InputObjectMetadata* dstMeta = table.lookup(dst)) {
-    dstMeta->hasInputKey = hasInputKey;
-    if (adoptSourceIdentity && !sameObject) {
+  if (adoptSourceIdentity && !sameObject) {
+    if (InputObjectMetadata* dstMeta =
+            dst->zone()->inputObjectMetadata().lookup(dst)) {
       dstMeta->markId = markId;
       dstMeta->via = via;
     }

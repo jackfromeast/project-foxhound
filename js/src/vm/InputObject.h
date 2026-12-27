@@ -190,7 +190,7 @@ JSObject* UnwrapInputObjectSource(JSObject* src);
 
 bool MaybeMarkInputObject(JSContext* cx, HandleObject obj,
                           uint32_t attackerSourceMask, const TaintFlow& flow,
-                          InputMarkVia via, uint64_t inheritedMarkId = 0);
+                          InputMarkVia via);
 
 bool MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
                                         JSString* str, InputMarkVia via);

@@ -111,14 +111,43 @@ function namesOfAPrototype() {
   assertKeys(page, false, "a prototype that only holds a value");
 }
 
+// A name carries the source of a name, whatever values the object holds.
+function sourcesOfNames() {
+  const name = input("view");
+  for (const source of ["window.name", "localStorage.getItem"]) {
+    const value = String.tainted("text", source);
+    const later = {a: value};
+    later[name] = 1;
+    const before = {[name]: 1};
+    before.a = value;
+    const map = new Map([["a", value]]);
+    map.set(name, 1);
+    for (const [what, names] of Object.entries({
+      "a name after a value": Object.keys(later),
+      "a name before it": Object.keys(before),
+      "Object.assign": Object.keys(Object.assign({a: value}, {[name]: 1})),
+      "a spread": Object.keys({a: value, ...{[name]: 1}}),
+      "JSON": Object.keys(JSON.parse('{"a":"' + value + '","' + name + '":1}')),
+      "a Map": [...map.keys()],
+      "a new Map": [...new Map([["a", value], [name, 1]]).keys()],
+    })) {
+      const view = names.find(text => text === "view");
+      const sources = view.taint.flatMap(({flow}) => flow)
+        .filter(step => step.source).map(step => step.operation);
+      assertEq(sources.join(), "location.search", `${what}, ${source}`);
+    }
+  }
+}
+
 setInputObjectsEnabled(true);
 try {
   for (let i = 0; i < 300; i++) {
     wordsOfThePage();
     namesOfAnInput();
     namesOfAPrototype();
+    sourcesOfNames();
     if (i % 20 === 0) {
-      // A zone holds 4096 input objects, and a round makes about 110.
+      // A zone holds 4096 input objects, and a round makes about 140.
       gc();
     }
   }

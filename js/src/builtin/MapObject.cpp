@@ -725,6 +725,8 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
     const bool trackTaint = InputObjectsEnabled();
     uint32_t keyMask = 0u;
     uint32_t valMask = 0u;
+    TaintFlow keyFlow;
+    TaintFlow valFlow;
 
     for (uint32_t index = 0; index < len; index++) {
       Value element = array->getDenseElement(index);
@@ -738,8 +740,8 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
       MOZ_ASSERT(!value.isMagic(JS_ELEMENTS_HOLE));
 
       if (MOZ_UNLIKELY(trackTaint)) {
-        AccumulateInputObjectTaint(key, &keyMask, outFlow);
-        AccumulateInputObjectTaint(value, &valMask, outFlow);
+        AccumulateInputObjectTaint(key, &keyMask, &keyFlow);
+        AccumulateInputObjectTaint(value, &valMask, &valFlow);
       }
 
       if (!set(cx, key, value)) {
@@ -748,6 +750,7 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
     }
 
     *outMask = keyMask | valMask;
+    *outFlow = keyMask != 0u ? keyFlow : valFlow;
     *outVia = keyMask != 0u ? InputMarkVia::MapKey : InputMarkVia::MapValue;
     *optimized = true;
     return true;

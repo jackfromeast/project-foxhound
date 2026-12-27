@@ -260,7 +260,7 @@ function show(value, depth = 0) {
     const {value: v, get, writable, enumerable,
     configurable} = Object.getOwnPropertyDescriptor(value, key);
     const message = key == "message" && value instanceof Error &&
-      v.replace(/, .* is (undefined|null)$|^.* is not a function$/s, "");
+      v.replace(/, .* is (undefined|null)$|^.* is not a function$|^can't convert .* to primitive type$/s, "");
     return [show(key), key == "stack" ? "" : inner(message === false ? v : message), typeof get,
             writable, enumerable, configurable].join(" ");
   });

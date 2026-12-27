@@ -344,6 +344,17 @@ inline constexpr uint32_t kSecretAttackerSourceMask =
 static_assert(kSecretAttackerSourceMask != 0u,
               "cookie attacker sources must be present in kAttackerSources");
 
+// Foxhound: the sources of values that the page stored itself. An attacker fills
+// them only through a write gadget.
+inline constexpr uint32_t kStoredAttackerSourceMask =
+    kSecretAttackerSourceMask | AttackerSourceBit("StorageEvent") |
+    AttackerSourceBit("localStorage.getItem") |
+    AttackerSourceBit("sessionStorage.getItem");
+static_assert(AttackerSourceBit("StorageEvent") != 0u &&
+                  AttackerSourceBit("localStorage.getItem") != 0u &&
+                  AttackerSourceBit("sessionStorage.getItem") != 0u,
+              "storage attacker sources must be in kAttackerSources");
+
 /*
  * Taint flows.
  *

@@ -2693,8 +2693,8 @@ class Element : public FragmentOrElement {
   // Array containing all attributes for this element
   AttrArray mAttrs;
 
-  // Foxhound: the flow of the first lookup that found this element, such as
-  // getElementById.
+  // Foxhound: the flow of the lookup that counts for this element, such as a
+  // getElementById. See TaintSelectorOperation.
   TaintFlow mSelectorTaintFlow;
 
  public:

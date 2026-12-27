@@ -255,6 +255,38 @@
         await SpecialPowers.popPrefEnv();
       });
 
+      // The key is an attribute of an element, as in a form that fills itself. A
+      // cookie finds the element, but it does not name the parameter.
+      add_task(async function test_key_of_an_element_that_a_cookie_found() {
+        await setInputPrefs();
+        let state = await openInputFrame("?next=1");
+        runInFrame(state, `
+          document.cookie = "tab=field";
+          const cookie = document.cookie.match(/tab=(\\w+)/)[1];
+          for (const id of ["field", "field", "other"]) {
+            const field = document.createElement("p");
+            field.id = id;
+            field.dataset.name = "next";
+            document.body.append(field);
+          }
+          const params = new URLSearchParams(location.search);
+          const byPage = (field) => params.get(field.dataset.name);
+          const byCookie = (field) => params.get(field.dataset.name);
+          const byPageThenCookie = (field) => params.get(field.dataset.name);
+          byPage(document.getElementById("other"));
+          byCookie(document.getElementById(cookie));
+          document.getElementById("field").remove();
+          document.getElementById("field");
+          byPageThenCookie(document.getElementById(cookie));
+          document.cookie = "tab=; max-age=0";
+        `);
+        await settle();
+        is(findRecords(state, {key: "next"}).map((record) => record.site.function).sort().join(),
+           "byCookie,byPage,byPageThenCookie", "a record for each element");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_pref_off() {
         await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
         let state = await openInputFrame("?next=1");

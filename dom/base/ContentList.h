@@ -324,6 +324,11 @@ class ContentList : public HTMLCollection, public nsStubMultiMutationObserver {
   Element* Item(uint32_t aIndex, bool aDoFlush);
   Element* NamedItem(const nsAString& aName, bool aDoFlush);
 
+  // Foxhound: an atom holds no taint, so a list by the name of a class or a tag
+  // does not know that this name holds an attacker's input. When it does, the
+  // elements that the list has now get the flow of the lookup.
+  void TaintElements(const char* aOperation, const nsAString& aName);
+
   // Used by HTMLAllCollection to limit the elements whose name attribute is
   // considered. The filter MUST NOT cause any flushes.
   using FilterElementWithName = bool (*)(nsIContent*);

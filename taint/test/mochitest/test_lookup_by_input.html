@@ -1,0 +1,194 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the attributes of an element tell of the input that found it</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const input = (text) => String.tainted(text, "location.hash");
+      const otherInput = (text) => String.tainted(text, "window.name");
+      const noInput = (text) => String.tainted(text, "input.value");
+
+      const LOOKUPS = {
+        "document.getElementById": (id) => document.getElementById(id),
+        "document.querySelector": (id) => document.querySelector("#" + id),
+        "document.querySelectorAll": (id) => document.querySelectorAll("#" + id)[0],
+        "element.closest": (id) => document.querySelector("i").closest("#" + id),
+        "document.getElementsByClassName": (name) => document.getElementsByClassName(name)[0],
+        "document.getElementsByTagName": (name) => document.getElementsByTagName(name)[0],
+        "document.getElementsByTagNameNS": (name) =>
+          document.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", name)[0],
+      };
+
+      const LISTS = {
+        "document.getElementsByClassName": (root, name) => root.getElementsByClassName(name),
+        "document.getElementsByTagName": (root, name) => root.getElementsByTagName(name),
+        "document.getElementsByTagNameNS": (root, name) => root.getElementsByTagNameNS("*", name),
+      };
+
+      function withElement(check) {
+        const element = document.createElement("found");
+        element.id = "found";
+        element.className = "found";
+        element.title = "a title";
+        element.innerHTML = "<i></i>";
+        document.body.append(element);
+        check(element);
+        element.remove();
+      }
+
+      // The operations of the title, from the lookup on back to its source.
+      function stepsOfTitle(element) {
+        const steps = element.title.taint[0].flow.map(({operation}) => operation);
+        return steps.slice(steps.findIndex((step) => step in LOOKUPS));
+      }
+
+      const sourceOf = (element) => stepsOfTitle(element).at(-1);
+
+      for (const [name, find] of Object.entries(LOOKUPS)) {
+        add_task(async function test_the_page_first_and_an_input_later() {
+          withElement((element) => {
+            find("found");
+            find("found");
+            is(stepsOfTitle(element).join(), name, `${name} by the page`);
+            find(input("found"));
+            is(stepsOfTitle(element)[0], name, `${name} by the input`);
+            is(sourceOf(element), "location.hash", `${name}: the input after the page`);
+            find("found");
+            is(sourceOf(element), "location.hash", `${name}: the page again`);
+          });
+        });
+
+        add_task(async function test_the_first_input_counts() {
+          withElement((element) => {
+            find(input("found"));
+            find("found");
+            find(otherInput("found"));
+            is(sourceOf(element), "location.hash", `${name}: two inputs`);
+          });
+        });
+
+        add_task(async function test_a_text_that_is_no_input() {
+          withElement((element) => {
+            find("found");
+            find(noInput("found"));
+            is(stepsOfTitle(element).join(), name, `${name}: taint that no attacker fills`);
+          });
+          withElement((element) => {
+            find(noInput("found"));
+            // The atom of a class or a tag has marked the element before.
+            is(sourceOf(element), name in LISTS ? name : "input.value", `${name}: the first lookup`);
+            find(input("found"));
+            is(sourceOf(element), "location.hash", `${name}: an input after other taint`);
+          });
+        });
+      }
+
+      add_task(async function test_lists_that_the_browser_keeps() {
+        for (const [name, find] of Object.entries(LISTS)) {
+          withElement((element) => {
+            const list = find(document, "found");
+            is(list.length, 1, `${name}: the list has the element`);
+            is(find(document, input("found")), list, `${name}: the same list with an input`);
+            is(sourceOf(element), "location.hash", `${name}: its element was found by the input`);
+            const later = document.createElement("found");
+            later.className = "found";
+            later.title = "later";
+            document.body.append(later);
+            is(list.length, 2, `${name}: the list has an element that came later`);
+            todo_is(sourceOf(later), "location.hash", `${name}: the later one was found by the input too`);
+            later.remove();
+          });
+          withElement((element) => {
+            find(document.body, input("found"));
+            is(sourceOf(element), "location.hash", `${name} of an element`);
+          });
+        }
+        withElement((element) => {
+          document.getElementsByClassName("found " + input("found"));
+          is(sourceOf(element), "location.hash", "one of two classes");
+        });
+      });
+
+      // The parser of XHTML tells of new elements some time after they are there.
+      add_task(async function test_a_page_that_is_still_loading() {
+        const frame = document.createElement("iframe");
+        frame.src = "file_slow_page.sjs";
+        document.body.append(frame);
+        await new Promise((resolve) => { frame.onload = resolve; });
+        const lists = frame.contentWindow.lists.slice(0, 200).map((list) => Array.from(list));
+        ok(lists.length > 5, `the page looked its elements up while it was loading: ${lists.length} times`);
+        is(lists.filter((list) => list.length !== 100).length, 0, "each list has all elements in the end");
+        is(lists.filter((list) => new Set(list).size !== list.length).length, 0, "and none of them twice");
+        frame.remove();
+      });
+
+      // As pages do it: a list of tabs, and the one that the address names.
+      add_task(async function test_a_tab_from_the_address() {
+        document.body.insertAdjacentHTML("beforeend", `<div class="tab" id="tab-1" title="1"></div><div class="tab" id="tab-2" title="2"></div>`);
+        const tabs = [...document.querySelectorAll(".tab")];
+        location.hash = "#tab-2";
+        document.querySelector(location.hash);
+        is(tabs.map(sourceOf).join(), "document.querySelectorAll,location.hash", "only the tab that the address names");
+        location.hash = "";
+        tabs.forEach((tab) => tab.remove());
+      });
+
+      add_task(async function test_what_an_attacker_sends_counts_more_than_what_the_page_stored() {
+        const find = LOOKUPS["document.querySelector"];
+        for (const store of ["localStorage.getItem", "sessionStorage.getItem"]) {
+          const stored = (text) => String.tainted(text, store);
+          withElement((element) => {
+            find("found");
+            find(stored("found"));
+            is(sourceOf(element), store, `${store} after the page`);
+            find(String.tainted("found", store === "localStorage.getItem" ? "sessionStorage.getItem" : "localStorage.getItem"));
+            is(sourceOf(element), store, `${store} before another stored text`);
+            find(input("found"));
+            is(sourceOf(element), "location.hash", `the address after ${store}`);
+            find(stored("found"));
+            find(otherInput("found"));
+            is(sourceOf(element), "location.hash", `${store} and another input after the address`);
+          });
+          withElement((element) => {
+            find(stored("found"));
+            find(input("found"));
+            is(sourceOf(element), "location.hash", `${store} first, then the address`);
+          });
+          withElement((element) => {
+            find(`found, #${stored("found")}, #${input("found")}, #${otherInput("found")}`);
+            is(sourceOf(element), "location.hash", `a selector with ${store} and two inputs`);
+          });
+        }
+      });
+
+      add_task(async function test_a_cookie_alone_counts_as_the_page() {
+        for (const [name, find] of Object.entries(LOOKUPS)) {
+          for (const source of ["document.cookie", "cookieStore.get"]) {
+            const cookie = (text) => String.tainted(text, source);
+            withElement((element) => {
+              find(cookie("found"));
+              is(stepsOfTitle(element).join(), name, `${name}: ${source} at first`);
+              find(String.tainted("found", "localStorage.getItem"));
+              is(sourceOf(element), "localStorage.getItem", `${name}: a stored text after ${source}`);
+            });
+            withElement((element) => {
+              find("found");
+              find(cookie("found"));
+              is(stepsOfTitle(element).join(), name, `${name}: ${source} after the page`);
+              find(input("found"));
+              find(cookie("found"));
+              is(sourceOf(element), "location.hash", `${name}: ${source} after the address`);
+            });
+          }
+        }
+        withElement((element) => {
+          LOOKUPS["document.querySelector"](`${String.tainted("found", "document.cookie")}, #${input("found")}`);
+          is(sourceOf(element), "location.hash", "a selector with a cookie and an input");
+        });
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

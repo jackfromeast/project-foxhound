@@ -86,12 +86,12 @@ void RecordPendingReflections(Document* aDoc, const ReflectionData* aData,
   if (!aData) {
     return;
   }
-  if (uint32_t dropped = aData->Data().droppedPending()) {
-    if (!aDoc->ReflectionRecordsReleased()) {
-      aDoc->EnsureReflectionState().DeferDrops(dropped);
-    } else if (nsGlobalWindowInner* window = ReceivingWindow(aDoc)) {
-      AddReflectionDrops(window, dropped);
-    }
+  const ReflectionDrops drops{aData->Data().droppedPending(),
+                              aData->Data().droppedCandidates()};
+  if (!drops.IsEmpty() && !aDoc->ReflectionRecordsReleased()) {
+    aDoc->EnsureReflectionState().DeferDrops(drops);
+  } else if (!drops.IsEmpty()) {
+    AddReflectionDrops(ReceivingWindow(aDoc), drops);
   }
   for (const net::PendingReflection& pending : aData->Data().pending()) {
     if (!aWithSetCookie && pending.where() == ReflectionWhere::SetCookie) {
@@ -340,7 +340,7 @@ void DocumentReflectionState::Defer(const ReflectionRecord& aRecord) {
     }
   }
   if (mDeferred.Length() >= kMaxDeferred) {
-    mDeferredDropped++;
+    mDeferredDrops.mRecords++;
     return;
   }
   mDeferred.AppendElement(Deferred{aRecord, 1});
@@ -348,16 +348,12 @@ void DocumentReflectionState::Defer(const ReflectionRecord& aRecord) {
 
 void DocumentReflectionState::ReleaseInto(Document* aDoc) {
   nsTArray<Deferred> deferred = std::move(mDeferred);
-  uint32_t dropped = mDeferredDropped;
-  mDeferredDropped = 0;
+  const ReflectionDrops drops = mDeferredDrops;
+  mDeferredDrops = ReflectionDrops();
   for (const Deferred& entry : deferred) {
     RecordNow(aDoc, entry.mRecord, entry.mCount);
   }
-  if (dropped != 0) {
-    if (nsGlobalWindowInner* window = ReceivingWindow(aDoc)) {
-      AddReflectionDrops(window, dropped);
-    }
-  }
+  AddReflectionDrops(ReceivingWindow(aDoc), drops);
 }
 
 bool DocumentReflectionState::Budget(uint32_t aUnits) {

@@ -248,6 +248,37 @@
          "input_url is the earlier request");
     });
 
+    // An answer is searched for 128 values of its address, and only the first 256
+    // parameters are looked at.
+    add_task(async function test_many_values() {
+      for (const [count, told] of [[128, 128], [140, 128], [300, 128]]) {
+        const names = Array.from({length: count}, (_, i) => `p${i}`);
+        const query = names.map((name, i) => `${name}=fx${count}v${String(i).padStart(3, "0")}`).join("&");
+        const frame = document.createElement("iframe");
+        frame.src = `${SJS}?mode=many&${query}`;
+        document.body.appendChild(frame);
+        ok(await until(() => frame.contentWindow.fxLoaded), `${count} values: loaded`);
+        await settle(100);
+        const {fxRecords, fxDropped} = frame.contentWindow;
+        is(new Set(fxRecords.map(r => r.key)).size, told, `${count} values: records`);
+        const marked = names.filter(name =>
+          frame.contentDocument.getElementById(name).textContent.taint.length);
+        is(marked.length, told, `${count} values: tainted texts`);
+        is(marked.at(-1), "p127", `${count} values: the first ones`);
+        is(fxDropped.reflection_values, count - told, `${count} values: the others are counted`);
+        is(fxDropped.kind_budget, 0, `${count} values: apart from records`);
+        frame.remove();
+      }
+    });
+
+    // The first of many values of an address is still looked for in a later page.
+    add_task(async function test_stored_with_many_values() {
+      const more = Array.from({length: 127}, (_, i) => `m${i}=fxmore${String(i).padStart(3, "0")}`);
+      await reflectionsOf(`mode=store&note=fxmany2note&${more.join("&")}`);
+      const records = await reflectionsOf("mode=show");
+      ok(records.some(r => r.key === "note" && r.canary === "fxmany2note"), "the first value");
+    });
+
     add_task(async function test_jsonp() {
       const records = await reflectionsOf(
         "mode=jsonppage&cb=fxcallbk01&q=fxjsonpq02", "fxDone");

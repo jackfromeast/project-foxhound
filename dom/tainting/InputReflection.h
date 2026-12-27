@@ -17,6 +17,7 @@
 #include "mozilla/RefPtr.h"
 #include "mozilla/Span.h"
 #include "mozilla/UniquePtr.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/ReflectionMatcher.h"
 #include "mozilla/dom/ReflectionTypes.h"
 #include "Taint.h"
@@ -150,7 +151,10 @@ class DocumentReflectionState final {
   bool HasCandidates() const;
 
   void Defer(const ReflectionRecord& aRecord);
-  void DeferDrops(uint32_t aCount) { mDeferredDropped += aCount; }
+  void DeferDrops(const ReflectionDrops& aDrops) {
+    mDeferredDrops.mRecords += aDrops.mRecords;
+    mDeferredDrops.mValues += aDrops.mValues;
+  }
 
   // Records the deferred records into aDoc's window.
   void ReleaseInto(Document* aDoc);
@@ -172,7 +176,7 @@ class DocumentReflectionState final {
 
   UniquePtr<ReflectionScanner> mScanner;
   nsTArray<Deferred> mDeferred;
-  uint32_t mDeferredDropped = 0;
+  ReflectionDrops mDeferredDrops;
   // Identity only, never dereferenced.
   const Text* mLastText = nullptr;
   uint32_t mLastTextEnd = 0;

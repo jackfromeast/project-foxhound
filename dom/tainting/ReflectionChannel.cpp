@@ -31,7 +31,7 @@ namespace mozilla::dom {
 
 namespace {
 
-constexpr uint32_t kMaxStoredPerSnapshot = 32;
+constexpr uint32_t kMaxStoredPerSnapshot = kReflectionMaxCandidatesPerUrl;
 constexpr uint32_t kMaxPending = 64;
 
 struct Scope {
@@ -140,9 +140,10 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
   nsAutoCString url;
   RequestUrl(aScope.mURI, url);
   aOut.urls().AppendElement(url);
-  AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
+  aOut.droppedCandidates() =
+      AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
   if (aScope.mNavigation && StaticPrefs::tainting_input_reflection_path()) {
-    AppendPathCandidates(
+    aOut.droppedCandidates() += AppendPathCandidates(
         aScope.mURI, 0,
         kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
         aOut.candidates());
@@ -225,7 +226,7 @@ void CopyPending(const ReflectionData* aFrom, net::ReflectionLoadData& aTo) {
 
 void SetData(nsILoadInfo* aLoadInfo, net::ReflectionLoadData&& aData) {
   if (aData.candidates().IsEmpty() && aData.pending().IsEmpty() &&
-      aData.droppedPending() == 0) {
+      aData.droppedPending() == 0 && aData.droppedCandidates() == 0) {
     aLoadInfo->SetReflectionData(nullptr);
     return;
   }

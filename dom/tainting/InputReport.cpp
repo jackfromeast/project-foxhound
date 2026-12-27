@@ -155,6 +155,7 @@ struct Dropped {
   uint32_t mCompareSiteCap = 0;
   uint32_t mLookupSiteCap = 0;
   uint32_t mLookupBudget = 0;
+  uint32_t mReflectionValues = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -171,6 +172,7 @@ struct Dropped {
     mCompareSiteCap += aOther.mCompareSiteCap;
     mLookupSiteCap += aOther.mLookupSiteCap;
     mLookupBudget += aOther.mLookupBudget;
+    mReflectionValues += aOther.mReflectionValues;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -430,7 +432,7 @@ class InputReportBuffer final {
   bool CountRecentLookup(const JS::InputRecord& aLookup,
                          const JS::InputReadSite& aSite);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
-  void AddReflectionDrops(uint32_t aCount);
+  void AddReflectionDrops(const ReflectionDrops& aDrops);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
   void AddZoneMarkDrops(uint32_t aCount);
@@ -772,6 +774,8 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "lookup_budget", aDropped.mLookupBudget,
                          JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "reflection_values",
+                         aDropped.mReflectionValues, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -1546,8 +1550,9 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   Store(std::move(record));
 }
 
-void InputReportBuffer::AddReflectionDrops(uint32_t aCount) {
-  mDropped.mKindBudget += aCount;
+void InputReportBuffer::AddReflectionDrops(const ReflectionDrops& aDrops) {
+  mDropped.mKindBudget += aDrops.mRecords;
+  mDropped.mReflectionValues += aDrops.mValues;
   mDroppedChanged = true;
   QueueFlush();
 }
@@ -2077,9 +2082,10 @@ void AddReflectionRecord(nsIGlobalObject* aGlobal,
   }
 }
 
-void AddReflectionDrops(nsIGlobalObject* aGlobal, uint32_t aCount) {
-  if (aGlobal && aCount > 0 && InputReportsEnabled()) {
-    aGlobal->EnsureInputReports().AddReflectionDrops(aCount);
+void AddReflectionDrops(nsIGlobalObject* aGlobal,
+                        const ReflectionDrops& aDrops) {
+  if (aGlobal && !aDrops.IsEmpty() && InputReportsEnabled()) {
+    aGlobal->EnsureInputReports().AddReflectionDrops(aDrops);
   }
 }
 

@@ -7,11 +7,13 @@
 const CAPTURE = `<script>
 window.fxRecords = [];
 window.fxAll = [];
+window.fxDropped = {};
 window.fxSinks = [];
 addEventListener("__inputreport", e => {
   if (!e.isTrusted) {
     return;
   }
+  Object.assign(window.fxDropped, e.detail.dropped);
   for (const r of e.detail.records) {
     window.fxAll.push(r);
     if (r.kind === "reflection") {
@@ -94,6 +96,10 @@ const MODES = {
       {},
       `<title>${escapeHtml(p.ti || "")}</title>`
     );
+  },
+  many({ mode, ...values }, response) {
+    const items = Object.entries(values).map(([key, value]) => `<li id="${escapeHtml(key)}">${escapeHtml(value)}</li>`);
+    page(response, `<ul>${items.join("")}</ul>`);
   },
   attributes(p, response) {
     const ids = p.i

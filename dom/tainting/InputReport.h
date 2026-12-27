@@ -176,8 +176,15 @@ struct ReflectionRecord;
 void AddReflectionRecord(nsIGlobalObject* aGlobal,
                          const ReflectionRecord& aRecord, uint32_t aCount);
 
-// Counts reflection records dropped before they reached a buffer.
-void AddReflectionDrops(nsIGlobalObject* aGlobal, uint32_t aCount);
+// What a response's reflections lost before they reached a buffer: records, and
+// values of the request that nothing looked for.
+struct ReflectionDrops {
+  uint32_t mRecords = 0;
+  uint32_t mValues = 0;
+
+  bool IsEmpty() const { return mRecords == 0 && mValues == 0; }
+};
+void AddReflectionDrops(nsIGlobalObject* aGlobal, const ReflectionDrops& aDrops);
 
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);

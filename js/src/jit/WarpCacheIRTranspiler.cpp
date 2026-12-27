@@ -3930,7 +3930,9 @@ bool WarpCacheIRTranspiler::emitConcatStringsResult(StringOperandId lhsId,
   MDefinition* lhs = getOperand(lhsId);
   MDefinition* rhs = getOperand(rhsId);
 
-  auto* ins = MConcat::New(alloc(), lhs, rhs);
+  auto* place = new (alloc())
+      BytecodeSite(currentBlock()->trackedTree(), loc_.toRawBytecode());
+  auto* ins = MConcat::New(alloc(), lhs, rhs, place);
   add(ins);
 
   pushResult(ins);

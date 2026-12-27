@@ -70,6 +70,17 @@ test('a frame answers after a javascript: address wrote its text', async () => {
   assert.equal(await answerOf(page.frames()[1], () => document.body.innerText), 'text');
 });
 
+test('a popup whose address is a javascript: text is told, answers and has the init scripts', async (t) => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  await context.addInitScript(() => { window.fromInit = true; });
+  const page = await context.newPage();
+  await page.goto(origin);
+  const told = context.waitForEvent('page', {timeout: ANSWER_MS});
+  await page.evaluate(() => { open("javascript:'<b>text</b>'"); });
+  assert.deepEqual(await answerOf(await told, () => [document.body.innerText, window.fromInit]), ['text', true]);
+});
+
 test('the text of a javascript: address has the init scripts and the bindings', async (t) => {
   const context = await browser.newContext();
   t.after(() => context.close());

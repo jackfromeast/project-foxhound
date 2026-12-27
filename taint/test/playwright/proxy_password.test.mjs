@@ -116,6 +116,27 @@ test('a site that is reached without the proxy does not get the password', async
   assert.deepEqual(different(site.got), [undefined]);
 });
 
+test('a request that a script moves away from the proxy leaves the password behind', async (t) => {
+  const login = {username: 'name', password: 'password'};
+  const [site, otherProxy] = [await startSite(), await startSite()];
+  const {server} = await startProxy(login);
+  const script = `function FindProxyForURL(url, host) { return host === 'other.test' ? 'PROXY 127.0.0.1:${otherProxy.port}' : 'DIRECT'; }`;
+  const both = await firefox.launch({executablePath: process.env.FOXHOUND_BINARY, firefoxUserPrefs: {
+    'network.proxy.type': 2,
+    'network.proxy.autoconfig_url': `data:application/x-ns-proxy-autoconfig,${encodeURIComponent(script)}`,
+  }});
+  t.after(() => both.close());
+  const context = await both.newContext({proxy: {server, ...login, bypass: 'localhost,other.test'}});
+  const page = await context.newPage();
+  await context.route('**/to-site', (route) => route.continue({url: `http://localhost:${site.port}/`}));
+  await context.route('**/to-other-proxy', (route) => route.continue({url: 'http://other.test/'}));
+  for (const path of ['/to-site', '/to-other-proxy', '/', '/to-site', '/to-other-proxy']) {
+    await page.goto(`http://site.test${path}`);
+  }
+  assert.deepEqual(different(site.got), [undefined]);
+  assert.deepEqual(different(otherProxy.got), [undefined]);
+});
+
 test('the proxies of a browser and of its contexts get their own passwords', async (t) => {
   const [one, two] = [{username: 'one', password: '1'}, {username: 'two', password: '2'}];
   const [first, second] = [await startProxy(one), await startProxy(two)];

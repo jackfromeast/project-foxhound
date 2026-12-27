@@ -16,19 +16,13 @@
 #include "jstaint.h"
 #include "Taint.h"
 #include "gc/AllocKind.h"
-#include "gc/Barrier.h"
 #include "gc/Policy.h"
-#include "js/AllocPolicy.h"
-#include "js/GCHashTable.h"
 #include "js/GCPolicyAPI.h"
-#include "js/GCVector.h"
 #include "js/RootingAPI.h"
-#include "js/SweepingAPI.h"
 #include "vm/JSObject.h"
 #include "vm/ObjectFlags.h"
 #include "vm/StringType.h"
-
-class JSTracer;
+#include "vm/WeakObjectTable.h"
 
 namespace js {
 
@@ -90,69 +84,8 @@ struct GCPolicy<js::InputObjectMetadata>
 
 namespace js {
 
-// Per-Zone weak metadata table for objects carrying ObjectFlag::IsInputObject.
-// Uses UnsafeBarePtr<JSObject*> with manual minor-GC tracking so nursery
-// objects remain truly weak without polluting the zone UniqueId table, while
-// JS::WeakCache<GCRekeyableHashMap> handles major and compacting GC sweeps.
-class InputObjectMetadataMap {
- public:
-  using Map = GCRekeyableHashMap<UnsafeBarePtr<JSObject*>, InputObjectMetadata,
-                                 DefaultHasher<UnsafeBarePtr<JSObject*>>,
-                                 SystemAllocPolicy>;
-
- private:
-  struct SweptMap final : public JS::WeakCache<Map> {
-    const GCVector<JSObject*, 0, SystemAllocPolicy>& nurseryKeys_;
-
-    SweptMap(JS::Zone* zone,
-             const GCVector<JSObject*, 0, SystemAllocPolicy>& nurseryKeys)
-        : JS::WeakCache<Map>(zone), nurseryKeys_(nurseryKeys) {}
-
-    size_t traceWeak(JSTracer* trc, NeedsLock needsLock) override;
-  };
-
-  GCVector<JSObject*, 0, SystemAllocPolicy> nurseryKeys_;
-  SweptMap map_;
-  bool nurseryKeysValid_ = true;
-
- public:
-  explicit InputObjectMetadataMap(JS::Zone* zone) : map_(zone, nurseryKeys_) {}
-
-  uint32_t count() const { return map_.get().count(); }
-  bool empty() const { return map_.get().empty(); }
-
-  InputObjectMetadata* lookup(JSObject* obj) {
-    auto p = map_.get().lookup(UnsafeBarePtr<JSObject*>(obj));
-    return p ? &p->value() : nullptr;
-  }
-
-  const InputObjectMetadata* lookup(JSObject* obj) const {
-    auto p = map_.get().lookup(UnsafeBarePtr<JSObject*>(obj));
-    return p ? &p->value() : nullptr;
-  }
-
-  [[nodiscard]] bool put(JSObject* obj, InputObjectMetadata&& meta) {
-    auto existing = map_.get().lookup(UnsafeBarePtr<JSObject*>(obj));
-    if (existing) {
-      existing->value() = std::move(meta);
-      return true;
-    }
-    if (!obj->isTenured() && nurseryKeysValid_) {
-      if (!nurseryKeys_.append(obj)) {
-        nurseryKeysValid_ = false;
-      }
-    }
-    auto p = map_.get().lookupForAdd(UnsafeBarePtr<JSObject*>(obj));
-    MOZ_ASSERT(!p);
-    return map_.get().add(p, UnsafeBarePtr<JSObject*>(obj), std::move(meta));
-  }
-
-  void remove(JSObject* obj) {
-    map_.get().remove(UnsafeBarePtr<JSObject*>(obj));
-  }
-
-  void sweepAfterMinorGC(JSTracer* trc);
-};
+// Of the objects that carry ObjectFlag::IsInputObject.
+using InputObjectMetadataMap = WeakObjectTable<InputObjectMetadata>;
 
 // Returns true for objects eligible to carry ObjectFlag::IsInputObject:
 // PlainObject, MapObject, and SetObject (excluding unmarked prototypes,

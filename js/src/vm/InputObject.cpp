@@ -21,8 +21,8 @@
 #include "vm/Realm.h"
 #include "vm/Runtime.h"
 
-#include "gc/Marking-inl.h"
 #include "vm/JSObject-inl.h"
+#include "vm/WeakObjectTable-inl.h"
 
 using namespace js;
 
@@ -55,67 +55,7 @@ const char* js::InputMarkViaName(InputMarkVia via) {
   return "key";
 }
 
-size_t InputObjectMetadataMap::SweptMap::traceWeak(JSTracer* trc,
-                                                   NeedsLock needsLock) {
-  // IncrementalSweepWeakCache runs on GCParallelTask helper threads where
-  // TlsContext is null and MainThreadData<Nursery>::ref() would dereference it.
-  MOZ_ASSERT_IF(CurrentThreadCanAccessRuntime(trc->runtime()) &&
-                    trc->runtime()->gc.nursery().isEmpty(),
-                nurseryKeys_.empty());
-  return JS::WeakCache<Map>::traceWeak(trc, needsLock);
-}
-
-void InputObjectMetadataMap::sweepAfterMinorGC(JSTracer* trc) {
-  if (map_.get().empty()) {
-    nurseryKeys_.clear();
-    nurseryKeysValid_ = true;
-    return;
-  }
-
-  if (nurseryKeysValid_) {
-    nurseryKeys_.mutableEraseIf([this, trc](JSObject*& key) {
-      auto p = map_.get().lookup(UnsafeBarePtr<JSObject*>(key));
-      if (!p) {
-        return true;
-      }
-      JSObject* prior = key;
-      if (!TraceManuallyBarrieredWeakEdge(trc, &key,
-                                          "InputObjectMetadataMap key")) {
-        map_.get().remove(p);
-        return true;
-      }
-      map_.get().rekeyIfMoved(UnsafeBarePtr<JSObject*>(prior),
-                              UnsafeBarePtr<JSObject*>(key));
-      return key->isTenured();
-    });
-    return;
-  }
-
-  nurseryKeys_.clear();
-  bool rebuilt = true;
-  for (auto iter = map_.get().modIter(); !iter.done(); iter.next()) {
-    JSObject* key = iter.get().key().unbarrieredGet();
-    if (key->isTenured()) {
-      continue;
-    }
-    JSObject* prior = key;
-    if (!TraceManuallyBarrieredWeakEdge(trc, &key,
-                                        "InputObjectMetadataMap key")) {
-      iter.remove();
-      continue;
-    }
-    if (key != prior) {
-      iter.rekey(UnsafeBarePtr<JSObject*>(key));
-    }
-    if (!key->isTenured() && rebuilt) {
-      if (!nurseryKeys_.append(key)) {
-        rebuilt = false;
-        nurseryKeys_.clear();
-      }
-    }
-  }
-  nurseryKeysValid_ = rebuilt;
-}
+template class js::WeakObjectTable<InputObjectMetadata>;
 
 bool js::IsMarkableInputObject(const JSObject* obj) {
   if (!obj) {

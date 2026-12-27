@@ -489,6 +489,10 @@ nsPlainTextSerializer::AppendText(Text* aText, int32_t aStartOffset,
   // Mask the text if the text node is in a password field.
   if (aText->HasFlag(NS_MAYBE_MASKED)) {
     TextEditor::MaskString(textstr, *aText, 0, aStartOffset);
+  } else if (characterDataBuffer->Taint().hasTaint()) {
+    // Foxhound: propagate taint
+    textstr.AssignTaint(
+        characterDataBuffer->Taint().safeSubTaint(aStartOffset, endoffset));
   }
 
   if (mSettings.HasFlag(nsIDocumentEncoder::OutputForPlainTextClipboardCopy)) {
@@ -1383,7 +1387,8 @@ void nsPlainTextSerializer::MaybeWrapAndOutputCompleteLines() {
  * output.
  */
 void nsPlainTextSerializer::AddToLine(const char16_t* aLineFragment,
-                                      int32_t aLineFragmentLength) {
+                                      int32_t aLineFragmentLength,
+                                      const StringTaint& aTaint) {
   if (mLineBreakDue) EnsureVerticalSpace(mFloatingLines);
 
   if (mCurrentLine.mContent.IsEmpty()) {
@@ -1400,6 +1405,9 @@ void nsPlainTextSerializer::AddToLine(const char16_t* aLineFragment,
     mEmptyLines = -1;
   }
 
+  if (aTaint.hasTaint()) {
+    mCurrentLine.mContent.AppendTaint(aTaint);
+  }
   mCurrentLine.mContent.Append(aLineFragment, aLineFragmentLength);
 
   MaybeWrapAndOutputCompleteLines();
@@ -1546,12 +1554,15 @@ void nsPlainTextSerializer::ConvertToLinesAndOutput(const nsAString& aString) {
     }
 
     // Done searching
+    // Foxhound: by its offset, since a part between iterators has no taint.
+    const auto line = Substring(aString, bol.get() - aString.BeginReading(),
+                                newline.get() - bol.get());
     nsAutoString stringpart;
     bool outputLineBreak = false;
     bool isNewLineCRLF = false;
     if (newline == done_searching) {
       // No new lines.
-      stringpart.Assign(Substring(bol, newline));
+      stringpart.Assign(line);
       if (!stringpart.IsEmpty()) {
         char16_t lastchar = stringpart.Last();
         mInWhitespace = IsLineFeedCarriageReturnBlankOrTab(lastchar);
@@ -1559,7 +1570,7 @@ void nsPlainTextSerializer::ConvertToLinesAndOutput(const nsAString& aString) {
       mEmptyLines = -1;
     } else {
       // There is a newline
-      stringpart.Assign(Substring(bol, newline));
+      stringpart.Assign(line);
       mInWhitespace = true;
       outputLineBreak = true;
       if ('\r' == *iter++ && '\n' == *iter) {
@@ -1662,6 +1673,12 @@ void nsPlainTextSerializer::Write(const nsAString& aStr) {
     return;
   }
 
+  // Foxhound: the taint of a part of the text.
+  const auto taintOf = [&str](int32_t aBegin, int32_t aEnd) {
+    return str.isTainted() ? str.Taint().safeSubTaint(aBegin, aEnd)
+                           : SafeStringTaint();
+  };
+
   // Intelligent handling of text
   // If needed, strip out all "end of lines"
   // and multiple whitespace between words
@@ -1684,7 +1701,7 @@ void nsPlainTextSerializer::Write(const nsAString& aStr) {
     if (nextpos == kNotFound) {
       // The rest of the string
       offsetIntoBuffer = str.get() + bol;
-      AddToLine(offsetIntoBuffer, totLen - bol);
+      AddToLine(offsetIntoBuffer, totLen - bol, taintOf(bol, totLen));
       bol = totLen;
       mInWhitespace = false;
     } else {
@@ -1695,7 +1712,7 @@ void nsPlainTextSerializer::Write(const nsAString& aStr) {
         if (offsetIntoBuffer[0] == '\n' && IS_CJ_CHAR(offsetIntoBuffer[-1]) &&
             IS_CJ_CHAR(offsetIntoBuffer[1])) {
           offsetIntoBuffer = str.get() + bol;
-          AddToLine(offsetIntoBuffer, nextpos - bol);
+          AddToLine(offsetIntoBuffer, nextpos - bol, taintOf(bol, nextpos));
           bol = nextpos + 1;
           continue;
         }
@@ -1716,7 +1733,7 @@ void nsPlainTextSerializer::Write(const nsAString& aStr) {
         offsetIntoBuffer = str.get() + nextpos;
         // XXX Why do we need to keep the very first character when compressing
         // the reset?
-        AddToLine(offsetIntoBuffer, 1);
+        AddToLine(offsetIntoBuffer, 1, taintOf(nextpos, nextpos + 1));
         bol++;
         continue;
       }
@@ -1728,12 +1745,12 @@ void nsPlainTextSerializer::Write(const nsAString& aStr) {
           mSettings.HasFlag(nsIDocumentEncoder::OutputPreformatted)) {
         // Preserve the real whitespace character
         nextpos++;
-        AddToLine(offsetIntoBuffer, nextpos - bol);
+        AddToLine(offsetIntoBuffer, nextpos - bol, taintOf(bol, nextpos));
         bol = nextpos;
       } else {
         // Replace the whitespace with a space
-        AddToLine(offsetIntoBuffer, nextpos - bol);
-        AddToLine(kSpace.get(), 1);
+        AddToLine(offsetIntoBuffer, nextpos - bol, taintOf(bol, nextpos));
+        AddToLine(kSpace.get(), 1, taintOf(nextpos, nextpos + 1));
         bol = nextpos + 1;  // Let's eat the whitespace
       }
     }

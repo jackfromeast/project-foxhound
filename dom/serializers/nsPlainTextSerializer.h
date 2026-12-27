@@ -84,7 +84,9 @@ class nsPlainTextSerializer final : public nsIContentSerializer {
 
   nsresult GetAttributeValue(mozilla::dom::Element* aElement,
                              const nsAtom* aName, nsString& aValueRet) const;
-  void AddToLine(const char16_t* aStringToAdd, int32_t aLength);
+  // Foxhound: |aTaint| is that of the characters to add.
+  void AddToLine(const char16_t* aStringToAdd, int32_t aLength,
+                 const StringTaint& aTaint = EmptyTaint);
 
   void MaybeWrapAndOutputCompleteLines();
 

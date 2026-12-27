@@ -47,14 +47,42 @@
         is(marked(asXML(data)), `${input}|${input}`, "and their marks");
       });
 
-      // Known failure: nsPlainTextSerializer, which writes the text of a
-      // selection, knows nothing of marks.
       add_task(async function test_selection() {
-        const element = document.body.appendChild(elementOf(document, "a" + String.tainted("input")));
-        getSelection().selectAllChildren(element);
-        const text = getSelection().toString();
-        is(text, "ainput", "the text of the selection");
-        todo_is(marked(text), "input", "getSelection().toString()");
+        const input = text => String.tainted(text);
+        // The text with its marked parts between < and >. Line breaks are those of
+        // the serializer.
+        const told = text => text.taint.reduceRight((rest, {begin, end}) =>
+          `${rest.slice(0, begin)}<${rest.slice(begin, end)}>${rest.slice(end)}`, Array.from(text).join(""));
+        const part = (name, ...children) => {
+          const element = document.createElement(name);
+          element.append(...children);
+          return element;
+        };
+        for (const [what, content, expected] of [
+          ["a part of a text", ["a" + input("input") + "b"], "a<input>b"],
+          ["a text beyond Latin-1", ["\u20ac \u{1f600}" + input("inp\u00e9t") + "\u00e9"], "\u20ac \u{1f600}<inp\u00e9t>\u00e9"],
+          ["white space in a row", ["  a \n  " + input("b  \t c") + "  d"], " a <b c> d"],
+          ["several elements", [part("i", "a"), part("b", input("b")), "c", part("i", input("d"))], "a<b>c<d>"],
+          ["blocks", [part("div", "a ", input("b")), part("div", input("c"), " d")], "a <b>\n<c> d"],
+          ["a preformatted text", [part("pre", "a  b\n" + input("c  d\n e") + "\nf")], "a  b\n<c  d>\n< e>\nf"],
+          ["no-break spaces", ["a\u00a0" + input("b\u00a0c")], "a <b c>"],
+          ["what is not seen", [part("script", input("0")), "a", input("b")], "a<b>"],
+          ["no input", ["a b"], "a b"],
+        ]) {
+          const box = part("p", ...content);
+          document.body.append(box);
+          getSelection().selectAllChildren(box);
+          is(told(getSelection().toString()), expected, what);
+          box.remove();
+        }
+        const text = document.createTextNode("abc" + input("defghi") + "jkl");
+        const box = part("p", text);
+        document.body.append(box);
+        for (const [begin, end, expected] of [[0, 5, "abc<de>"], [4, 8, "<efgh>"], [8, 12, "<i>jkl"], [0, 3, "abc"]]) {
+          getSelection().setBaseAndExtent(text, begin, text, end);
+          is(told(getSelection().toString()), expected, `from ${begin} to ${end}`);
+        }
+        box.remove();
       });
     </script>
   </head>

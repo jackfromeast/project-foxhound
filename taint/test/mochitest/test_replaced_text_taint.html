@@ -1,0 +1,44 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that marks stay on their characters when a text before them is replaced</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = value => String.tainted(value, "location.hash");
+
+      // A string with the characters that come from an input between « and ».
+      function marked(str) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          if (flow.some(({operation}) => operation == "location.hash")) {
+            out += str.slice(at, begin) + "«" + str.slice(begin, end) + "»";
+            at = end;
+          }
+        }
+        return out + str.slice(at);
+      }
+
+      add_task(function test_line_breaks_of_a_text_area() {
+        for (const [text, expected] of [
+          ["a\r\nb\r\nc" + T("in") + "d", "a\nb\nc«in»d"],
+          ["a\rb" + T("in"), "a\nb«in»"],
+          ["a" + T("i\r\nn") + "b" + T("\r") + "c", "a«i\nn»b«\n»c"],
+          [T("in") + "\r\n", "«in»\n"],
+          ["a\r\n" + T("in"), "a\n«in»"],
+          ["a\nb" + T("in"), "a\nb«in»"],
+        ]) {
+          const area = document.createElement("textarea");
+          area.value = text;
+          is(marked(area.value), expected, `the value ${JSON.stringify(text)}`);
+        }
+        const area = document.createElement("textarea");
+        area.value = "a\r\nb\r\nc";
+        ok(!marked(area.value).includes("«"), "a value without an input");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

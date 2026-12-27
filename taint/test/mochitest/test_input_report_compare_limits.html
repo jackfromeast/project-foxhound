@@ -41,7 +41,9 @@
           other: otherKeys.size,
           // The first record of the inputs that a place does not tell apart.
           leftInputs: records.filter(r => otherInputs.has(r.seq)).map(r => `${r.excerpt} ${otherInputs.get(r.seq)}`).join(),
-          otherValues: otherValues.size,
+          // The comparisons whose further texts are counted in the way of a read. A
+          // read of the input has such counts of its own.
+          otherValues: records.filter(r => otherValues.has(r.seq)).length,
         };
       }
 
@@ -238,7 +240,7 @@
         ok(has(records, "true", "fxother", false), "a constant that the place has seen");
         ok(has(records, "fxother", "fxother", true), "and one that matches");
         is(leftInputs, "fxname16 3", "the count stands for the first source");
-        is(otherValues, 0, "and not for the place");
+        is(otherValues, 0, "and is not counted for the place as well");
       });
 
       add_task(async function test_another_source_behind_many_matches() {

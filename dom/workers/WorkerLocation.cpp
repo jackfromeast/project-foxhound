@@ -35,9 +35,9 @@ JSObject* WorkerLocation::WrapObject(JSContext* aCx,
 
 /* static */
 void WorkerLocation::Read(const nsString& aStored, nsString& aValue,
-                          const char* aSource) {
+                          const char* aSource, uint32_t aOriginLength) {
   aValue = aStored;
-  MarkTaintSource(aValue, aSource);
+  MarkTaintSourceAddress(aValue, aSource, aOriginLength);
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
     ReportValueRead(aSource, aValue);
   }

@@ -1474,7 +1474,7 @@ void nsINode::GetBaseURIFromJS(nsAString& aURI, CallerType aCallerType,
   CopyUTF8toUTF16(spec, aURI);
 
   // Foxhound: document.baseURI taint source.
-  MarkTaintSource(aURI, "document.baseURI");
+  MarkTaintSourceAddress(aURI, "document.baseURI", baseURI, NodePrincipal());
 }
 
 nsIURI* nsINode::GetBaseURIObject() const { return GetBaseURI(true); }

@@ -15,6 +15,8 @@
 #include "mozilla/dom/DOMString.h"
 #include "mozilla/dom/Element.h"
 #include "nsINode.h"
+#include "nsIPrincipal.h"
+#include "nsIURI.h"
 #include "nsString.h"
 
 #include "jsapi.h"
@@ -38,6 +40,18 @@ nsresult MarkTaintOperation(StringTaint& aTaint, const char* name);
 // Foxhound: Add taint source information to a string
 nsresult MarkTaintSource(nsAString &str, const char* name);
 nsresult MarkTaintSource(nsACString &str, const char* name);
+
+// Foxhound: Add taint source information to the address of a page, which is
+// the text of uri. Who makes a link to a page chooses its path, query and
+// fragment, but not its origin. So the origin of page at the start of the
+// address gets the source location.origin, which no attacker fills. The whole
+// address gets the source name when it does not begin with that origin, such
+// as a blob: or data: address and one with a user name, and when an attacker
+// source has already marked the origin.
+nsresult MarkTaintSourceAddress(nsAString &str, const char* name, nsIURI* uri, nsIPrincipal* page);
+nsresult MarkTaintSourceAddress(nsACString &str, const char* name, nsIURI* uri, nsIPrincipal* page);
+// The same for a caller that knows the length of the origin, or 0.
+nsresult MarkTaintSourceAddress(nsAString &str, const char* name, uint32_t originLength);
 
 // Foxhound: Add taint source information to a string
 nsresult MarkTaintSource(nsAString &str, const char* name, const nsAString &arg);

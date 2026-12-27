@@ -6639,9 +6639,11 @@ void Element::TaintSelectorOperation(const char* operation, const nsAString& aEl
   const StringTaint& aTaint = aElementId.Taint();
   TaintFlow flow;
   if (aTaint.hasTaint()) {
-    // Take the first range
-    TaintRange range = *aTaint.begin();
-    flow = range.flow();
+    // Take the first range of an attacker source, else the first range
+    auto range = std::find_if(aTaint.begin(), aTaint.end(), [](const auto& r) {
+      return r.flow().head() && r.flow().head()->attackerSourceMask() != 0u;
+    });
+    flow = (range != aTaint.end() ? range : aTaint.begin())->flow();
   }
   // Mark this operation as a source, so even if there is not a direct flow,
   // we might still be able to find an indirect one.

@@ -1,0 +1,7 @@
+<!DOCTYPE HTML>
+<meta charset="utf-8">
+<script>
+  // Tells its parent the taint of its address, for test_location_own_host.html.
+  parent.postMessage(Array.from(location.href.taint, ({begin, end, flow}) =>
+    `${begin}-${end} ${Array.from(flow).find(step => step.source).operation}`).join(), "*");
+</script>

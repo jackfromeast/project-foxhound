@@ -62,7 +62,7 @@ function field(label, value) {
 function flowSteps(range) {
   const steps = range.steps.map(step => ({
     role: step.source ? "Source" : "Step",
-    operation: step.operation,
+    operation: step.repeats ? `${step.operation} (repeats)` : step.operation,
     arguments: step.arguments,
     site: toSite(step.location),
   }));

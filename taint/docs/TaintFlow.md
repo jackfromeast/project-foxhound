@@ -17,3 +17,26 @@ that are used often by the application will likely not show up in the trace.
 
 These are added during processing of JSString objects in native C++ code. They should be available for most (ideally all) of the String.prototype methods.
 In theory, they should still be available during JIT execution, however, a few methods are actually "inlined" by the JIT compiler and will thus not be recorded.
+
+
+## What a flow leaves out
+
+Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.
+
+So a flow keeps four rounds of a step that only moves text. The fourth node has `repeats: true`, which says that the step ran four times or more. Further rounds add no node, and their operands are not kept. The operations that only move text are `concat`, `slice`, `split`, `substr`, `substring`, `Array.join` and the `function` nodes of calls.
+
+Two nodes are the same step when all of this holds:
+
+1. They have the same operation at the same place in the code. For a call this is the place of the caller. So one call of `concat()` with more than four texts counts as a loop.
+2. A `function` node has the same function, and the same number of the argument. So different functions that are called from one place all stay.
+3. An `Array.join` or a `split` has the same separator. The two together replace characters, so an escaper that is made of them keeps each of its replacements.
+4. Only moves lie between them. When the text went through any other step since, such as a decoder, the same code leaves its nodes again, so the order of the steps stays true.
+5. The first and the fourth are at most 72 nodes apart. So a loop with more than 24 such steps in a round is not found.
+
+Every other operation has a node for each time that it ran, also in a loop: sources, sinks, encoders and decoders, `replace`, `trim`, `toLowerCase`, `match` and all others that change the characters or test them. By rule 4 the moves around it stay as well. So **a loop with one step that is no move still takes memory with the square of its rounds**, 48 bytes for each node, such as `s = s.trim() + part`.
+
+A node never changes once it is made, so a text that took a flow before the loop went on keeps it as it was.
+
+The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A structured clone, a message and a literal in evaluated code do not share: each of their nodes has a copy of its own.
+
+A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.

@@ -6,6 +6,7 @@
 
 #include "mozilla/dom/InputReport.h"
 
+#include <algorithm>
 #include <array>
 #include <type_traits>
 
@@ -354,17 +355,20 @@ struct ReadPlace {
   }
 };
 
-// What tells the places of lookups apart.
-struct LookupPlace {
+// What tells the places apart at which the engine looks a text up, compares it or
+// reads a name of an object. |mKey| stands for the table, the needle or the name.
+struct RecentPlace {
+  const char* mSource = nullptr;
   const char* mOperation = nullptr;
   uint32_t mSourceId = 0;
   uint32_t mSourceStart = 0;
   uint32_t mPcOffset = 0;
-  uint32_t mTable = 0;
+  uint32_t mInputMask = 0;
+  uint32_t mOtherMask = 0;
+  HashNumber mKey = 0;
   bool mPresent = false;
-  bool mCookieInput = false;
 
-  bool operator==(const LookupPlace&) const = default;
+  bool operator==(const RecentPlace&) const = default;
 };
 
 // The records of a document that take nothing from the budgets of the others: so
@@ -436,20 +440,6 @@ struct InputEntry {
   ComparePlace::Input* operator->() const { return &mPlace->mInputs[mIndex]; }
 };
 
-// What tells the comparisons of two inputs apart at a place that has its fill
-// of them.
-struct PairPlace {
-  const char* mSource = nullptr;
-  uint32_t mSourceId = 0;
-  uint32_t mSourceStart = 0;
-  uint32_t mPcOffset = 0;
-  uint32_t mInputMask = 0;
-  uint32_t mOtherMask = 0;
-  bool mPresent = false;
-
-  bool operator==(const PairPlace&) const = default;
-};
-
 // Pairs of a record's sequence number and a number of reads.
 using ReadCounts = nsTArray<std::pair<double, uint32_t>>;
 
@@ -484,11 +474,11 @@ class InputReportBuffer final {
   void Add(JSContext* aCx, const InputRead& aRead,
            const JS::InputReadSite& aSite, const nsAString* aInputUrl,
            const TaintLocation* aLocation = nullptr);
-  // Counts a lookup whose place is among the last ones. Returns false, with
-  // nothing counted, for one that Add() has to take.
-  bool CountRecentLookup(const JS::InputRecord& aLookup,
-                         const JS::InputReadSite& aSite);
-  bool CountAtFullPlace(const JS::InputRecord& aPair,
+  // Counts a lookup, a comparison or a read of a name whose place is among the last
+  // ones. Returns false, with nothing counted, for one that Add() has to take.
+  bool CountRecent(const JS::InputRecord& aRecord, const InputRead& aRead,
+                   const JS::InputReadSite& aSite);
+  bool CountAtFullPlace(const JS::InputRecord& aCompare,
                         const JS::InputReadSite& aSite);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
   void AddReflectionDrops(const ReflectionDrops& aDrops);
@@ -523,10 +513,10 @@ class InputReportBuffer final {
   OwnBudget* BudgetFor(const InputReportRecord& aRecord, bool aIsLaterValue,
                        const Needle& aNeedle);
   GrownCounts TakeGrownCounts();
-  void NoteFullPlace(const JS::InputRecord& aPair,
+  void NoteFullPlace(const JS::InputRecord& aCompare,
                      const JS::InputReadSite& aSite, const InputEntry& aInput);
-  void NoteRecentLookup(const JS::InputRecord& aLookup,
-                        const JS::InputReadSite& aSite, ReadPlace* aReads);
+  void NoteRecent(const JS::InputRecord& aRecord,
+                  const JS::InputReadSite& aSite, ReadPlace* aReads);
   void Count(Admission aAdmission, const char* aSource);
   void Store(InputReportRecord&& aRecord);
   nsTArray<InputReportRecord> TakePending();
@@ -553,14 +543,15 @@ class InputReportBuffer final {
   uint32_t mCompareRepeats = 0;
   nsClassHashtable<nsCStringHashKey, ComparePlace> mComparePlaces;
   nsTArray<ComparePlace*> mGrownComparePlaces;
-  // The last places that left comparisons of two inputs out. Two long lists make
-  // one for each pair, and are counted here before their record is built.
-  std::array<std::pair<PairPlace, InputEntry>, 16> mFullPlaces;
+  // The last places that left comparisons of an input out. Two long lists make one
+  // for each pair, and are counted here before their record is built.
+  std::array<std::pair<RecentPlace, InputEntry>, 16> mFullPlaces;
   // The hashes of the tables of lookup records per site.
   nsTHashMap<nsCStringHashKey, nsTArray<uint32_t>> mLookupSiteTables;
-  // The places of the last lookups. A decoder looks each character of a text up
-  // in one table, and finds its place here without the strings of its key.
-  std::array<std::pair<LookupPlace, ReadPlace*>, 16> mRecentLookups;
+  // The places of the last lookups, comparisons and reads of a name. A decoder
+  // looks each character of a text up in one table, and finds its place here
+  // without the strings of its key.
+  std::array<std::pair<RecentPlace, ReadPlace*>, 256> mRecentPlaces;
   uint32_t mEnumerates = 0;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
@@ -849,10 +840,12 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "lookup_budget", aDropped.mLookupBudget,
                          JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(aCx, obj, "reflection_values",
-                         aDropped.mReflectionValues, JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(aCx, obj, "compared_inputs_budget",
-                         aDropped.mComparedInputsBudget, JSPROP_ENUMERATE) ||
+      (aDropped.mReflectionValues != 0 &&
+       !JS_DefineProperty(aCx, obj, "reflection_values",
+                          aDropped.mReflectionValues, JSPROP_ENUMERATE)) ||
+      (aDropped.mComparedInputsBudget != 0 &&
+       !JS_DefineProperty(aCx, obj, "compared_inputs_budget",
+                          aDropped.mComparedInputsBudget, JSPROP_ENUMERATE)) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -887,6 +880,23 @@ void PageUrl(Document* aReaderDoc, nsString& aOut) {
   }
 }
 
+uint32_t SourcesOfInput(const JS::InputRecord& aRecord) {
+  return aRecord.taintSourceMask | aRecord.compareOnlySourceMask;
+}
+
+// Whether a record is of a comparison of two inputs, without a key.
+bool IsOfTwoInputs(const JS::InputRecord& aRecord) {
+  return aRecord.otherSourceMask != 0u && !aRecord.hasKey;
+}
+
+// Of what an input is compared with: the constant, or the text of the other one.
+HashNumber HashOfNeedle(const JS::InputRecord& aCompare) {
+  return IsOfTwoInputs(aCompare)
+             ? aCompare.otherValueHash
+             : HashString(aCompare.key,
+                          std::min<size_t>(aCompare.keyLength, kKeyCut));
+}
+
 // Tells the values that one place reads apart: a text, of which a record has
 // the start, a tag, the names of an enumeration, or none, and of a message
 // also who sent it.
@@ -919,32 +929,23 @@ HashNumber HashOfValue(const InputRead& aRead) {
     addText(*aRead.mOrigin);
   }
   // Two inputs can have the same text, and the record names the sources of one.
-  if (aRead.mKind == InputReportKind::Compare) {
-    for (const nsCString& source : *aRead.mTaintSources) {
-      addText(source);
-    }
+  if (aRead.mCompare) {
+    hash = AddToHash(hash, SourcesOfInput(*aRead.mCompare));
   }
   return hash;
 }
 
-// Tells the inputs that one place compares apart, by their sources and their
-// text, which is all that a record shows of them. A name would be no help: the
-// flow has none when a loop or a parser of the page reads the parameters, nor for
-// a cookie or the fields of a message. Comparisons with other inputs count apart
-// from those with constants, and only by their sources (PairPlace).
-HashNumber HashOfInput(const InputRead& aRead, HashNumber aSources) {
-  return aRead.mPair ? aSources : AddToHash(aSources, aRead.mInputHash);
+HashNumber HashOfSources(const JS::InputRecord& aCompare) {
+  return HashGeneric(SourcesOfInput(aCompare), aCompare.otherSourceMask);
 }
 
-HashNumber HashOfSources(const InputRead& aRead) {
-  HashNumber hash = 0;
-  for (const auto* sources : {aRead.mTaintSources, aRead.mOtherSources}) {
-    hash = AddToHash(hash, 0);
-    for (const nsCString& source : *sources) {
-      hash = AddToHash(hash, HashString(source));
-    }
-  }
-  return hash;
+// The text of an input tells it apart from others of its sources at a place, as a
+// record shows no more of it. A name would be no help: the flow has none when a
+// loop or a parser of the page reads the parameters, nor for a cookie or the
+// fields of a message. Those of two inputs go by the sources alone, or two long
+// lists would never fill a place.
+HashNumber HashOfText(const JS::InputRecord& aCompare) {
+  return IsOfTwoInputs(aCompare) ? 0 : aCompare.valueHash;
 }
 
 // Whether a text came out of a cookie.
@@ -1056,7 +1057,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     distinctKey.AppendLiteral("|cookie");
   }
   if (aRead.HasOtherInput()) {
-    distinctKey.AppendPrintf("|%u", aRead.mOtherHash);
+    distinctKey.AppendPrintf("|%u", aRead.mCompare->otherValueHash);
     for (const nsCString& source : *aRead.mOtherSources) {
       distinctKey.AppendLiteral("|");
       distinctKey.Append(source);
@@ -1073,8 +1074,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   const HashNumber value = HashOfValue(aRead);
   ReadPlace* known = mPlaces.Get(dedupKey);
-  if (known && aRead.mLookup) {
-    NoteRecentLookup(*aRead.mLookup, aSite, known);
+  if (known && aRead.mRepeats) {
+    NoteRecent(*aRead.mRepeats, aSite, known);
   }
   if (known && CountKnownValue(*known, value, 1)) {
     return;
@@ -1085,7 +1086,6 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (aRead.mOtherSources) {
     record.mOtherSources = aRead.mOtherSources->Clone();
   }
-  const bool isOfTwoInputs = record.IsOfTwoInputs();
   // The site of a comparison or a lookup is the reading frame's pc, whatever
   // the tier.
   Needle needle;
@@ -1100,9 +1100,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     }
   }
   if (isCompare) {
-    needle.mSources = HashOfSources(aRead);
-    needle.mInput = HashOfInput(aRead, needle.mSources);
-    needle.mHash = isOfTwoInputs ? aRead.mOtherHash : HashString(record.mKey);
+    needle.mSources = HashOfSources(*aRead.mCompare);
+    needle.mInput = AddToHash(needle.mSources, HashOfText(*aRead.mCompare));
+    needle.mHash = HashOfNeedle(*aRead.mCompare);
     needle.mMatched = record.mPresent;
     needle.mCap = strcmp(record.mSource, "Array") == 0
                       ? kMaxNeedlesPerArraySearch
@@ -1125,9 +1125,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     return;
   }
   if (isNewNeedle && LeavesNeedleOut(needle)) {
-    if (aRead.mPair) {
-      NoteFullPlace(*aRead.mPair, aSite, EntryOf(needle));
-    }
+    NoteFullPlace(*aRead.mCompare, aSite, EntryOf(needle));
     return;
   }
   Maybe<Admission> admission =
@@ -1483,91 +1481,83 @@ void InputReportBuffer::NoteGrown(ReadPlace& aPlace) {
 
 namespace {
 
-LookupPlace PlaceOf(const JS::InputRecord& aLookup,
-                    const JS::InputReadSite& aSite) {
-  return {aLookup.operation,     aSite.sourceId,        aSite.sourceStart,
-          aSite.pcOffset,        aLookup.table->hash(), aLookup.present,
-          IsCookieInput(aLookup)};
+RecentPlace PlaceOf(const JS::InputRecord& aRecord,
+                    const JS::InputReadSite& aSite, HashNumber aKey) {
+  return {aRecord.source,          aRecord.operation, aSite.sourceId,
+          aSite.sourceStart,       aSite.pcOffset,    SourcesOfInput(aRecord),
+          aRecord.otherSourceMask, aKey,              aRecord.present};
 }
 
-size_t RecentIndex(const LookupPlace& aPlace, size_t aSize) {
-  return HashGeneric(aPlace.mPcOffset, aPlace.mTable, aPlace.mPresent) % aSize;
+RecentPlace PlaceOfRepeats(const JS::InputRecord& aRecord,
+                           const JS::InputReadSite& aSite) {
+  return PlaceOf(aRecord, aSite,
+                 aRecord.table
+                     ? aRecord.table->hash()
+                     : AddToHash(HashOfNeedle(aRecord), aRecord.inputNames));
 }
 
-PairPlace PlaceOfPair(const JS::InputRecord& aPair,
-                      const JS::InputReadSite& aSite) {
-  return {aPair.source,
-          aSite.sourceId,
-          aSite.sourceStart,
-          aSite.pcOffset,
-          aPair.taintSourceMask | aPair.compareOnlySourceMask,
-          aPair.otherSourceMask,
-          aPair.present};
-}
-
-size_t RecentIndex(const PairPlace& aPlace, size_t aSize) {
-  return HashGeneric(aPlace.mPcOffset, aPlace.mInputMask, aPlace.mOtherMask,
-                     aPlace.mPresent) %
+size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
+  return HashGeneric(aPlace.mSourceStart, aPlace.mPcOffset, aPlace.mKey,
+                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent) %
          aSize;
 }
 
 }  // namespace
 
-void InputReportBuffer::NoteRecentLookup(const JS::InputRecord& aLookup,
-                                         const JS::InputReadSite& aSite,
-                                         ReadPlace* aReads) {
+void InputReportBuffer::NoteRecent(const JS::InputRecord& aRecord,
+                                   const JS::InputReadSite& aSite,
+                                   ReadPlace* aReads) {
   // The key of a place of wasm has its file name and one of a test its tier.
   if (aSite.sourceId != 0 &&
       !StaticPrefs::tainting_input_report_tier_in_key()) {
-    const LookupPlace place = PlaceOf(aLookup, aSite);
-    mRecentLookups[RecentIndex(place, mRecentLookups.size())] = {place, aReads};
+    const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
+    mRecentPlaces[RecentIndex(place, mRecentPlaces.size())] = {place, aReads};
   }
 }
 
-bool InputReportBuffer::CountRecentLookup(const JS::InputRecord& aLookup,
-                                          const JS::InputReadSite& aSite) {
-  const LookupPlace place = PlaceOf(aLookup, aSite);
+// Counts a repeat of what a place has a record for, or a lookup or a read of a name
+// that it would leave out, before a record is built.
+bool InputReportBuffer::CountRecent(const JS::InputRecord& aRecord,
+                                    const InputRead& aRead,
+                                    const JS::InputReadSite& aSite) {
+  const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
   const auto& [known, reads] =
-      mRecentLookups[RecentIndex(place, mRecentLookups.size())];
+      mRecentPlaces[RecentIndex(place, mRecentPlaces.size())];
   if (!reads || known != place) {
     return false;
   }
-  // As Add() has them.
-  InputRead read;
-  read.mPresent = aLookup.present;
-  if ((aLookup.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
-    read.mValueHash = Some(aLookup.valueHash);
-  }
-  if (CountKnownValue(*reads, HashOfValue(read), 1)) {
+  if (CountKnownValue(*reads, HashOfValue(aRead), 1)) {
     return true;
   }
-  if (mBytes <= kByteCap / 2 && mLookups.HasRoom() && reads->HasRoom()) {
+  // A new text that is compared can need a record without room (IsNewNeedle).
+  const OwnBudget& own = aRead.mLookup ? mLookups : mLaterValues;
+  if (aRead.mCompare ||
+      (mBytes <= kByteCap / 2 && own.HasRoom() && reads->HasRoom())) {
     return false;
   }
   CountOtherValue(*reads, 1);
   return true;
 }
 
-void InputReportBuffer::NoteFullPlace(const JS::InputRecord& aPair,
+void InputReportBuffer::NoteFullPlace(const JS::InputRecord& aCompare,
                                       const JS::InputReadSite& aSite,
                                       const InputEntry& aInput) {
   // The key of a place of wasm has its file name.
   if (aSite.sourceId != 0) {
-    const PairPlace place = PlaceOfPair(aPair, aSite);
+    const RecentPlace place = PlaceOf(aCompare, aSite, HashOfText(aCompare));
     mFullPlaces[RecentIndex(place, mFullPlaces.size())] = {place, aInput};
   }
 }
 
-// Counts a comparison of two inputs at a place that has its fill of them, before
-// its record is built. One with a text that the place has told goes on to Add(),
-// which counts it by the record.
-bool InputReportBuffer::CountAtFullPlace(const JS::InputRecord& aPair,
+// Counts a comparison of an input at a place that has its fill of them. One with a
+// needle that the place has told goes on to Add(), which counts it by the record.
+bool InputReportBuffer::CountAtFullPlace(const JS::InputRecord& aCompare,
                                          const JS::InputReadSite& aSite) {
-  const PairPlace place = PlaceOfPair(aPair, aSite);
+  const RecentPlace place = PlaceOf(aCompare, aSite, HashOfText(aCompare));
   const auto& [known, input] =
       mFullPlaces[RecentIndex(place, mFullPlaces.size())];
   if (!input || known != place ||
-      input->mNeedles.Contains(aPair.otherValueHash)) {
+      input->mNeedles.Contains(HashOfNeedle(aCompare))) {
     return false;
   }
   LeaveOut(input);
@@ -1894,10 +1884,17 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     // takes a throw for a read, and the missing key of a comparison of two
     // inputs for an empty constant.
     JS::Rooted<JSObject*> throws(cx, JS::NewArrayObject(cx, 0));
-    JS::Rooted<JSObject*> comparedInputs(cx, JS::NewArrayObject(cx, 0));
+    // A page that hears messages gets an event for each, so what is seldom there
+    // is only in the events that need it.
+    const bool hasComparedInputs =
+        std::any_of(aRecords.begin(), aRecords.end(),
+                    [](const auto& record) { return record.IsOfTwoInputs(); });
+    JS::Rooted<JSObject*> comparedInputs(
+        cx, hasComparedInputs ? JS::NewArrayObject(cx, 0) : nullptr);
     JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> dropped(cx);
-    if (!detail || !records || !throws || !comparedInputs || !workers) {
+    if (!detail || !records || !throws || !workers ||
+        (hasComparedInputs && !comparedInputs)) {
       JS_ClearPendingException(cx);
       CountLostBatch(aRecords.Length(), aSubframe);
       return;
@@ -1948,12 +1945,15 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     PageUrl(aReaderDoc, pageUrl);
     if (!JS_DefineProperty(cx, detail, "records", records, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, detail, "throws", throws, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, detail, "compared_inputs", comparedInputs,
-                           JSPROP_ENUMERATE) ||
+        (hasComparedInputs &&
+         !JS_DefineProperty(cx, detail, "compared_inputs", comparedInputs,
+                            JSPROP_ENUMERATE)) ||
         !DefineCounts(cx, detail, "counts", aGrown.mCounts) ||
         !DefineCounts(cx, detail, "other_values", aGrown.mOthers) ||
-        !DefineCounts(cx, detail, "other_keys", aGrown.mOtherKeys) ||
-        !DefineCounts(cx, detail, "other_inputs", aGrown.mOtherInputs) ||
+        (!aGrown.mOtherKeys.IsEmpty() &&
+         !DefineCounts(cx, detail, "other_keys", aGrown.mOtherKeys)) ||
+        (!aGrown.mOtherInputs.IsEmpty() &&
+         !DefineCounts(cx, detail, "other_inputs", aGrown.mOtherInputs)) ||
         !DroppedToJS(cx, mDropped, &dropped) ||
         !JS_DefineProperty(cx, detail, "dropped", dropped, JSPROP_ENUMERATE) ||
         !DefineString(cx, detail, "doc", DocId()) ||
@@ -2312,20 +2312,6 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (!InputReportsEnabled()) {
     return;
   }
-  // What a busy place only counts needs no record.
-  const bool isOfTwoInputs = aRecord.otherSourceMask != 0u && !aRecord.hasKey;
-  Maybe<Reader> reader;
-  if (aRecord.table || isOfTwoInputs) {
-    reader = FindReader(aCx, aRecord.site);
-    if (!reader) {
-      return;
-    }
-    InputReportBuffer& buffer = reader->mGlobal->EnsureInputReports();
-    if (aRecord.table ? buffer.CountRecentLookup(aRecord, reader->mSite)
-                      : buffer.CountAtFullPlace(aRecord, reader->mSite)) {
-      return;
-    }
-  }
   InputRead read;
   if (aRecord.kind && strcmp(aRecord.kind, "property") == 0) {
     read.mKind = InputReportKind::Property;
@@ -2333,11 +2319,41 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     read.mKind = InputReportKind::Enumerate;
   } else if (aRecord.kind && strcmp(aRecord.kind, "compare") == 0) {
     read.mKind = InputReportKind::Compare;
+    read.mCompare = &aRecord;
   } else if (aRecord.kind && strcmp(aRecord.kind, "lookup") == 0) {
     read.mKind = InputReportKind::Lookup;
     read.mLookup = &aRecord;
   } else if (aRecord.kind && strcmp(aRecord.kind, "throw") == 0) {
     read.mKind = InputReportKind::Throw;
+  }
+  const bool isOfInput = read.mCompare || read.mLookup;
+  const bool isProperty = read.mKind == InputReportKind::Property;
+  read.mPresent = aRecord.present;
+  // The excerpt of a compare or lookup record is the input, found or not.
+  if ((aRecord.present || isOfInput) &&
+      (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
+    if (aRecord.value) {
+      read.mValueHash = Some(aRecord.valueHash);
+    } else {
+      read.mValueTag = aRecord.valueTag;
+    }
+  }
+  // What a busy place only counts needs no more than that. The flags of a pattern
+  // and the type of a number are part of a place too, and too seldom to look for.
+  Maybe<Reader> reader;
+  if (isOfInput || isProperty) {
+    reader = FindReader(aCx, aRecord.site);
+    if (!reader) {
+      return;
+    }
+    if (!aRecord.flags && !aRecord.needleType) {
+      read.mRepeats = &aRecord;
+    }
+    InputReportBuffer& buffer = reader->mGlobal->EnsureInputReports();
+    if ((read.mRepeats && buffer.CountRecent(aRecord, read, reader->mSite)) ||
+        (read.mCompare && buffer.CountAtFullPlace(aRecord, reader->mSite))) {
+      return;
+    }
   }
   read.mSource = aRecord.source;
   read.mOperation = aRecord.operation;
@@ -2346,7 +2362,6 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     key.Assign(aRecord.key, aRecord.keyLength);
     read.mKey = &key;
   }
-  read.mPresent = aRecord.present;
   read.mMarkId = aRecord.markId;
   read.mVia = aRecord.via;
   read.mInputNames = aRecord.inputNames;
@@ -2365,31 +2380,19 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   nsTArray<nsCString> otherSources;
   AppendSourceNames(aRecord.otherSourceMask, otherSources);
   read.mOtherSources = &otherSources;
-  read.mOtherHash = aRecord.otherValueHash;
-  read.mPair = isOfTwoInputs ? &aRecord : nullptr;
   nsString otherValue;
   if (aRecord.otherValue) {
     otherValue.Assign(aRecord.otherValue, aRecord.otherValueLength);
     read.mOtherValue = &otherValue;
     read.mOtherValueBegin = aRecord.otherValueBegin;
   }
-  read.mInputHash = aRecord.valueHash;
-  const bool isOfInput = read.mKind == InputReportKind::Compare || read.mLookup;
-  read.mNeedsAttackerSource =
-      isOfInput || read.mKind == InputReportKind::Property;
+  read.mNeedsAttackerSource = isOfInput || isProperty;
   read.mCookieInput = isOfInput && IsCookieInput(aRecord);
   nsString value;
-  // The excerpt of a compare or lookup record is the input, found or not.
-  if ((aRecord.present || isOfInput) &&
-      (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
-    if (aRecord.value) {
-      value.Assign(aRecord.value, aRecord.valueLength);
-      read.mValue = &value;
-      read.mValueBegin = aRecord.valueBegin;
-      read.mValueHash = Some(aRecord.valueHash);
-    } else {
-      read.mValueTag = aRecord.valueTag;
-    }
+  if (read.mValueHash) {
+    value.Assign(aRecord.value, aRecord.valueLength);
+    read.mValue = &value;
+    read.mValueBegin = aRecord.valueBegin;
   }
   if (LacksAttackerSource(read)) {
     return;

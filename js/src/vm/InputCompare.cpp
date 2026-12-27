@@ -171,9 +171,10 @@ bool WalkSelfHostedFrames(JSContext* cx, Visit visit,
   return false;
 }
 
-bool IsPageLevel(JSContext* cx) {
+bool IsPageLevel(JSContext* cx, JS::InputReadSite* site = nullptr) {
   uint32_t count = 0;
-  return WalkSelfHostedFrames(cx, [&count](PropertyName*) { count++; }) &&
+  return WalkSelfHostedFrames(
+             cx, [&count](PropertyName*) { count++; }, site) &&
          count == 0;
 }
 
@@ -304,7 +305,8 @@ void SetValue(JS::InputRecord& record, JSString* text,
 
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
             JSString* needle, bool present, OpInfo info,
-            const char* flags = nullptr, const char* needleType = nullptr) {
+            const char* flags = nullptr, const char* needleType = nullptr,
+            const JS::InputReadSite* site = nullptr) {
   char16_t key[kKeyCopyLimit];
   char16_t excerpt[kExcerptCopyLimit];
   char16_t otherExcerpt[kExcerptCopyLimit];
@@ -332,6 +334,7 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
   SetValue(record, haystack, excerpt);
+  record.site = site;
   JS::ReportInputRecord(cx, record);
 }
 
@@ -350,11 +353,14 @@ bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
   JSString* haystack = isLhsInput ? lhs : rhs;
   JSString* needle = isLhsInput ? rhs : lhs;
   const uint32_t mask = isLhsInput ? lhsMask : rhsMask;
+  // Nothing collects garbage before the report, so the site stays valid.
+  JS::InputReadSite site;
   if (!IsRecordedInput(mask, isLhsInput ? rhsMask : lhsMask) ||
-      needle->empty() || !IsPageLevel(cx)) {
+      needle->empty() || !IsPageLevel(cx, &site)) {
     return false;
   }
-  Report(cx, haystack, mask, needle, equal, InfoOf(op));
+  Report(cx, haystack, mask, needle, equal, InfoOf(op), nullptr, nullptr,
+         site.filename ? &site : nullptr);
   return true;
 }
 

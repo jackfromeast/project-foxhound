@@ -80,20 +80,18 @@ struct InputRead {
   uint32_t mValueBegin = 0;
   // JS::HashInputText of the text when mValue is only a part of it.
   Maybe<uint32_t> mValueHash;
-  // Of a compare record: JS::HashInputText of the input, also when no record may
-  // show its text.
-  uint32_t mInputHash = 0;
+  // Of a comparison, its record of the engine.
+  const JS::InputRecord* mCompare = nullptr;
+  // The record of the engine when CountRecent can count its repeats.
+  const JS::InputRecord* mRepeats = nullptr;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // Of a comparison of two inputs: the sources of the other one. When it is no
-  // key, also its text for the excerpt unless it is of a cookie, where that
-  // begins, and JS::HashInputText of all of it.
+  // key, also its text for the excerpt unless it is of a cookie, and where that
+  // begins.
   const nsTArray<nsCString>* mOtherSources = nullptr;
   const nsAString* mOtherValue = nullptr;
   uint32_t mOtherValueBegin = 0;
-  uint32_t mOtherHash = 0;
-  // Of a comparison of two inputs without a key, its record of the engine.
-  const JS::InputRecord* mPair = nullptr;
 
   bool HasOtherInput() const {
     return mOtherSources && !mOtherSources->IsEmpty();

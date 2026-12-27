@@ -20,7 +20,7 @@ function collect(target = window) {
   const dropped = [];
   const onReport = event => {
     records.push(...event.detail.records);
-    comparedInputs.push(...event.detail.compared_inputs);
+    comparedInputs.push(...event.detail.compared_inputs ?? []);
     dropped.push(event.detail.dropped);
   };
   target.addEventListener("__inputreport", onReport);

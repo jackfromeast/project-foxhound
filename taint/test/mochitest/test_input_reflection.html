@@ -267,7 +267,7 @@
           frame.contentDocument.getElementById(name).textContent.taint.length);
         is(marked.length, told, `${count} values: tainted texts`);
         is(marked.at(-1), "p127", `${count} values: the first ones`);
-        is(fxDropped.reflection_values, count - told, `${count} values: the others are counted`);
+        is(fxDropped.reflection_values ?? 0, count - told, `${count} values: the others are counted`);
         is(fxDropped.kind_budget, 0, `${count} values: apart from records`);
         frame.remove();
       }

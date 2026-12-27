@@ -258,9 +258,15 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
 
       // Wrap the arguments
       RootedValueVector taint_arguments(cx);
+      // The indexes of those that are only the start of their string.
+      RootedValueVector cut_arguments(cx);
       for (auto& taint_argument : taint_node.operation().arguments()) {
         RootedString argument(cx, JS_NewUCStringCopyZ(cx, taint_argument.c_str()));
         if (!argument)
+          return false;
+
+        if (JS::IsCutTaintArgument(taint_argument) &&
+            !cut_arguments.append(Int32Value(taint_arguments.length())))
           return false;
 
         if (!taint_arguments.append(StringValue(argument)))
@@ -270,6 +276,12 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
       RootedObject arguments(cx, NewDenseCopiedArray(cx, taint_arguments.length(), taint_arguments.begin()));
       if (!JS_DefineProperty(cx, node, "arguments", arguments, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
         return false;
+
+      if (!cut_arguments.empty()) {
+        RootedObject cut(cx, NewDenseCopiedArray(cx, cut_arguments.length(), cut_arguments.begin()));
+        if (!cut || !JS_DefineProperty(cx, node, "arguments_cut", cut, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+          return false;
+      }
 
       if (!taint_flow.append(ObjectValue(*node)))
         return false;

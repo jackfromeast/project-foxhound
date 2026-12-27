@@ -191,6 +191,8 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
   // Wrap all taint ranges of the string.
   RootedValueVector ranges(cx);
   for (const TaintRange& taint_range : str->taint()) {
+    if (IsRangeOfNames(taint_range)) continue;
+
     RootedObject range(cx, JS_NewObject(cx, nullptr));
     if(!range)
       return false;

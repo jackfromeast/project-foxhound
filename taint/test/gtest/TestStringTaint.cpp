@@ -113,21 +113,76 @@ TEST(TaintNode, SinkTaintLeavesOutOnlyCompareOnlyRanges)
   SafeStringTaint taint;
   taint.append(TaintRange(0, 4, TaintFlow(Source("MessageEvent.origin"))));
   taint.append(TaintRange(4, 8, forwarded));
-  EXPECT_TRUE(IsCompareOnlyRange(*taint.begin()));
-  EXPECT_FALSE(IsCompareOnlyRange(*(taint.begin() + 1)));
-  EXPECT_TRUE(HasCompareOnlyRange(taint));
+  EXPECT_TRUE(IsHiddenFromSinks(*taint.begin()));
+  EXPECT_FALSE(IsHiddenFromSinks(*(taint.begin() + 1)));
+  EXPECT_TRUE(HasRangeHiddenFromSinks(taint));
   EXPECT_TRUE(HasSinkTaint(taint));
   EXPECT_EQ(kCompareOnlySourceMask | AttackerSourceBit("MessageEvent"),
             CollectSourceMask(taint));
 
   SafeStringTaint originOnly = Tainted("MessageEvent.origin", 0, 4);
-  EXPECT_TRUE(HasCompareOnlyRange(originOnly));
+  EXPECT_TRUE(HasRangeHiddenFromSinks(originOnly));
   EXPECT_FALSE(HasSinkTaint(originOnly));
 
   SafeStringTaint attacker = Tainted("location.hash", 0, 4);
-  EXPECT_FALSE(HasCompareOnlyRange(attacker));
+  EXPECT_FALSE(HasRangeHiddenFromSinks(attacker));
   EXPECT_TRUE(HasSinkTaint(attacker));
   EXPECT_FALSE(HasSinkTaint(SafeStringTaint()));
+}
+
+// JSON.stringify leaves the flow of the names of an object on its brace.
+TEST(TaintNode, AStepOfNamesHidesTheFlowBeforeIt)
+{
+  TaintFlow names(Source("location.hash"));
+  names.extend(TaintOperation("split"));
+  TaintFlow brace =
+      TaintFlow::extend(names, TaintOperation(kNamesOperation.data()));
+  brace.extend(TaintOperation("JSON.stringify"));
+
+  SafeStringTaint text;
+  text.append(TaintRange(0, 1, brace));
+  EXPECT_EQ(0u, CollectSourceMask(text));
+  EXPECT_EQ(0u, CollectAttackerSourceMask(text));
+  EXPECT_TRUE(IsRangeOfNames(*text.begin()));
+  EXPECT_FALSE(HasSinkTaint(text));
+  std::string steps;
+  for (const TaintNode& node : brace) {
+    steps += node.operation().name();
+  }
+  EXPECT_EQ("JSON.stringify", steps);
+
+  // The flow of the names is still there, with the steps since then.
+  EXPECT_EQ(AttackerSourceBit("location.hash"), brace.sourcesOfNames());
+  steps.clear();
+  for (const TaintNode& node : brace.flowOfNames()) {
+    steps += std::string(node.operation().name()) + " ";
+  }
+  EXPECT_EQ("JSON.stringify split location.hash ", steps);
+  EXPECT_FALSE(names.flowOfNames());
+
+  // A flow that is copied node by node keeps the step.
+  EXPECT_EQ(brace.sourcesOfNames(),
+            TaintFlow::append(TaintFlow(), brace).sourcesOfNames());
+
+  // The storage marks the whole text, and the brace with it.
+  brace.extend(Source("localStorage.getItem"));
+  EXPECT_EQ(AttackerSourceBit("localStorage.getItem"),
+            brace.head()->attackerSourceMask());
+  EXPECT_FALSE(IsRangeOfNames(TaintRange(0, 1, brace)));
+  EXPECT_EQ(AttackerSourceBit("localStorage.getItem") |
+                AttackerSourceBit("location.hash"),
+            brace.sourcesOfNames());
+}
+
+// So that no record shows a text with the names of a cookie.
+TEST(TaintNode, AStepOfNamesKeepsTheMaskOfACookie)
+{
+  TaintFlow brace(Source("document.cookie"));
+  brace.extend(Source("location.hash"));
+  brace.extend(TaintOperation(kNamesOperation.data()));
+  EXPECT_EQ(AttackerSourceBit("document.cookie"),
+            brace.head()->attackerSourceMask());
+  EXPECT_TRUE(IsRangeOfNames(TaintRange(0, 1, brace)));
 }
 
 TEST(StringTaint, EmptyByDefault)

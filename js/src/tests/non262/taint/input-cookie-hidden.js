@@ -124,7 +124,7 @@ function namesOfACookie() {
     [() => ({[cookie("sid")]: 1, [input("view")]: 2}), "view"],
     [() => ({[input("view")]: 2, [cookie("sid")]: 1}), "view"],
     [() => Object.assign({[input("view")]: 2}, {[cookie("sid")]: 1}), "view"],
-    [() => again({[input("view")]: 2, [cookie("sid")]: 1}), ""],
+    [() => again({[input("view")]: 2, [cookie("sid")]: 1}), "view"],
     [() => deserialize(serialize({[input("view")]: 2, [cookie("sid")]: 1})), ""],
   ]) {
     const object = make();

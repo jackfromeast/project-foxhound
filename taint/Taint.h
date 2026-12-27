@@ -116,6 +116,12 @@ class TaintLocation {
   std::u16string function_;
 };
 
+// Foxhound: the step that JSON.stringify gives the flow of the names of an
+// object when it leaves this flow on the brace of the object. The names have no
+// taint, and the engine wrote the brace itself, so nothing but JSON.parse is
+// told of the sources before this step.
+inline constexpr std::string_view kNamesOperation = "JSON.stringify.names";
+
 /*
  * An operation performed on tainted data.
  *
@@ -164,6 +170,10 @@ class TaintOperation {
   // move are texts and positions, which change from round to round of a loop.
   bool isSameStepAs(const TaintOperation& other) const;
 
+  // Whether the flow before this step is that of the names of an object
+  // (kNamesOperation).
+  bool isOfNames() const { return isOfNames_; }
+
   static void dump(const TaintOperation& op);
 
  private:
@@ -182,6 +192,8 @@ class TaintOperation {
   // How many of its first operands make a move the same step as another one, or
   // -1 for an operation that does not only move text.
   int8_t stepOperands_ = StepOperands(name_);
+
+  bool isOfNames_ = name_ == kNamesOperation;
 
   TaintLocation location_;
 };
@@ -228,7 +240,10 @@ class TaintNode {
   inline uint32_t compareOnlySourceMask() const;
 
   // Both masks as cached. A child's mask starts from its parent's.
-  uint32_t sourceMask() const { return sourceMask_; }
+  inline uint32_t sourceMask() const;
+
+  // Whether a step of kNamesOperation is on this node's ancestry chain.
+  inline bool hasNames() const;
 
   // Whether the node also stands for all further rounds of its operation
   // (TaintFlow::extend).
@@ -289,8 +304,9 @@ inline constexpr std::string_view kAttackerSources[] = {
     "window.name",
 };
 
-static_assert(std::size(kAttackerSources) <= 31,
-              "kAttackerSources must leave bit 31 to compare-only sources");
+static_assert(std::size(kAttackerSources) <= 30,
+              "kAttackerSources must leave bit 31 to compare-only sources and "
+              "bit 30 to the names of an object");
 static_assert(std::is_sorted(std::begin(kAttackerSources),
                              std::end(kAttackerSources)),
               "kAttackerSources must be sorted");
@@ -329,6 +345,18 @@ constexpr uint32_t CompareOnlySourceBit(std::string_view name) noexcept {
   const auto* end = std::end(kCompareOnlySources);
   const auto* it = std::lower_bound(begin, end, name);
   return it != end && *it == name ? kCompareOnlySourceMask : 0u;
+}
+
+// Foxhound: the bit of a TaintNode's mask that tells of kNamesOperation. It is
+// no source.
+inline constexpr uint32_t kNamesMask = uint32_t{1} << 30;
+
+inline uint32_t TaintNode::sourceMask() const {
+  return sourceMask_ & ~kNamesMask;
+}
+
+inline bool TaintNode::hasNames() const {
+  return (sourceMask_ & kNamesMask) != 0u;
 }
 
 inline uint32_t TaintNode::attackerSourceMask() const {
@@ -395,7 +423,7 @@ static_assert(AttackerSourceBit("StorageEvent") != 0u &&
  */
 class TaintFlow {
  private:
-  // Iterate over the nodes in this flow.
+  // Iterate over the nodes in this flow. A step of kNamesOperation ends it.
   //
   // Note: The iterator does not increment the reference count. Instead, the
   // caller must ensure that the TaintFlow instance is alive during the
@@ -473,6 +501,11 @@ class TaintFlow {
 
   // Constructs a new taint node as child of the head node in this flow and
   // returns a new taint flow starting at that node.
+  // Foxhound: the sources of the names that a step of kNamesOperation in this
+  // flow stands for, and their flow with the steps since then.
+  uint32_t sourcesOfNames() const;
+  TaintFlow flowOfNames() const;
+
   static TaintFlow extend(const TaintFlow& flow, TaintOperation operation);
 
   // Append two taint flows together
@@ -898,15 +931,18 @@ uint32_t CollectCompareOnlySourceMask(const StringTaint& taint);
 // |taint|, in one pass.
 uint32_t CollectSourceMask(const StringTaint& taint);
 
-// Foxhound: whether |range| carries a compare-only source and no attacker
-// source. Sink reports leave such a range out.
-bool IsCompareOnlyRange(const TaintRange& range);
+// Foxhound: whether all that |range| tells is the flow of the names of an
+// object, on a brace that JSON.stringify wrote.
+bool IsRangeOfNames(const TaintRange& range);
 
-// Foxhound: whether some range of |taint| is compare-only.
-bool HasCompareOnlyRange(const StringTaint& taint);
+// Foxhound: whether sink reports leave |range| out: it carries a compare-only
+// source and no attacker source, or is one of names.
+bool IsHiddenFromSinks(const TaintRange& range);
 
-// Foxhound: whether some range of |taint| is not compare-only, so that a sink
-// report would keep it.
+// Foxhound: whether sink reports leave out some range of |taint|.
+bool HasRangeHiddenFromSinks(const StringTaint& taint);
+
+// Foxhound: whether sink reports keep some range of |taint|.
 bool HasSinkTaint(const StringTaint& taint);
 
 /*

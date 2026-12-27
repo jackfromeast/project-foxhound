@@ -172,7 +172,7 @@ void TaintFoxReport(JSContext* cx, const char* msg);
 
 // Removes the ranges that only compare records use: those with a compare-only
 // source and no attacker source. A range with both keeps its attacker flow.
-void StripCompareOnlyTaint(StringTaint& taint);
+void StripTaintHiddenFromSinks(StringTaint& taint);
 
 }  // namespace JS
 

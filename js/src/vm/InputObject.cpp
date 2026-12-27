@@ -720,9 +720,9 @@ static const InputObjectMetadata* FindInputKeyMark(JSObject* obj) {
                                                                   : nullptr;
 }
 
-bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow) {
+bool js::LookupFlowOfEveryKey(JSObject* obj, TaintFlow* outFlow) {
   const InputObjectMetadata* meta = FindInputKeyMark(obj);
-  if (meta) {
+  if (meta && meta->isEveryKeyInput) {
     *outFlow = FlowOfMark(*meta);
   }
   return outFlow->head() != nullptr;

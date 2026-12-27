@@ -149,9 +149,13 @@ namespace {
 
 // The compare-only bit is inherited like the attacker bits, so that it
 // survives every string derived from a compare-only source.
-uint32_t ComputeSourceMask(const TaintNode* parent,
+uint32_t ComputeSourceMask(uint32_t mask,
                            const TaintOperation& operation) noexcept {
-  uint32_t mask = parent ? parent->sourceMask() : 0u;
+  if (operation.isOfNames()) {
+    // The names are not marked in the text, so that it counts as one of a
+    // cookie when they are.
+    return kNamesMask | (mask & kSecretAttackerSourceMask);
+  }
   if (operation.isSource()) {
     mask |= AttackerSourceBit(operation.name()) |
             CompareOnlySourceBit(operation.name());
@@ -165,7 +169,8 @@ TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation,
                      bool repeats)
     : parent_(parent),
       refcount_(1),
-      sourceMask_(ComputeSourceMask(parent, *operation)),
+      sourceMask_(
+          ComputeSourceMask(parent ? parent->sourceMask_ : 0u, *operation)),
       repeats_(repeats),
       operation_(std::move(operation)) {
   COUNT_CTOR(TaintNode);
@@ -200,18 +205,32 @@ uint32_t CollectSourceMask(const StringTaint& taint) {
   return mask;
 }
 
-bool IsCompareOnlyRange(const TaintRange& range) {
+bool IsRangeOfNames(const TaintRange& range) {
   const TaintNode* head = range.flow().head();
-  return head && head->compareOnlySourceMask() != 0u &&
-         head->attackerSourceMask() == 0u;
+  if (!head || !head->hasNames()) {
+    return false;
+  }
+  for (const TaintNode& node : range.flow()) {
+    if (node.operation().isSource()) {
+      return false;
+    }
+  }
+  return true;
 }
 
-bool HasCompareOnlyRange(const StringTaint& taint) {
+bool IsHiddenFromSinks(const TaintRange& range) {
+  const TaintNode* head = range.flow().head();
+  return head && ((head->compareOnlySourceMask() != 0u &&
+                   head->attackerSourceMask() == 0u) ||
+                  IsRangeOfNames(range));
+}
+
+bool HasRangeHiddenFromSinks(const StringTaint& taint) {
   if (!taint.hasTaint()) {
     return false;
   }
   for (const TaintRange& range : taint) {
-    if (IsCompareOnlyRange(range)) {
+    if (IsHiddenFromSinks(range)) {
       return true;
     }
   }
@@ -223,7 +242,7 @@ bool HasSinkTaint(const StringTaint& taint) {
     return false;
   }
   for (const TaintRange& range : taint) {
-    if (!IsCompareOnlyRange(range)) {
+    if (!IsHiddenFromSinks(range)) {
       return true;
     }
   }
@@ -302,7 +321,13 @@ void TaintNode::release() {
 
 TaintNode::~TaintNode() { COUNT_DTOR(TaintNode); }
 
-TaintFlow::Iterator::Iterator(TaintNode* head) : current_(head) {}
+// Null in place of a step of kNamesOperation, which ends an iteration.
+static TaintNode* UnlessOfNames(TaintNode* node) {
+  return node && node->operation().isOfNames() ? nullptr : node;
+}
+
+TaintFlow::Iterator::Iterator(TaintNode* head)
+    : current_(UnlessOfNames(head)) {}
 
 TaintFlow::Iterator::Iterator() : current_(nullptr) {}
 
@@ -310,7 +335,7 @@ TaintFlow::Iterator::Iterator(const Iterator& other)
     : current_(other.current_) {}
 
 TaintFlow::Iterator& TaintFlow::Iterator::operator++() {
-  current_ = current_->parent();
+  current_ = UnlessOfNames(current_->parent());
   return *this;
 }
 
@@ -457,14 +482,43 @@ TaintFlow TaintFlow::extend(const TaintFlow& flow, TaintOperation operation) {
   return extended;
 }
 
+uint32_t TaintFlow::sourcesOfNames() const {
+  uint32_t mask = 0u;
+  TaintNode* node = head_;
+  for (; node && !node->operation().isOfNames(); node = node->parent()) {
+    if (node->operation().isSource()) {
+      mask |= AttackerSourceBit(node->operation().name());
+    }
+  }
+  return node && node->parent() ? mask | node->parent()->attackerSourceMask()
+                                : 0u;
+}
+
+TaintFlow TaintFlow::flowOfNames() const {
+  std::vector<const TaintNode*> steps;
+  TaintNode* node = head_;
+  for (; node && !node->operation().isOfNames(); node = node->parent()) {
+    steps.push_back(node);
+  }
+  if (!node || !node->parent()) {
+    return TaintFlow();
+  }
+  node->parent()->addref();
+  TaintFlow flow(node->parent());
+  for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
+    flow.addNode((*it)->sharedOperation(), (*it)->repeats());
+  }
+  return flow;
+}
+
 TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
   TaintFlow outFlow(first);
 
   // A vector rather than a std::stack: the latter is deque backed and
   // allocates a full chunk even for very short flows.
   std::vector<const TaintNode*> nodes;
-  for (const TaintNode& node : second) {
-    nodes.push_back(&node);
+  for (TaintNode* node = second.head(); node; node = node->parent()) {
+    nodes.push_back(node);
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
     outFlow.addNode((*it)->sharedOperation(), (*it)->repeats());

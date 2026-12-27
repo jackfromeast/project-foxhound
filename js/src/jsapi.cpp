@@ -5525,16 +5525,16 @@ static JSString* CopyWithTaint(JSContext* cx, JS::Handle<JSLinearString*> linear
   return copy;
 }
 
-// A copy of str without the ranges that only compare records use, or nullptr
-// on failure, which leaves an exception pending. The page's own string keeps
+// A copy of str without the ranges that sink reports leave out, or nullptr on
+// failure, which leaves an exception pending. The page's own string keeps
 // them, so later comparisons of it still record.
-static JSString* CompareOnlyStrippedCopy(JSContext* cx, JS::HandleString str) {
+static JSString* CopyWithSinkTaint(JSContext* cx, JS::HandleString str) {
   JS::Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
   if (!linear) {
     return nullptr;
   }
   SafeStringTaint taint(linear->taint());
-  JS::StripCompareOnlyTaint(taint);
+  JS::StripTaintHiddenFromSinks(taint);
   return CopyWithTaint(cx, linear, taint);
 }
 
@@ -5728,17 +5728,17 @@ static bool ReportTaintSink(JSContext* cx, JS::HandleString str,
     return false;
   }
   // Foxhound: compare-only taint, such as MessageEvent.origin, is for compare
-  // records only. The report starts from a copy without its ranges, and
-  // everything below but the in-place step on the page's string works on that
-  // copy. A copy that cannot be made drops the report rather than send those
-  // ranges.
+  // records only, and that of names for JSON.parse. The report starts from a
+  // copy without its ranges, and everything below but the in-place step on the
+  // page's string works on that copy. A copy that cannot be made drops the
+  // report rather than send those ranges.
   JS::RootedString base(cx, str);
-  bool compareOnly = str->isTainted() && HasCompareOnlyRange(str->taint());
-  if (compareOnly) {
+  bool hasHidden = str->isTainted() && HasRangeHiddenFromSinks(str->taint());
+  if (hasHidden) {
     if (!js::IsTaintSinkActive(sink)) {
       return false;
     }
-    base = CompareOnlyStrippedCopy(cx, str);
+    base = CopyWithSinkTaint(cx, str);
     if (!base) {
       JS_ClearPendingException(cx);
       return false;
@@ -5756,7 +5756,7 @@ static bool ReportTaintSink(JSContext* cx, JS::HandleString str,
   if (!tainted && !maybeCanary) {
     return false;
   }
-  if (!compareOnly && !js::IsTaintSinkActive(sink)) {
+  if (!hasHidden && !js::IsTaintSinkActive(sink)) {
     return false;
   }
 

@@ -170,6 +170,8 @@ struct InputObjectMetadata {
   // The keys whose flow is known, or null.
   RefPtr<InputNames> names;
 
+  // Notes that |flow| can have chosen each key.
+  void addEveryKey(const TaintFlow& flow) { addFlow(flow, true, true); }
   // Adds a key that an input wrote. One that is not |isNew| stays that of
   // whoever wrote it before.
   void addKey(JS::Zone* zone, const InputNameText& key,
@@ -282,31 +284,6 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
   return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via, isNewKey);
 }
 
-// Adds the sources |found| of a flow. |flow| stays the first one, or the first
-// of a secret, which no record shows.
-inline void AccumulateInputFlow(uint32_t found, const TaintFlow& candidate,
-                                uint32_t* mask, TaintFlow* flow) {
-  if (found == 0u) {
-    return;
-  }
-  *mask |= found;
-  if (!flow->head() ||
-      ((found & kSecretAttackerSourceMask) != 0u &&
-       (flow->head()->attackerSourceMask() & kSecretAttackerSourceMask) ==
-           0u)) {
-    *flow = candidate;
-  }
-}
-
-inline void AccumulateInputTaint(const StringTaint& taint, uint32_t* mask,
-                                 TaintFlow* flow) {
-  if (MOZ_UNLIKELY(taint.hasTaint())) {
-    TaintFlow candidate;
-    AccumulateInputFlow(CollectAttackerSourceMask(taint, &candidate), candidate,
-                        mask, flow);
-  }
-}
-
 // Whether |v| can be an input that a mark tells of.
 inline bool IsTaintedText(const Value& v) {
   return MOZ_UNLIKELY(v.isString() && v.toString()->isTainted());
@@ -358,8 +335,9 @@ class MOZ_STACK_CLASS InputMarkOfCopy {
 
 TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
 
-// The flow of the mark of |obj|, if an attacker can have chosen a name.
-bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
+// The flow of an input that can have chosen each name of |obj|, if there is
+// one.
+bool LookupFlowOfEveryKey(JSObject* obj, TaintFlow* outFlow);
 
 // The taint of the names that a listing of an object gives, such as
 // Object.keys. Each flow gets the step of the listing once, when the first name

@@ -166,11 +166,9 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
 
     case '{':
       // Who wrote the brace could have written any name after it.
-      if constexpr (requires { parser->handler.jsonKeyMask; }) {
+      if constexpr (requires { parser->handler.inputNames; }) {
         if (const TaintFlow* flow = mTaint.at(current - begin)) {
-          AccumulateInputFlow(flow->head()->attackerSourceMask(), *flow,
-                              &parser->handler.jsonKeyMask,
-                              &parser->handler.jsonKeyFlow);
+          parser->handler.noteInputBrace(*flow, parser->stack.length() + 1);
         }
       }
       current++;
@@ -662,8 +660,8 @@ JSONFullParseHandlerAnyChar::JSONFullParseHandlerAnyChar(
       parseType(other.parseType),
       jsonAttackerMask(other.jsonAttackerMask),
       jsonRepresentativeFlow(other.jsonRepresentativeFlow),
-      jsonKeyMask(other.jsonKeyMask),
-      jsonKeyFlow(other.jsonKeyFlow),
+      marksObjects(other.marksObjects),
+      inputNames(std::move(other.inputNames)),
       gcHeap(cx, 1),
       freeElements(std::move(other.freeElements)),
       freeProperties(std::move(other.freeProperties)) {}
@@ -676,6 +674,104 @@ JSONFullParseHandlerAnyChar::~JSONFullParseHandlerAnyChar() {
   for (size_t i = 0; i < freeProperties.length(); i++) {
     js_delete(freeProperties[i]);
   }
+}
+
+const TaintFlow& JSONFullParseHandlerAnyChar::InputNamesOfText::withStep(
+    const TaintFlow& flow) {
+  TaintNode* head = flow.head();
+  for (const Flow& known : flows) {
+    TaintNode* other = known.before.head();
+    // The ranges of a text have a node of their own for each step that the text
+    // took as a whole.
+    if (other == head ||
+        (other && other->parent() == head->parent() &&
+         other->sharedOperation() == head->sharedOperation())) {
+      return known.after;
+    }
+  }
+  Flow& oldest = flows[oldestFlow];
+  oldestFlow = (oldestFlow + 1) % std::size(flows);
+  oldest.before = flow;
+  oldest.after = flow;
+  return oldest.after.extend(step);
+}
+
+bool JSONFullParseHandlerAnyChar::prepareInputNames(uint32_t sources) {
+  if (sources == 0u || parseType != ParseType::JSONParse ||
+      !InputObjectsEnabled()) {
+    return false;
+  }
+  if (!inputNames) {
+    TaintOperation step = TaintOperationFromContext(cx, "JSON.parse");
+    inputNames = js::MakeUnique<InputNamesOfText>();
+    if (!inputNames) {
+      return false;
+    }
+    inputNames->step = std::make_shared<const TaintOperation>(std::move(step));
+    marksObjects = true;
+  }
+  return true;
+}
+
+InputObjectMetadata* JSONFullParseHandlerAnyChar::inputObjectAt(size_t depth) {
+  auto& open = inputNames->open;
+  if (open.empty() || open.back().depth != depth) {
+    MOZ_ASSERT_IF(!open.empty(), open.back().depth < depth);
+    if (!open.emplaceBack(depth)) {
+      return nullptr;
+    }
+  }
+  return &open.back().mark;
+}
+
+void JSONFullParseHandlerAnyChar::noteInputBrace(const TaintFlow& flow,
+                                                 size_t depth) {
+  // The flow of the names that JSON.stringify left there, or of whoever wrote
+  // the brace.
+  const bool ofNames = flow.head()->hasNames();
+  const uint32_t sources =
+      ofNames ? flow.sourcesOfNames() : flow.head()->attackerSourceMask();
+  if (!prepareInputNames(sources)) {
+    return;
+  }
+  if (InputObjectMetadata* mark = inputObjectAt(depth)) {
+    if (inputNames->braceSources != sources) {
+      inputNames->braceSources = sources;
+      inputNames->braceFlow =
+          inputNames->withStep(ofNames ? flow.flowOfNames() : flow);
+    }
+    mark->addEveryKey(inputNames->braceFlow);
+  }
+}
+
+void JSONFullParseHandlerAnyChar::noteInputName(JSAtom* name,
+                                                const StringTaint& taint,
+                                                size_t depth) {
+  SafeStringTaint parsed;
+  for (const TaintRange& range : taint) {
+    if (range.flow().head()->attackerSourceMask() != 0u) {
+      parsed.append(TaintRange(range.begin(), range.end(),
+                               inputNames->withStep(range.flow())));
+    }
+  }
+  if (InputObjectMetadata* mark = inputObjectAt(depth)) {
+    mark->addKey(cx->zone(), InputNameText::of(name), parsed, true);
+  }
+}
+
+bool JSONFullParseHandlerAnyChar::markInputObject(HandleObject obj,
+                                                  size_t depth) {
+  // Each object of a text with an input counts as one that can hold it.
+  InputObjectMetadata mark;
+  mark.representativeFlow = jsonRepresentativeFlow;
+  if (inputNames && !inputNames->open.empty() &&
+      inputNames->open.back().depth == depth) {
+    mark = std::move(inputNames->open.back().mark);
+    inputNames->open.popBack();
+  }
+  mark.taintSourceMask |= jsonAttackerMask;
+  mark.via = InputMarkVia::JsonParse;
+  return MarkInputObject(cx, obj, std::move(mark));
 }
 
 inline bool JSONFullParseHandlerAnyChar::objectOpen(
@@ -747,16 +843,8 @@ inline bool JSONFullParseHandlerAnyChar::finishObject(
     return false;
   }
 
-  if (jsonAttackerMask != 0) {
-    InputObjectMetadata mark;
-    mark.taintSourceMask = jsonAttackerMask;
-    mark.via = InputMarkVia::JsonParse;
-    mark.hasInputKey = mark.isEveryKeyInput = jsonKeyMask != 0u;
-    mark.representativeFlow =
-        jsonKeyMask != 0u ? jsonKeyFlow : jsonRepresentativeFlow;
-    if (!MarkInputObject(cx, obj, std::move(mark))) {
-      return false;
-    }
+  if (MOZ_UNLIKELY(marksObjects) && !markInputObject(obj, stack.length())) {
+    return false;
   }
 
   vp.setObject(*obj);
@@ -907,8 +995,11 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
 
   JSString* str;
   if constexpr (ST == JSONStringType::PropertyName) {
-    AccumulateInputTaint(taint, &this->jsonKeyMask, &this->jsonKeyFlow);
+    const bool isInput = this->isInputName(taint);
     str = AtomizeChars(cx, start.get(), length);
+    if (str && isInput) {
+      this->noteInputName(&str->asAtom(), taint, parser->stack.length());
+    }
   } else {
     str = NewStringCopyN<CanGC>(cx, start.get(), length, gcHeap);
   }
@@ -945,9 +1036,12 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
 
   JSString* str;
   if constexpr (ST == JSONStringType::PropertyName) {
-    AccumulateInputTaint(builder.buffer.taint(), &this->jsonKeyMask,
-                         &this->jsonKeyFlow);
+    const SafeStringTaint taint = builder.buffer.taint().safeCopy();
+    const bool isInput = this->isInputName(taint);
     str = builder.buffer.finishAtom();
+    if (str && isInput) {
+      this->noteInputName(&str->asAtom(), taint, parser->stack.length());
+    }
   } else {
     str = builder.buffer.finishString(gcHeap);
   }

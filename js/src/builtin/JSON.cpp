@@ -288,6 +288,21 @@ class StringifyContext {
   // Where the last of these ended, as long as only separators of a list follow.
   // A list of numbers then has one range and not one for each of them.
   size_t cookieEnd = 0;
+
+  // Foxhound: |flow| of the keys of an object as its brace carries it. Objects
+  // of one input, such as the rows of a list, share it.
+  const TaintFlow& flowOfNames(const TaintFlow& flow) {
+    if (keyFlow != flow) {
+      keyFlow = flow;
+      braceFlow =
+          TaintFlow::extend(flow, TaintOperation(kNamesOperation.data()));
+    }
+    return braceFlow;
+  }
+
+ private:
+  TaintFlow keyFlow;
+  TaintFlow braceFlow;
 };
 
 } /* anonymous namespace */
@@ -525,11 +540,15 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
   LookupCookieFlow(obj, &scx->cookieFlow);
   scx->cookieEnd = 0;
 
-  // The brace carries the taint of an attacker's keys, which JSON.parse marks
-  // the object by.
-  TaintFlow inputKeyFlow;
-  if (LookupInputKeyFlow(obj, &inputKeyFlow)
-          ? !scx->sb.append(u'{', inputKeyFlow)
+  // The names that an input wrote have their taint in the text. When an input
+  // can have chosen each name, also the brace has its flow, which JSON.parse
+  // marks the object by and nobody else sees.
+  Maybe<InputNameTaints> nameTaints;
+  LookupInputNames(obj, &nameTaints, nullptr);
+  TaintFlow everyKeyFlow;
+  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+              LookupFlowOfEveryKey(obj, &everyKeyFlow)
+          ? !scx->sb.append(u'{', scx->flowOfNames(everyKeyFlow))
           : !scx->sb.append('{')) {
     return false;
   }
@@ -614,6 +633,13 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
     JSString* s = IdToString(cx, id);
     if (!s) {
       return false;
+    }
+    if (MOZ_UNLIKELY(nameTaints.isSome())) {
+      objValue = StringValue(s);
+      if (!AddTaintOfName(cx, &objValue, *nameTaints)) {
+        return false;
+      }
+      s = objValue.toString();
     }
 
     scx->cookieEnd = 0;

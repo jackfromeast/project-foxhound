@@ -81,19 +81,32 @@ TaintOperation::TaintOperation(const char* name) : name_(name) {}
 TaintOperation::TaintOperation(const char* name, TaintLocation location)
     : name_(name), location_(std::move(location)) {}
 
-bool TaintOperation::OnlyMovesText(std::string_view name) {
-  constexpr std::string_view kMoves[] = {"Array.join", "concat", "function",
-                                         "slice",      "split",  "substr",
-                                         "substring"};
-  return std::find(std::begin(kMoves), std::end(kMoves), name) !=
-         std::end(kMoves);
+int8_t TaintOperation::StepOperands(std::string_view name) {
+  // A call has the name of the function, its script, the number of the argument
+  // and how many there are. A split and a join begin with their separator.
+  constexpr std::pair<std::string_view, int8_t> kMoves[] = {
+      {"Array.join", 1}, {"concat", 0}, {"function", 4}, {"slice", 0},
+      {"split", 1},      {"substr", 0}, {"substring", 0}};
+  for (const auto& [move, operands] : kMoves) {
+    if (move == name) {
+      return operands;
+    }
+  }
+  return -1;
 }
 
-bool TaintOperation::isAtPlaceOf(const TaintOperation& other) const {
-  return location_.line() == other.location_.line() &&
-         location_.pos() == other.location_.pos() && name_ == other.name_ &&
-         location_.scriptHash() == other.location_.scriptHash() &&
-         location_.filename() == other.location_.filename();
+bool TaintOperation::isSameStepAs(const TaintOperation& other) const {
+  if (location_.line() != other.location_.line() ||
+      location_.pos() != other.location_.pos() || name_ != other.name_ ||
+      location_.scriptHash() != other.location_.scriptHash() ||
+      location_.filename() != other.location_.filename()) {
+    return false;
+  }
+  const auto endOf = [this](const std::vector<std::u16string>& operands) {
+    return operands.begin() + std::min<size_t>(stepOperands_, operands.size());
+  };
+  return std::equal(arguments_.begin(), endOf(arguments_),
+                    other.arguments_.begin(), endOf(other.arguments_));
 }
 
 #ifdef DEBUG
@@ -378,24 +391,30 @@ const TaintOperation& TaintFlow::source() const {
   return source->operation();
 }
 
-uint32_t TaintFlow::countAtPlace(const TaintOperation& operation,
-                                 uint32_t most) const {
-  uint32_t count = 0;
-  uint32_t left = 64;
-  for (TaintNode* node = head_; node && left > 0 && count < most;
+TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
+  if (!operation->movesText()) {
+    return addNode(std::move(operation), false);
+  }
+  // The last of kRounds same steps stands for all further ones. Only the steps
+  // since the newest one that is no move count, so that the order stays true:
+  // code that runs again after a decoder leaves its steps again. A loop with
+  // more than kSteps steps in a round is not found.
+  constexpr uint32_t kRounds = 4;
+  constexpr uint32_t kSteps = 24;
+  uint32_t rounds = 1;
+  uint32_t left = (kRounds - 1) * kSteps;
+  for (TaintNode* node = head_;
+       node && left > 0 && rounds < kRounds && node->operation().movesText();
        node = node->parent()) {
     left--;
-    count += node->operation().isAtPlaceOf(operation);
+    if (node->operation().isSameStepAs(*operation)) {
+      if (node->repeats()) {
+        return *this;
+      }
+      rounds++;
+    }
   }
-  return count;
-}
-
-TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
-  constexpr uint32_t kRounds = 2;
-  const uint32_t rounds =
-      operation->movesText() ? countAtPlace(*operation, kRounds + 1) : 0;
-  return rounds > kRounds ? *this
-                          : addNode(std::move(operation), rounds == kRounds);
+  return addNode(std::move(operation), rounds == kRounds);
 }
 
 TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, bool repeats) {

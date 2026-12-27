@@ -157,15 +157,17 @@ class TaintOperation {
 
   // Whether the operation only moves text, such as a join or a slice. Every
   // other one changes the characters or tests them.
-  bool movesText() const { return movesText_; }
+  bool movesText() const { return stepOperands_ >= 0; }
 
-  // Whether both ran the same operation at the same place in the code.
-  bool isAtPlaceOf(const TaintOperation& other) const;
+  // Whether both are the same step: the same operation at the same place in the
+  // code, with the same function or the same separator. The other operands of a
+  // move are texts and positions, which change from round to round of a loop.
+  bool isSameStepAs(const TaintOperation& other) const;
 
   static void dump(const TaintOperation& op);
 
  private:
-  static bool OnlyMovesText(std::string_view name);
+  static int8_t StepOperands(std::string_view name);
 
   // The operation name is owned by this instance. It will be copied from the
   // argument string during construction.
@@ -177,7 +179,9 @@ class TaintOperation {
   // Is this Operation a Source
   bool source_ = false;
 
-  bool movesText_ = OnlyMovesText(name_);
+  // How many of its first operands make a move the same step as another one, or
+  // -1 for an operation that does not only move text.
+  int8_t stepOperands_ = StepOperands(name_);
 
   TaintLocation location_;
 };
@@ -437,10 +441,9 @@ class TaintFlow {
   // the newly constructed node as head of this taint flow.
   //
   // A loop that builds a text, such as `s += c`, would so add a node to every
-  // range of the text in every round, and all of them stay alive. So among the
-  // last nodes an operation that only moves text has three at one place. The
-  // third says that the operation repeats, and further rounds add none. The
-  // two joins of `a + text + b` stand at one place, so two are no loop.
+  // range of the text in every round, and all of them stay alive. So when a loop
+  // only moves text, the same step has four nodes. The fourth says that the step
+  // repeats, and further rounds add none (taint/docs/TaintFlow.md).
   TaintFlow& extend(SharedTaintOperation operation);
   TaintFlow& extend(TaintOperation operation);
 
@@ -477,9 +480,6 @@ class TaintFlow {
  private:
   struct UntrackedEmptyTag {};
   constexpr explicit TaintFlow(UntrackedEmptyTag) noexcept : head_(nullptr) {}
-
-  // How many of the last nodes hold |operation| at its place, up to |most|.
-  uint32_t countAtPlace(const TaintOperation& operation, uint32_t most) const;
 
   // Last (newest) node of this flow.
   TaintNode* head_;

@@ -31,7 +31,7 @@
       add_task(async function test_flow_in_a_worker() {
         location.hash = "a";
         const worker = new Worker(URL.createObjectURL(new Blob([WORKER])));
-        for (const rounds of [1, 2, 3, 4, 50]) {
+        for (const rounds of [1, 3, 4, 5, 50]) {
           const built = join({text: location.hash.slice(1)}, rounds);
           const flow = flowOf(built);
           worker.postMessage(built);

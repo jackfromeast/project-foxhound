@@ -4614,7 +4614,8 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
   }
   splits->ensureDenseInitializedLength(0, count + 1);
 
-  TaintOperation op = TaintOperationFromContext(cx, "split");
+  TaintOperation op("split", TaintLocationFromContext(cx),
+                    {std::u16string(1, patCh)});
 
   // Add substrings.
   uint32_t splitsIndex = 0;

@@ -257,7 +257,7 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   uint32_t next_line = 0;
   uint32_t next_pos = 0;
   uint32_t scriptStartline = 0;
-  TaintMd5 hash;
+  TaintMd5 hash{};
 
   RootedString function(cx);
 

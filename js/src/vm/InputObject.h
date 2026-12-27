@@ -60,7 +60,7 @@ inline constexpr uint32_t kMaxMarkedObjectsPerZone = 4096;
 // its names have no taint, and only what code asks for in vain tells that it is
 // a query.
 inline constexpr uint32_t kMaxInputKeyObjectsPerZone =
-    kMaxMarkedObjectsPerZone + 16384;
+    2 * kMaxMarkedObjectsPerZone;
 
 enum class InputMarkVia : uint8_t {
   Key,

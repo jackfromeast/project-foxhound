@@ -4,12 +4,12 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // A zone marks 4,096 objects that only hold an input as a value or whose names
-// come out of the storage. Behind them it has room for 16,384 objects with a key
+// come out of the storage. Behind them it has room for 4,096 objects with a key
 // that an attacker can have chosen, or with a value that a server wrote back.
 // What it leaves out is counted. The results of iterators take none of this room.
 
 const VALUES = 4096;
-const ALL = VALUES + 16384;
+const ALL = 2 * VALUES;
 
 const input = text => String.tainted(text, "location.search");
 

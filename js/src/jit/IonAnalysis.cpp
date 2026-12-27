@@ -1323,6 +1323,8 @@ bool jit::MarkLoadsUsedAsPropertyKeys(MIRGraph& graph) {
         idVal = ins->toIdToStringOrSymbol()->idVal();
       } else if (ins->isGuardSpecificAtom()) {
         idVal = ins->toGuardSpecificAtom()->input();
+      } else if (ins->isGuardSpecificUntaintedAtom()) {
+        idVal = ins->toGuardSpecificUntaintedAtom()->str();
       } else if (ins->isToHashableString()) {
         idVal = ins->toToHashableString()->input();
       } else if (ins->isToHashableValue()) {

@@ -4096,8 +4096,8 @@ AttachDecision HasPropIRGenerator::tryAttachSmallObjectVariableKey(
 
   writer.guardShape(objId, obj->shape());
   writer.guardNoDenseElements(objId);
-  guardKeyOfNoRecord(keyId);
   StringOperandId keyStrId = writer.guardToString(keyId);
+  guardKeyOfNoRecord(keyId);
   StringOperandId keyAtomId = writer.stringToAtom(keyStrId);
   writer.smallObjectVariableKeyHasOwnResult(keyAtomId, keyListObj,
                                             obj->shape());
@@ -10627,7 +10627,6 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
   }
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
-  guardKeyOfNoRecord(argId);
 
 #ifndef JS_CODEGEN_X86
   // Assume the hash key will likely always have the same type when attaching
@@ -10646,6 +10645,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
       }
       case ValueType::String: {
         StringOperandId strId = writer.guardToString(argId);
+        guardKeyOfNoRecord(argId);
         writer.setHasStringResult(objId, strId);
         break;
       }
@@ -10675,10 +10675,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
         MOZ_CRASH("Unexpected type");
     }
   } else {
+    guardKeyOfNoRecord(argId);
     writer.setHasResult(objId, argId);
   }
 #else
   // The optimized versions require too many registers on x86.
+  guardKeyOfNoRecord(argId);
   writer.setHasResult(objId, argId);
 #endif
 
@@ -10809,7 +10811,6 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
   }
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
-  guardKeyOfNoRecord(argId);
 
 #ifndef JS_CODEGEN_X86
   // Assume the hash key will likely always have the same type when attaching
@@ -10828,6 +10829,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
       }
       case ValueType::String: {
         StringOperandId strId = writer.guardToString(argId);
+        guardKeyOfNoRecord(argId);
         writer.mapHasStringResult(objId, strId);
         break;
       }
@@ -10857,10 +10859,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
         MOZ_CRASH("Unexpected type");
     }
   } else {
+    guardKeyOfNoRecord(argId);
     writer.mapHasResult(objId, argId);
   }
 #else
   // The optimized versions require too many registers on x86.
+  guardKeyOfNoRecord(argId);
   writer.mapHasResult(objId, argId);
 #endif
 
@@ -10905,7 +10909,6 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
   }
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
-  guardKeyOfNoRecord(argId);
 
 #ifndef JS_CODEGEN_X86
   // Assume the hash key will likely always have the same type when attaching
@@ -10924,6 +10927,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
       }
       case ValueType::String: {
         StringOperandId strId = writer.guardToString(argId);
+        guardKeyOfNoRecord(argId);
         writer.mapGetStringResult(objId, strId);
         break;
       }
@@ -10953,10 +10957,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
         MOZ_CRASH("Unexpected type");
     }
   } else {
+    guardKeyOfNoRecord(argId);
     writer.mapGetResult(objId, argId);
   }
 #else
   // The optimized versions require too many registers on x86.
+  guardKeyOfNoRecord(argId);
   writer.mapGetResult(objId, argId);
 #endif
 

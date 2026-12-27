@@ -1169,11 +1169,11 @@ bool WarpCacheIRTranspiler::emitGuardSpecificUntaintedAtom(
 
 bool WarpCacheIRTranspiler::emitGuardNotTaintedString(ValOperandId valueId) {
   MDefinition* value = getOperand(valueId);
-  if (value->type() != MIRType::Value && value->type() != MIRType::String) {
-    return true;
+  if (value->type() == MIRType::String) {
+    add(MGuardUntaintedString::New(alloc(), value));
+  } else if (value->type() == MIRType::Value) {
+    add(MGuardNotTaintedString::New(alloc(), value));
   }
-  auto* guard = MGuardNotTaintedString::New(alloc(), value);
-  add(guard);
   return true;
 }
 

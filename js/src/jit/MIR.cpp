@@ -7223,6 +7223,35 @@ MDefinition* MGuardSpecificAtom::foldsTo(TempAllocator& alloc) {
   return this;
 }
 
+// Foxhound: an atom carries no taint, and so no constant does.
+MDefinition* MGuardSpecificUntaintedAtom::foldsTo(TempAllocator& alloc) {
+  if (str()->isConstant() && str()->toConstant()->toString() == atom()) {
+    return str();
+  }
+  return this;
+}
+
+// The next two guards have no result, and so what they fold to has none.
+MDefinition* MGuardNotTaintedString::foldsTo(TempAllocator& alloc) {
+  MDefinition* input = value()->isBox() ? value()->toBox()->input() : value();
+  if (input->type() == MIRType::Value) {
+    return this;
+  }
+  if (input->type() == MIRType::String && !input->isConstant()) {
+    auto* guard = MGuardUntaintedString::New(alloc, input);
+    guard->setDependency(dependency());
+    return guard;
+  }
+  return MNop::New(alloc);
+}
+
+MDefinition* MGuardUntaintedString::foldsTo(TempAllocator& alloc) {
+  if (str()->isConstant()) {
+    return MNop::New(alloc);
+  }
+  return this;
+}
+
 MDefinition* MGuardSpecificSymbol::foldsTo(TempAllocator& alloc) {
   if (symbol()->isConstant()) {
     if (symbol()->toConstant()->toSymbol() == expected()) {

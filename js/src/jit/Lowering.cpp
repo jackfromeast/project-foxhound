@@ -5741,6 +5741,12 @@ void LIRGenerator::visitGuardNotTaintedString(MGuardNotTaintedString* ins) {
   add(guard, ins);
 }
 
+void LIRGenerator::visitGuardUntaintedString(MGuardUntaintedString* ins) {
+  auto* guard = new (alloc()) LGuardUntaintedString(useRegister(ins->str()));
+  assignSnapshot(guard, ins->bailoutKind());
+  add(guard, ins);
+}
+
 void LIRGenerator::visitRecordInputSwitch(MRecordInputSwitch* ins) {
   auto* lir = new (alloc()) LRecordInputSwitch(useBox(ins->value()));
   add(lir, ins);

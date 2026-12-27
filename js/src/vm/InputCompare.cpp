@@ -35,20 +35,8 @@ namespace {
 // Comparisons on storage and cookie values compare names that the page's own
 // storage or cookie code knows, so they are not recorded, except cookie values
 // while InputCompareCookies() holds.
-constexpr uint32_t kStorageAttackerSourceMask =
-    AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
-    AttackerSourceBit("document.cookie") |
-    AttackerSourceBit("localStorage.getItem") |
-    AttackerSourceBit("sessionStorage.getItem");
-static_assert(AttackerSourceBit("StorageEvent") != 0u &&
-                  AttackerSourceBit("cookieStore.get") != 0u &&
-                  AttackerSourceBit("document.cookie") != 0u &&
-                  AttackerSourceBit("localStorage.getItem") != 0u &&
-                  AttackerSourceBit("sessionStorage.getItem") != 0u,
-              "storage attacker sources must be in kAttackerSources");
-
 constexpr uint32_t kCompareSourceMask =
-    kValidAttackerSourceMask & ~kStorageAttackerSourceMask;
+    kValidAttackerSourceMask & ~kStoredSourceMask;
 
 // A string is an input when it carries one of these sources.
 constexpr uint32_t kInputSourceMask =

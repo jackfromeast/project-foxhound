@@ -3,13 +3,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// A zone marks 4,096 objects that only hold an input as a value, and further
-// objects with a key that an attacker can have chosen, or with a value that a
-// server wrote back, up to 16,384 in all. What it leaves out is counted. The
-// results of iterators take none of this room.
+// A zone marks 4,096 objects that only hold an input as a value or whose names
+// come out of the storage. Behind them it has room for 16,384 objects with a key
+// that an attacker can have chosen, or with a value that a server wrote back.
+// What it leaves out is counted. The results of iterators take none of this room.
 
 const VALUES = 4096;
-const ALL = 16384;
+const ALL = VALUES + 16384;
 
 const input = text => String.tainted(text, "location.search");
 
@@ -82,42 +82,68 @@ function keysAtAFullTableTest() {
 function keysTest() {
   withEmptyZone(() => {
     const held = arrayOf(VALUES, holder).concat(arrayOf(ALL - VALUES, parsed));
-    assertMarked(held, ALL, "at the limit of all");
+    assertMarked(held, ALL, "at the limit of both");
     assertMarked([parsed()], 0, "above it");
     assertEq(held.length, ALL);
   });
 }
 
-// A loop over a text makes a result for each character.
+// The rows of a cache, whose names come out of a stored text, never keep the
+// names of a query out.
+function storedRowsTest() {
+  const cache = JSON.stringify(arrayOf(ALL + 100, (_, id) => ({id})));
+  for (const source of ["localStorage.getItem", "document.cookie"]) {
+    withEmptyZone(() => {
+      const rows = JSON.parse(String.tainted(cache, source));
+      assertMarked(rows, VALUES, `rows from ${source}`);
+      const query = Object.fromEntries([[input("mode"), "x"]]);
+      assertMarked([query], 1, "a query behind them");
+      assertEq(Object.keys(query)[0].taint.length > 0, true, "its name has the taint");
+      setInputRecording(true);
+      query.redirect;
+      const asked = drainInputRecords().map(({kind, key}) => `${kind} ${key}`);
+      setInputRecording(false);
+      assertEq(asked.join(), "property redirect", "and what code asks it for is told");
+      assertEq(rows.length, ALL + 100);
+    });
+  }
+}
+
+// The result of an iterator gets no mark by its value, and any other object does.
 function iteratorsTest() {
-  const text = input("ab");
-  function* generate() {
-    yield text;
-  }
-  const iterators = {
-    String: text[Symbol.iterator](),
-    Array: [text][Symbol.iterator](),
-    Map: new Map([[1, text]]).values(),
-    Set: new Set([text]).values(),
-    matchAll: text.matchAll(/a/g),
-    generator: generate(),
-  };
-  for (const [name, iterator] of Object.entries(iterators)) {
-    const result = iterator.next();
-    assertEq(result.done, false, name);
-    assertEq(isInputObject(result), false, `the result of ${name}`);
-  }
-  assertEq(iterators.String.next().value.taint.length, 1, "its value has the taint");
+  withEmptyZone(() => {
+    const text = input("ab");
+    function* generate() {
+      yield text;
+    }
+    const iterators = {
+      String: text[Symbol.iterator](),
+      Array: [text][Symbol.iterator](),
+      Map: new Map([[1, text]]).values(),
+      Set: new Set([text]).values(),
+      matchAll: text.matchAll(/a/g),
+      generator: generate(),
+    };
+    for (const [name, iterator] of Object.entries(iterators)) {
+      const result = iterator.next();
+      assertEq(result.done, false, name);
+      assertEq(isInputObject(result), false, `the result of ${name}`);
+    }
+    assertEq(iterators.String.next().value.taint.length, 1, "its value has the taint");
 
-  assertEq(isInputObject({value: text}), true, "an object without done");
-  assertEq(isInputObject({value: text, name: 1}), true, "with another name");
-  assertEq(isInputObject({value: text, done: false, name: 1}), true, "with a third name");
-  const many = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, value: text, done: 1};
-  assertEq(isInputObject(many), true, "with many more");
-  const key = {value: 1, done: 1};
-  key[input("done")] = 2;
-  assertEq(isInputObject(key), true, "with a key of an attacker");
+    assertEq(isInputObject({value: text}), true, "an object without done");
+    assertEq(isInputObject({value: text, name: 1}), true, "with another name");
+    assertEq(isInputObject({value: text, done: false, name: 1}), true, "with a third name");
+    const many = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, value: text, done: 1};
+    assertEq(isInputObject(many), true, "with many more");
+    const key = {value: 1, done: 1};
+    key[input("done")] = 2;
+    assertEq(isInputObject(key), true, "with a key of an attacker");
+  });
+}
 
+// A loop over a text makes a result for each character.
+function longLoopTest() {
   withEmptyZone(() => {
     let length = 0;
     const kept = [];
@@ -141,7 +167,9 @@ try {
   valuesTest();
   keysAtAFullTableTest();
   keysTest();
+  storedRowsTest();
   iteratorsTest();
+  longLoopTest();
 } finally {
   setInputObjectsEnabled(false);
 }

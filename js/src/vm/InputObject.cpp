@@ -209,7 +209,7 @@ static bool MarkInputObject(JSContext* cx, HandleObject obj,
     return true;
   }
   const bool canBeQuery =
-      ofKey ||
+      (ofKey && (attackerSourceMask & ~kStoredSourceMask) != 0u) ||
       (attackerSourceMask & AttackerSourceBit("server.reflection")) != 0u;
   if (table.count() >=
       (canBeQuery ? kMaxInputKeyObjectsPerZone : kMaxMarkedObjectsPerZone)) {

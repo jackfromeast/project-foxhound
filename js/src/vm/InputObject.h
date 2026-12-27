@@ -32,13 +32,29 @@ class JSTracer;
 
 namespace js {
 
+// The sources of values that the page keeps itself.
+inline constexpr uint32_t kStoredSourceMask =
+    AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
+    AttackerSourceBit("document.cookie") |
+    AttackerSourceBit("localStorage.getItem") |
+    AttackerSourceBit("sessionStorage.getItem");
+static_assert(AttackerSourceBit("StorageEvent") != 0u &&
+                  AttackerSourceBit("cookieStore.get") != 0u &&
+                  AttackerSourceBit("document.cookie") != 0u &&
+                  AttackerSourceBit("localStorage.getItem") != 0u &&
+                  AttackerSourceBit("sessionStorage.getItem") != 0u,
+              "stored sources must be in kAttackerSources");
+
+// A zone marks so many objects that only hold an input as a value, or whose
+// names come out of a cookie or the storage, such as the rows of a cache.
 inline constexpr uint32_t kMaxMarkedObjectsPerZone = 4096;
-// Objects with a key that an attacker can have chosen, such as a parsed query or
-// a message, get a mark up to this number, so that the objects that only hold an
-// input as a value never keep them out. So do objects with a value that a server
-// wrote back: when that is the query as the server parsed it, its names have no
-// taint, and only what code asks for in vain tells that it is a query.
-inline constexpr uint32_t kMaxInputKeyObjectsPerZone = 16384;
+// Behind them there is as much room for objects with a key that an attacker can
+// have chosen now, such as a parsed query or a message, and for objects with a
+// value that a server wrote back: when that is the query as the server parsed it,
+// its names have no taint, and only what code asks for in vain tells that it is
+// a query.
+inline constexpr uint32_t kMaxInputKeyObjectsPerZone =
+    kMaxMarkedObjectsPerZone + 16384;
 
 enum class InputMarkVia : uint8_t {
   Key,

@@ -6,8 +6,8 @@
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      // Collectors read this event. test_input_report_taintreport.html checks
-      // which windows get it.
+      // Collectors read this event. See also test_input_report_taintreport.html,
+      // which has frames of a data: address and with srcdoc.
 
       const FIELDS = ["subframe", "loc", "parentloc", "referrer", "str", "sink", "stack", "timestamp"];
 
@@ -96,28 +96,251 @@
         await SpecialPowers.popPrefEnv();
       });
 
-      add_task(async function test_worker() {
-        const code = `
-          addEventListener("__taintreport", event => {
-            const {detail} = event;
-            postMessage({
-              flags: [event instanceof CustomEvent, event.bubbles, event.cancelable, event.isTrusted,
-                      event.target === self, Object.getPrototypeOf(detail)].join(),
-              fields: Object.keys(detail).join(),
-              loc: detail.loc === location.href && detail.loc.taint[0].flow.at(-1).operation,
-              rest: [detail.str, detail.str.taint.length, detail.sink, typeof detail.timestamp, detail.worker].join(),
-              stack: String(detail.stack),
+      // Who gets the events of other windows, and when. A line has the window
+      // that got the event, the sink, |subframe|, |loc|, |parentloc| and the
+      // function that called the sink. Flows of other texts are left out.
+      const lines = [];
+      const MARKUP = `String.tainted("<b>fxscene</b>")`;
+      const WRITE = `document.createElement("p").innerHTML = ${MARKUP};`;
+
+      const short = url => String(url) === location.href ? "test" : String(url).replace(/^.*(?=frame\.html)/, "");
+      // The harness shows the test in a frame.
+      const OWN = `test,innerHTML,false,test,${short(parent.location.href)},writer`;
+
+      function watch(win, name) {
+        win.addEventListener("__taintreport", ({detail: {str, sink, subframe, loc, parentloc, stack}}) => {
+          if (str.includes("fxscene")) {
+            lines.push([name, sink, subframe, short(loc), short(parentloc), String(stack).split("@")[0]].join());
+          }
+        }, true);
+      }
+
+      // A function of the window that writes into a sink.
+      const writerOf = win => new win.Function(`return function writer() { ${WRITE} };`)();
+
+      async function openFrame(address) {
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        if (address) {
+          frame.src = address;
+        }
+        document.body.append(frame);
+        await loaded;
+        watch(frame.contentWindow, "frame");
+        return frame;
+      }
+
+      const goTo = (frame, address) => new Promise(resolve => {
+        frame.onload = resolve;
+        frame.src = address;
+      });
+
+      // Each scene with its lines while input reports are on. The second list is
+      // for input reports off, where it differs.
+      const SCENES = {
+        async sameOrigin() {
+          const frame = await openFrame("frame.html");
+          const win = frame.contentWindow;
+          writerOf(win)();
+          (function caller() {
+            win.eval(String.tainted(`"fxscene"`));
+            win.document.body.innerHTML = String.tainted("<b>fxscene</b>");
+          })();
+          frame.remove();
+          return [["frame,innerHTML,false,frame.html,test,writer", "frame,eval,false,frame.html,test,caller",
+                   "frame,innerHTML,false,frame.html,test,caller"]];
+        },
+        async blank() {
+          const frame = await openFrame();
+          writerOf(frame.contentWindow)();
+          frame.remove();
+          const copy = "test,innerHTML,true,about:blank,test,writer";
+          return [["frame,innerHTML,false,about:blank,test,writer", copy], [copy]];
+        },
+        // The document that a frame has before anything is loaded.
+        async initialDocument() {
+          const frame = document.createElement("iframe");
+          document.body.append(frame);
+          watch(frame.contentWindow, "frame");
+          (function caller() { frame.contentWindow.eval(String.tainted(`"fxscene"`)); })();
+          frame.remove();
+          const copy = "test,eval,true,about:blank,test,caller";
+          return [["frame,eval,false,about:blank,test,caller", copy], [copy]];
+        },
+        async sandboxedFrame() {
+          const frame = document.createElement("iframe");
+          frame.sandbox = "allow-scripts";
+          frame.srcdoc = `<script>
+            addEventListener("__taintreport", ({detail: {sink, subframe, loc, parentloc}}) => {
+              const line = ["frame", sink, subframe, loc, parentloc].join();
+              line.untaint();
+              parent.postMessage(line, "*");
             });
+            ${WRITE}
+            parent.postMessage("end", "*");<\/script>`;
+          await new Promise(resolve => {
+            window.addEventListener("message", function onMessage({data}) {
+              if (data === "end") {
+                window.removeEventListener("message", onMessage);
+                resolve();
+              } else {
+                lines.push(data);
+              }
+            });
+            document.body.append(frame);
           });
-          (function writer() { eval(String.tainted("1")); })();`;
-        const worker = new Worker(URL.createObjectURL(new Blob([code])));
-        const {data} = await new Promise(resolve => { worker.onmessage = resolve; });
-        is(data.flags, "true,false,false,false,true,", "worker: the flags of the event, and no prototype");
-        is(data.fields, "loc,str,sink,stack,timestamp,worker", "worker: the fields");
-        is(data.loc, "WorkerLocation.href", "worker: loc");
-        is(data.rest, "1,1,eval,number,true", "worker: the values");
-        ok(data.stack.startsWith("writer@"), `worker: stack begins at the sink: ${data.stack}`);
-        worker.terminate();
+          frame.remove();
+          return [["frame,innerHTML,false,about:srcdoc,different origin"], []];
+        },
+        async otherSinks() {
+          const code = String.tainted(`"fxscene"`);
+          const script = document.createElement("script");
+          (function writer() {
+            setTimeout(code);
+            document.createElement("p").setAttribute("onclick", code);
+            script.text = code;
+          })();
+          return [["setTimeout", "eventHandler", "script.text"].map(sink => OWN.replace("innerHTML", sink))];
+        },
+        async scriptAddress() {
+          const frame = await openFrame(`javascript:(function writer() { ${WRITE} })(); "<p>x</p>"`);
+          frame.remove();
+          return [["test,innerHTML,true,about:blank,test,writer"]];
+        },
+        // A function of a document that its frame has left tells the new one.
+        async leftDocument() {
+          const frame = await openFrame("frame.html");
+          const write = writerOf(frame.contentWindow);
+          await goTo(frame, "frame.html?2");
+          watch(frame.contentWindow, "new");
+          write();
+          frame.remove();
+          return [["new,innerHTML,false,frame.html?2,test,writer"]];
+        },
+        async unloading() {
+          const frame = await openFrame("frame.html");
+          for (const name of ["beforeunload", "pagehide", "unload"]) {
+            frame.contentWindow.addEventListener(name, writerOf(frame.contentWindow));
+          }
+          await goTo(frame, "frame.html?2");
+          frame.remove();
+          return [Array(3).fill("frame,innerHTML,false,frame.html,test,writer")];
+        },
+        async removedFrame() {
+          const frame = await openFrame("frame.html");
+          frame.contentWindow.addEventListener("pagehide", writerOf(frame.contentWindow));
+          frame.remove();
+          return [["frame,innerHTML,false,frame.html,test,writer"]];
+        },
+        async documentOpen() {
+          const frame = await openFrame("frame.html");
+          const write = writerOf(frame.contentWindow);
+          frame.contentDocument.open();
+          write();
+          frame.contentDocument.close();
+          write();
+          frame.remove();
+          return [Array(2).fill("frame,innerHTML,false,test,test,writer")];
+        },
+        async popup() {
+          const popup = open("frame.html");
+          await new Promise(resolve => { popup.onload = resolve; });
+          watch(popup, "popup");
+          writerOf(popup)();
+          popup.close();
+          return [["popup,innerHTML,false,frame.html,frame.html,writer"]];
+        },
+        async jobs() {
+          const listener = () => {
+            lines.push("report");
+            Promise.resolve().then(() => lines.push("job of the listener"));
+          };
+          window.addEventListener("__taintreport", listener);
+          Promise.resolve().then(() => lines.push("job of the page"));
+          writerOf(window)();
+          lines.push("after the sink");
+          window.removeEventListener("__taintreport", listener);
+          await new Promise(resolve => setTimeout(resolve));
+          return [[OWN, "report", "after the sink", "job of the page", "job of the listener"]];
+        },
+        async throwingListener() {
+          SimpleTest.expectUncaughtException();
+          const listener = () => { throw new Error("of the listener"); };
+          const onError = event => lines.push(event.message);
+          window.addEventListener("error", onError);
+          window.addEventListener("__taintreport", listener);
+          writerOf(window)();
+          lines.push("no error in the page's code");
+          window.removeEventListener("__taintreport", listener);
+          window.removeEventListener("error", onError);
+          SimpleTest.expectUncaughtException(false);
+          return [[OWN, "Error: of the listener", "no error in the page's code"]];
+        },
+      };
+
+      add_task(async function test_scenes() {
+        watch(window, "test");
+        for (const enabled of [true, false]) {
+          await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", enabled]]});
+          const on = SpecialPowers.getBoolPref("tainting.input_report.enabled");
+          for (const [name, run] of Object.entries(SCENES)) {
+            lines.length = 0;
+            const [whenOn, whenOff = whenOn] = await run();
+            is(lines.join("\n"), (on ? whenOn : whenOff).join("\n"), `${name}, input reports ${on ? "on" : "off"}`);
+          }
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
+      const WORKER_LISTENER = `
+        const tell = (self.port ?? self).postMessage.bind(self.port ?? self);
+        addEventListener("__taintreport", event => {
+          const {detail} = event;
+          tell({
+            flags: [event instanceof CustomEvent, event.bubbles, event.cancelable, event.isTrusted,
+                    event.target === self, Object.getPrototypeOf(detail)].join(),
+            fields: Object.keys(detail).join(),
+            loc: detail.loc === location.href && detail.loc.taint[0].flow.at(-1).operation,
+            rest: [detail.str, detail.str.taint.length, detail.sink, typeof detail.timestamp, detail.worker].join(),
+            stack: String(detail.stack),
+          });
+        });
+        (function writer() { eval(String.tainted("1")); })();`;
+      const addressOf = code => URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
+
+      const WORKERS = {
+        dedicated: () => new Worker(addressOf(WORKER_LISTENER)),
+        module: () => new Worker(addressOf(WORKER_LISTENER), {type: "module"}),
+        nested: () => new Worker(addressOf(`
+          const inner = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(WORKER_LISTENER)}])));
+          inner.onmessage = event => postMessage(event.data);`)),
+        "with a window and a document": () => new Worker(addressOf(`
+          self.window = self;
+          self.document = {};
+          ${WORKER_LISTENER}`)),
+        shared() {
+          const worker = new SharedWorker(addressOf(`onconnect = event => {
+            self.port = event.ports[0];
+            ${WORKER_LISTENER}
+          };`));
+          return worker.port;
+        },
+      };
+
+      add_task(async function test_workers() {
+        for (const [name, start] of Object.entries(WORKERS)) {
+          const worker = start();
+          const {data} = await new Promise(resolve => {
+            worker.onmessage = resolve;
+            setTimeout(() => resolve({data: {}}), 20000);
+          });
+          is(data.flags, "true,false,false,false,true,", `${name} worker: the flags of the event, and no prototype`);
+          is(data.fields, "loc,str,sink,stack,timestamp,worker", `${name} worker: the fields`);
+          is(data.loc, "WorkerLocation.href", `${name} worker: loc`);
+          is(data.rest, "1,1,eval,number,true", `${name} worker: the values`);
+          ok(data.stack?.startsWith("writer@"), `${name} worker: stack begins at the sink: ${data.stack}`);
+          worker.terminate?.();
+        }
       });
     </script>
   </head>

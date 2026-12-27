@@ -16,6 +16,7 @@
 #include <utility>
 #include "jsfriendapi.h"
 #include "js/friend/TaintCanary.h"
+#include "js/StructuredClone.h"
 #include "mozilla/dom/ToJSValue.h"
 #include "XPathGenerator.h"
 #include "nsContentUtils.h"
@@ -25,6 +26,8 @@
 #include "mozilla/Logging.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/CharacterDataBuffer.h"
+#include "mozilla/dom/FormData.h"
+#include "mozilla/dom/URLSearchParams.h"
 #include "nsGkAtoms.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/StaticPtr.h"
@@ -134,6 +137,7 @@ constexpr TaintPref kSinkPrefs[] = {
     {"XMLHttpRequest.setRequestHeader(value)", StaticPrefs::tainting_sink_XMLHttpRequest_setRequestHeader_value},
     {"a.href", StaticPrefs::tainting_sink_a_href},
     {"area.href", StaticPrefs::tainting_sink_area_href},
+    {"button.formAction", StaticPrefs::tainting_sink_button_formAction},
     {"document.cookie", StaticPrefs::tainting_sink_document_cookie},
     {"document.write", StaticPrefs::tainting_sink_document_write},
     {"document.writeln", StaticPrefs::tainting_sink_document_writeln},
@@ -161,6 +165,7 @@ constexpr TaintPref kSinkPrefs[] = {
     {"iframe.srcdoc", StaticPrefs::tainting_sink_iframe_srcdoc},
     {"img.src", StaticPrefs::tainting_sink_img_src},
     {"img.srcset", StaticPrefs::tainting_sink_img_srcset},
+    {"importScripts", StaticPrefs::tainting_sink_importScripts},
     {"innerHTML", StaticPrefs::tainting_sink_innerHTML},
     {"insertAdjacentHTML", StaticPrefs::tainting_sink_insertAdjacentHTML},
     {"insertAdjacentText", StaticPrefs::tainting_sink_insertAdjacentText},
@@ -176,6 +181,7 @@ constexpr TaintPref kSinkPrefs[] = {
     {"location.replace", StaticPrefs::tainting_sink_location_replace},
     {"location.search", StaticPrefs::tainting_sink_location_search},
     {"media.src", StaticPrefs::tainting_sink_media_src},
+    {"navigation.navigate", StaticPrefs::tainting_sink_navigation_navigate},
     {"navigator.sendBeacon(body)", StaticPrefs::tainting_sink_navigator_sendBeacon_body},
     {"navigator.sendBeacon(url)", StaticPrefs::tainting_sink_navigator_sendBeacon_url},
     {"object.data", StaticPrefs::tainting_sink_object_data},
@@ -897,6 +903,7 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
 constexpr std::string_view kAttributeSinks[] = {
     "a.href",       "area.href",   "element.style", "embed.src",
     "eventHandler", "form.action", "iframe.src",    "iframe.srcdoc",
+    "button.formAction",
     "img.src",      "img.srcset",  "media.src",     "object.data",
     "script.src",   "source.src",  "source.srcset", "track.src"};
 
@@ -1049,6 +1056,60 @@ void ReportTaintAttributeWrite(Element& aElement, const nsAString& aName,
   }
 }
 
+// Whether a text holds an attacker's input, or a canary token that the fallback
+// reports.
+static bool IsInputForSink(const nsAString& str) {
+  return (str.isTainted() && CollectAttackerSourceMask(str.Taint()) != 0u) ||
+         MayHoldCanary(mozilla::Span(str.BeginReading(), str.Length()));
+}
+
+void ReportTaintSinkBody(FormData& aBody, const char* aName, const nsAString& aUrl) {
+  JSContext* cx = TaintSinkContext();
+  if (!CanReportTaintSink(cx, aName)) {
+    return;
+  }
+  JS::Rooted<JS::Value> value(cx);
+  if (!mozilla::dom::ToJSValue(cx, aUrl, &value)) {
+    JS_ClearPendingException(cx);
+    return;
+  }
+  JS::Rooted<JSString*> string(cx, value.toString());
+  JS::TaintSinkTexts texts(cx, aName, string);
+  auto add = [&](const nsAString& aText) {
+    if (!IsInputForSink(aText)) {
+      return;
+    }
+    if (!mozilla::dom::ToJSValue(cx, aText, &value)) {
+      JS_ClearPendingException(cx);
+      return;
+    }
+    string = value.toString();
+    texts.add(string);
+  };
+  aBody.ForEach([&](const nsString& aField, const OwningBlobOrDirectoryOrUSVString& aValue) {
+    add(aField);
+    if (aValue.IsUSVString()) {
+      add(aValue.GetAsUSVString());
+    }
+    return true;
+  });
+  texts.report();
+}
+
+void ReportTaintSinkBody(const URLSearchParams& aBody, const char* aName, const nsAString& aUrl) {
+  if (!isSinkActive(aName)) {
+    return;
+  }
+  nsAutoCString params;
+  aBody.Serialize(params);
+  NS_ConvertUTF8toUTF16 text(params);
+  if (IsInputForSink(text)) {
+    ReportTaintSink(text, aName, aUrl);
+  } else if (JSContext* cx = TaintSinkContext()) {
+    JS_NoteSinkCoverage(cx, aName, false, false);
+  }
+}
+
 bool ReportedTaintSink(const nsAString& str, const char* name) {
   bool reported;
   ReportSinkString(nsContentUtils::GetCurrentJSContext(), str, name,
@@ -1081,24 +1142,31 @@ nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char
   return NS_OK;
 }
 
-nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name, const nsAString &arg)
-{
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
-    return NS_ERROR_FAILURE;
+bool CanReportTaintSink(JSContext* aCx, const char* aName) {
+  return isSinkActive(aName) && NS_SUCCEEDED(CheckReportable(aCx));
+}
+
+PostMessageSink::PostMessageSink(JSContext* aCx, JS::Handle<JS::Value> aMessage,
+                                 const nsAString& aTargetOrigin,
+                                 JS::CloneDataPolicy& aPolicy)
+    : mTarget(aCx), mTargetString(aCx) {
+  static constexpr char kSink[] = "window.postMessage";
+  if (!CanReportTaintSink(aCx, kSink)) {
+    return;
   }
-
-  if (!isSinkActive(name)) {
-    return NS_OK;
+  if (!mozilla::dom::ToJSValue(aCx, aTargetOrigin, &mTarget)) {
+    JS_ClearPendingException(aCx);
+    return;
   }
+  mTargetString = mTarget.toString();
+  mTexts.emplace(aCx, kSink, mTargetString, aMessage.isString());
+  aPolicy.setTaintSinkTexts(mTexts.ptr());
+}
 
-  JS::Rooted<JS::Value> argval(cx);
-  if (!mozilla::dom::ToJSValue(cx, arg, &argval)) {
-    return nsresult::NS_ERROR_FAILURE;
+void PostMessageSink::Report() {
+  if (mTexts) {
+    mTexts->report();
   }
-
-  JS_ReportTaintSink(cx, aValue, name, argval);
-
-  return NS_OK;
 }
 
 bool IsTaintSourceActive(const char* aName) { return isSourceActive(aName); }

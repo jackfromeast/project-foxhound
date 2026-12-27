@@ -462,6 +462,10 @@ SafeRefPtr<Request> Request::Constructor(
       // Foxhound:
       if (bodyInit.IsUSVString()) {
         ReportTaintSink(bodyInit.GetAsUSVString(), "fetch.body", url);
+      } else if (bodyInit.IsFormData()) {
+        ReportTaintSinkBody(bodyInit.GetAsFormData(), "fetch.body", url);
+      } else if (bodyInit.IsURLSearchParams()) {
+        ReportTaintSinkBody(bodyInit.GetAsURLSearchParams(), "fetch.body", url);
       }
       aRv = ExtractByteStreamFromBody(bodyInit, getter_AddRefs(stream),
                                       contentTypeWithCharset, contentLength);

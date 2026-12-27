@@ -19526,6 +19526,11 @@
   value: true
   mirror: always
 
+- name: tainting.sink.button.formAction
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.document.cookie
   type: RelaxedAtomicBool
   value: true
@@ -19609,6 +19614,11 @@
   value: true
   mirror: always
 
+- name: tainting.sink.importScripts
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.innerHTML
   type: RelaxedAtomicBool
   value: true
@@ -19680,6 +19690,11 @@
   mirror: always
 
 - name: tainting.sink.media.src
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.navigation.navigate
   type: RelaxedAtomicBool
   value: true
   mirror: always

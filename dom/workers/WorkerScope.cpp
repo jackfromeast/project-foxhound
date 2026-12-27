@@ -113,6 +113,7 @@
 #include "nsString.h"
 #include "nsTArray.h"
 #include "nsTLiteralString.h"
+#include "nsTaintingUtils.h"
 #include "nsThreadUtils.h"
 #include "nsWeakReference.h"
 #include "nsWrapperCacheInlines.h"
@@ -672,6 +673,8 @@ void WorkerGlobalScope::ImportScripts(
       if (aRv.Failed()) {
         return;
       }
+      // Foxhound: importScripts sink: the worker runs the script at this URL.
+      ReportTaintSink(*compliantString, "importScripts");
       scriptURLs.AppendElement(*compliantString);
     }
     AUTO_PROFILER_MARKER_TEXT(

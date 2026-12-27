@@ -5143,9 +5143,32 @@ static bool IsTaintSourceContainer(JSObject* obj) {
 // so that a flow keeps a hop such as a message however deep its string sits.
 // The strings share one source node. Each object is visited once, at most
 // kMaxTaintSourceValues values are visited, and nothing in the walk can GC.
+//
+// When |value| is a string, it becomes a copy with the mark. The string itself
+// can be one of the page: an event that a script made has the script's, and the
+// nursery makes one string of two equal ones that have no taint. Nothing
+// between the copy and its mark can GC.
 JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
                                       JS::MutableHandleValue value,
                                       const TaintOperation& op) {
+  if (value.isString()) {
+    JS::RootedString text(cx, value.toString());
+    if (text->empty()) {
+      return;
+    }
+    // A copy points to the characters of the string, which has to be of its
+    // zone.
+    JSString* copy = cx->compartment()->wrap(cx, &text)
+                         ? NewDependentString(cx, text, 0, text->length())
+                         : nullptr;
+    if (!copy) {
+      cx->recoverFromOutOfMemory();
+      return;
+    }
+    copy->taint().overlay(0, copy->length(), op);
+    value.setString(copy);
+    return;
+  }
   TaintFlow source(op);
   uint32_t attackerMask =
       InputObjectsEnabled() && op.isSource() ? AttackerSourceBit(op.name()) : 0;
@@ -5579,6 +5602,108 @@ static bool HoldsCanary(JSContext* cx, JS::HandleString str) {
                    linear->length()))
              : JS::HasTaintCanary(
                    mozilla::Span(linear->twoByteChars(nogc), linear->length()));
+}
+
+JS::TaintSinkTexts::TaintSinkTexts(JSContext* cx, const char* sink,
+                                   HandleString arg, bool isText)
+    : cx_(cx), sink_(sink), arg_(cx, arg), isText_(isText), longest_(cx) {}
+
+bool JS::TaintSinkTexts::add(HandleString text) {
+  // Texts that only hold a canary token are the set without a source.
+  const uint32_t sources =
+      text->isTainted() ? CollectAttackerSourceMask(text->taint()) : 0;
+  if (sources == 0 && !(isText_ && text->isTainted()) &&
+      (!GetTaintCanaryFallback() || text->length() < kTaintCanaryLength ||
+       !HoldsCanary(cx_, text))) {
+    return false;
+  }
+  for (size_t i = 0; i < count_; i++) {
+    if (sets_[i].sources == sources) {
+      sets_[i].more++;
+      if (text->length() > longest_[i].toString()->length()) {
+        longest_[i].setString(text);
+      }
+      return true;
+    }
+  }
+  if (count_ == kMaxSets) {
+    withOtherSources_++;
+    return true;
+  }
+  longest_[count_].setString(text);
+  sets_[count_++] = {sources, 0};
+  return true;
+}
+
+const TaintFlow& JS::TaintSinkTexts::withStep(const TaintFlow& flow) {
+  if (!(flow == lastFlow_)) {
+    if (!step_) {
+      step_.emplace(TaintOperationFromContext(cx_, sink_, arg_));
+    }
+    lastFlow_ = flow;
+    lastWithStep_ = TaintFlow::extend(flow, *step_);
+  }
+  return lastWithStep_;
+}
+
+// Reports a copy, since the step of the sink would stay in the page's string and
+// come again each time that the page uses it.
+static void ReportCopyToSink(JSContext* cx, JS::HandleString str,
+                             const char* sink, JS::HandleValue arg) {
+  JS::RootedString reported(cx, str);
+  if (str->isTainted()) {
+    JS::Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
+    JSString* copy = nullptr;
+    if (linear) {
+      SafeStringTaint taint(linear->taint());
+      copy = CopyWithTaint(cx, linear, taint);
+    }
+    if (!copy) {
+      JS_ClearPendingException(cx);
+    } else if (copy->isTainted()) {
+      // The copy of up to three characters can be an atom, which holds no
+      // taint. Then the step goes to the string itself.
+      reported = copy;
+    }
+  }
+  JS_ReportTaintSink(cx, reported, sink, arg);
+}
+
+void JS::TaintSinkTexts::report() {
+  if (count_ == 0) {
+    JS_NoteSinkCoverage(cx_, sink_, false, false);
+  }
+  RootedString text(cx_);
+  RootedValue argument(cx_);
+  for (size_t i = 0; i < count_; i++) {
+    JS::RootedValueArray<2> args(cx_);
+    args[0].setString(arg_);
+    const bool isAll = sets_[i].more == 0 && withOtherSources_ == 0;
+    if (!isAll) {
+      char more[128];
+      SprintfLiteral(more, "%zu more with the same sources", sets_[i].more);
+      if (withOtherSources_ != 0) {
+        const size_t length = strlen(more);
+        SprintfBuf(more + length, sizeof(more) - length,
+                   ", %zu more with other sources", withOtherSources_);
+      }
+      JSString* string = JS_NewStringCopyZ(cx_, more);
+      if (!string) {
+        JS_ClearPendingException(cx_);
+        return;
+      }
+      args[1].setString(string);
+    }
+    JSObject* list = NewArrayObject(
+        cx_, HandleValueArray::subarray(args, 0, isAll ? 1 : 2));
+    if (!list) {
+      JS_ClearPendingException(cx_);
+      return;
+    }
+    argument.setObject(*list);
+    text = longest_[i].toString();
+    ReportCopyToSink(cx_, text, sink_, argument);
+  }
 }
 
 // Foxhound: A recorder of a worker cannot listen to the events of the worker.

@@ -5934,10 +5934,10 @@ void nsGlobalWindowOuter::PostMessageMozOuter(JSContext* aCx,
       callerInnerWindow ? callerInnerWindow->WindowID() : 0, callerURI,
       scriptLocation, callerAgentClusterId);
 
-  // Foxhound: window.postMessage sink
-  ReportTaintSink(aCx, aMessage, "window.postMessage", aTargetOrigin);
-
   JS::CloneDataPolicy clonePolicy;
+
+  // Foxhound: window.postMessage sink
+  PostMessageSink sink(aCx, aMessage, aTargetOrigin, clonePolicy);
 
   if (GetDocGroup() && callerAgentClusterId.isSome() &&
       GetDocGroup()->AgentClusterId().Equals(callerAgentClusterId.value())) {
@@ -5952,6 +5952,7 @@ void nsGlobalWindowOuter::PostMessageMozOuter(JSContext* aCx,
   if (NS_WARN_IF(aError.Failed())) {
     return;
   }
+  sink.Report();
 
   event->DispatchToTargetThread(aError);
 }

@@ -45,6 +45,7 @@
 #include "nsNetUtil.h"
 #include "nsPIDOMWindowInlines.h"
 #include "nsTHashtable.h"
+#include "nsTaintingUtils.h"
 
 mozilla::LazyLogModule gNavigationAPILog("NavigationAPI");
 
@@ -1115,6 +1116,14 @@ void Navigation::Navigate(JSContext* aCx, const nsAString& aUrl,
   //    error result for an "InvalidStateError" DOMException.
   if (!CheckDocumentUnloadCounterAndMaybeSetEarlyErrorResult(aCx, document,
                                                              aResult)) {
+    return;
+  }
+
+  // Foxhound: navigation.navigate sink. A listener of the report can remove the
+  // document, so step 8 comes again.
+  if (ReportedTaintSink(aUrl, "navigation.navigate") &&
+      !CheckIfDocumentIsFullyActiveAndMaybeSetEarlyErrorResult(aCx, document,
+                                                               aResult)) {
     return;
   }
 

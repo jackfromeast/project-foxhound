@@ -50,6 +50,7 @@
 #include "js/Date.h"
 #include "js/experimental/TypedData.h"  // JS_NewDataView, JS_New{{Ui,I}nt{8,16,32},Float{32,64},Uint8Clamped,Big{Ui,I}nt64}ArrayWithBuffer
 #include "js/friend/ErrorMessages.h"    // js::GetErrorMessage, JSMSG_*
+#include "js/friend/TaintCanary.h"
 #include "js/GCAPI.h"
 #include "js/GCHashTable.h"
 #include "js/Object.h"              // JS::GetBuiltinClass
@@ -650,7 +651,11 @@ struct JSStructuredCloneWriter {
         memory(cx),
         transferable(cx, tVal),
         transferableObjects(cx, TransferableObjectsList(cx)),
-        cloneDataPolicy(cloneDataPolicy) {
+        cloneDataPolicy(cloneDataPolicy),
+        canaryLength(cloneDataPolicy.taintSinkTexts() &&
+                             JS::GetTaintCanaryFallback()
+                         ? JS::kTaintCanaryLength
+                         : SIZE_MAX) {
     out.setCallbacks(cb, cbClosure,
                      OwnTransferablePolicy::OwnsTransferablesIfAny);
   }
@@ -678,11 +683,17 @@ struct JSStructuredCloneWriter {
   bool writeString(uint32_t tag, JSString* str);
 
   // Foxhound: writes the taint of a tainted string ahead of the string. The
-  // test stays inline, so that an untainted string costs no call.
+  // tests stay inline, so that an untainted string costs no call.
   bool writeStringTaint(JSString* str) {
-    return !str->isTainted() || writeTaintRecord(str);
+    if (MOZ_LIKELY(!str->isTainted() && str->length() < canaryLength)) {
+      return true;
+    }
+    return cloneDataPolicy.taintSinkTexts()
+               ? writeSinkText(str)
+               : writeTaintRecord(str->taint(), str->length());
   }
-  bool writeTaintRecord(JSString* str);
+  bool writeSinkText(JSString* str);
+  bool writeTaintRecord(const StringTaint& taint, uint32_t length);
   bool writeTaintNode(const TaintNode& node);
   bool writeTaintString(const std::u16string& string);
 
@@ -765,6 +776,10 @@ struct JSStructuredCloneWriter {
   Rooted<TransferableObjectsList> transferableObjects;
 
   const JS::CloneDataPolicy cloneDataPolicy;
+
+  // Foxhound: a text without taint of this length can hold a canary token, which
+  // a sink looks for.
+  const size_t canaryLength;
 
   friend bool JS_WriteString(JSStructuredCloneWriter* w, HandleString str);
   friend bool JS_WriteTypedArray(JSStructuredCloneWriter* w, HandleValue v);
@@ -1476,6 +1491,23 @@ static uint64_t TaintNodeCost(const TaintOperation& operation) {
   return cost;
 }
 
+// Foxhound: tells the sink that sends the clone of a text in it. The step of the
+// sink goes to the clone, so that a text which the page sends again and again
+// does not grow.
+bool JSStructuredCloneWriter::writeSinkText(JSString* str) {
+  JS::RootedString text(context(), str);
+  JS::TaintSinkTexts* texts = cloneDataPolicy.taintSinkTexts();
+  if (!texts->add(text) || !text->isTainted()) {
+    return !text->isTainted() ||
+           writeTaintRecord(text->taint(), text->length());
+  }
+  SafeStringTaint taint(text->taint());
+  for (TaintRange& range : taint) {
+    range.flow() = texts->withStep(range.flow());
+  }
+  return writeTaintRecord(taint, text->length());
+}
+
 // Foxhound: the taint record of a string is
 //   <SCTAG_STRING_TAINT, number of ranges>
 //   number of new taint nodes
@@ -1487,16 +1519,17 @@ static uint64_t TaintNodeCost(const TaintOperation& operation) {
 // A node is written once per clone buffer, parents first, and takes the next
 // index. Later records refer to it, so the clone shares the nodes that the
 // original flows share.
-bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
+bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
+                                               uint32_t length) {
   Vector<TaintNode*, 8, SystemAllocPolicy> newNodes;
   Vector<uint64_t, 8, SystemAllocPolicy> ranges;
   uint32_t lastEnd = 0;
-  for (const TaintRange& range : str->taint()) {
+  for (const TaintRange& range : taint) {
     // Ranges that the reader would reject are clipped or left out, so that
     // inconsistent taint never fails a clone.
     TaintNode* head = range.flow().head();
     uint32_t begin = std::max(range.begin(), lastEnd);
-    uint32_t end = std::min(range.end(), uint32_t(str->length()));
+    uint32_t end = std::min(range.end(), length);
     if (!head || begin >= end || kTaintRangeCost > kMaxTaintBytes - taintCost) {
       continue;
     }
@@ -3780,6 +3813,12 @@ bool JSStructuredCloneReader::startReadUnchecked(
       JSString* str = readString(data, atomizeStrings);
       if (!str) {
         return false;
+      }
+      // Foxhound: the texts of a message are marked in place when a page reads
+      // them. Until then the nursery could make one string of such a text and an
+      // equal one of the page, which would then be marked too.
+      if (!str->isAtom() && !str->isTenured()) {
+        str->setNonDeduplicatable();
       }
       vp.setString(str);
       if (tag == SCTAG_STRING_OBJECT && !PrimitiveToObject(context(), vp)) {

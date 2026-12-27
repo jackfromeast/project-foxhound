@@ -152,3 +152,52 @@ separately. Other attribute sinks are not suppressed:
 `a.setAttribute("href", v)` reports `a.href` and `element.setAttribute`. A
 write sets no reported mark. `attributeChangedCallback` runs after the
 binding returns, so a write reports before the writes its callback makes.
+
+## Messages, forms and parameters
+
+Some sinks get a value that holds several texts. Only the texts that hold an
+attacker source or a canary token count, and one text for each set of attacker
+sources is reported, since a message can hold hundreds of texts that all come
+from one address. It is the longest one of the set, so that of `{id, url}` the
+address is shown:
+
+| Sink | Value | Texts |
+|---|---|---|
+| `window.postMessage`, also to a window of another site | an object | all that are sent: at any depth, also what a getter gave, in `Map`s, `Set`s and errors |
+| `fetch.body`, `XMLHttpRequest.send`, `navigator.sendBeacon(body)` | `FormData` | each field name and each value that is a text |
+| the same three | `URLSearchParams` | the parameters as they are sent, as one text |
+
+The set is that of the attacker sources of all ranges of the text. Other sources
+do not count, and texts that hold only a canary token are one set, whatever the
+token. The arguments of the sink's step are the target origin of the message or
+the address of the request, and, when a report does not show everything, what is
+left out:
+
+| Text | Meaning |
+|---|---|
+| `23 more with the same sources` | So many further texts have this set of sources. A text in two fields counts twice |
+| `, 4 more with other sources` | There were more than 16 sets, and so many texts have one that no report shows |
+
+The texts of a message are collected while its clone is written. So a private
+field, a symbol or a property that is not enumerable makes no report, and
+neither does a message that cannot be cloned. The names of fields lose their
+marks when the page makes the object, and the content of an `ArrayBuffer`, a
+`Blob` or a file is not looked at. A message, a body or a parameter that is a
+text is reported as before, with taint from any source.
+
+The step of `window.postMessage` goes to the texts that are sent and not to those
+of the page, which would get one more for each message. Only a text of up to
+three characters can still get it, since a copy of it can be an atom. Other sinks
+still add a step to the page's text each time.
+
+There is no report for `postMessage` of a `MessagePort`, a `BroadcastChannel` or
+a worker, and a sink inside of a worker reports only to listeners in that
+worker.
+
+## Addresses that navigate or load
+
+| Sink | Reported string |
+|---|---|
+| `navigation.navigate` | the address, when the call was not refused. A page can still cancel the navigation in a `navigate` event |
+| `button.formAction` | the `formaction` of a `button` or an `input`, set as a property or as an attribute. The element is the argument |
+| `importScripts` | each address, to listeners in the worker |

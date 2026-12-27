@@ -24,12 +24,6 @@
         return reports.filter(r => r.str.includes(value) && r.str.taint.length > 0);
       }
 
-      function formData(value) {
-        let data = new FormData();
-        data.set("field", value);
-        return data;
-      }
-
       function post(body) {
         return new Request("fetch_server.sjs", {method: "POST", body});
       }
@@ -46,28 +40,17 @@
       };
 
       const NOT_REPORTED = {
-        "window.postMessage of an object": v => window.postMessage({field: v}, "*"),
-        "window.postMessage of an object in an array": v => window.postMessage([{field: v}], "*"),
         "MessagePort.postMessage": v => new MessageChannel().port1.postMessage(v),
         "BroadcastChannel.postMessage": v => {
           let channel = new BroadcastChannel("fxsink");
           channel.postMessage(v);
           channel.close();
         },
-        "navigation.navigate": v => {
-          let {committed, finished} = frames[0].navigation.navigate(`#${v}`);
-          return Promise.allSettled([committed, finished]);
+        "Worker.postMessage": v => {
+          let worker = new Worker(URL.createObjectURL(new Blob([""])));
+          worker.postMessage(v);
+          worker.terminate();
         },
-        "a request with FormData as its body": v => post(formData(v)),
-        "a request with URLSearchParams as its body": v => post(new URLSearchParams({field: v})),
-        "XMLHttpRequest.send of FormData": v => {
-          let xhr = new XMLHttpRequest();
-          xhr.open("POST", "fetch_server.sjs");
-          xhr.send(formData(v));
-          xhr.abort();
-        },
-        "button.formAction": v => make("button", "formAction", `/${v}`),
-        "input.formAction": v => make("input", "formAction", `/${v}`),
       };
 
       async function loadFrame() {
@@ -119,11 +102,6 @@
           is(inWorker, 1, `${name} in a worker: the worker gets the report`);
           todo_is(inWindow, 1, `${name} in a worker: its window gets the report`);
         }
-      });
-
-      add_task(async function test_import_scripts() {
-        let {inWorker} = await reportsOfWorker("importScripts('data:text/javascript,/*' + data + '*/')");
-        todo_is(inWorker, 1, "importScripts: the worker gets a report");
       });
     </script>
   </head>

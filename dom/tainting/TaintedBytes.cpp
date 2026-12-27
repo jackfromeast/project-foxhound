@@ -24,96 +24,8 @@ using namespace mozilla::dom;
 
 namespace {
 
-// Walks along the characters of UTF-8 and counts the UTF-16 units that a
-// decoder makes of them. Of bytes that are no character it makes one
-// replacement character, for as many bytes as could begin one.
-class Utf8Walk {
- public:
-  explicit Utf8Walk(mozilla::Span<const uint8_t> aBytes) : mBytes(aBytes) {
-    Look();
-  }
-
-  // The units before the character that has a byte.
-  uint32_t UnitsBefore(size_t aByte) {
-    SkipASCII(aByte - std::min(aByte, mByte));
-    while (mLength && mByte + mLength <= aByte) {
-      Next();
-    }
-    return mUnit;
-  }
-
-  // The units up to the end of the character that has the byte before |aByte|.
-  uint32_t UnitsThrough(size_t aByte) {
-    SkipASCII(aByte - std::min(aByte, mByte));
-    while (mLength && mByte < aByte) {
-      Next();
-    }
-    return mUnit;
-  }
-
-  // The units of all bytes. A stream keeps a character that is cut.
-  uint32_t Finish(bool aStream) {
-    const uint32_t units = UnitsThrough(mBytes.Length());
-    return units - (mEndsCut && aStream);
-  }
-
- private:
-  void SkipASCII(size_t aMost) {
-    const auto next = mBytes.From(mByte);
-    const size_t skipped =
-        Encoding::ASCIIValidUpTo(next.To(std::min(aMost, next.Length())));
-    if (skipped) {
-      mByte += skipped;
-      mUnit += skipped;
-      Look();
-    }
-  }
-
-  void Next() {
-    mByte += mLength;
-    mUnit += mUnits;
-    Look();
-  }
-
-  // Measures the character at |mByte|.
-  void Look() {
-    mLength = mUnits = mByte < mBytes.Length() ? 1 : 0;
-    if (!mLength) {
-      return;
-    }
-    const uint8_t lead = mBytes[mByte];
-    const size_t whole = lead < 0xC2 || lead > 0xF4 ? 1
-                         : lead < 0xE0              ? 2
-                         : lead < 0xF0              ? 3
-                                                    : 4;
-    // The second byte of some characters has a smaller range.
-    uint8_t least = lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80;
-    uint8_t most = lead == 0xED ? 0x9F : lead == 0xF4 ? 0x8F : 0xBF;
-    for (; mLength < whole; mLength++) {
-      if (mByte + mLength == mBytes.Length()) {
-        mEndsCut = true;
-        return;
-      }
-      const uint8_t byte = mBytes[mByte + mLength];
-      if (byte < least || byte > most) {
-        return;
-      }
-      least = 0x80;
-      most = 0xBF;
-    }
-    mUnits = whole == 4 ? 2 : 1;
-  }
-
-  mozilla::Span<const uint8_t> mBytes;
-  // The character that comes next. Behind the last one it has no byte.
-  size_t mByte = 0;
-  uint32_t mUnit = 0;
-  size_t mLength = 0;
-  uint32_t mUnits = 0;
-  bool mEndsCut = false;
-};
-
-// The same for the bytes of another encoding, which it decodes again.
+// What Utf8Walk is for UTF-8, for the bytes of another encoding, which it
+// decodes again.
 class DecodingWalk {
  public:
   DecodingWalk(mozilla::Span<const uint8_t> aBytes, const Encoding& aEncoding)
@@ -181,38 +93,6 @@ Maybe<size_t> FindBytes(mozilla::Span<const uint8_t> aKept,
     }
   }
   return Nothing();
-}
-
-// Taints the characters that each range of |aTaint| has a byte of.
-template <typename Walk>
-SafeStringTaint TaintOfCharacters(Walk aWalk, const StringTaint& aTaint,
-                                  bool aStream, uint32_t aLength) {
-  nsTArray<TaintRange> ranges;
-  for (const TaintRange& range : aTaint) {
-    const uint32_t begin = aWalk.UnitsBefore(range.begin());
-    ranges.AppendElement(
-        TaintRange(begin, aWalk.UnitsThrough(range.end()), range.flow()));
-  }
-  // What a decoder gives for the first bytes depends on those of the piece
-  // before, and it leaves out a byte order mark. So the units count from the
-  // end.
-  const int64_t shift = int64_t(aLength) - aWalk.Finish(aStream);
-  const auto place = [&](uint32_t aUnit) {
-    return uint32_t(std::clamp<int64_t>(shift + aUnit, 0, aLength));
-  };
-  SafeStringTaint taint;
-  uint32_t last = 0;
-  for (const TaintRange& range : ranges) {
-    // The first units can be the end of a character of the piece before.
-    const uint32_t begin =
-        range.begin() == 0 ? last : std::max(last, place(range.begin()));
-    const uint32_t end = place(range.end());
-    if (begin < end) {
-      taint.append(TaintRange(begin, end, range.flow()));
-      last = end;
-    }
-  }
-  return taint;
 }
 
 // Null when this thread has none.
@@ -388,7 +268,7 @@ SafeStringTaint TaintOfText(Span<const uint8_t> aBytes,
     return aTaint.safeSubTaint(0, aLength);
   }
   return &aEncoding == UTF_8_ENCODING
-             ? TaintOfCharacters(Utf8Walk(aBytes), aTaint, aStream, aLength)
+             ? TaintOfUtf8(aBytes, aTaint, aStream, aLength)
              : TaintOfCharacters(DecodingWalk(aBytes, aEncoding), aTaint,
                                  aStream, aLength);
 }

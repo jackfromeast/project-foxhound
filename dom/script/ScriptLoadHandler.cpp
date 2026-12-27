@@ -120,12 +120,12 @@ nsresult ScriptDecoder::DecodeRawDataHelper(
 
   // Foxhound: the taint of the chunk goes behind that of the text before it.
   if (aTaint.hasTaint()) {
-    const nsDependentCSubstring chunk(AsChars(Span(aData, aDataLength)));
-    SafeStringTaint taint =
-        mDecoder->Encoding() == UTF_8_ENCODING
-            ? TaintOfDecoded(chunk, aTaint, written,
-                             std::is_same_v<Unit, char16_t>, aEndOfStream)
-            : aTaint.safeSubTaint(0, written);
+    const auto units = std::is_same_v<Unit, char16_t> ? Utf8Walk::Units::UTF16
+                                                      : Utf8Walk::Units::UTF8;
+    SafeStringTaint taint = mDecoder->Encoding() == UTF_8_ENCODING
+                                ? TaintOfUtf8(Span(aData, aDataLength), aTaint,
+                                              !aEndOfStream, written, units)
+                                : aTaint.safeSubTaint(0, written);
     aRequest->AppendReceivedScriptTaint(taint, chunkStart);
   }
 

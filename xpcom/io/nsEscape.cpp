@@ -467,7 +467,9 @@ static nsresult EscapeURLString(const nsACString& aStr, uint32_t aFlags,
                             TaintOfBytes(aStr, aStr.Taint(), 0, aStr.Length()),
                             aFlags, aFilterMask, aResult, aAppended);
   if (aAppended && aResult.isTainted()) {
-    aResult.AssignTaint(TaintOfCharacters(aResult, aResult.Taint()));
+    aResult.AssignTaint(TaintOfUtf8(mozilla::AsBytes(mozilla::Span(aResult)),
+                                    aResult.Taint(), false,
+                                    TaintUTF16Length(aResult)));
   }
   return rv;
 }

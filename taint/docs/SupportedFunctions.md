@@ -31,7 +31,7 @@ Taint offsets in a UTF-8 Gecko string count UTF-16 characters, as in the JavaScr
 
 A text that a page loads from a URL of its own keeps its taint: a `blob:` URL that the process of the page made, as a script, a module, a document or an `XMLHttpRequest`, and a `data:` URL as a script, a document or an `XMLHttpRequest`. Both also as the code of a worker, by `importScripts` and by `import`. A script keeps only what an attacker can fill, so code that the page fetched and loads from such a URL has no taint on its literals. A worklet takes over that of a `blob:` URL, but not that of a `data:` URL. `fetch()` does not take it over, and neither does the document of a `data:` URL after a reload. A style sheet has no taint, wherever its text is from. A document keeps the taint of its text, and that of a `srcdoc` the taint of the attribute, with every source, as `innerHTML` does with the same text. A link or a form that opens a `data:` URL passes on only what an attacker can fill.
 
-Known gaps. On a page in a legacy encoding, the taint of a query that holds non-ASCII text can be on characters beside its own. In a stream with bytes that are no valid UTF-8, the characters behind them in the same piece, of at most 4,096 bytes, can have the taint of a neighbor.
+Known gaps. On a page in a legacy encoding, the taint of a query that holds non-ASCII text can be on characters beside its own. In a stream with bytes that are no valid UTF-8, the first characters of a piece that begins inside of a broken character can have the taint of a neighbor.
 
 ## Languages
 

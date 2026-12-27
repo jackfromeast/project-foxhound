@@ -16,7 +16,6 @@
 #endif
 #include "GeckoProfiler.h"
 #include "MultipartBlobImpl.h"
-#include "TaintUTF8.h"
 #include "XMLHttpRequestUpload.h"
 #include "js/ArrayBuffer.h"  // JS::{Create,Release}MappedArrayBufferContents,New{,Mapped}ArrayBufferWithContents
 #include "js/JSON.h"         // JS_ParseJSON
@@ -58,6 +57,7 @@
 #include "mozilla/dom/Promise.h"
 #include "mozilla/dom/PromiseNativeHandler.h"
 #include "mozilla/dom/ReferrerInfo.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/URLSearchParams.h"
 #include "mozilla/dom/UserActivation.h"
 #include "mozilla/dom/WorkerError.h"
@@ -676,11 +676,9 @@ nsresult XMLHttpRequestMainThread::AppendToResponseText(
     MOZ_ASSERT(read == aBuffer.Length());
     // Foxhound: propagate taint.
     if (aTaint.hasTaint()) {
-      const nsDependentCSubstring chunk(AsChars(aBuffer));
-      helper.AppendTaintAt(len,
-                           mDecoder->Encoding() == UTF_8_ENCODING
-                               ? TaintOfDecoded(chunk, aTaint, written, true)
-                               : aTaint.safeSubTaint(0, written));
+      helper.AppendTaintAt(
+          len,
+          TaintOfText(aBuffer, aTaint, *mDecoder->Encoding(), !aLast, written));
     }
     len += written;
     MOZ_ASSERT(len <= destBufferLen.value());

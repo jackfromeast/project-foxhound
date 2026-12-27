@@ -17,6 +17,7 @@
 #include "gc/Tracer.h"
 #include "js/RootingAPI.h"
 #include "js/TypeDecls.h"
+#include "vm/InputTable.h"
 #include "vm/JSScript.h"
 #include "vm/Shape.h"
 #include "vm/StringType.h"
@@ -615,6 +616,7 @@ class RuntimeCaches {
   UncompressedSourceCache uncompressedSourceCache;
   EvalCache evalCache;
   StringToAtomCache stringToAtomCache;
+  LastInputTables lastInputTables;
 
 #ifdef MOZ_EXECUTION_TRACING
   TracingCaches tracingCaches;
@@ -633,6 +635,7 @@ class RuntimeCaches {
   void purgeForCompaction() {
     evalCache.clear();
     stringToAtomCache.purge();
+    lastInputTables = LastInputTables();
     megamorphicCache.bumpGeneration();
     if (megamorphicSetPropCache) {
       // MegamorphicSetPropCache can be null if we failed out of

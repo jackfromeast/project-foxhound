@@ -28,6 +28,10 @@ class nsIGlobalObject;
 class nsIURI;
 class StringTaint;
 
+namespace JS {
+struct InputRecord;
+}
+
 namespace mozilla::dom {
 
 enum class InputReportKind : uint8_t {
@@ -35,6 +39,7 @@ enum class InputReportKind : uint8_t {
   Enumerate,
   Property,
   Compare,
+  Lookup,
   Reflection,
   Throw
 };
@@ -55,12 +60,15 @@ struct InputRead {
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
+  bool mInputNames = false;
   // The flags of a RegExp needle of a compare record.
   const char* mFlags = nullptr;
   // "number" for a compare record whose needle is a number. Static.
   const char* mNeedleType = nullptr;
   // The error of a throw record, as String(error) gives it.
   const nsACString* mError = nullptr;
+  // Of a lookup record, whose table is read from it.
+  const JS::InputRecord* mLookup = nullptr;
   // The number of values, for reads that return several.
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
@@ -74,8 +82,8 @@ struct InputRead {
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // A derived object is an input only when it carries an attacker source.
   bool mNeedsAttackerSource = false;
-  // A compare record whose input carries no attacker source but cookie and
-  // storage ones.
+  // A compare or lookup record whose input carries no attacker source but
+  // cookie and storage ones.
   bool mCookieInput = false;
   // MessageEvent only.
   const char* mChannel = nullptr;

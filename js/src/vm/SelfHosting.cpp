@@ -797,7 +797,7 @@ static bool intrinsic_GetNextMapEntryForIterator(JSContext* cx, unsigned argc,
     MapObject* target = mapIterator->target();
     TaintFlow flow;
     if (target->hasFlag(ObjectFlag::IsInputObject) &&
-        LookupInputObjectFlow(target, &flow)) {
+        LookupInputKeyFlow(target, &flow)) {
       Value keyVal = result->getDenseElement(0);
       if (keyVal.isString() && keyVal.toString()->length() > 0) {
         Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));
@@ -847,7 +847,7 @@ static bool intrinsic_GetNextSetEntryForIterator(JSContext* cx, unsigned argc,
     SetObject* target = setIterator->target();
     TaintFlow flow;
     if (target->hasFlag(ObjectFlag::IsInputObject) &&
-        LookupInputObjectFlow(target, &flow)) {
+        LookupInputKeyFlow(target, &flow)) {
       Value keyVal = result->getDenseElement(0);
       if (keyVal.isString() && keyVal.toString()->length() > 0) {
         Rooted<JSLinearString*> key(cx, keyVal.toString()->ensureLinear(cx));

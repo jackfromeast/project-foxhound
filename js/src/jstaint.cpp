@@ -695,43 +695,50 @@ static bool IsIntroducedByDebugger(js::ScriptSource* ss) {
          strncmp(introducer, kDebuggerEval, sizeof(kDebuggerEval) - 1) == 0;
 }
 
+bool js::ReadSiteOfFrame(AllFramesIter& frame, JS::InputReadSite* site) {
+  const char* filename = frame.hasScript()
+                             ? JS_GetScriptFilename(frame.script())
+                             : frame.filename();
+  // The same frame TaintLocationFromContext records.
+  if (!filename || strcmp(filename, "self-hosted") == 0) {
+    return false;
+  }
+  site->filename = filename;
+  site->realm = frame.realm();
+  if (!frame.hasScript()) {
+    JS::TaggedColumnNumberOneOrigin column;
+    site->sourceId = 0;
+    site->sourceStart = frame.computeLine(&column);
+    site->pcOffset = column.oneOriginValue();
+    site->tier = JS::InputReadTier::Wasm;
+    site->introducedByDebugger = false;
+    return true;
+  }
+  JSScript* script = frame.script();
+  ScriptSource* ss = script->scriptSource();
+  site->sourceId = ss ? ss->id() : 0;
+  site->sourceStart = script->sourceStart();
+  site->pcOffset = uint32_t(script->pcToOffset(frame.pc()));
+  site->introducedByDebugger = IsIntroducedByDebugger(ss);
+  if (frame.isIon()) {
+    site->tier = JS::InputReadTier::Ion;
+  } else if (frame.isBaseline()) {
+    site->tier =
+        frame.abstractFramePtr().asBaselineFrame()->runningInInterpreter()
+            ? JS::InputReadTier::BaselineInterpreter
+            : JS::InputReadTier::Baseline;
+  } else {
+    site->tier = JS::InputReadTier::Interpreter;
+  }
+  return true;
+}
+
 bool JS::GetInputReadSite(JSContext* cx, InputReadSite* site) {
   JS::AutoSuppressGCAnalysis nogc(cx);
   for (js::AllFramesIter i(cx); !i.done(); ++i) {
-    const char* filename =
-        i.hasScript() ? JS_GetScriptFilename(i.script()) : i.filename();
-    // The same frame TaintLocationFromContext records.
-    if (!filename || strcmp(filename, "self-hosted") == 0) {
-      continue;
-    }
-    site->filename = filename;
-    site->realm = i.realm();
-    if (!i.hasScript()) {
-      JS::TaggedColumnNumberOneOrigin column;
-      site->sourceId = 0;
-      site->sourceStart = i.computeLine(&column);
-      site->pcOffset = column.oneOriginValue();
-      site->tier = InputReadTier::Wasm;
-      site->introducedByDebugger = false;
+    if (js::ReadSiteOfFrame(i, site)) {
       return true;
     }
-    JSScript* script = i.script();
-    js::ScriptSource* ss = script->scriptSource();
-    site->sourceId = ss ? ss->id() : 0;
-    site->sourceStart = script->sourceStart();
-    site->pcOffset = uint32_t(script->pcToOffset(i.pc()));
-    site->introducedByDebugger = IsIntroducedByDebugger(ss);
-    if (i.isIon()) {
-      site->tier = InputReadTier::Ion;
-    } else if (i.isBaseline()) {
-      site->tier =
-          i.abstractFramePtr().asBaselineFrame()->runningInInterpreter()
-              ? InputReadTier::BaselineInterpreter
-              : InputReadTier::Baseline;
-    } else {
-      site->tier = InputReadTier::Interpreter;
-    }
-    return true;
   }
   return false;
 }
@@ -830,8 +837,18 @@ const char* InputValueTag(const Value& value) {
   return nullptr;
 }
 
-void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
-                             uint64_t markId, const char* via,
+// A property record with what the mark of its object says.
+JS::InputRecord RecordOfMark(const InputObjectMetadata& meta) {
+  JS::InputRecord record;
+  record.kind = "property";
+  record.taintSourceMask = meta.taintSourceMask;
+  record.markId = meta.markId;
+  record.via = InputMarkViaName(meta.via);
+  record.inputNames = meta.hasInputKey;
+  return record;
+}
+
+void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
                              const char* source, const char* operation,
                              Handle<JSLinearString*> key, bool present,
                              HandleValue value, bool hasValue) {
@@ -846,7 +863,9 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
   size_t valueLength = 0;
   uint32_t valueHash = 0;
   const char* valueTag = nullptr;
-  if (present && hasValue) {
+  // A getter or a prototype can give a text of a cookie that the object that
+  // was read knows nothing of.
+  if (present && hasValue && !IsCookieText(value)) {
     if (value.isString()) {
       Rooted<JSLinearString*> linear(cx, value.toString()->ensureLinear(cx));
       if (!linear) {
@@ -862,21 +881,16 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
     }
   }
 
-  JS::InputRecord record;
-  record.kind = "property";
   record.source = source;
   record.operation = operation;
   record.key = keyChars.get();
   record.keyLength = keyLength;
   record.hasKey = true;
   record.present = present;
-  record.taintSourceMask = sourceMask;
   record.value = valueChars.get();
   record.valueLength = valueLength;
   record.valueHash = valueHash;
   record.valueTag = valueTag;
-  record.markId = markId;
-  record.via = via;
   JS::ReportInputRecord(cx, record);
 }
 
@@ -941,9 +955,7 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
   if (!meta || meta->taintSourceMask == 0u) {
     return;
   }
-  uint32_t sourceMask = meta->taintSourceMask;
-  uint64_t markId = meta->markId;
-  const char* via = InputMarkViaName(meta->via);
+  JS::InputRecord record = RecordOfMark(*meta);
   const char* actualOperation = operation ? operation : InputGetOperation(cx);
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
@@ -953,8 +965,8 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
     JS_ClearPendingException(cx);
     return;
   }
-  EmitInputPropertyRecord(cx, sourceMask, markId, via, "object",
-                          actualOperation, key, present, valueRoot, hasValue);
+  EmitInputPropertyRecord(cx, record, "object", actualOperation, key, present,
+                          valueRoot, hasValue);
 }
 
 void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
@@ -964,7 +976,7 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   if (!InputObjectsEnabled() || !marked ||
       !marked->hasFlag(ObjectFlag::IsInputObject) ||
       !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
-      cx->taintReportDispatchDepth > 0) {
+      cx->taintReportDispatchDepth > 0 || IsCookieText(key)) {
     return;
   }
   int32_t intKey = 0;
@@ -982,9 +994,7 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   if (!meta || meta->taintSourceMask == 0u) {
     return;
   }
-  uint32_t sourceMask = meta->taintSourceMask;
-  uint64_t markId = meta->markId;
-  const char* via = InputMarkViaName(meta->via);
+  JS::InputRecord record = RecordOfMark(*meta);
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
 
@@ -995,8 +1005,8 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
     JS_ClearPendingException(cx);
     return;
   }
-  EmitInputPropertyRecord(cx, sourceMask, markId, via, source, operation,
-                          keyStr, present, valueRoot, hasValue);
+  EmitInputPropertyRecord(cx, record, source, operation, keyStr, present,
+                          valueRoot, hasValue);
 }
 
 uint32_t js::HashInputString(const JSLinearString* str) {
@@ -1050,6 +1060,14 @@ void JS::SetInputComparisonsEnabled(bool enabled) {
 }
 
 bool JS::GetInputComparisonsEnabled() { return js::gInputComparisonsEnabled; }
+
+mozilla::Atomic<bool, mozilla::Relaxed> js::gInputLookupsEnabled(false);
+
+void JS::SetInputLookupsEnabled(bool enabled) {
+  js::gInputLookupsEnabled = enabled;
+}
+
+bool JS::GetInputLookupsEnabled() { return js::gInputLookupsEnabled; }
 
 mozilla::Atomic<bool, mozilla::Relaxed> js::gInputCompareCookies(false);
 

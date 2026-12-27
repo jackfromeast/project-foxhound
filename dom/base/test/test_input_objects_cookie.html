@@ -38,6 +38,8 @@ add_task(async function test_cookie_redaction() {
          "record retains the cookie source name");
     }
 
+    // Only an object with a key of an input passes its sources on through JSON.
+    object[location.search.slice(1, 5)] = 1;
     object.foxhoundCookie = 42;
     const roundTrip = JSON.parse(JSON.stringify(object));
     is(roundTrip.foxhoundQuery, location.search,
@@ -104,6 +106,256 @@ add_task(async function test_cookie_redaction() {
     }
     document.cookie =
       "foxtrot_input_object=; path=/tests/dom/base/test; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+// What a page can do with a cookie, each beside a text of the address. The rule:
+// of all records only those of the reads of document.cookie and cookieStore
+// show a piece of one. |text| and |number| come out of cookies.
+const WAYS = {
+  "a value in the object": h => h.use({q: h.address(), c: h.text()}),
+  "a value before one of the address": h => h.use({c: h.text(), q: h.address()}),
+  "a value that is overwritten": h => {
+    const object = {q: h.address(), c: h.text()};
+    object.c = 42;
+    h.use(object);
+    object[h.address()] = 1;
+    h.use(object);
+    h.use(h.again(object));
+  },
+  "a number that JSON made": h => {
+    const object = h.numbers();
+    h.use(object);
+    object.q = h.address();
+    h.use(object);
+    h.use(h.again(object));
+    h.use(h.again(h.again(object)));
+    object[h.address()] = 1;
+    h.use(object);
+    h.use(h.again(h.again(object)));
+  },
+  "a number in a list": h => {
+    const object = JSON.parse(`{"q":"${h.address()}","n":[1,${h.number()}]}`);
+    h.use(object);
+    h.use(h.again(object));
+  },
+  "a number in a copy": h => {
+    h.use({q: h.address(), ...h.numbers()});
+    h.use(Object.assign({[h.address()]: 1}, h.numbers()));
+  },
+  "a clone": h => {
+    const object = {c: h.text(), ...h.numbers(), [h.address()]: 1};
+    h.use(structuredClone(object));
+    h.use(h.again(structuredClone(h.again(object))));
+  },
+  "the storage between": h => {
+    const object = {c: h.text(), q: h.address(), ...h.numbers()};
+    localStorage.setItem("fxstate", JSON.stringify(object));
+    const stored = localStorage.getItem("fxstate");
+    h.useText(stored);
+    h.useText(localStorage.fxstate);
+    h.use(JSON.parse(stored));
+    sessionStorage.setItem("fxstate", h.text());
+    h.useText(sessionStorage.getItem("fxstate"));
+  },
+  "the names of the storage": h => {
+    for (const storage of [localStorage, sessionStorage]) {
+      storage.setItem(h.text(), "1");
+      Object.keys(storage);
+      for (let i = 0; i < storage.length; i++) {
+        storage.key(i);
+      }
+    }
+  },
+  "a name": h => {
+    const object = {[h.text()]: 1};
+    h.use(object);
+    h.use(h.again(object));
+    object[h.address()] = 1;
+    h.use(object);
+    h.use(h.again(object));
+    h.use(structuredClone(object));
+  },
+  "a name after one of the address": h => {
+    const object = {[h.address()]: 1};
+    object[h.text()] = 1;
+    h.use(object);
+    h.use(h.again(object));
+    h.use({q: h.address(), ...object});
+  },
+  "a name that is asked for": h => {
+    for (const key of [h.text(), h.number()]) {
+      h.ask({q: h.address()}, key);
+      h.ask(Object.fromEntries([[h.address(), 1]]), key);
+      h.askCollection(new Map([["q", h.address()]]), key);
+      h.askCollection(new Set([h.address()]), key);
+    }
+  },
+  "a value of a getter or a prototype": h => {
+    const text = h.text();
+    h.use({q: h.address(), get c() { return text; }});
+    h.use({__proto__: {c: text}, q: h.address()});
+  },
+  "a lookup": h => {
+    h.useText(h.text());
+    h.ask({home: 1, [h.text()]: 1}, h.address());
+    h.ask({home: 1, c: h.text()}, h.address());
+    h.ask(new Proxy({home: 1, [h.text()]: 1}, {}), h.address());
+    h.askCollection(new Map([["home", 1], [h.text(), 1]]), h.address());
+  },
+  "the parameters of an address": h => {
+    const params = new URLSearchParams(`x=${h.text()}&${h.text()}=1&q=${h.address()}`);
+    params.get("x");
+    params.get(h.text());
+    params.has(h.text());
+    [...params.keys()];
+    new URL("?x=" + h.text(), location.href).searchParams.get("x");
+  },
+  "a message": async h => {
+    const next = () => new Promise(resolve =>
+      addEventListener("message", event => resolve(event.data), {once: true}));
+    let data = next();
+    postMessage(h.text(), "*");
+    h.useText(await data);
+    data = next();
+    postMessage({c: h.text(), q: h.address(), ...h.numbers()}, "*");
+    h.use(await data);
+  },
+  "the state of the history": h => {
+    const {state} = history;
+    history.replaceState(h.text(), "");
+    h.useText(history.state);
+    history.replaceState({c: h.text(), q: h.address(), ...h.numbers()}, "");
+    h.use(history.state);
+    history.replaceState(state, "");
+  },
+  "an error": h => {
+    for (const parse of [JSON.parse, decodeURIComponent, RegExp, text => new URL(text)]) {
+      try {
+        parse(`${h.text()}%(${h.address()}`);
+      } catch {}
+    }
+  },
+};
+
+// Closes the storage of the page, as some time after its last tab was closed. The
+// next read gets it from the disk.
+function closeStorage() {
+  return SpecialPowers.spawnChrome([location.origin], async origin => {
+    const principal =
+      Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin);
+    await new Promise((resolve, reject) => {
+      const request =
+        Services.qms.resetStoragesForClient(principal, "ls", "default");
+      request.callback = () => request.resultCode === Cr.NS_OK
+        ? resolve() : reject(new Error(`reset: ${request.resultCode}`));
+    });
+  });
+}
+
+// Numbers and patterns carry no taint, and neither do a storage on the disk and
+// the names of objects that get no mark, such as functions.
+const STILL_SHOWN = {
+  "a number that page code made": h => h.use({q: h.address(), n: Number(h.number())}),
+  "a number in another object": h => h.use({q: h.address(), n: h.numbers().n}),
+  "a number in a list of its own": h =>
+    h.use({q: h.address(), n: JSON.parse(`[${h.number()}]`)}),
+  "the names of a storage from the disk": async h => {
+    localStorage.setItem(h.text(), "1");
+    await closeStorage();
+    Object.keys(localStorage);
+  },
+  "a value of a storage from the disk": async h => {
+    localStorage.setItem("fxlater", h.text());
+    await closeStorage();
+    localStorage.getItem("fxlater");
+  },
+  "a pattern": h => new RegExp("^" + h.text()).test(h.address()),
+  "the names of a function": h =>
+    h.ask(Object.assign(() => {}, {home: 1}, {[h.text()]: 1}), h.address()),
+};
+
+// A place shows a few values only, so each way compiles places of its own.
+const HELPERS = `
+  const cookie = name => document.cookie.split("; ")
+    .find(item => item.startsWith(name + "=")).slice(name.length + 1);
+  const useText = text => {
+    text.includes("needle");
+    text === "constant";
+    text.split(",");
+    /pattern/.test(text);
+    ({home: 1})[text];
+    new Set(["home"]).has(text);
+  };
+  return {
+    text: () => cookie("fxtext"),
+    number: () => cookie("fxnumber"),
+    address: () => new URLSearchParams(location.search).get("fx"),
+    numbers: () => JSON.parse('{"n":' + cookie("fxnumber") + '}'),
+    again: object => JSON.parse(JSON.stringify(object)),
+    useText,
+    use(object) {
+      object.q;
+      object.n;
+      object.c;
+      object.missing;
+      for (const key in object) {
+        key === "debug";
+        object[key];
+      }
+      useText(JSON.stringify(object));
+    },
+    ask(object, key) {
+      object[key];
+      key in object;
+      Object.hasOwn(object, key);
+    },
+    askCollection(collection, key) {
+      collection.get?.(key);
+      collection.has(key);
+    },
+  };`;
+
+add_task(async function test_no_record_shows_a_cookie() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["dom.quotaManager.testing", true],
+  ]});
+  const originalURL = location.href;
+  let records = [];
+  const onReport = ({detail}) => records.push(...detail.records, ...detail.throws);
+  window.addEventListener("__inputreport", onReport);
+  document.cookie = "fxtext=pr1vateText";
+  document.cookie = "fxnumber=73194628";
+  history.replaceState(null, "", "?fx=fxvalue");
+  // The records that show a piece of a cookie, and how many there are in all.
+  const shownBy = async use => {
+    records = [];
+    await use(new Function(HELPERS)());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const others = records.filter(r => r.source !== "document.cookie");
+    return [others.filter(r => /pr1vate|vateText|7319/.test(JSON.stringify(r)))
+      .map(r => `${r.kind} ${r.source} ${r.operation}`).join(), others.length];
+  };
+  try {
+    for (const [way, use] of Object.entries(WAYS)) {
+      const [shown, count] = await shownBy(use);
+      is(shown, "", `${way}: no record shows the cookie`);
+      ok(count > 0, `${way}: ${count} records`);
+    }
+    for (const [way, use] of Object.entries(STILL_SHOWN)) {
+      const [shown] = await shownBy(use);
+      todo_is(shown, "", `${way}: no record shows the cookie`);
+    }
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    localStorage.clear();
+    sessionStorage.clear();
+    document.cookie = "fxtext=; max-age=0";
+    document.cookie = "fxnumber=; max-age=0";
     history.replaceState(null, "", originalURL);
     await SpecialPowers.popPrefEnv();
   }

@@ -23,6 +23,8 @@
 
 namespace JS {
 
+struct InputReadSite;
+
 // Whether the argument of a taint operation is only the start of its string.
 bool IsCutTaintArgument(const std::u16string& arg);
 
@@ -176,6 +178,8 @@ void StripCompareOnlyTaint(StringTaint& taint);
 
 namespace js {
 
+class AllFramesIter;
+
 extern mozilla::Atomic<bool, mozilla::Relaxed> gInputObjectsEnabled;
 
 inline bool InputObjectsEnabled() { return gInputObjectsEnabled; }
@@ -183,6 +187,10 @@ inline bool InputObjectsEnabled() { return gInputObjectsEnabled; }
 extern mozilla::Atomic<bool, mozilla::Relaxed> gInputComparisonsEnabled;
 
 inline bool InputComparisonsEnabled() { return gInputComparisonsEnabled; }
+
+extern mozilla::Atomic<bool, mozilla::Relaxed> gInputLookupsEnabled;
+
+inline bool InputLookupsEnabled() { return gInputLookupsEnabled; }
 
 extern mozilla::Atomic<bool, mozilla::Relaxed> gInputCompareCookies;
 
@@ -195,6 +203,9 @@ void RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
 void RecordInputCollectionRead(JSContext* cx, JSObject* marked, HandleValue key,
                                bool present, const Value* value,
                                const char* source, const char* operation);
+
+// Reads the site of |frame|. Returns false for one that has none of its own.
+bool ReadSiteOfFrame(AllFramesIter& frame, JS::InputReadSite* site);
 
 // JS::HashInputText of a string.
 uint32_t HashInputString(const JSLinearString* str);

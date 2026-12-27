@@ -364,7 +364,7 @@ add_task(async function test_collections_edge_cases_and_gczeal() {
       if (firstMapStep.value !== "first" || firstMapStep.value.taint.length !== 0) {
         throw new Error("pre-mark Map iterator key should be untainted");
       }
-      liveMap.set("markKey", taintedVal);
+      liveMap.set(taintedKey, 1);
       const secondMapStep = nextMapKey(liveMapIt);
       if (secondMapStep.value !== "second" || secondMapStep.value.taint.length === 0) {
         throw new Error("post-mark live Map iterator key should be tainted");

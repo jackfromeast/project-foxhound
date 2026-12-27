@@ -53,6 +53,7 @@ UNIFIED_SOURCES += [
     "Initialization.cpp",
     "InputCompare.cpp",
     "InputObject.cpp",
+    "InputTable.cpp",
     "Int128.cpp",
     "InternalThreadPool.cpp",
     "InvalidatingFuse.cpp",

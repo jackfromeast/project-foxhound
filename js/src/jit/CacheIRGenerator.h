@@ -101,6 +101,8 @@ class MOZ_RAII IRGenerator {
                                                   NativeObject* expandoObj);
 
   void emitIdGuard(ValOperandId valId, const Value& idVal, jsid id);
+  void emitLookupIdGuard(ValOperandId keyId, const Value& idVal, jsid id);
+  void guardKeyOfNoRecord(ValOperandId keyId);
 
   OperandId emitNumericGuard(ValOperandId valId, const Value& v,
                              Scalar::Type type);
@@ -285,6 +287,11 @@ class MOZ_RAII GetPropIRGenerator : public IRGenerator {
   bool isSuper() const {
     return (cacheKind_ == CacheKind::GetPropSuper ||
             cacheKind_ == CacheKind::GetElemSuper);
+  }
+
+  bool isElement() const {
+    return cacheKind_ == CacheKind::GetElem ||
+           cacheKind_ == CacheKind::GetElemSuper;
   }
 
   // If this is a GetElem cache, emit instructions to guard the incoming Value
@@ -722,6 +729,9 @@ class MOZ_RAII InlinableNativeIRGenerator {
   void emitOptimisticClassGuard(ObjOperandId objId, JSObject* obj,
                                 GuardClassKind kind) {
     generator_.emitOptimisticClassGuard(objId, obj, kind);
+  }
+  void guardKeyOfNoRecord(ValOperandId keyId) {
+    generator_.guardKeyOfNoRecord(keyId);
   }
 
   ObjOperandId emitLoadArgsArray();

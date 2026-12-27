@@ -193,6 +193,22 @@ bool InputNames::add(const InputNames& more) {
   return true;
 }
 
+void InputNames::remove(const InputNameText& name) {
+  const Name* found = find(name);
+  if (!found) {
+    return;
+  }
+  const Name removed = *found;
+  names_.erase(names_.begin() + (found - names_.begin()));
+  Part* parts = parts_.begin() + removed.firstPart;
+  parts_.erase(parts, parts + removed.partCount);
+  for (Name& other : names_) {
+    if (other.firstPart > removed.firstPart) {
+      other.firstPart -= removed.partCount;
+    }
+  }
+}
+
 RefPtr<InputNames> InputNames::of(const InputNameText& name,
                                   const StringTaint& taint) {
   RefPtr<InputNames> names = js_new<InputNames>();
@@ -475,7 +491,7 @@ static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
   (*outMark)->addKey(zone, name, key->taint(), isNew);
 }
 
-void js::AccumulateInputKey(JSContext* cx, JSString* key,
+void js::AccumulateInputKey(JSContext* cx, JSString* key, bool isNew,
                             mozilla::Maybe<InputObjectMetadata>* mark) {
   const JSLinearString* linear = key->ensureLinear(nullptr);
   if (!linear || CollectAttackerSourceMask(key->taint()) == 0u) {
@@ -484,7 +500,7 @@ void js::AccumulateInputKey(JSContext* cx, JSString* key,
   if (!*mark) {
     mark->emplace();
   }
-  (*mark)->addKey(cx->zone(), InputNameText::of(linear), key->taint(), true);
+  (*mark)->addKey(cx->zone(), InputNameText::of(linear), key->taint(), isNew);
 }
 
 void js::AccumulateInputValue(JSString* value,
@@ -543,6 +559,31 @@ bool js::MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
     mark.addValue(str->taint());
   }
   return MarkInputObject(cx, obj, std::move(mark));
+}
+
+void js::ForgetInputKey(JSObject* obj, const Value& key) {
+  InputObjectMetadata* meta = obj->zone()->inputObjectMetadata().lookup(obj);
+  if (!meta || !meta->names || !key.isString()) {
+    return;
+  }
+  const InputNameText name = InputNameText::of(&key.toString()->asLinear());
+  if (!meta->names->find(name)) {
+    return;
+  }
+  if (InputNames* own = InputNames::writable(meta->names)) {
+    own->remove(name);
+  } else {
+    meta->isEveryKeyInput = true;
+  }
+}
+
+void js::ForgetInputKeys(JSObject* obj) {
+  if (InputObjectMetadata* meta =
+          obj->zone()->inputObjectMetadata().lookup(obj)) {
+    meta->isEveryKeyInput = false;
+    meta->areNamesFull = false;
+    meta->names = nullptr;
+  }
 }
 
 // The mark of the object that |src| is or stands for.

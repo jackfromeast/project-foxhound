@@ -123,6 +123,8 @@ class InputNames : public AtomicRefCounted<InputNames> {
   [[nodiscard]] bool add(const InputNameText& name, const StringTaint& taint);
   [[nodiscard]] bool add(const InputNames& more);
 
+  void remove(const InputNameText& name);
+
   const Name* find(const InputNameText& name) const;
   mozilla::Span<const Name> names() const {
     return {names_.begin(), names_.length()};
@@ -311,10 +313,15 @@ inline bool IsTaintedText(const Value& v) {
 }
 
 // Adds a key or a value of an object that is being made to its |mark|.
-void AccumulateInputKey(JSContext* cx, JSString* key,
+void AccumulateInputKey(JSContext* cx, JSString* key, bool isNew,
                         mozilla::Maybe<InputObjectMetadata>* mark);
 void AccumulateInputValue(JSString* value,
                           mozilla::Maybe<InputObjectMetadata>* mark);
+
+// For the |key| that the Map or Set |obj|, which has a mark, has no more, and
+// for all of its keys.
+void ForgetInputKey(JSObject* obj, const Value& key);
+void ForgetInputKeys(JSObject* obj);
 
 // Gives |dst| the mark of |src|. The names of |src| that an input wrote come
 // with it only when |withNames|: |dst| can have none of these, or got each of

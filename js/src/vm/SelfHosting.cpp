@@ -673,8 +673,9 @@ static bool intrinsic_PropagateInputObjectMarkIfMarked(JSContext* cx,
                                                        unsigned argc,
                                                        Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
-  MOZ_ASSERT(args.length() == 2);
+  MOZ_ASSERT(args.length() == 3);
   MOZ_ASSERT(args[0].isObject());
+  MOZ_ASSERT(args[2].isBoolean());
 
   if (MOZ_UNLIKELY(InputObjectsEnabled()) && args[1].isObject()) {
     JSObject* unwrapped = UnwrapInputObjectSource(&args[1].toObject());
@@ -687,7 +688,7 @@ static bool intrinsic_PropagateInputObjectMarkIfMarked(JSContext* cx,
       InputMarkVia via =
           dst->is<SetObject>() ? InputMarkVia::SetCopy : InputMarkVia::MapKey;
       if (!PropagateInputObjectMark(cx, dst, src, via, !dstWasMarked,
-                                    /* withNames = */ true)) {
+                                    args[2].toBoolean())) {
         return false;
       }
     }
@@ -2108,7 +2109,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     IntrinsicPossiblyWrappedTypedArrayLength),
     JS_FN("PromiseResolve", intrinsic_PromiseResolve, 2, 0),
     JS_FN("PropagateInputObjectMarkIfMarked",
-          intrinsic_PropagateInputObjectMarkIfMarked, 2, 0),
+          intrinsic_PropagateInputObjectMarkIfMarked, 3, 0),
     JS_INLINABLE_FN("RegExpBuiltinExec", intrinsic_RegExpBuiltinExec<false>, 2,
                     0, IntrinsicRegExpBuiltinExec),
     JS_INLINABLE_FN("RegExpBuiltinExecForTest",

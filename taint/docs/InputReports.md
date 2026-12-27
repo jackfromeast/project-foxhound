@@ -89,9 +89,9 @@ The `tainting.source.*` prefs gate the taint of a source, not its reports: with 
 The engine keeps a property name, and a string that is a key of a `Map` or an item of a `Set`, as an atom, which has no taint. So a marked object has a table of the names that an input wrote (`InputNames` in `js/src/vm/InputObject.h`), with the characters that came out of an input and their flow. `Object.keys`, `Object.entries`, `Object.getOwnPropertyNames`, `Reflect.ownKeys`, `for...in` and the iterators of a `Map` and a `Set` give a copy with this taint for such a name, and the atom for every other one.
 
 1. Only the characters that an input wrote have taint. In the name `"own" + input` the first three have none.
-2. A name belongs to whoever wrote it first. After `object = {home: 1}` a write to `object[input]` marks no name when the input is `home`. The object itself is marked, since the input could have been another name.
+2. A name belongs to whoever wrote it first. After `object = {home: 1}` a write to `object[input]` marks no name when the input is `home`, and neither does an equal key that a `Map` has already. The object itself is marked, since the input could have been another name.
 3. A copy by spread, `Object.assign` or `Object.defineProperties` takes over the names of its source that it did not have, with their taint.
-4. A name that is deleted stays in the table, so an equal one that the page writes later still has the taint.
+4. A key that a `Map` or a `Set` deletes leaves the table. A property name stays in it, so an equal name that the page writes after a `delete` still has the taint.
 5. When an input wrote the whole object, as in a message or a parsed text, each name counts as one of that input, also one that the page adds later.
 6. The names of an object with the same sources share the flow of the first of them.
 7. An object tells 256 names and 32 sets of sources, and 32 parts of each name. What lies behind these parts counts as one with the last of them. When an object gets more names, each of its names counts as one of an input, and `object_names_cap` counts the object.

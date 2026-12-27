@@ -163,6 +163,8 @@ class MapObject : public OrderedHashMapObject {
   // as stated in spec, expects caller to return a value. for instance, with
   // webidl maplike/setlike, should return interface object.
   [[nodiscard]] bool set(JSContext* cx, const Value& key, const Value& val);
+  [[nodiscard]] static bool setOfPage(JSContext* cx, Handle<MapObject*> obj,
+                                      HandleValue key, HandleValue value);
   void clear(JSContext* cx);
   [[nodiscard]] static bool iterator(JSContext* cx, IteratorKind kind,
                                      Handle<MapObject*> obj,
@@ -276,6 +278,8 @@ class SetObject : public OrderedHashSetObject {
   [[nodiscard]] bool keys(JS::MutableHandle<GCVector<JS::Value>> keys);
   [[nodiscard]] static bool values(JSContext* cx, unsigned argc, Value* vp);
   [[nodiscard]] bool add(JSContext* cx, const Value& key);
+  [[nodiscard]] static bool addOfPage(JSContext* cx, Handle<SetObject*> obj,
+                                      HandleValue key);
 
   // Publicly exposed Set calls for JSAPI access (webidl maplike/setlike
   // interfaces, etc.)

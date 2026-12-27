@@ -225,7 +225,7 @@ function SetUnion(other) {
     callFunction(std_Set_add, result, nextValue);
   }
 
-  PropagateInputObjectMarkIfMarked(result, other);
+  PropagateInputObjectMarkIfMarked(result, other, false);
 
   // Step 10.
   return result;
@@ -296,8 +296,9 @@ function SetIntersection(other) {
     }
   }
 
-  PropagateInputObjectMarkIfMarked(result, O);
-  PropagateInputObjectMarkIfMarked(result, other);
+  // An item is in both, so it counts as one of an input when it is one in either.
+  PropagateInputObjectMarkIfMarked(result, O, true);
+  PropagateInputObjectMarkIfMarked(result, other, true);
 
   // Step 10.
   return result;
@@ -405,7 +406,7 @@ function SetSymmetricDifference(other) {
     }
   }
 
-  PropagateInputObjectMarkIfMarked(result, other);
+  PropagateInputObjectMarkIfMarked(result, other, false);
 
   // Step 10.
   return result;

@@ -10819,25 +10819,25 @@ class StringBuilder {
       switch (c) {
         case '<':
           aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&lt;", StringTaint(flow, 4));
+          aAppender.AppendLiteralTainted(u"&lt;", SafeStringTaint(flow, 4));
           currentPosition++;
           flushedUntil = currentPosition;
           goto outer;
         case '>':
           aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&gt;", StringTaint(flow, 4));
+          aAppender.AppendLiteralTainted(u"&gt;", SafeStringTaint(flow, 4));
           currentPosition++;
           flushedUntil = currentPosition;
           goto outer;
         case '&':
           aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&amp;", StringTaint(flow, 5));
+          aAppender.AppendLiteralTainted(u"&amp;", SafeStringTaint(flow, 5));
           currentPosition++;
           flushedUntil = currentPosition;
           goto outer;
         case T(0xA0):
           aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&nbsp;", StringTaint(flow, 6));
+          aAppender.AppendLiteralTainted(u"&nbsp;", SafeStringTaint(flow, 6));
           currentPosition++;
           flushedUntil = currentPosition;
           goto outer;

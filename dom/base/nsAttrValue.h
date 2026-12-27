@@ -495,7 +495,7 @@ class nsAttrValue {
   mozilla::StringBuffer* GetStoredStringBuffer() const;
 
   // Foxhound: In case we have a attribute based on a tainted atom, this retrieves the taint
-  StringTaint GetAtomTaint() const;
+  const StringTaint& GetAtomTaint() const;
 
   // Foxhound: atoms cannot carry taint themselves, so when an atom-typed
   // attribute value originates from a tainted string the taint is stored

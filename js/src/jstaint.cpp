@@ -848,7 +848,9 @@ void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
   size_t valueLength = 0;
   uint32_t valueHash = 0;
   const char* valueTag = nullptr;
-  if (present && hasValue) {
+  // A getter or a prototype can give a text of a cookie that the object that
+  // was read knows nothing of.
+  if (present && hasValue && !IsCookieText(value)) {
     if (value.isString()) {
       Rooted<JSLinearString*> linear(cx, value.toString()->ensureLinear(cx));
       if (!linear) {

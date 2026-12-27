@@ -134,11 +134,44 @@ function namesOfACookie() {
   }
 }
 
+function valuesOfOthers() {
+  const text = cookie("private");
+  const passOn = {get: (target, key) => key === "c" ? text : target[key]};
+  for (const [what, object] of Object.entries({
+    "a getter": {q: input("x"), get c() { return text; }},
+    "a prototype": {__proto__: {c: text}, q: input("x")},
+    "a class": new class { q = input("x"); get c() { return text; } }(),
+    "a trap": new Proxy({q: input("x")}, passOn),
+  })) {
+    setInputRecording(true);
+    object.c;
+    object.q;
+    const records = drainInputRecords().filter(r => r.kind === "property");
+    setInputRecording(false);
+    assertEq(records.some(r => r.value === "private"), false, what);
+    assertEq(records.some(r => r.key === "q" && r.value === "x"), true, what);
+  }
+}
+
+// A pattern is an atom, which carries no taint. When its cookie is hidden, move
+// this into the checks above.
+function patternsStillShown() {
+  setInputComparisonsEnabled(true);
+  setInputRecording(true);
+  new RegExp("^" + cookie("private")).test(input("x"));
+  const [record] = drainInputRecords().filter(r => r.kind === "compare");
+  setInputRecording(false);
+  setInputComparisonsEnabled(false);
+  assertEq(record.key, "^private");
+}
+
 setInputObjectsEnabled(true);
 try {
   numbersInJSON();
   keysOfACookie();
   namesOfACookie();
+  valuesOfOthers();
+  patternsStillShown();
 } finally {
   setInputRecording(false);
   setInputObjectsEnabled(false);

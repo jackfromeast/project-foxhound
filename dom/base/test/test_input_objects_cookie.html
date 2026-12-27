@@ -184,6 +184,11 @@ const WAYS = {
       h.askCollection(new Set([h.address()]), key);
     }
   },
+  "a value of a getter or a prototype": h => {
+    const text = h.text();
+    h.use({q: h.address(), get c() { return text; }});
+    h.use({__proto__: {c: text}, q: h.address()});
+  },
   "a lookup": h => {
     h.useText(h.text());
     h.ask({home: 1, [h.text()]: 1}, h.address());
@@ -226,8 +231,8 @@ const WAYS = {
   },
 };
 
-// Numbers carry no taint, and neither do the names of stored items and of
-// objects that get no mark, such as functions.
+// Numbers and patterns carry no taint, and neither do the names of stored items
+// and of objects that get no mark, such as functions.
 const STILL_SHOWN = {
   "a number that page code made": h => h.use({q: h.address(), n: Number(h.number())}),
   "a number in another object": h => h.use({q: h.address(), n: h.numbers().n}),
@@ -237,6 +242,7 @@ const STILL_SHOWN = {
     localStorage.setItem(h.text(), "1");
     Object.keys(localStorage);
   },
+  "a pattern": h => new RegExp("^" + h.text()).test(h.address()),
   "the names of a function": h =>
     h.ask(Object.assign(() => {}, {home: 1}, {[h.text()]: 1}), h.address()),
 };

@@ -161,14 +161,16 @@ A place, which is one key read by one operation at one site, records up to five 
 
 ## Cookies
 
-Only the reads of `document.cookie` and `cookieStore` show the text of a cookie. No other record shows a piece of one, whatever way it went:
+The reads of `document.cookie` and `cookieStore` show the text of a cookie. The other records hide what the page made of one:
 
-- The `excerpt` of a text that carries a cookie source is null, also when the page got the text back from the storage, a message, `history.state` or a `URLSearchParams`, and for a text that is only partly of a cookie.
+- The `excerpt` of a text that carries a cookie source is null, also when the page got the text back from the storage, a message, `history.state` or a `URLSearchParams`, and for a text that is only partly of a cookie, or that a getter or a prototype of the object gives.
 - An object that got a cookie as a name or a value keeps that source when the value is overwritten, and so do its copies, its clones and what `JSON.parse` makes of its text. `JSON.stringify` writes the numbers and booleans of such an object with the taint of the cookie, because a number that `JSON.parse` made of a cookie carries none.
-- A read whose key came out of a cookie makes no record, as `seen[session]` or `params.get(session)`.
+- A read whose key came out of a cookie makes no record, as `seen[session]` or `params.get(session)`. While a getter or a trap runs for such a key, the page's own code makes no `property` record either.
 - An enumeration leaves such a name out and sets `names_cut`, and an object with such a name makes no `lookup` record.
 
 This holds as far as the taint does. A number that page code makes of a cookie, as `Number(text)`, or takes out of its object or list is a number as any other. The names of the items of the storage carry no taint, and neither do the names of an object that gets no mark, as a function or one behind the 4096 marks of a zone.
+
+The pattern of a RegExp that the page built of a cookie is the `key` of a `compare` record. Addresses and names of code are shown as they are. A cookie that the page puts into an address can stand in `document.URL`, `documentURI`, `baseURI` and the `url` of a navigation entry after `history.replaceState`, in `page_url`, `frame_url`, `input_url`, the `filename` of a site, and the `canary` of a `reflection` record. One that names a function or a class can stand in `function` and `table`.
 
 ## Errors
 

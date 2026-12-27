@@ -53,9 +53,9 @@ assertEq(wrong.join(), "");
 
 // What the flow keeps of the arguments.
 
+// Handing the text to this function adds a step, too.
 function lastArguments(text) {
-  const {arguments: list} = text.taint[0].flow[0];
-  return JSON.stringify(list);
+  return JSON.stringify(text.taint[0].flow.find(({operation}) => operation !== "function").arguments);
 }
 
 const text = () => String.tainted("abcd");
@@ -79,13 +79,17 @@ assertEq(lastArguments(text().match(/bc/)[0]), `["/bc/","bc","0"]`);
 assertEq(lastArguments(text().match("c")[0]), `["c","c","0"]`);
 assertEq(lastArguments(text().split(/c/)[1]), `["/c/","d","1"]`);
 
-// An object gives the text that the method made of it, where it made one, and
-// else its class.
+// An object gives the text that the method made of it, where it made one, else
+// the value of a wrapper or its class.
 assertEq(lastArguments(text().replace(object("b"), object("x"))), `["b","x"]`);
 assertEq(lastArguments(text().replaceAll(["b"], new String("x"))), `["b","x"]`);
 assertEq(lastArguments(text().slice(object(1))), `["[object Object]","undefined"]`);
+assertEq(lastArguments(text().slice(new Number(1), new String("3"))), `["1","3"]`);
+assertEq(lastArguments(text().replace(/b/, new String("x"))), `["/b/","x"]`);
+assertEq(lastArguments(text().replace(/b/, ["x"])), `["/b/","[object Array]"]`);
+assertEq(lastArguments(text().slice(new Proxy({}, {}))), `["[object Proxy]","undefined"]`);
 assertEq(lastArguments(text().replace("b", new Proxy(upper, {}))),
-         `["b","function() {\n    [native code]\n}"]`);
+         `["b","function () {\\n    [native code]\\n}"]`);
 
 if (typeof reportCompare === "function")
   reportCompare(true, true);

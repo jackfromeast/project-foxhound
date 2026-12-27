@@ -1469,39 +1469,51 @@ static bool intrinsic_ConstructorForTypedArray(JSContext* cx, unsigned argc,
   return true;
 }
 
-// Foxhound: The text that a flow keeps of an operation's argument. Making it
-// runs no code of the page: a function or a RegExp gives its own source, and
-// any other object its class. An argument without a text, such as a symbol,
-// gives an empty one. Only out of memory and over-recursion fail.
+// Foxhound: The text of an operation's argument, made without a call of the
+// page's code: a function or a RegExp gives its own source, a String, Number or
+// other wrapper its value, and any other object its class.
+static JSString* TaintArgumentToString(JSContext* cx, HandleValue value) {
+  if (!value.isObject()) {
+    return ToString<CanGC>(cx, value);
+  }
+  RootedObject obj(cx, &value.toObject());
+  if (obj->isCallable()) {
+    return fun_toStringHelper(cx, obj, /* isToSource = */ false);
+  }
+  if (obj->is<RegExpObject>()) {
+    return RegExpObject::toString(cx, obj.as<RegExpObject>());
+  }
+  // Unbox must not see a page's proxy.
+  if (obj->is<NativeObject>()) {
+    RootedValue primitive(cx);
+    if (!Unbox(cx, obj, &primitive)) {
+      return nullptr;
+    }
+    if (!primitive.isUndefined()) {
+      return ToString<CanGC>(cx, primitive);
+    }
+  }
+  std::string name = std::string("[object ") + obj->getClass()->name + "]";
+  return NewStringCopyN<CanGC>(cx, name.data(), name.length());
+}
+
+// Foxhound: What a flow keeps of an operation's argument. An argument without a
+// text, such as a symbol, gives an empty one. Only out of memory and
+// over-recursion fail.
 template <bool Full>
 static bool TaintArgumentText(JSContext* cx, HandleValue value,
                               std::u16string* text) {
-  RootedString str(cx);
-  if (!value.isObject()) {
-    str = ToString<CanGC>(cx, value);
-  } else {
-    RootedObject obj(cx, &value.toObject());
-    if (obj->isCallable()) {
-      str = fun_toStringHelper(cx, obj, /* isToSource = */ false);
-    } else if (obj->is<RegExpObject>()) {
-      str = RegExpObject::toString(cx, obj.as<RegExpObject>());
-    } else {
-      *text = u"[object ";
-      const char* name = obj->getClass()->name;
-      text->append(name, name + strlen(name)).append(u"]");
-      return true;
-    }
-  }
-  if (!str) {
-    if (!cx->isExceptionPending() || cx->isThrowingOutOfMemory() ||
-        cx->isThrowingOverRecursed()) {
-      return false;
-    }
-    cx->clearPendingException();
-    text->clear();
+  RootedString str(cx, TaintArgumentToString(cx, value));
+  if (str) {
+    *text = Full ? taintarg_full(cx, str) : taintarg(cx, str);
     return true;
   }
-  *text = Full ? taintarg_full(cx, str) : taintarg(cx, str);
+  if (!cx->isExceptionPending() || cx->isThrowingOutOfMemory() ||
+      cx->isThrowingOverRecursed()) {
+    return false;
+  }
+  cx->clearPendingException();
+  text->clear();
   return true;
 }
 

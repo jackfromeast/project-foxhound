@@ -4,7 +4,7 @@
 //
 // Usage:
 //   npm install
-//   FOXHOUND_BINARY=/path/to/foxhound node insertion_sinks.mjs [runs=1]
+//   FOXHOUND_BINARY=/path/to/foxhound node insertion_sinks.test.mjs [runs=1]
 import {firefox} from 'playwright-core';
 import {existsSync, readFileSync} from 'node:fs';
 import http from 'node:http';

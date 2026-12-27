@@ -1,18 +1,20 @@
-// Checks through Playwright that strings keep their taint through structured
-// clone: history.state, structuredClone, postMessage and IndexedDB. Each case
-// writes the cloned string to innerHTML and must report exactly that sink with
-// the location.search source, after a postMessage with the MessageEvent
-// source as well, however deep the string sits in the message.
+// Checks through Playwright that attribute values keep their own taint: a
+// tainted class or part read back into innerHTML reports, and the style
+// attribute cache neither moves taint to an untainted element nor drops it
+// from a tainted one. Each case must report exactly its expected sinks.
+// getAttribute is a taint source of its own (element.attribute), which is
+// turned off so that each read shows only the taint of the value.
 //
 // Usage:
 //   npm install
-//   FOXHOUND_BINARY=/path/to/foxhound node structured_clone.mjs [runs=1]
+//   FOXHOUND_BINARY=/path/to/foxhound node attribute_values.test.mjs [runs=1]
 import {firefox} from 'playwright-core';
 import {readFileSync} from 'node:fs';
 import http from 'node:http';
 
 const PAYLOAD = '<img src=x onerror="executed.push(this.parentNode.dataset.case)">';
-const html = readFileSync(new URL('./structured_clone.html', import.meta.url));
+const html = readFileSync(new URL('./attribute_values.html', import.meta.url), 'utf8')
+    .replace('PLAIN_PAYLOAD', JSON.stringify(PAYLOAD));
 
 function serve() {
   const server = http.createServer((req, res) => {
@@ -26,7 +28,7 @@ async function casesOf(url) {
   const browser = await firefox.launch({
     headless: true,
     executablePath: process.env.FOXHOUND_BINARY,
-    firefoxUserPrefs: {'tainting.active': true},
+    firefoxUserPrefs: {'tainting.active': true, 'tainting.source.element.attribute': false},
   });
   try {
     const page = await (await browser.newContext()).newPage();
@@ -48,7 +50,7 @@ const url = `http://127.0.0.1:${server.address().port}/?q=${encodeURIComponent(P
 let failures = 0;
 for (let run = 1; run <= runs; run++) {
   for (const c of await casesOf(url)) {
-    const ok = c.reports.length === 1 && c.reports[0] === c.expected;
+    const ok = JSON.stringify(c.reports) === JSON.stringify(c.expected);
     failures += ok ? 0 : 1;
     console.log(`run ${run} ${ok ? 'PASS' : 'FAIL'} | ${c.name} | expected ${JSON.stringify(c.expected)}, ` +
         `got ${JSON.stringify(c.reports)} | payload ran: ${c.executed}`);

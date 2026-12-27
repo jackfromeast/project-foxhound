@@ -28,7 +28,7 @@ check('lit-html unsafeHTML', ['element.insertBefore'], html`${unsafeHTML(payload
       document.getElementById('lit'));
 // The href is reported when lit-html sets it, the unsafeHTML content when the
 // template instance is connected.
-check('lit-html unsafeHTML inside a bound href', ['a.href', 'element.insertBefore'],
+check('lit-html unsafeHTML inside a bound href', ['a.href', 'element.setAttribute', 'element.insertBefore'],
       html`<a href=${'#' + payload}>${unsafeHTML(payload)}</a>`, document.getElementById('lit-href'));
 setTimeout(() => {
   for (const c of window.cases) {

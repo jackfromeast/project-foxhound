@@ -1,20 +1,21 @@
-// Checks through Playwright that attribute values keep their own taint: a
-// tainted class or part read back into innerHTML reports, and the style
-// attribute cache neither moves taint to an untainted element nor drops it
-// from a tainted one. Each case must report exactly its expected sinks.
-// getAttribute is a taint source of its own (element.attribute), which is
-// turned off so that each read shows only the taint of the value.
+// Checks through Playwright that setting a tainted event handler attribute
+// reports the eventHandler sink once with the attribute name, that an
+// untainted handler reports nothing, and that a handler set in a DOMParser
+// document is reported when its element is adopted into the page. Handlers
+// that the parser creates from tainted SVG and MathML markup are reported by
+// the markup sink only, and an SVG clone by the insertion that connects it.
+// Each case must report exactly its expected sinks, and its handler must run
+// when its event fires, unless the case expects it not to.
 //
 // Usage:
 //   npm install
-//   FOXHOUND_BINARY=/path/to/foxhound node attribute_values.mjs [runs=1]
+//   FOXHOUND_BINARY=/path/to/foxhound node event_handler.test.mjs [runs=1]
 import {firefox} from 'playwright-core';
 import {readFileSync} from 'node:fs';
 import http from 'node:http';
 
-const PAYLOAD = '<img src=x onerror="executed.push(this.parentNode.dataset.case)">';
-const html = readFileSync(new URL('./attribute_values.html', import.meta.url), 'utf8')
-    .replace('PLAIN_PAYLOAD', JSON.stringify(PAYLOAD));
+const CODE = 'executed.push(this.dataset.case)';
+const html = readFileSync(new URL('./event_handler.html', import.meta.url));
 
 function serve() {
   const server = http.createServer((req, res) => {
@@ -28,7 +29,7 @@ async function casesOf(url) {
   const browser = await firefox.launch({
     headless: true,
     executablePath: process.env.FOXHOUND_BINARY,
-    firefoxUserPrefs: {'tainting.active': true, 'tainting.source.element.attribute': false},
+    firefoxUserPrefs: {'tainting.active': true},
   });
   try {
     const page = await (await browser.newContext()).newPage();
@@ -46,14 +47,14 @@ if (!process.env.FOXHOUND_BINARY) {
 }
 const runs = Number(process.argv[2] ?? 1);
 const server = await serve();
-const url = `http://127.0.0.1:${server.address().port}/?q=${encodeURIComponent(PAYLOAD)}`;
+const url = `http://127.0.0.1:${server.address().port}/?q=${encodeURIComponent(CODE)}`;
 let failures = 0;
 for (let run = 1; run <= runs; run++) {
   for (const c of await casesOf(url)) {
-    const ok = JSON.stringify(c.reports) === JSON.stringify(c.expected);
+    const ok = JSON.stringify(c.reports) === JSON.stringify(c.expected) && c.executed === c.runs;
     failures += ok ? 0 : 1;
     console.log(`run ${run} ${ok ? 'PASS' : 'FAIL'} | ${c.name} | expected ${JSON.stringify(c.expected)}, ` +
-        `got ${JSON.stringify(c.reports)} | payload ran: ${c.executed}`);
+        `got ${JSON.stringify(c.reports)} | handler ran: ${c.executed}, expected ${c.runs}`);
   }
 }
 server.close();

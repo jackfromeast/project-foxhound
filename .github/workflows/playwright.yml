@@ -39,6 +39,9 @@ jobs:
         with:
           path: foxhound
 
+      - name: Every test of taint stands in a list
+        run: python3 foxhound/taint/test/check_lists.py
+
       - name: Dry Run
         run: |
           cd foxhound

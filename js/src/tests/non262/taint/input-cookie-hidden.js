@@ -125,7 +125,7 @@ function namesOfACookie() {
     [() => ({[input("view")]: 2, [cookie("sid")]: 1}), "view"],
     [() => Object.assign({[input("view")]: 2}, {[cookie("sid")]: 1}), "view"],
     [() => again({[input("view")]: 2, [cookie("sid")]: 1}), "view"],
-    [() => deserialize(serialize({[input("view")]: 2, [cookie("sid")]: 1})), ""],
+    [() => deserialize(serialize({[input("view")]: 2, [cookie("sid")]: 1})), "view"],
   ]) {
     const object = make();
     assertEq(isOfCookie(Object.keys(object).find(key => key === "sid").taint[0].flow),

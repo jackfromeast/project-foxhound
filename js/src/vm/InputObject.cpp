@@ -330,9 +330,9 @@ static TaintFlow FlowOfMark(const InputObjectMetadata& meta) {
 }
 
 InputNameTaints::InputNameTaints(const InputObjectMetadata& meta,
-                                 const char* operation)
+                                 const char* operation, bool knownOnly)
     : names_(meta.names), operation_(operation) {
-  if (meta.isEveryKeyInput) {
+  if (meta.isEveryKeyInput && !knownOnly) {
     everyName_.flow = FlowOfMark(meta);
   }
   if (names_) {
@@ -730,9 +730,10 @@ bool js::LookupFlowOfEveryKey(JSObject* obj, TaintFlow* outFlow) {
 
 bool js::LookupInputNames(JSObject* obj,
                           mozilla::Maybe<InputNameTaints>* outTaints,
-                          const char* operation) {
-  if (const InputObjectMetadata* meta = FindInputKeyMark(obj)) {
-    outTaints->emplace(*meta, operation);
+                          const char* operation, bool knownOnly) {
+  const InputObjectMetadata* meta = FindInputKeyMark(obj);
+  if (meta && (meta->names || (meta->isEveryKeyInput && !knownOnly))) {
+    outTaints->emplace(*meta, operation, knownOnly);
   }
   return outTaints->isSome();
 }

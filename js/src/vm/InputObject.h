@@ -345,7 +345,8 @@ bool LookupFlowOfEveryKey(JSObject* obj, TaintFlow* outFlow);
 class InputNameTaints {
  public:
   // Without an |operation| no flow gets a step.
-  InputNameTaints(const InputObjectMetadata& meta, const char* operation);
+  InputNameTaints(const InputObjectMetadata& meta, const char* operation,
+                  bool knownOnly = false);
 
   // Empty for a name of the page.
   SafeStringTaint taintOf(const InputNameText& name);
@@ -368,8 +369,9 @@ class InputNameTaints {
 
 // The same for |obj| when an attacker can have chosen some of its names. An
 // object without a mark has none, and most listings are of such objects.
+// With |knownOnly| only the names whose own flow is known count.
 bool LookupInputNames(JSObject* obj, mozilla::Maybe<InputNameTaints>* outTaints,
-                      const char* operation);
+                      const char* operation, bool knownOnly = false);
 
 // The same for the list that Object.keys and for...in share. A loop with
 // for...in lists the names of the prototypes too.

@@ -1,0 +1,277 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that taint and input records do not change what the DOM gives to a page</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Each operation runs on the same texts with and without taint, with
+      // input records on and off, and must give the page the same: values,
+      // errors, events and the calls of its own code. The engine's part is
+      // js/src/tests/non262/taint/no-side-effects-random.js.
+
+      const TEXTS = [
+        "a=1&b=%3Cimg%3E&c=x", "<b>one</b> <i title='t'>two</i>", "\u00e9\u4e2d\ud83d\ude00 z",
+        "/p/a?x=y#z", '{"k":"v","n":["p"]}', "k", "", "42", "  a b  ", "__proto__", "length",
+        "//h.test:81/p", "https://u:p@h.test/%41?q#f", "javascript:1", "color:red;--x:1", "&amp;&lt;",
+      ];
+      const PARTS = ["href", "protocol", "username", "password", "host", "hostname", "port",
+                     "pathname", "search", "hash"];
+      const WHERE = ["beforebegin", "afterbegin", "beforeend", "afterend"];
+      const partsOf = url => PARTS.map(part => url[part]);
+      const attributes = element => Array.from(element.attributes, ({name, value}) => [name, value]);
+      const later = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+      let box;
+      function filled(html) {
+        box.innerHTML = html;
+        return box.firstChild;
+      }
+
+      const OPERATIONS = {
+        url: (a, b) => [partsOf(new URL(a, "https://h.test/d/e?f#g")), URL.canParse(b)],
+        urlBase: (a, b) => new URL(a, b).href,
+        urlSetters: (a, b) => PARTS.slice(1).map(part => {
+          const url = new URL("https://u:p@h.test:81/p/q?r=s#t");
+          url[part] = a;
+          return url.href;
+        }),
+        params: (a, b) => {
+          const params = new URLSearchParams(a);
+          const read = [[...params], params.size, params.get("a"), params.has(b), String(params)];
+          params.append(b, a);
+          params.set("a", b);
+          params.sort();
+          return [read, String(params), Object.fromEntries(params)];
+        },
+        link: (a, b) => {
+          const link = document.createElement("a");
+          link.href = a;
+          const before = [partsOf(link), String(link)];
+          link.search = b;
+          return [before, attributes(link)];
+        },
+        innerHTML: a => { filled(a); return [box.innerHTML, box.childNodes.length, box.textContent]; },
+        table: (a, b) => { filled(`<table>${a}<tr><td>${b}`); return box.innerHTML; },
+        outerHTML: a => { filled("<p>x</p>").outerHTML = `y${a}`; return box.innerHTML; },
+        insertAdjacent: (a, b, n) => {
+          filled("<p>x</p>").insertAdjacentHTML(WHERE[n % 4], a);
+          box.insertAdjacentText("beforeend", b);
+          return box.innerHTML;
+        },
+        nodes: (a, b) => {
+          filled("");
+          box.append(a, document.createElement("i"), b);
+          box.firstChild.before(b);
+          box.lastChild.replaceWith(a);
+          box.normalize();
+          return [box.innerHTML, box.childNodes.length];
+        },
+        textData: (a, b, n) => {
+          const text = document.createTextNode(a);
+          filled("");
+          box.append(text);
+          text.appendData(b);
+          text.replaceData(0, 1, b.slice(0, 2));
+          const rest = text.splitText(Math.min(n, text.length));
+          return [text.data, rest.data, text.wholeText, rest.substringData(0, 3)];
+        },
+        fragment: a => document.createRange().createContextualFragment(a).childNodes.length,
+        template: a => {
+          const template = document.createElement("template");
+          template.innerHTML = a;
+          return [template.innerHTML, template.content.childNodes.length];
+        },
+        parser: (a, b, n) => new XMLSerializer().serializeToString(
+          new DOMParser().parseFromString(n % 2 ? a : `<r>${a}</r>`, n % 2 ? "text/html" : "text/xml")),
+        attributeText: (a, b) => {
+          const element = filled("<p></p>");
+          element.setAttribute("title", a);
+          element.id = b;
+          element.className = a;
+          element.dataset.q = b;
+          element.getAttributeNode("id").value += a;
+          return [attributes(element), element.outerHTML, [...element.classList], {...element.dataset}];
+        },
+        attributeName: (a, b) => {
+          const element = filled("<p></p>");
+          element.setAttribute(a, b);
+          return [element.getAttribute(a), element.getAttributeNames(), element.toggleAttribute(a)];
+        },
+        handler: (a, b, n, log) => {
+          const element = filled("<p></p>");
+          window.heard = log;
+          element.setAttribute("onclick", `heard.push(event.type, ${JSON.stringify(a)}, typeof event)`);
+          element.click();
+          return String(element.onclick);
+        },
+        query: (a, b) => {
+          filled("<p></p>").id = a;
+          return [CSS.escape(a), box.querySelectorAll(`[id=${JSON.stringify(b)}]`).length,
+                  document.getElementById(b)?.nodeName, box.querySelector(b)?.nodeName];
+        },
+        style: a => {
+          const element = filled("<p></p>");
+          element.setAttribute("style", a);
+          element.style.setProperty("--y", a);
+          return [element.style.cssText, element.getAttribute("style"), element.style.length,
+                  getComputedStyle(element).getPropertyValue("--y")];
+        },
+        form: (a, b) => {
+          const form = filled("<form><input name=x><textarea name=y></textarea></form>");
+          form[0].value = a;
+          form[0].name = b || "n";
+          form[1].value = b;
+          form.action = a;
+          return [[...new FormData(form)], form.elements.namedItem(b)?.value, form.action,
+                  form[1].textLength, box.innerHTML];
+        },
+        storage: (a, b) => {
+          const storage = sessionStorage;
+          storage.clear();
+          storage.setItem(a, b);
+          storage[b] = a;
+          const read = [storage.getItem(a), storage[b], a in storage, storage.length,
+                        Object.keys(storage).sort(), delete storage[a], storage.getItem(a)];
+          storage.clear();
+          return read;
+        },
+        historyState: (a, b) => {
+          const old = location.href;
+          history.replaceState({[a]: b, list: [a]}, "", `?${encodeURIComponent(a)}#${b}`);
+          const read = [history.state, history.state === history.state, location.search, location.hash];
+          history.replaceState(null, "", old);
+          return read;
+        },
+        clone: (a, b) => {
+          const copy = structuredClone({[a]: b, map: new Map([[a, b]]), set: new Set([b])});
+          return [Object.keys(copy), [...copy.map], [...copy.set], copy[a] === b];
+        },
+        messageEvent: (a, b) => {
+          const event = new MessageEvent(a, {data: {[a]: b}, origin: b});
+          return [event.type, event.data, event.data === event.data, event.origin];
+        },
+        customElement: (a, b, n, log) => {
+          window.reactions = log;
+          const element = filled("<fx-watched></fx-watched>");
+          element.setAttribute("v", a);
+          element.setAttribute("v", b);
+          element.removeAttribute("v");
+        },
+        encode: a => {
+          const bytes = new TextEncoder().encode(a);
+          return [[...bytes], new TextDecoder().decode(bytes.subarray(1)), atob(btoa(a))];
+        },
+        scriptText: (a, b) => {
+          const script = document.createElement("script");
+          script.textContent = `window.ran = ${JSON.stringify(b)};`;
+          document.body.append(script);
+          script.remove();
+          return [window.ran, script.text];
+        },
+        blob: async (a, b) => [await new Blob([a, b]).text(), await new Response(a).text()],
+        message: async (a, b) => {
+          const {port1, port2} = new MessageChannel();
+          const received = new Promise(resolve => { port1.onmessage = resolve; });
+          port2.postMessage({[a]: b, list: [a]});
+          const {data} = await received;
+          port1.close();
+          return [data, Object.keys(data), data.list[0] === a];
+        },
+        mutations: async (a, b, n, log) => {
+          const element = filled("<p title=x>t</p>");
+          const observer = new MutationObserver(records => records.forEach(record =>
+            log.push([record.type, record.oldValue, record.addedNodes.length])));
+          observer.observe(box, {subtree: true, childList: true, attributeOldValue: true,
+                                 characterDataOldValue: true});
+          element.title = a;
+          element.firstChild.data = b;
+          element.append(a);
+          queueMicrotask(() => log.push("microtask"));
+          await null;
+          observer.disconnect();
+        },
+        microtasks: async (a, b, n, log) => {
+          queueMicrotask(() => log.push("first"));
+          a === b;
+          a.includes(b);
+          localStorage.getItem(a);
+          box.innerHTML = a;
+          Promise.resolve(a).then(() => log.push("second"));
+          await later(0);
+        },
+        frame: async a => {
+          const frame = filled("<iframe></iframe>");
+          frame.contentDocument.open();
+          frame.contentDocument.write(`<p>${a}</p>`);
+          frame.contentDocument.close();
+          const other = frame.contentWindow.JSON.parse(JSON.stringify({[a]: 1}));
+          return [frame.contentDocument.body.innerHTML, other instanceof Object, Object.keys(other)];
+        },
+      };
+
+      function show(value) {
+        if (value instanceof Error || value instanceof DOMException) {
+          return `${value.name} ${value.message} ${value.stack}`;
+        }
+        return JSON.stringify(value, (key, v) => v === undefined ? "undefined" : v) ?? "undefined";
+      }
+
+      async function outcome(operation, texts, n) {
+        const log = [];
+        let result;
+        try {
+          result = show(await operation(...texts, n, log));
+        } catch (e) {
+          result = `throws ${show(e)}`;
+        }
+        return `${result} log ${show(log)}`;
+      }
+
+      const taintedBy = (text, source) => text && String.tainted(text, source);
+      const MARKS = [
+        text => text,
+        text => taintedBy(text, "location.search"),
+        text => text.slice(0, 2) + taintedBy(text.slice(2), "MessageEvent"),
+      ];
+
+      async function checkAll() {
+        for (const [name, operation] of Object.entries(OPERATIONS)) {
+          const wrong = [];
+          for (let i = 0; i < TEXTS.length; i++) {
+            const texts = [TEXTS[i], TEXTS[(i * 7 + 3) % TEXTS.length]];
+            const found = [];
+            for (const mark of MARKS) {
+              found.push(await outcome(operation, texts.map(mark), i));
+            }
+            if (found.some(line => line !== found[0])) {
+              wrong.push(texts, ...found);
+            }
+          }
+          is(wrong.join("\n").slice(0, 2000), "", `${name} gives the same with and without taint`);
+        }
+      }
+
+      add_setup(function () {
+        box = document.getElementById("box");
+        customElements.define("fx-watched", class extends HTMLElement {
+          static observedAttributes = ["v"];
+          attributeChangedCallback(...change) { window.reactions.push(change); }
+          connectedCallback() { window.reactions.push("connected"); }
+        });
+      });
+
+      add_task(async function test_without_records() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", false]]});
+        await checkAll();
+      });
+
+      add_task(async function test_with_records() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        await checkAll();
+      });
+    </script>
+  </head>
+  <body><div id="box"></div></body>
+</html>

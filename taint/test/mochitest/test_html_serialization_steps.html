@@ -48,6 +48,14 @@
             `${place}: one step whatever stands beside the text`);
         });
 
+        add_task(async function test_the_marked_characters() {
+          const element = document.createElement("b");
+          setValue(element, "x" + String.tainted("a&b") + "y&z" + String.tainted("&") + '"' + String.tainted("q\u00a0") + "p");
+          const html = element.outerHTML;
+          SimpleTest.isDeeply(Array.from(html.taint, ({begin, end}) => html.slice(begin, end)), ["a&amp;b", "&amp;", "q&nbsp;"],
+            `${place}: the marks lie on the characters of the input and on their escapes`);
+        });
+
         add_task(async function test_the_reading_is_one_step() {
           const [steps] = stepsOf([String.tainted("input")], setValue);
           const reading = steps.filter((step) => step.startsWith("element."));

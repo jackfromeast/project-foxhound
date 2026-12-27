@@ -1,0 +1,50 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that texts keep their marks when a document is written as XML or a selection as text</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const XHTML = "http://www.w3.org/1999/xhtml";
+      const asXML = (element) => new XMLSerializer().serializeToString(element);
+
+      // The parts of a text that are marked.
+      const marked = (text) => Array.from(text.taint, ({begin, end}) => text.slice(begin, end)).join("|");
+
+      function elementOf(doc, text) {
+        const element = doc.createElementNS(XHTML, "b");
+        element.textContent = text;
+        element.setAttribute("title", String.tainted("value"));
+        return element;
+      }
+
+      // Known failure: nsXMLContentSerializer::AppendTextData adds the marks of
+      // a text in one of its two branches for Latin-1 only, the wrong one, and
+      // those of other texts before it translates their characters.
+      add_task(async function test_xml() {
+        const xml = document.implementation.createDocument(XHTML, "div");
+        for (const [name, doc, write] of [
+          ["XMLSerializer", document, asXML],
+          ["outerHTML of XHTML", xml, (element) => element.outerHTML],
+        ]) {
+          is(marked(write(elementOf(doc, "plain"))), "value", `${name}: an attribute keeps its marks`);
+          todo_is(marked(write(elementOf(doc, "a" + String.tainted("input")))), "value|input", `${name}: a text`);
+          todo_is(marked(write(elementOf(doc, "<" + String.tainted("inp\u20acut")))), "value|inp\u20acut",
+            `${name}: a text beyond Latin-1 behind an escape`);
+        }
+      });
+
+      // Known failure: nsPlainTextSerializer, which writes the text of a
+      // selection, knows nothing of marks.
+      add_task(async function test_selection() {
+        const element = document.body.appendChild(elementOf(document, "a" + String.tainted("input")));
+        getSelection().selectAllChildren(element);
+        const text = getSelection().toString();
+        is(text, "ainput", "the text of the selection");
+        todo_is(marked(text), "input", "getSelection().toString()");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

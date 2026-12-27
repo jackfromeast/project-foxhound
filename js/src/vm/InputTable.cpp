@@ -10,6 +10,7 @@
 #include "mozilla/Maybe.h"
 
 #include <algorithm>
+#include <iterator>
 
 #include "jsapi.h"
 
@@ -111,23 +112,35 @@ uint32_t WalkOwnNames(JSContext* cx, NativeObject* first, NativeObject* obj,
   return total + textCount;
 }
 
+// Calls |note| with the first |Max| texts among the keys. Returns how many keys
+// are texts. The walk ends at the text after these, and all keys from there on
+// count, so that a lookup in a large collection does not read all of it.
 template <size_t Max, typename Note>
 uint32_t WalkKeys(JSObject* collection, Note note) {
-  uint32_t total = 0;
+  uint32_t texts = 0;
+  uint32_t others = 0;
   auto noteKey = [&](const Value& key) {
-    if (key.isString() && total++ < Max) {
-      note(AtomToId(&key.toString()->asAtom()));
+    if (!key.isString()) {
+      others++;
+      return true;
     }
+    if (texts == Max) {
+      return false;
+    }
+    texts++;
+    note(AtomToId(&key.toString()->asAtom()));
     return true;
   };
-  if (collection->is<MapObject>()) {
-    (void)MapObject::Table(&collection->as<MapObject>())
-        .forEachEntry([&](auto& entry) { return noteKey(entry.key.get()); });
-  } else {
-    (void)SetObject::Table(&collection->as<SetObject>())
-        .forEachEntry([&](auto& entry) { return noteKey(entry.get()); });
-  }
-  return total;
+  auto walk = [&](const auto& table, auto keyOf) {
+    const bool sawAll = table.forEachEntry(
+        [&](const auto& entry) { return noteKey(keyOf(entry)); });
+    return sawAll ? texts : table.count() - others;
+  };
+  return collection->is<MapObject>()
+             ? walk(MapObject::Table(&collection->as<MapObject>()),
+                    [](const auto& entry) { return entry.key.get(); })
+             : walk(SetObject::Table(&collection->as<SetObject>()),
+                    [](const auto& entry) { return entry.get(); });
 }
 
 template <size_t Max, typename Note>
@@ -243,14 +256,18 @@ bool InputTableReader::read(JSContext* cx) {
 }
 
 void InputTableReader::readNames(JSContext* cx) {
-  LastInputTable& last = cx->caches().lastInputTable;
+  LastInputTables& last = cx->caches().lastInputTables;
   const bool isOfShape = HasNamesOfItsShape(table_, names_);
   const uint32_t elements =
       isOfShape ? table_->as<NativeObject>().getDenseInitializedLength() : 0;
-  if (isOfShape && last.shape == table_->shape() && last.elements == elements) {
-    total_ = last.total;
-    hash_ = last.hash;
-    return;
+  if (isOfShape) {
+    for (const LastInputTables::Entry& entry : last.entries) {
+      if (entry.shape == table_->shape() && entry.elements == elements) {
+        total_ = entry.total;
+        hash_ = entry.hash;
+        return;
+      }
+    }
   }
   mozilla::HashNumber hash = 0;
   total_ = WalkNames<kMaxNames>(cx, table_, names_, [&hash](jsid id) {
@@ -263,7 +280,8 @@ void InputTableReader::readNames(JSContext* cx) {
                                  ? constructor->hash()
                                  : mozilla::HashString(NameOfClass(table_)));
   if (isOfShape) {
-    last = {table_->shape(), elements, total_, hash_};
+    last.entries[last.next++ % std::size(last.entries)] = {
+        table_->shape(), elements, total_, hash_};
   }
 }
 

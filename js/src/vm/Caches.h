@@ -616,7 +616,7 @@ class RuntimeCaches {
   UncompressedSourceCache uncompressedSourceCache;
   EvalCache evalCache;
   StringToAtomCache stringToAtomCache;
-  LastInputTable lastInputTable;
+  LastInputTables lastInputTables;
 
 #ifdef MOZ_EXECUTION_TRACING
   TracingCaches tracingCaches;
@@ -635,7 +635,7 @@ class RuntimeCaches {
   void purgeForCompaction() {
     evalCache.clear();
     stringToAtomCache.purge();
-    lastInputTable = LastInputTable();
+    lastInputTables = LastInputTables();
     megamorphicCache.bumpGeneration();
     if (megamorphicSetPropCache) {
       // MegamorphicSetPropCache can be null if we failed out of

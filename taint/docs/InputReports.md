@@ -121,7 +121,7 @@ Reading the names runs no getter, no proxy trap and no other code of the page. A
 
 There is no record for a text that is an array index, for a table without a name, for an array, a typed array, a `String` object or an `arguments` object as the table, and for a lookup in an input object, which makes a `property` record. `Reflect.get`, `Reflect.has`, `Object.getOwnPropertyDescriptor`, a write, and a method of a `Map` or a `Set` passed to a builtin, as in `names.filter(allowed.has, allowed)`, make none either. Every tier makes the same records, because compiled code leaves a tainted key to the VM.
 
-Two tables are the same when their `table`, their first 64 names and the number of names are. A place has one record for each table and result, and further ones for other texts ([Values](#values)). It keeps its first 32 tables, later ones count as `lookup_site_cap`.
+A `Map` or a `Set` is read up to its 64th name. When a further one follows, `names_total` also counts the keys behind these that are no text. Two tables are the same when their `table`, their first 64 names and the number of names are. A place has one record for each table and result, and further ones for other texts ([Values](#values)). It keeps its first 32 tables, later ones count as `lookup_site_cap`.
 
 ## Reflections
 

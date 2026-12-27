@@ -56,15 +56,19 @@ class MOZ_STACK_CLASS InputTableReader final : public JS::InputTable {
   InputTableNames names_;
 };
 
-// The table that was read last, for code that looks one text after the other up
-// in it, as a decoder does with each character. All objects with its shape and
-// its number of elements have the same names. The shape is weak: RuntimeCaches
-// clears the entry before cells can die or move.
-struct LastInputTable {
-  const Shape* shape = nullptr;
-  uint32_t elements = 0;
-  uint32_t total = 0;
-  uint32_t hash = 0;
+// The tables that were read last, for code that looks one text after the other
+// up in them, as a decoder does with each character. All objects with the shape
+// of one and its number of elements have the same names. The shapes are weak:
+// RuntimeCaches clears the entries before cells can die or move.
+struct LastInputTables {
+  struct Entry {
+    const Shape* shape = nullptr;
+    uint32_t elements = 0;
+    uint32_t total = 0;
+    uint32_t hash = 0;
+  };
+  Entry entries[4];
+  uint8_t next = 0;
 };
 
 }  // namespace js

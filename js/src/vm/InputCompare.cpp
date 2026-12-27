@@ -245,14 +245,17 @@ constexpr uint32_t kAnySourceMask =
     kValidAttackerSourceMask | kCompareOnlySourceMask;
 
 // Where the excerpt of a text begins: at its start, or shortly before its first
-// character with one of these sources when only that shows it.
+// character with one of these sources when only that shows it. A range behind
+// the end of the text would be a fault elsewhere, and must not become a read
+// there.
 size_t ExcerptBegin(const JSLinearString* text, uint32_t sources) {
   for (const TaintRange& range : text->taint()) {
     const TaintNode* head = range.flow().head();
     if (!head || (head->sourceMask() & sources) == 0u) {
       continue;
     }
-    if (range.begin() < kExcerptCopyLimit / 2) {
+    if (range.begin() < kExcerptCopyLimit / 2 ||
+        range.begin() >= text->length()) {
       return 0;
     }
     const size_t begin = range.begin() - kExcerptLead;

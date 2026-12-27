@@ -182,15 +182,17 @@
       });
 
       add_task(async function test_excerpt() {
-        let {constants: [far, near], pairs: [pair]} = await comparesOf("?id=fxvalue", `
+        let {constants: [far, near, split], pairs: [pair]} = await comparesOf("?id=fxvalue", `
           isSame("a text of the page. ".repeat(10) + id, "x");
           isSame("a text. " + id + " ".repeat(200), "x");
+          isSame(id + "a".repeat(120) + "\u{1f600}", "x");
           window.name = "fxname";
           isSame(id, "a text of the page. ".repeat(10) + window.name);`);
         is(far?.excerpt, "f the page. a text of the page. fxvalue", "an input behind 200 characters");
         is(far?.excerpt_at, 168, "where the excerpt begins");
         is(near?.excerpt, ("a text. fxvalue" + " ".repeat(200)).slice(0, 128), "an input near the start");
         ok(near && !("excerpt_at" in near), "begins at the start");
+        is(split?.excerpt, "fxvalue" + "a".repeat(120), "no half of a character at its end");
         is(pair?.other_excerpt, "f the page. a text of the page. fxname", "the other one of two inputs");
         is(pair?.other_excerpt_at, 168, "where its excerpt begins");
       });

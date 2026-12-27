@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The key and the excerpt of a comparison record are copied from ropes of
-// any depth: the first 257 units of the needle without flattening it, and 128 of
+// any depth: the first 257 units of the needle without flattening it, and 129 of
 // the input, from its start or from shortly before its first tainted character.
 
 function attacker(value) {
@@ -66,7 +66,7 @@ function deepRopeTest() {
   const flatInput = inputChars.join("");
   const inputRecord = recordOf(() => equal(input, "needle"));
   assertEq(inputRecord.key, "needle");
-  assertEq(inputRecord.value, flatInput.slice(0, 128));
+  assertEq(inputRecord.value, flatInput.slice(0, 129));
 }
 
 function twoByteTest() {
@@ -86,7 +86,7 @@ function excerptTest() {
       recordOf(() => equal(text.slice(0, at) + attacker("<x>") + text, "y"));
     const whole = text.slice(0, at) + "<x>" + text;
     assertEq(valueBegin, begin, `an input at ${at}`);
-    assertEq(value, whole.slice(begin, begin + 128), `an input at ${at}`);
+    assertEq(value, whole.slice(begin, begin + 129), `an input at ${at}`);
     assertEq(value.includes("<x>"), true, `an input at ${at} is visible`);
   }
   const end = recordOf(() => equal(text + attacker("<x>"), "y"));

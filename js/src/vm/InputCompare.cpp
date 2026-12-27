@@ -51,10 +51,10 @@ uint32_t InputSourceMask() {
                                : kInputSourceMask;
 }
 
-// Gecko cuts keys at 256 UTF-16 units and marks the cut, so one more unit is
-// copied. Excerpts are cut at 128.
+// Gecko cuts keys at 256 UTF-16 units and marks the cut, and excerpts at 128,
+// both without splitting a character, so one more unit is copied.
 constexpr size_t kKeyCopyLimit = 257;
-constexpr size_t kExcerptCopyLimit = 128;
+constexpr size_t kExcerptCopyLimit = 129;
 
 // An excerpt begins so many units before an input that stands behind the first
 // half of what fits into it.

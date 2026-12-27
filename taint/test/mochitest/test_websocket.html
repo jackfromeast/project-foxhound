@@ -8,8 +8,8 @@
     <script>
 
       SimpleTest.waitForExplicitFinish();
-      function startTest() {
-        let ws = new WebSocket("ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket");
+      async function startTest() {
+        let ws = await connectWebSocket("ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket");
 
         ws.addEventListener("message", (event) => {
             check_tainted(event.data);

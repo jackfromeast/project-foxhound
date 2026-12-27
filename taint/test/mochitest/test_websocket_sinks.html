@@ -16,7 +16,7 @@
 
         setupSinkChecks(sink_names, strings, 2);
 
-        function startTest() {
+        async function startTest() {
             let tainted_str = String.tainted("tainted=hello");
 
             // Test constructor sink
@@ -26,12 +26,9 @@
             }
 
             // Create working websocket
-            let sink = new WebSocket("ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket");
-
-            sink.addEventListener("open", (event) => {
-                sink.send(tainted_str);
-                sink.close();
-            });
+            let sink = await connectWebSocket("ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket");
+            sink.send(tainted_str);
+            sink.close();
         }
       
     </script>

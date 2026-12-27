@@ -2338,6 +2338,20 @@ function check_range_position(str, range_index, begin, end, content = null) {
   ok(end == range.end, `End index check ${range.end}`);
 }
 
+// Opens a WebSocket of the harness, whose server can start later than the page.
+async function connectWebSocket(url) {
+  for (;;) {
+    const ws = new WebSocket(url);
+    const opened = await new Promise((resolve) => {
+      ws.addEventListener("open", () => resolve(true));
+      ws.addEventListener("error", () => resolve(false));
+    });
+    if (opened) {
+      return ws;
+    }
+  }
+}
+
 function setupSinkChecks(sink_names, contents, operation_index=2, flow_index=0) {
   SimpleTest.waitForExplicitFinish();
   let i = 0;

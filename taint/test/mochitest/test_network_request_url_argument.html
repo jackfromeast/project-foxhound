@@ -54,7 +54,7 @@
       add_task(async function test_WebSocket_MessageEvent_data() {
         const requestUrl =
           "ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket";
-        const ws = new WebSocket(requestUrl);
+        const ws = await connectWebSocket(requestUrl);
         const messageEvent = await new Promise((resolve) => {
           ws.addEventListener("message", (e) => resolve(e));
         });

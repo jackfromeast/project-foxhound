@@ -26,9 +26,6 @@
         is(flow[1].operation, sink_names[i]);
 
         i += 1;
-        if (i >= sink_names.length) {
-          SimpleTest.finish();
-        }
       }, false);
 
       async function startTest() {
@@ -37,21 +34,19 @@
           let tValue = String.tainted("Foxhound");
           let hs = new Headers();
           hs.append(tName, tValue);
-          let response = await fetch(`http://mochi.test:8888/tests/taint/test/mochitest/fetch_server.sjs?text`,
+          await fetch(`http://mochi.test:8888/tests/taint/test/mochitest/fetch_server.sjs?text`,
             {
               headers: hs,
           });
-          response = await fetch(`http://mochi.test:8888/tests/taint/test/mochitest/fetch_server.sjs?text`,
+          await fetch(`http://mochi.test:8888/tests/taint/test/mochitest/fetch_server.sjs?text`,
             {
               headers: { x : tValue },
           });
-          return response.ok;
-        } catch(error
-        ) {
-          SimpleTest.info(error.message);
-          SimpleTest.is(true, false, "Error");
-          return null;
-        };
+          is(i, sink_names.length, "each header is reported");
+        } catch(error) {
+          ok(false, `Error: ${error.message}`);
+        }
+        SimpleTest.finish();
       }
 
 

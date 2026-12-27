@@ -54,7 +54,8 @@ interface nsIStructuredCloneContainer : nsISupports
   AString getDataAsBase64();
 
   /**
-   * Get the size in bytes of this container's serialized data.
+   * Get the size in bytes of this container's serialized data, without the
+   * taint in it when the container was made from a value.
    */
   readonly attribute unsigned long long serializedNBytes;
 

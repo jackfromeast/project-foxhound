@@ -1221,13 +1221,32 @@ void URLParams::Delete(const nsACString& aName, const nsACString& aValue) {
 /* static */
 void URLParams::DecodeString(const nsACString& aInput, nsACString& aOutput) {
   const char* const end = aInput.EndReading();
-  const char* const start = aInput.BeginReading();
 
-  for (const char* iter = start; iter != end;) {
+  // Foxhound: a decoded character has the first taint of those it came from.
+  const bool isTainted = aInput.isTainted();
+  uint32_t inputOffset = 0;
+  uint32_t outputOffset = aOutput.Length();
+  const auto append = [&](char aByte, uint32_t aInputLength) {
+    if (MOZ_UNLIKELY(isTainted)) {
+      const uint32_t length = net_UTF16Length(aByte);
+      const TaintFlow* flow = nullptr;
+      for (uint32_t i = 0; i < aInputLength && !flow; i++) {
+        flow = aInput.Taint().at(inputOffset + i);
+      }
+      if (length > 0 && flow) {
+        aOutput.Taint().append(
+            TaintRange(outputOffset, outputOffset + length, *flow));
+      }
+      inputOffset += aInputLength;
+      outputOffset += length;
+    }
+    aOutput.Append(aByte);
+  };
+
+  for (const char* iter = aInput.BeginReading(); iter != end;) {
     // replace '+' with U+0020
     if (*iter == '+') {
-      aOutput.Taint().concat(aInput.Taint().safeSubTaint(std::distance(start, iter)), aOutput.Length());
-      aOutput.Append(' ');
+      append(' ', 1);
       ++iter;
       continue;
     }
@@ -1250,49 +1269,57 @@ void URLParams::DecodeString(const nsACString& aInput, nsACString& aOutput) {
 
       if (first != end && second != end && asciiHexDigit(*first) &&
           asciiHexDigit(*second)) {
-        // Foxhound: this is an approximation as we compress the taint of 3 chars (e.g. %40) into just one
-        aOutput.Taint().concat(aInput.Taint().safeSubTaint(std::distance(start, first)), aOutput.Length());
-        aOutput.Append(hexDigit(*first) * 16 + hexDigit(*second));
+        append(hexDigit(*first) * 16 + hexDigit(*second), 3);
         iter = second + 1;
       } else {
-        aOutput.Taint().concat(aInput.Taint().safeSubTaint(std::distance(start, iter)), aOutput.Length());        
-        aOutput.Append('%');
+        append('%', 1);
         ++iter;
       }
 
       continue;
     }
-    // Foxhound: append single char taint
-    aOutput.Taint().concat(aInput.Taint().safeSubTaint(std::distance(start, iter)), aOutput.Length());
-    aOutput.Append(*iter);
+
+    append(*iter, net_UTF16Length(*iter));
     ++iter;
+  }
+
+  if (MOZ_UNLIKELY(aOutput.isTainted()) && !IsUtf8(aOutput)) {
+    // Foxhound: U+FFFD in place of invalid bytes moves the characters behind
+    // it, so each of them gets all taint.
+    const SafeStringTaint taint(aOutput.Taint());
+    AssignMaybeInvalidUTF8String(aOutput, aOutput);
+    uint32_t length = 0;
+    for (const char c : Span(aOutput)) {
+      length += net_UTF16Length(c);
+    }
+    aOutput.Taint().clear();
+    for (const TaintRange& range : taint) {
+      aOutput.Taint().overlay(0, length, range.flow());
+    }
+    return;
   }
   AssignMaybeInvalidUTF8String(aOutput, aOutput);
 }
 
 /* static */
 bool URLParams::ParseNextInternal(const char*& aStart, const char* const aEnd,
-                                  const char* stringStart, const StringTaint& aTaint,
-                                  bool aShouldDecode, nsACString* aOutputName,
+                                  const StringTaint& aTaint,
+                                  uint32_t& aTaintOffset, bool aShouldDecode,
+                                  nsACString* aOutputName,
                                   nsACString* aOutputValue) {
   nsDependentCSubstring string;
 
   const char* const iter = std::find(aStart, aEnd, '&');
   if (iter != aEnd) {
     string.Rebind(aStart, iter);
-    // Foxhound: propagate taint
-    string.AssignTaint(aTaint.safeSubTaint(std::distance(stringStart, aStart),
-                                           std::distance(stringStart, iter)));
     aStart = iter + 1;
   } else {
     string.Rebind(aStart, aEnd);
-    // Foxhound: propagate taint
-    string.AssignTaint(aTaint.safeSubTaint(std::distance(stringStart, aStart),
-                                           std::distance(stringStart, aEnd)));
     aStart = aEnd;
   }
 
   if (string.IsEmpty()) {
+    aTaintOffset++;
     return false;
   }
 
@@ -1300,21 +1327,27 @@ bool URLParams::ParseNextInternal(const char*& aStart, const char* const aEnd,
   const auto* const eqEnd = string.EndReading();
   const auto* const eqIter = std::find(eqStart, eqEnd, '=');
 
-  nsDependentCSubstring name;
+  nsDependentCSubstring name(eqStart, eqIter);
   nsDependentCSubstring value;
-
   if (eqIter != eqEnd) {
-    name.Rebind(eqStart, eqIter);
-    // Foxhound: propagate taint
-    name.AssignTaint(string.Taint().safeSubTaint(std::distance(eqStart, eqStart),
-                                                 std::distance(eqStart, eqIter)));
     value.Rebind(eqIter + 1, eqEnd);
-    // Foxhound: propagate taint
-    value.AssignTaint(string.Taint().safeSubTaint(std::distance(eqStart, eqIter + 1),
-                                                  std::distance(eqStart, eqEnd)));
-  } else {
-    // Foxhound: taint should be propagated here
-    name.Rebind(string, 0);
+  }
+
+  // Foxhound: propagate taint
+  if (MOZ_UNLIKELY(aTaint.hasTaint())) {
+    const auto advance = [&](const char* aFrom, const char* aTo) {
+      const uint32_t begin = aTaintOffset;
+      for (; aFrom != aTo; ++aFrom) {
+        aTaintOffset += net_UTF16Length(*aFrom);
+      }
+      return aTaint.safeSubTaint(begin, aTaintOffset);
+    };
+    name.AssignTaint(advance(eqStart, eqIter));
+    if (eqIter != eqEnd) {
+      aTaintOffset++;
+      value.AssignTaint(advance(eqIter + 1, eqEnd));
+    }
+    aTaintOffset++;
   }
 
   if (aShouldDecode) {
@@ -1356,15 +1389,12 @@ void URLParams::ParseInput(const nsACString& aInput) {
 void URLParams::SerializeString(const nsACString& aInput, nsACString& aValue) {
   const unsigned char* p = (const unsigned char*)aInput.BeginReading();
   const unsigned char* end = p + aInput.Length();
-  size_t oi = 0;
-  // Foxhound: Keeps track of position on where to insert
-  size_t ti = 0;
-  auto in_taint = aInput.Taint();
-  auto current = in_taint.begin();
+  // Foxhound: every byte of a character has its taint.
+  const bool isTainted = aInput.isTainted();
+  const TaintFlow* flow = nullptr;
+  uint32_t offset = 0;
   while (p != end) {
-    if(current != in_taint.end() && oi == current->begin()) {
-      ti = aValue.Length();
-    }
+    const uint32_t begin = aValue.Length();
     // ' ' to '+'
     if (*p == 0x20) {
       aValue.Append(0x2B);
@@ -1376,12 +1406,15 @@ void URLParams::SerializeString(const nsACString& aInput, nsACString& aValue) {
     } else {
       aValue.AppendPrintf("%%%.2X", *p);
     }
-    ++oi;
-    if(current != in_taint.end() && oi == current->end()) {
-      aValue.Taint().append(TaintRange(ti, aValue.Length(), current->flow()));
-      current++;
+    if (MOZ_UNLIKELY(isTainted)) {
+      if (const uint32_t length = net_UTF16Length(*p)) {
+        flow = aInput.Taint().at(offset);
+        offset += length;
+      }
+      if (flow) {
+        aValue.Taint().append(TaintRange(begin, aValue.Length(), *flow));
+      }
     }
-    
     ++p;
   }
 }

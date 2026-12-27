@@ -65,7 +65,7 @@ constexpr uint32_t kMaxNeedlesPerArraySearchSite = 96;
 // The tables of lookup records, which hold many names, have a budget of their
 // own: so many at one place, so many records of a document, and so many bytes
 // between two events.
-constexpr uint32_t kMaxTablesPerLookupSite = 8;
+constexpr uint32_t kMaxTablesPerLookupSite = 32;
 constexpr uint32_t kLookupRecords = 4096;
 constexpr size_t kLookupBytes = 1024 * 1024;
 constexpr uint32_t kTableNameCut = 64;

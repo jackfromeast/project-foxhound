@@ -198,17 +198,10 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
   return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via);
 }
 
-inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
-                                       TaintFlow* flow) {
-  if (MOZ_LIKELY(!v.isString())) {
-    return;
-  }
-  JSString* str = v.toString();
-  if (MOZ_LIKELY(!str->isTainted())) {
-    return;
-  }
-  TaintFlow candidate;
-  uint32_t found = CollectAttackerSourceMask(str->taint(), &candidate);
+// Adds the sources |found| of a flow. |flow| stays the first one, or the first
+// of a secret, which no record shows.
+inline void AccumulateInputFlow(uint32_t found, const TaintFlow& candidate,
+                                uint32_t* mask, TaintFlow* flow) {
   if (found == 0u) {
     return;
   }
@@ -217,7 +210,23 @@ inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
       ((found & kSecretAttackerSourceMask) != 0u &&
        (flow->head()->attackerSourceMask() & kSecretAttackerSourceMask) ==
            0u)) {
-    *flow = std::move(candidate);
+    *flow = candidate;
+  }
+}
+
+inline void AccumulateInputTaint(const StringTaint& taint, uint32_t* mask,
+                                 TaintFlow* flow) {
+  if (MOZ_UNLIKELY(taint.hasTaint())) {
+    TaintFlow candidate;
+    AccumulateInputFlow(CollectAttackerSourceMask(taint, &candidate), candidate,
+                        mask, flow);
+  }
+}
+
+inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
+                                       TaintFlow* flow) {
+  if (v.isString()) {
+    AccumulateInputTaint(v.toString()->taint(), mask, flow);
   }
 }
 

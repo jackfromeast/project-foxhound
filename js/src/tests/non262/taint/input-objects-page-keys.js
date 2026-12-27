@@ -8,6 +8,8 @@
 // of the page.
 
 const input = text => String.tainted(text, "location.search");
+// Text of a source that is no input, as the page's own markup is.
+const harmless = text => String.tainted(text, "element.attribute");
 
 const WAYS = {
   keys: Object.keys,
@@ -51,6 +53,10 @@ function wordsOfThePage() {
   assertKeys(data, false, "a value in a JSON text");
   assertKeys(data.a, false, "an object before it");
   assertKeys(data["d\n"], false, "an object after it");
+  const state = JSON.parse(harmless('{"a":{"b\\n":1},"c":"') + input("canary") +
+    harmless('","d":{}}'));
+  assertKeys(state, false, "a value in a JSON text of the page's markup");
+  assertKeys(state.a, false, "an escaped name of such a text");
   const map = new Map([["home", input("/x")]]);
   assertEq(isInputObject(map), true);
   assertEq([...map.keys(), ...new Map(map).keys()].some(k => k.taint.length > 0),
@@ -72,6 +78,8 @@ function namesOfAnInput() {
   const partly = JSON.parse('{"a":{"' + input("fx") + '":1},"b\\n":2}');
   assertKeys(partly.a, true, "a name in a JSON text");
   assertKeys(JSON.parse('{"' + input("f\\n") + '":1}'), true, "an escaped name");
+  assertKeys(JSON.parse(harmless('{"') + input("fx") + harmless('":1}')), true,
+             "a name in a JSON text of the page's markup");
   for (const kept of [new Map([[input("view"), 1]]), new Set([input("view")])]) {
     assertEq([...kept.keys()][0].taint.length > 0, true, "a Map and a Set");
     assertEq([...new kept.constructor(kept).keys()][0].taint.length > 0, true,

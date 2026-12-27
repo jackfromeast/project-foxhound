@@ -560,8 +560,8 @@ void TaintRange::resize(uint32_t begin, uint32_t end) {
  * In the case of convertBaseBegin, the bit index of the first bit is computed
  * and converted.
  *
- * For convertBaseEnd, the bit index of the last bit in the ntet is computed and
- * converted.
+ * For convertBaseEnd, ntet is the character behind the range, and the result is
+ * rounded up.
  *
  * Note that this means there will be some slight over-tainting on converting to
  * and from base64
@@ -582,7 +582,10 @@ uint32_t TaintRange::convertBaseEnd(uint32_t ntet, uint32_t nwidth,
   MOZ_ASSERT(nwidth > 0);
   MOZ_ASSERT(mwidth > 0);
 
-  return (ntet * nwidth + nwidth - 1) / mwidth;
+  // A character that holds any bit of the last byte is part of the range. The
+  // way back leaves out a byte of which it has the first two bits alone: in a
+  // text of btoa() these come from the byte behind the range.
+  return (ntet * nwidth + std::min(nwidth, mwidth) - 1) / mwidth;
 }
 
 void TaintRange::toBase64() {

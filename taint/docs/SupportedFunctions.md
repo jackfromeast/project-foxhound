@@ -14,6 +14,10 @@ unescape
 
 and [String functions](https://developer.mozilla.org/en/docs/Web/JavaScript/Reference/Global_Objects/String)
 
+## Base64
+
+`btoa` marks each sign that holds a bit of a tainted byte. Known gap: `atob` leaves out a byte of which only the first two bits come from a tainted sign, because in a text of `btoa` these belong to the byte behind the input.
+
 ## URLs
 
 `new URL(input, base)`, `URL.parse` and the `href` and `toString()` of the result keep the taint of the characters they take from `input`, for every scheme. Trimmed and removed whitespace drops its own taint only, and an escaped character carries the taint of the character it encodes.

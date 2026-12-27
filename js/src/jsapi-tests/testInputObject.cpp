@@ -11,6 +11,13 @@
 #include "js/PropertyAndElement.h"
 #include "jsapi-tests/tests.h"
 
+// An operation gives no source by itself.
+static TaintOperation SourceOperation(const char* name) {
+  TaintOperation operation(name);
+  operation.setSource();
+  return operation;
+}
+
 // Foxhound: a page can go over the names of an object thousands of times, so
 // the names of one enumeration share one node of taint.
 BEGIN_TEST(testInputObject_NamesShareOneNode) {
@@ -22,7 +29,7 @@ BEGIN_TEST(testInputObject_NamesShareOneNode) {
   JS::RootedString input(cx, JS_NewStringCopyZ(cx, "one,two,three"));
   CHECK(input);
   JS_SetStringTaint(cx, input,
-                    SafeStringTaint(0, 13, TaintOperation("location.hash")));
+                    SafeStringTaint(0, 13, SourceOperation("location.hash")));
   CHECK(JS_DefineProperty(cx, global, "input", input, JSPROP_ENUMERATE));
   EXEC("var o = {}; for (const name of input.split(',')) o[name] = 1;");
 

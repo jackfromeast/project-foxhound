@@ -36,7 +36,8 @@
           d => "value" in d && d.writable && d.enumerable && d.configurable), `${what}: plain fields`);
       }
 
-      const sourceOf = text => text.taint[0]?.flow.at(-1).operation;
+      // An address begins with the page's origin, which has a source of its own.
+      const sourceOf = text => text.taint.at(-1)?.flow.at(-1).operation;
 
       async function checkWindow(enabled) {
         await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", enabled]]});
@@ -192,15 +193,19 @@
           frame.remove();
           return [["frame,innerHTML,false,about:srcdoc,different origin"], []];
         },
+        // In a frame, since the harness has a setTimeout of its own.
         async otherSinks() {
-          const code = String.tainted(`"fxscene"`);
-          const script = document.createElement("script");
-          (function writer() {
+          const frame = await openFrame("frame.html");
+          const win = frame.contentWindow;
+          const write = new win.Function("code", `return function writer() {
             setTimeout(code);
             document.createElement("p").setAttribute("onclick", code);
-            script.text = code;
-          })();
-          return [["setTimeout", "eventHandler", "script.text"].map(sink => OWN.replace("innerHTML", sink))];
+            document.createElement("script").text = code;
+          };`)(String.tainted(`"fxscene"`));
+          write();
+          frame.remove();
+          return [["setTimeout", "eventHandler", "script.text"].map(
+            sink => `frame,${sink},false,frame.html,test,writer`)];
         },
         async scriptAddress() {
           const frame = await openFrame(`javascript:(function writer() { ${WRITE} })(); "<p>x</p>"`);
@@ -305,7 +310,8 @@
             stack: String(detail.stack),
           });
         });
-        (function writer() { eval(String.tainted("1")); })();`;
+        (function writer() { eval(String.tainted("1")); })();
+        tell({});`;
       const addressOf = code => URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
 
       const WORKERS = {
@@ -330,10 +336,8 @@
       add_task(async function test_workers() {
         for (const [name, start] of Object.entries(WORKERS)) {
           const worker = start();
-          const {data} = await new Promise(resolve => {
-            worker.onmessage = resolve;
-            setTimeout(() => resolve({data: {}}), 20000);
-          });
+          // The report, or the empty object that follows it.
+          const {data} = await new Promise(resolve => { worker.onmessage = resolve; });
           is(data.flags, "true,false,false,false,true,", `${name} worker: the flags of the event, and no prototype`);
           is(data.fields, "loc,str,sink,stack,timestamp,worker", `${name} worker: the fields`);
           is(data.loc, "WorkerLocation.href", `${name} worker: loc`);

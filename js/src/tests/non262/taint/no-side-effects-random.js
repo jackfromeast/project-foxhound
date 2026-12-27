@@ -224,6 +224,20 @@ const OPERATIONS = {
   callsAsArgument: (a, b, n, log) => [a.concat(speaker(log, "concat", b)), a.at(primitive(log,
     "at", 1)), a.includes(speaker(log, "includes", b)), a.split(speaker(log, "split", ","),
     primitive(log, "limit", 2))],
+  callsAsNumber: (a, b, n, log) => [a.slice(primitive(log, "slice", 1), primitive(log, "end", n)),
+    a.substring(primitive(log, "substring", n)), a.substr(primitive(log, "substr", 1), n),
+    a.repeat(primitive(log, "repeat", 2)), a.padStart(primitive(log, "padStart", 40),
+    speaker(log, "fill", b)), a.padEnd(primitive(log, "padEnd", 40), b)],
+  callsAsPattern: (a, b, n, log) => [a.replace(speaker(log, "replace", b), speaker(log, "with", "x")),
+    a.replaceAll(speaker(log, "replaceAll", b.slice(0, 1)), speaker(log, "with", "x")),
+    a.match(speaker(log, "match", "a")), a.search(speaker(log, "search", "a"))],
+  callsAsCallback: (a, b, n, log) => { const call = Object.assign(() => b, speaker(log, "call", ""));
+    const regExp = Object.defineProperties(regExpOf(n), {source: {get() { log.push("source"); }},
+      toString: {value() { log.push("toString"); return ""; }}});
+    return [a.replace("a", call), a.replaceAll("a", call), a.replace(regExp, call), a.split(regExp),
+      a.match(regExp)]; },
+  callsAsResult: (a, b, n, log) => { const by = name => ({[Symbol[name]]: () => watched(log, [a, b])});
+    return [a.match(by("match")), a.split(by("split")), a.replace(by("replace"))].length; },
   callsAsThis: (a, b, n, log) => [String.prototype.slice.call(speaker(log, "slice", a), 1),
     String.prototype.trim.call(speaker(log, "trim", a))],
 };

@@ -5,19 +5,6 @@
  * Modifications Copyright SAP SE. 2019-2021.  All rights reserved.
  */
 
-function addTaintToArray(array, name, arg) {
-    if (array === null || typeof(array) !== "object" || typeof(array.length) !== "number") {
-        return;
-    }
-
-    for (var i = 0; i < array.length; i++) {
-        if (typeof(array[i]) !== "string") {
-            continue;
-        }
-        AddTaintOperationNativeFull(array[i], name, arg, array[i], i);
-    }
-}
-
 function ThrowIncompatibleMethod(name, thisv) {
   ThrowTypeError(JSMSG_INCOMPATIBLE_PROTO, "String", name, ToString(thisv));
 }
@@ -35,7 +22,7 @@ function String_match(regexp) {
     // RegExp.prototype[@@match] function.
     if (IsOptimizableRegExpObject(regexp)) {
       var ret = callFunction(RegExpMatch, regexp, this);
-      addTaintToArray(ret, "match", regexp);
+      AddTaintOperationToElements(ret, "match", regexp);
       return ret;
     }
 
@@ -48,7 +35,7 @@ function String_match(regexp) {
         RegExpSymbolProtocolOnPrimitiveCounter();
       }
       var ret = callContentFunction(matcher, regexp, this);
-      addTaintToArray(ret, "match", regexp);
+      AddTaintOperationToElements(ret, "match", regexp);
       return ret;
     }
   }
@@ -60,7 +47,7 @@ function String_match(regexp) {
     var flatResult = FlatStringMatch(S, regexp);
     if (flatResult !== undefined) {
       var ret = flatResult;
-      addTaintToArray(ret, "match", regexp);
+      AddTaintOperationToElements(ret, "match", regexp);
       return ret;
     }
   }
@@ -71,13 +58,13 @@ function String_match(regexp) {
   // Step 5 (optimized case).
   if (IsRegExpPrototypeOptimizable()) {
     var ret = RegExpMatcher(rx, S, 0);
-    addTaintToArray(ret, "match", regexp);
+    AddTaintOperationToElements(ret, "match", regexp);
     return ret;
   }
 
   // Step 5.
   var ret = callContentFunction(GetMethod(rx, GetBuiltinSymbol("match")), rx, S);
-  addTaintToArray(ret, "match", regexp);
+  AddTaintOperationToElements(ret, "match", regexp);
   return ret;
 }
 
@@ -199,7 +186,7 @@ function String_pad_start(maxLength, fillString = " ") {
   var ret = callFunction(String_pad, this, maxLength, fillString, false);
   // Foxhound: generate new string and add taint
   var ret2 = CopyString(ret);
-  AddTaintOperationNative(ret2, "padStart", maxLength, fillString);
+  AddTaintOperation(ret2, "padStart", maxLength, fillString);
   return ret2;
 }
 
@@ -207,7 +194,7 @@ function String_pad_end(maxLength, fillString = " ") {
   var ret = callFunction(String_pad, this, maxLength, fillString, true);
   // Foxhound: generate new string and add taint
   var ret2 = CopyString(ret);
-  AddTaintOperationNative(ret2, "padEnd", maxLength, fillString);
+  AddTaintOperation(ret2, "padEnd", maxLength, fillString);
   return ret2;
 }
 
@@ -246,7 +233,7 @@ function String_replace(searchValue, replaceValue) {
       var ret = callFunction(RegExpReplace, searchValue, this, replaceValue);
       // Foxhound: ret could be a function, only taint strings.
       if (typeof (ret) === "string") {
-        AddTaintOperationNativeFull(ret, "replace", searchValue, replaceValue);
+        AddTaintOperationFull(ret, "replace", searchValue, replaceValue);
       }
       return ret;
     }
@@ -262,7 +249,7 @@ function String_replace(searchValue, replaceValue) {
       var ret = callContentFunction(replacer, searchValue, this, replaceValue);
       // Foxhound: ret could be a function, only taint strings.
       if (typeof (ret) === "string") {
-        AddTaintOperationNativeFull(ret, "replace", searchValue, replaceValue);
+        AddTaintOperationFull(ret, "replace", searchValue, replaceValue);
       }
       return ret;
     }
@@ -277,15 +264,16 @@ function String_replace(searchValue, replaceValue) {
   if (typeof replaceValue === "string") {
     // Steps 6-12: Optimized for string case.
     var ret = StringReplaceString(string, searchString, replaceValue);
-    AddTaintOperationNativeFull(ret, "replace", searchValue, replaceValue);
+    AddTaintOperationFull(ret, "replace", searchString, replaceValue);
     return ret;
   }
 
   // Step 5.
   if (!IsCallable(replaceValue)) {
     // Steps 6-12.
-    var ret = StringReplaceString(string, searchString, ToString(replaceValue));
-    AddTaintOperationNativeFull(ret, "replace", searchValue, replaceValue);
+    var replacement = ToString(replaceValue);
+    var ret = StringReplaceString(string, searchString, replacement);
+    AddTaintOperationFull(ret, "replace", searchString, replacement);
     return ret;
   }
 
@@ -294,7 +282,7 @@ function String_replace(searchValue, replaceValue) {
   if (pos === -1) {
     // Foxhound: return new string
     var ret = CopyString(string);
-    AddTaintOperationNativeFull(ret, "replace", searchValue, replaceValue);
+    AddTaintOperationFull(ret, "replace", searchString, replaceValue);
     return ret;
   }
 
@@ -320,7 +308,7 @@ function String_replace(searchValue, replaceValue) {
     newString += Substring(string, tailPos, stringLength - tailPos);
   }
 
-  AddTaintOperationNativeFull(newString, "replace", searchValue, replaceValue);
+  AddTaintOperationFull(newString, "replace", searchString, replaceValue);
 
   // Step 12.
   return newString;
@@ -358,7 +346,7 @@ function String_replaceAll(searchValue, replaceValue) {
     // RegExp.prototype[@@replace] function.
     if (IsOptimizableRegExpObject(searchValue)) {
       var ret = callFunction(RegExpReplace, searchValue, this, replaceValue);
-      AddTaintOperationNativeFull(ret, "replaceAll", searchValue, replaceValue);
+      AddTaintOperationFull(ret, "replaceAll", searchValue, replaceValue);
       return ret;
     }
 
@@ -370,7 +358,7 @@ function String_replaceAll(searchValue, replaceValue) {
       var ret = callContentFunction(replacer, searchValue, this, replaceValue);
       // Foxhound: ret could be a function, only taint strings.
       if (typeof (ret) === "string") {
-        AddTaintOperationNativeFull(ret, "replaceAll", searchValue, replaceValue);
+        AddTaintOperationFull(ret, "replaceAll", searchValue, replaceValue);
       }
       return ret;
     }
@@ -385,12 +373,9 @@ function String_replaceAll(searchValue, replaceValue) {
   // Steps 5-6.
   if (!IsCallable(replaceValue)) {
     // Steps 7-16.
-    var ret = StringReplaceAllString(
-      string,
-      searchString,
-      ToString(replaceValue)
-    );
-    AddTaintOperationNativeFull(ret, "replaceAll", searchValue, replaceValue);
+    var replacementText = ToString(replaceValue);
+    var ret = StringReplaceAllString(string, searchString, replacementText);
+    AddTaintOperationFull(ret, "replaceAll", searchString, replacementText);
     return ret;
   }
 
@@ -465,7 +450,7 @@ function String_replaceAll(searchValue, replaceValue) {
     result += Substring(string, endOfLastMatch, string.length - endOfLastMatch);
   }
 
-  AddTaintOperationNativeFull(result, "replaceAll", searchValue, replaceValue);
+  AddTaintOperationFull(result, "replaceAll", searchString, replaceValue);
 
   // Step 16.
   return result;
@@ -543,7 +528,7 @@ function String_split(separator, limit) {
     // RegExp.prototype[@@split] function.
     if (IsOptimizableRegExpObject(separator)) {
       var ret = callFunction(RegExpSplit, separator, this, limit);
-      addTaintToArray(ret, "split", separator);
+      AddTaintOperationToElements(ret, "split", separator);
       return ret;
     }
 
@@ -553,7 +538,7 @@ function String_split(separator, limit) {
     // Step 2.b.
     if (splitter !== undefined) {
       var ret = callContentFunction(splitter, separator, this, limit);
-      addTaintToArray(ret, "split", separator);
+      AddTaintOperationToElements(ret, "split", separator);
       return ret;
     }
   }
@@ -638,7 +623,7 @@ function String_substring(start, end) {
   // and thus definitely in the int32 range, they can still be typed as
   // double. Eagerly truncate since SubstringKernel only accepts int32.
   var ret = SubstringKernel(str, from | 0, (to - from) | 0);
-  AddTaintOperationNative(ret, "substring", start, end);
+  AddTaintOperation(ret, "substring", start, end);
   return ret;
 }
 SetIsInlinableLargeFunction(String_substring);
@@ -690,7 +675,7 @@ function String_substr(start, length) {
   // and thus definitely in the int32 range, they can still be typed as
   // double. Eagerly truncate since SubstringKernel only accepts int32.
   var ret = SubstringKernel(str, intStart | 0, resultLength | 0);
-  AddTaintOperationNative(ret, "substr", start, length);
+  AddTaintOperation(ret, "substr", start, length);
   return ret;
 }
 SetIsInlinableLargeFunction(String_substr);
@@ -777,7 +762,7 @@ function String_slice(start, end) {
   // and thus definitely in the int32 range, they can still be typed as
   // double. Eagerly truncate since SubstringKernel only accepts int32.
   var ret = SubstringKernel(str, from | 0, span | 0);
-  AddTaintOperationNative(ret, "slice", start, end);
+  AddTaintOperation(ret, "slice", start, end);
   return ret;
 }
 SetIsInlinableLargeFunction(String_slice);
@@ -835,7 +820,7 @@ function String_repeat(count) {
     }
   }
 
-  AddTaintOperationNative(T, "repeat", count);
+  AddTaintOperation(T, "repeat", count);
   return T;
 }
 
@@ -1024,7 +1009,7 @@ function String_sup() {
 function EscapeAttributeValue(v) {
   var inputStr = ToString(v);
   var ret = StringReplaceAllString(inputStr, '"', "&quot;");
-  AddTaintOperationNativeFull(ret, "replaceAll", '"', "&quot;");
+  AddTaintOperationFull(ret, "replaceAll", '"', "&quot;");
   return ret;
 }
 

@@ -86,20 +86,6 @@ using mozilla::Utf16ValidUpTo;
 using JS::AutoCheckCannotGC;
 using JS::AutoStableStringChars;
 
-// Foxhound: Calls the handler function for every (densely stored) element in the given JavaScript array.
-template <typename Handler>
-void ForEachElement(JSContext* cx, HandleObject obj, Handler handler)
-{
-  if (!obj->is<NativeObject>())
-    return;
-
-  NativeObject& array = obj->as<NativeObject>();
-  for (uint32_t i = 0; i < array.getDenseInitializedLength(); i++) {
-    const Value& v = array.getDenseElement(i);
-    handler(i, v);
-  }
-}
-
 static JSLinearString* ArgToLinearString(JSContext* cx, const CallArgs& args,
                                          unsigned argno) {
   if (argno >= args.length()) {

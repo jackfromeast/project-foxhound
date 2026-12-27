@@ -109,6 +109,20 @@ function storedRowsTest() {
   }
 }
 
+// Objects that a page drops at once give their room back at the next collection,
+// also at a small one. input-objects-mark-room.js has those that it drops later.
+function droppedObjectsTest() {
+  withEmptyZone(() => {
+    let marked = 0;
+    for (let i = 0; i < 3 * VALUES; i++) {
+      marked += isInputObject(holder()) ? 1 : 0;
+    }
+    assertEq(marked >= VALUES, true, "they take the room");
+    minorgc();
+    assertEq(isInputObject(holder()), true, "and give it back");
+  });
+}
+
 // The result of an iterator gets no mark by its value, and any other object does.
 function iteratorsTest() {
   withEmptyZone(() => {
@@ -168,6 +182,7 @@ try {
   keysAtAFullTableTest();
   keysTest();
   storedRowsTest();
+  droppedObjectsTest();
   iteratorsTest();
   longLoopTest();
 } finally {

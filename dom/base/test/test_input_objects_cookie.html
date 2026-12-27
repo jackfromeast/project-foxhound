@@ -160,6 +160,15 @@ const WAYS = {
     sessionStorage.setItem("fxstate", h.text());
     h.useText(sessionStorage.getItem("fxstate"));
   },
+  "the names of the storage": h => {
+    for (const storage of [localStorage, sessionStorage]) {
+      storage.setItem(h.text(), "1");
+      Object.keys(storage);
+      for (let i = 0; i < storage.length; i++) {
+        storage.key(i);
+      }
+    }
+  },
   "a name": h => {
     const object = {[h.text()]: 1};
     h.use(object);
@@ -231,16 +240,37 @@ const WAYS = {
   },
 };
 
-// Numbers and patterns carry no taint, and neither do the names of stored items
-// and of objects that get no mark, such as functions.
+// Closes the storage of the page, as some time after its last tab was closed. The
+// next read gets it from the disk.
+function closeStorage() {
+  return SpecialPowers.spawnChrome([location.origin], async origin => {
+    const principal =
+      Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin);
+    await new Promise((resolve, reject) => {
+      const request =
+        Services.qms.resetStoragesForClient(principal, "ls", "default");
+      request.callback = () => request.resultCode === Cr.NS_OK
+        ? resolve() : reject(new Error(`reset: ${request.resultCode}`));
+    });
+  });
+}
+
+// Numbers and patterns carry no taint, and neither do a storage on the disk and
+// the names of objects that get no mark, such as functions.
 const STILL_SHOWN = {
   "a number that page code made": h => h.use({q: h.address(), n: Number(h.number())}),
   "a number in another object": h => h.use({q: h.address(), n: h.numbers().n}),
   "a number in a list of its own": h =>
     h.use({q: h.address(), n: JSON.parse(`[${h.number()}]`)}),
-  "the names of the storage": h => {
+  "the names of a storage from the disk": async h => {
     localStorage.setItem(h.text(), "1");
+    await closeStorage();
     Object.keys(localStorage);
+  },
+  "a value of a storage from the disk": async h => {
+    localStorage.setItem("fxlater", h.text());
+    await closeStorage();
+    localStorage.getItem("fxlater");
   },
   "a pattern": h => new RegExp("^" + h.text()).test(h.address()),
   "the names of a function": h =>
@@ -292,6 +322,7 @@ add_task(async function test_no_record_shows_a_cookie() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],
     ["tainting.input_report.enabled", true],
+    ["dom.quotaManager.testing", true],
   ]});
   const originalURL = location.href;
   let records = [];

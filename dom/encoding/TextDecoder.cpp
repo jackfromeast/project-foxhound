@@ -9,6 +9,7 @@
 
 #include "mozilla/Encoding.h"
 #include "mozilla/dom/BufferSourceBinding.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UnionTypes.h"
 #include "nsContentUtils.h"
 

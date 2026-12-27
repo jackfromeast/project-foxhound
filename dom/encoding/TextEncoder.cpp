@@ -5,8 +5,8 @@
 #include "mozilla/dom/TextEncoder.h"
 
 #include "mozilla/ErrorResult.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "nsReadableUtils.h"
-#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 

@@ -19132,8 +19132,16 @@
   value: true
   mirror: always
 
-# Foxhound: also record comparisons whose input carries only document.cookie
-# or cookieStore.get taint. A cookie value never becomes a key.
+# Foxhound: record lookups of attacker-tainted strings in objects, Maps and
+# Sets, with the names that these have, as kind "lookup" in __inputreport when
+# input reports are enabled.
+- name: tainting.input_lookups.enabled
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+# Foxhound: also record comparisons and lookups whose input carries only
+# document.cookie or cookieStore.get taint. A cookie value never becomes a key.
 - name: tainting.input_comparisons.cookies
   type: RelaxedAtomicBool
   value: true

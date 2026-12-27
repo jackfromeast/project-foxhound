@@ -10014,6 +10014,38 @@ static bool DisableExecutionTracing(JSContext* cx, unsigned argc,
 
 #endif  // MOZ_EXECUTION_TRACING
 
+static std::u16string ShellStringChars(JSContext* cx, HandleString str) {
+  std::u16string chars(str->length(), u'\0');
+  JSLinearString* linear = str->ensureLinear(cx);
+  if (!linear) {
+    JS_ClearPendingException(cx);
+    return {};
+  }
+  CopyChars(chars.data(), *linear);
+  return chars;
+}
+
+static bool ReadInputTable(JSContext* cx, const JS::InputTable& table,
+                           ShellContext::InputRecord* record) {
+  record->namesTotal = table.total();
+  RootedString name(cx);
+  JS::RootedIdVector ids(cx);
+  if (!table.describe(cx, &name, &ids)) {
+    return false;
+  }
+  record->table = ShellStringChars(cx, name);
+  RootedId id(cx);
+  for (size_t i = 0; i < ids.length(); i++) {
+    id = ids[i];
+    name = IdToString(cx, id);
+    if (!name) {
+      return false;
+    }
+    record->names.push_back(ShellStringChars(cx, name));
+  }
+  return true;
+}
+
 // Foxhound: the shell's side of input reports. It keeps each record with its
 // site, so that jstests can compare the site and the tier across JIT tiers.
 static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
@@ -10025,6 +10057,12 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (!JS::GetInputReadSite(cx, &site)) {
     return;
   }
+  MOZ_RELEASE_ASSERT(!record.site ||
+                     (record.site->sourceId == site.sourceId &&
+                      record.site->sourceStart == site.sourceStart &&
+                      record.site->pcOffset == site.pcOffset &&
+                      record.site->tier == site.tier &&
+                      record.site->realm == site.realm));
   TaintLocation location = JS::TaintLocationFromContext(cx);
   ShellContext::InputRecord r;
   r.kind = record.kind ? record.kind : "";
@@ -10059,6 +10097,9 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
     for (std::string_view name : kCompareOnlySources) {
       r.taintSources.emplace_back(name);
     }
+  }
+  if (record.table && !ReadInputTable(cx, *record.table, &r)) {
+    JS_ClearPendingException(cx);
   }
   r.filename = site.filename ? site.filename : "";
   r.line = location.line();
@@ -10150,6 +10191,18 @@ static bool SetInputComparisonsEnabled(JSContext* cx, unsigned argc,
   return true;
 }
 
+static bool SetInputLookupsEnabled(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  bool wasEnabled = JS::GetInputLookupsEnabled();
+  bool enabled = ToBoolean(args.get(0));
+  JS::SetInputLookupsEnabled(enabled);
+  if (!wasEnabled && enabled) {
+    JS::FlushJITAndCachesForInputObjects(cx);
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
 static bool SetInputCompareCookies(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   JS::SetInputCompareCookies(ToBoolean(args.get(0)));
@@ -10209,6 +10262,27 @@ static bool DefineStringProperty(JSContext* cx, HandleObject obj,
   return str && JS_DefineProperty(cx, obj, name, str, JSPROP_ENUMERATE);
 }
 
+static bool DefineTable(JSContext* cx, HandleObject obj,
+                        const ShellContext::InputRecord& r) {
+  RootedString table(cx,
+                     JS_NewUCStringCopyN(cx, r.table.data(), r.table.size()));
+  RootedObject names(cx, JS::NewArrayObject(cx, 0));
+  if (!table || !names) {
+    return false;
+  }
+  for (uint32_t i = 0; i < r.names.size(); i++) {
+    RootedString name(
+        cx, JS_NewUCStringCopyN(cx, r.names[i].data(), r.names[i].size()));
+    if (!name || !JS_DefineElement(cx, names, i, name, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  return JS_DefineProperty(cx, obj, "table", table, JSPROP_ENUMERATE) &&
+         JS_DefineProperty(cx, obj, "names", names, JSPROP_ENUMERATE) &&
+         JS_DefineProperty(cx, obj, "namesTotal", r.namesTotal,
+                           JSPROP_ENUMERATE);
+}
+
 static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
   static const char* const tiers[] = {"interp", "blinterp", "baseline", "ion",
                                       "wasm"};
@@ -10246,6 +10320,9 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
     }
     if (!r.error.empty() &&
         !DefineStringProperty(cx, obj, "error", r.error.c_str())) {
+      return false;
+    }
+    if (r.kind == "lookup" && !DefineTable(cx, obj, r)) {
       return false;
     }
     if (r.hasValue) {
@@ -10326,9 +10403,15 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "  Foxhound: Enable or disable comparison records of kind compare, flushing\n"
 "  JIT code on an off-to-on transition."),
 
+    JS_FN_HELP("setInputLookupsEnabled", SetInputLookupsEnabled, 1, 0,
+"setInputLookupsEnabled(on)",
+"  Foxhound: Enable or disable records of kind lookup, flushing JIT code on an\n"
+"  off-to-on transition."),
+
     JS_FN_HELP("setInputCompareCookies", SetInputCompareCookies, 1, 0,
 "setInputCompareCookies(on)",
-"  Foxhound: Record comparisons whose input carries only cookie taint."),
+"  Foxhound: Record comparisons and lookups whose input carries only cookie\n"
+"  taint."),
 
     JS_FN_HELP("countTaintNodes", CountTaintNodes, 1, 0,
 "countTaintNodes(str)",

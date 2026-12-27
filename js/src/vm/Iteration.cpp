@@ -971,7 +971,7 @@ NativeIterator::NativeIterator(JSContext* cx,
       }
     }
     if (marked) {
-      LookupInputObjectFlow(marked, &inputKeyFlow);
+      LookupInputKeyFlow(marked, &inputKeyFlow);
     }
   }
   MOZ_ASSERT_IF(inputKeyFlow.head() != nullptr, !hasActualIndices);

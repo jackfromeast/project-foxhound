@@ -14,6 +14,8 @@
 #include "js/friend/TaintInputReport.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/FrameIter.h"
+#include "vm/InputObject.h"
+#include "vm/InputTable.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/NativeObject.h"
@@ -22,6 +24,7 @@
 #include "vm/SelfHosting.h"
 #include "vm/StringType.h"
 
+#include "vm/JSAtomUtils-inl.h"
 #include "vm/NativeObject-inl.h"
 
 using namespace js;
@@ -101,10 +104,9 @@ OpInfo InfoOf(InputCompareOp op) {
   MOZ_CRASH("Unexpected input compare op");
 }
 
-bool RecordGateOpen(JSContext* cx) {
+bool RecordGateOpen(JSContext* cx, bool enabled = InputComparisonsEnabled()) {
   MOZ_ASSERT(cx);
-  return InputComparisonsEnabled() &&
-         cx->suppressInputCompareRecordDepth_ == 0 &&
+  return enabled && cx->suppressInputCompareRecordDepth_ == 0 &&
          cx->taintReportDispatchDepth == 0 && cx->inputReportCallbacks &&
          cx->realm() && !cx->realm()->isSystem();
 }
@@ -131,10 +133,14 @@ uint32_t NeedleMask(uint32_t needleMask, uint32_t inputMask) {
 // skipped. Returns false when there is no page frame or a self-hosted frame
 // has no name.
 template <typename Visit>
-bool WalkSelfHostedFrames(JSContext* cx, Visit visit) {
+bool WalkSelfHostedFrames(JSContext* cx, Visit visit,
+                          JS::InputReadSite* site = nullptr) {
   JS::AutoSuppressGCAnalysis nogc(cx);
   for (AllFramesIter iter(cx); !iter.done(); ++iter) {
     if (!iter.hasScript() || !iter.script()->selfHosted()) {
+      if (site) {
+        ReadSiteOfFrame(iter, site);
+      }
       return true;
     }
     if (!iter.isFunctionFrame()) {
@@ -302,13 +308,17 @@ struct SelfHostedFrames {
   size_t count = 0;
 };
 
-bool ReadSelfHostedFrames(JSContext* cx, SelfHostedFrames* frames) {
-  return WalkSelfHostedFrames(cx, [frames](PropertyName* name) {
-    if (frames->count < SelfHostedFrames::Max) {
-      frames->names[frames->count] = name;
-    }
-    frames->count++;
-  });
+bool ReadSelfHostedFrames(JSContext* cx, SelfHostedFrames* frames,
+                          JS::InputReadSite* site = nullptr) {
+  return WalkSelfHostedFrames(
+      cx,
+      [frames](PropertyName* name) {
+        if (frames->count < SelfHostedFrames::Max) {
+          frames->names[frames->count] = name;
+        }
+        frames->count++;
+      },
+      site);
 }
 
 bool IsOnlyFrame(const SelfHostedFrames& frames, const char* name) {
@@ -434,6 +444,77 @@ void FormatFlags(JS::RegExpFlags flags, char (&out)[9]) {
     out[n++] = 'y';
   }
   out[n] = 0;
+}
+
+OpInfo InfoOf(InputLookupOp op) {
+  switch (op) {
+    case InputLookupOp::GetElem:
+      return {"object", "GetElem"};
+    case InputLookupOp::In:
+      return {"object", "In"};
+    case InputLookupOp::HasOwn:
+      return {"object", "HasOwn"};
+    case InputLookupOp::MapGet:
+      return {"Map", "MapGet"};
+    case InputLookupOp::MapHas:
+      return {"Map", "MapHas"};
+    case InputLookupOp::SetHas:
+      return {"Set", "SetHas"};
+  }
+  MOZ_CRASH("Unexpected input lookup op");
+}
+
+InputTableNames NamesFor(InputLookupOp op) {
+  return op == InputLookupOp::MapGet || op == InputLookupOp::MapHas ||
+                 op == InputLookupOp::SetHas
+             ? InputTableNames::Keys
+             : InputTableNames::Properties;
+}
+
+// Whether the page itself makes the lookup, for HasOwn through one of the two
+// methods that end in it.
+bool IsLookupOfPage(JSContext* cx, InputLookupOp op, JS::InputReadSite* site) {
+  SelfHostedFrames frames;
+  if (!ReadSelfHostedFrames(cx, &frames, site)) {
+    return false;
+  }
+  return op == InputLookupOp::HasOwn
+             ? IsOnlyFrame(frames, "ObjectHasOwn") ||
+                   IsOnlyFrame(frames, "Object_hasOwnProperty")
+             : frames.count == 0;
+}
+
+// The source mask of a key whose lookup in |table| is recorded, or else 0.
+uint32_t LookupMask(JSObject* table, JSLinearString* key,
+                    InputTableNames names) {
+  uint32_t index;
+  if (key->empty() ||
+      (names == InputTableNames::Properties && key->isIndex(&index))) {
+    return 0u;
+  }
+  // The names of an attacker are none that the page accepts. Such an object
+  // makes property records alone.
+  JSObject* source = UnwrapInputObjectSource(table);
+  JSObject* marked = source ? FindInputObjectOnProtoChain(source) : nullptr;
+  if (marked && HasInputKey(marked)) {
+    return 0u;
+  }
+  return DirectedInputMask(key, nullptr);
+}
+
+// Whether |table| has a property |key|, as far as that can be told without
+// running code.
+bool HasPropertyPure(JSContext* cx, HandleObject table,
+                     Handle<JSLinearString*> key) {
+  JSAtom* atom = AtomizeString(cx, key);
+  if (!atom) {
+    cx->clearPendingException();
+    return false;
+  }
+  NativeObject* holder;
+  PropertyResult prop;
+  return LookupPropertyPure(cx, table, AtomToId(atom), &holder, &prop) &&
+         prop.isFound();
 }
 
 }  // namespace
@@ -681,4 +762,45 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
       break;
     }
   }
+}
+
+void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
+                           mozilla::Maybe<bool> found, InputLookupOp op) {
+  if (!MayRecordInputLookup(key) || !RecordGateOpen(cx, true)) {
+    return;
+  }
+  Rooted<JSLinearString*> text(cx, key.toString()->ensureLinear(cx));
+  if (!text) {
+    cx->clearPendingException();
+    return;
+  }
+  const uint32_t mask = LookupMask(table, text, NamesFor(op));
+  if (mask == 0u) {
+    return;
+  }
+  // This can collect garbage, and the site is valid until then.
+  const bool present = found ? *found : HasPropertyPure(cx, table, text);
+  JS::InputReadSite site;
+  if (!IsLookupOfPage(cx, op, &site)) {
+    return;
+  }
+  InputTableReader reader(table, NamesFor(op));
+  if (!reader.read(cx)) {
+    return;
+  }
+  const OpInfo info = InfoOf(op);
+  char16_t excerpt[kExcerptCopyLimit];
+  JS::InputRecord record;
+  record.kind = "lookup";
+  record.source = info.source;
+  record.operation = info.operation;
+  record.present = present;
+  record.taintSourceMask = mask & kValidAttackerSourceMask;
+  record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
+  record.valueLength = CopyStringPrefix(text, excerpt);
+  record.value = excerpt;
+  record.valueHash = HashInputString(text);
+  record.table = &reader;
+  record.site = site.filename ? &site : nullptr;
+  JS::ReportInputRecord(cx, record);
 }

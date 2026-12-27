@@ -33,6 +33,7 @@ const char* js::InputMarkViaName(InputMarkVia via) {
     case InputMarkVia::Value:
       return "value";
     case InputMarkVia::JsonParse:
+    case InputMarkVia::JsonValue:
       return "json";
     case InputMarkVia::ObjectAssign:
       return "assign";
@@ -155,10 +156,28 @@ JSObject* js::UnwrapInputObjectSource(JSObject* src) {
   return cur;
 }
 
-bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
-                              uint32_t attackerSourceMask,
-                              const TaintFlow& flow, InputMarkVia via,
-                              uint64_t inheritedMarkId) {
+// Whether a mark says that an attacker can have chosen a key. A copy has the
+// keys of its source (PropagateInputObjectMark).
+static bool IsOfInputKey(InputMarkVia via) {
+  switch (via) {
+    case InputMarkVia::Key:
+    case InputMarkVia::JsonParse:
+    case InputMarkVia::MessageEvent:
+    case InputMarkVia::Clone:
+    case InputMarkVia::MapKey:
+    case InputMarkVia::SetValue:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Marks |obj|, with a mark ID of its own or that of the object that it is a
+// copy of. |ofKey| says whether an attacker can have chosen a key.
+static bool MarkInputObject(JSContext* cx, HandleObject obj,
+                            uint32_t attackerSourceMask, const TaintFlow& flow,
+                            InputMarkVia via, bool ofKey,
+                            uint64_t inheritedMarkId) {
   if (!InputObjectsEnabled() || attackerSourceMask == 0u) {
     return true;
   }
@@ -172,36 +191,23 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
 
   JS::Zone* zone = obj->zone();
   InputObjectMetadataMap& table = zone->inputObjectMetadata();
-
-  if (obj->hasFlag(ObjectFlag::IsInputObject)) {
-    if (InputObjectMetadata* entry = table.lookup(obj)) {
-      entry->taintSourceMask |= attackerSourceMask;
-      if ((attackerSourceMask & kSecretAttackerSourceMask) != 0u) {
-        TaintNode* head = entry->representativeFlow.head();
-        if (!head ||
-            (head->attackerSourceMask() & kSecretAttackerSourceMask) == 0u) {
-          entry->representativeFlow = flow;
-        }
+  const bool wasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
+  if (InputObjectMetadata* entry = wasMarked ? table.lookup(obj) : nullptr) {
+    entry->taintSourceMask |= attackerSourceMask;
+    // The keys take the flow, so that of a value makes room for that of a key.
+    if (ofKey && !entry->hasInputKey) {
+      entry->hasInputKey = true;
+      entry->representativeFlow = flow;
+    } else if (ofKey == entry->hasInputKey &&
+               (attackerSourceMask & kSecretAttackerSourceMask) != 0u) {
+      TaintNode* head = entry->representativeFlow.head();
+      if (!head ||
+          (head->attackerSourceMask() & kSecretAttackerSourceMask) == 0u) {
+        entry->representativeFlow = flow;
       }
-      return true;
-    }
-    if (table.count() >= kMaxMarkedObjectsPerZone) {
-      zone->noteDroppedZoneMark();
-      return true;
-    }
-    InputObjectMetadata meta;
-    meta.markId = inheritedMarkId ? inheritedMarkId
-                                  : cx->runtime()->nextInputObjectMarkId();
-    meta.taintSourceMask = attackerSourceMask;
-    meta.via = via;
-    meta.representativeFlow = flow;
-    if (!table.put(obj, std::move(meta))) {
-      ReportOutOfMemory(cx);
-      return false;
     }
     return true;
   }
-
   if (table.count() >= kMaxMarkedObjectsPerZone) {
     zone->noteDroppedZoneMark();
     return true;
@@ -212,16 +218,24 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
                                 : cx->runtime()->nextInputObjectMarkId();
   meta.taintSourceMask = attackerSourceMask;
   meta.via = via;
+  meta.hasInputKey = ofKey;
   meta.representativeFlow = flow;
   if (!table.put(obj, std::move(meta))) {
     ReportOutOfMemory(cx);
     return false;
   }
-  if (!JSObject::setFlag(cx, obj, ObjectFlag::IsInputObject)) {
+  if (!wasMarked && !JSObject::setFlag(cx, obj, ObjectFlag::IsInputObject)) {
     table.remove(obj);
     return false;
   }
   return true;
+}
+
+bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
+                              uint32_t attackerSourceMask,
+                              const TaintFlow& flow, InputMarkVia via) {
+  return MarkInputObject(cx, obj, attackerSourceMask, flow, via,
+                         IsOfInputKey(via), 0);
 }
 
 bool js::MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
@@ -256,7 +270,8 @@ bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
   uint64_t markId = srcMeta->markId;
   TaintFlow flow = srcMeta->representativeFlow;
   const bool sameObject = unwrapped == dst.get();
-  if (!MaybeMarkInputObject(cx, dst, mask, flow, via, markId)) {
+  if (!MarkInputObject(cx, dst, mask, flow, via, srcMeta->hasInputKey,
+                       markId)) {
     return false;
   }
   if (adoptSourceIdentity && !sameObject) {
@@ -287,7 +302,13 @@ TaintFlow js::SyntheticFlowForAttackerMask(uint32_t mask) {
   return TaintFlow();
 }
 
-bool js::LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow) {
+bool js::HasInputKey(JSObject* obj) {
+  const InputObjectMetadata* meta =
+      obj->zone()->inputObjectMetadata().lookup(obj);
+  return meta && meta->hasInputKey;
+}
+
+bool js::LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow) {
   if (MOZ_LIKELY(!InputObjectsEnabled()) || !obj) {
     return false;
   }
@@ -297,7 +318,7 @@ bool js::LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow) {
   }
   const InputObjectMetadata* meta =
       unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
-  if (!meta || meta->taintSourceMask == 0u) {
+  if (!meta || !meta->hasInputKey || meta->taintSourceMask == 0u) {
     return false;
   }
   if (meta->representativeFlow.head()) {
@@ -306,6 +327,26 @@ bool js::LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow) {
     *outFlow = SyntheticFlowForAttackerMask(meta->taintSourceMask);
   }
   return outFlow->head() != nullptr;
+}
+
+void js::LookupCookieFlow(JSObject* obj, TaintFlow* outFlow) {
+  if (MOZ_LIKELY(!InputObjectsEnabled())) {
+    return;
+  }
+  JSObject* unwrapped = UnwrapInputObjectSource(obj);
+  if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+    return;
+  }
+  const InputObjectMetadata* meta =
+      unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
+  if (!meta || (meta->taintSourceMask & kSecretAttackerSourceMask) == 0u) {
+    return;
+  }
+  // The flow of the mark can be that of a key out of another source.
+  const TaintNode* head = meta->representativeFlow.head();
+  *outFlow = head && (head->attackerSourceMask() & kSecretAttackerSourceMask)
+                 ? meta->representativeFlow
+                 : SyntheticFlowForAttackerMask(meta->taintSourceMask);
 }
 
 JSLinearString* js::CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,

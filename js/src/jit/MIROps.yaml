@@ -2995,6 +2995,9 @@
     atom: JSOffThreadAtom*
   result_type: String
   guard: true
+  movable: true
+  congruent_to: if_operands_and_arguments_equal
+  folds_to: custom
   alias_set:
     load: ObjectFields
   generate_lir: true
@@ -3006,10 +3009,26 @@
     value: Value
   result_type: None
   guard: true
+  movable: true
+  congruent_to: if_operands_equal
+  folds_to: custom
   alias_set:
     load: ObjectFields
   generate_lir: true
   lir_temps: 1
+
+# Foxhound: GuardNotTaintedString of a value that is known to be a string.
+- name: GuardUntaintedString
+  operands:
+    str: String
+  result_type: None
+  guard: true
+  movable: true
+  congruent_to: if_operands_equal
+  folds_to: custom
+  alias_set:
+    load: ObjectFields
+  generate_lir: true
 
 # Foxhound: records a string discriminant of a table switch
 # (vm/InputCompare.h).

@@ -5,15 +5,19 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /*
- * Foxhound: comparison records. A page that compares or searches a string
- * tainted by an attacker source reveals the needle it looks for. The record
- * points of every tier call the functions below, which hand a record of kind
- * "compare" to the embedder (js/friend/TaintInputReport.h). See
- * taint/docs/InputReports.md.
+ * Foxhound: comparison and lookup records. A page that compares or searches a
+ * string tainted by an attacker source reveals the needle it looks for, and one
+ * that looks such a string up in an object, a Map or a Set reveals the names
+ * that it accepts. The record points of every tier call the functions below,
+ * which hand a record of kind "compare" or "lookup" to the embedder
+ * (js/friend/TaintInputReport.h). See taint/docs/InputReports.md.
  */
 
 #ifndef vm_InputCompare_h
 #define vm_InputCompare_h
+
+#include "mozilla/Likely.h"
+#include "mozilla/Maybe.h"
 
 #include <stdint.h>
 
@@ -21,7 +25,11 @@
 #include "js/CallArgs.h"
 #include "js/RootingAPI.h"
 #include "js/TypeDecls.h"
+#include "js/Value.h"
+#include "vm/InputObject.h"
+#include "vm/JSContext.h"
 #include "vm/Opcodes.h"
+#include "vm/StringType.h"
 
 namespace js {
 
@@ -120,6 +128,42 @@ void RecordInputCompareArraySearch(JSContext* cx, JS::HandleObject array,
                                    JS::HandleValue searchElement,
                                    uint32_t start, uint32_t end,
                                    InputCompareOp op);
+
+// Around a lookup by |key| in an object: a property record would show the key,
+// so there is none for a key that came out of a cookie.
+class MOZ_RAII AutoSuppressCookieKeyRecord {
+  mozilla::Maybe<AutoSuppressInputObjectRecord> suppress_;
+
+ public:
+  AutoSuppressCookieKeyRecord(JSContext* cx, const JS::Value& key) {
+    if (IsCookieText(key)) {
+      suppress_.emplace(cx);
+    }
+  }
+};
+
+// The operation of a lookup record.
+enum class InputLookupOp : uint8_t {
+  GetElem,
+  In,
+  HasOwn,
+  MapGet,
+  MapHas,
+  SetHas,
+};
+
+// Whether a lookup of |key| can make a record. JIT code leaves such a key to
+// the VM.
+inline bool MayRecordInputLookup(const JS::Value& key) {
+  return MOZ_UNLIKELY(InputLookupsEnabled()) && key.isString() &&
+         key.toString()->isTainted();
+}
+
+// |key| was looked up in |table|. |found| is nothing when the result does not
+// tell whether the table has it.
+void RecordInputLookup(JSContext* cx, JS::HandleObject table,
+                       JS::HandleValue key, mozilla::Maybe<bool> found,
+                       InputLookupOp op);
 
 }  // namespace js
 

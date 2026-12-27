@@ -113,9 +113,8 @@ function testNonStringAndCyclicClones() {
   assertEq(clonedRemote.n, 7);
 
   // Cookie source mask priority survives SCTAG_INPUT_OBJECT_MARK.
-  const mixed = {q: attacker("1", "location.search")};
+  const mixed = {[attacker("q", "location.search")]: 1};
   mixed.c = attacker("secret", "document.cookie");
-  mixed.q = 1;
   mixed.c = 2;
   const clonedMixed = roundTrip(mixed, "DifferentProcess");
   assertEq(isInputObject(clonedMixed), true);

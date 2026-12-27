@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Records tell the names of the page from those of an input</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+// Gives |use| a text of the address and returns what the page is told.
+async function recordsOf(use) {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+  ]});
+  const originalURL = location.href;
+  history.replaceState(null, "", "?" + new URLSearchParams({fx: "fxdecoy"}));
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    await use(new URLSearchParams(location.search).get("fx"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+  return records;
+}
+
+// The property records as "key present input_names source", and the lookup
+// records as "table: names of total".
+const reads = records => records.filter(r => r.kind === "property")
+  .map(r => [r.key, r.present, r.input_names, r.taint_sources].join(" "));
+const lookups = records => records.filter(r => r.kind === "lookup")
+  .map(r => `${r.table}: ${r.names} of ${r.names_total}`);
+
+const isInput = name => name.taint.some(({flow}) =>
+  flow.some(step => step.operation === "location.search"));
+
+add_task(async function test_state_of_an_attribute() {
+  const records = await recordsOf(text => {
+    const app = document.createElement("div");
+    app.dataset.state = '{"theme":"dark","user":{"lang":"en"},"fx":"' + text + '"}';
+    const state = JSON.parse(app.dataset.state);
+    ok(isInput(state.fx), "the value is an input");
+    for (const name of [...Object.keys(state), ...Object.keys(state.user)]) {
+      ok(!isInput(name), `${name} is a name of the page`);
+    }
+    state.theme;
+  });
+  is(reads(records).filter(r => r.startsWith("theme")).join(),
+     "theme true false location.search", "a record says so");
+});
+
+add_task(async function test_name_of_an_input_in_an_attribute() {
+  await recordsOf(text => {
+    const app = document.createElement("div");
+    app.dataset.state = '{"' + text + '":1}';
+    ok(isInput(Object.keys(JSON.parse(app.dataset.state))[0]), "it is an input");
+  });
+});
+
+add_task(async function test_a_query_as_prototype() {
+  const records = await recordsOf(() => {
+    const query = Object.fromEntries(new URLSearchParams(location.search));
+    const settings = {address: location.search, __proto__: query};
+    const names = [];
+    for (const name in settings) {
+      names.push(name);
+    }
+    is(names.join(), "address,fx", "the names of both");
+    ok(isInput(names[1]), "the name of the parameter is an input");
+    settings.debug;
+    settings.address;
+  });
+  is(reads(records).filter(r => /^(debug|address)/.test(r)).join(),
+     "debug false true location.search,address true false location.search",
+     "an attacker can give the name that is missing");
+});
+
+add_task(async function test_a_name_after_another_input() {
+  localStorage.setItem("fxstate", "stored");
+  try {
+    const records = await recordsOf(text => {
+      const state = {theme: localStorage.getItem("fxstate")};
+      state[text] = 1;
+      Object.keys(state).map(name => name === "debug");
+    });
+    is(records.filter(r => r.kind === "compare")
+         .map(r => `${r.key} ${r.excerpt} ${r.taint_sources}`).join(),
+       "debug theme location.search,debug fxdecoy location.search",
+       "a comparison of a name is one of the address");
+  } finally {
+    localStorage.removeItem("fxstate");
+  }
+});
+
+add_task(async function test_a_table_that_holds_an_input() {
+  const records = await recordsOf(text => {
+    const views = {home: 1, cart: 2, current: text};
+    views[text];
+    new Map([["home", text], ["cart", 2]]).get(text);
+    const query = Object.fromEntries([[text + "2", 1]]);
+    query[text];
+  });
+  is(lookups(records).join("; "),
+     "Object: home,cart,current of 3; Map: home,cart of 2",
+     "the names of the page are told, those of an input are not");
+  is(reads(records).join("; "),
+     "fxdecoy false false location.search; fxdecoy false false location.search; " +
+     "fxdecoy false true location.search", "and each read has its record");
+});
+</script>

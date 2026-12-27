@@ -38,6 +38,8 @@ enum class InputMarkVia : uint8_t {
   Key,
   Value,
   JsonParse,
+  // As JsonParse, when no name of an object in the text was tainted so far.
+  JsonValue,
   ObjectAssign,
   Spread,
   MessageEvent,
@@ -55,6 +57,9 @@ struct InputObjectMetadata {
   uint64_t markId = 0;
   uint32_t taintSourceMask = 0;
   InputMarkVia via = InputMarkVia::Key;
+  // Whether an attacker can have chosen a key. The keys of an object that only
+  // holds an input as a value are words of the page.
+  bool hasInputKey = false;
   TaintFlow representativeFlow;
 };
 
@@ -139,17 +144,30 @@ class InputObjectMetadataMap {
 // GlobalObject, ArrayObject, ProxyObject, DOM objects, and iterators).
 bool IsMarkableInputObject(const JSObject* obj);
 
+// Whether an attacker can have chosen a name of |obj|, which carries a mark.
+bool HasInputKey(JSObject* obj);
+
+// Notes the marked object |cur| of a chain of prototypes. Of several |marked|
+// becomes the first whose names an attacker can have chosen, or else the first.
+template <typename MarkedT>
+void NoteInputObjectOfChain(MarkedT& marked, JSObject* cur) {
+  MOZ_ASSERT(cur->hasFlag(ObjectFlag::IsInputObject));
+  if (!marked || (!HasInputKey(marked) && HasInputKey(cur))) {
+    marked = cur;
+  }
+}
+
 inline JSObject* FindInputObjectOnProtoChain(JSObject* obj) {
-  for (JSObject* cur = obj; cur;) {
+  JSObject* marked = nullptr;
+  for (JSObject* cur = obj; cur; cur = cur->staticPrototype()) {
     if (MOZ_UNLIKELY(cur->hasFlag(ObjectFlag::IsInputObject))) {
-      return cur;
+      NoteInputObjectOfChain(marked, cur);
     }
     if (cur->hasDynamicPrototype()) {
-      return nullptr;
+      break;
     }
-    cur = cur->staticPrototype();
   }
-  return nullptr;
+  return marked;
 }
 
 inline bool HasInputObjectOnProtoChain(const JSObject* obj) {
@@ -172,7 +190,7 @@ JSObject* UnwrapInputObjectSource(JSObject* src);
 
 bool MaybeMarkInputObject(JSContext* cx, HandleObject obj,
                           uint32_t attackerSourceMask, const TaintFlow& flow,
-                          InputMarkVia via, uint64_t inheritedMarkId = 0);
+                          InputMarkVia via);
 
 bool MaybeMarkInputObjectFromStringSlow(JSContext* cx, HandleObject obj,
                                         JSString* str, InputMarkVia via);
@@ -193,17 +211,10 @@ inline bool MaybeMarkInputObjectFromValue(JSContext* cx, HandleObject obj,
   return MaybeMarkInputObjectFromString(cx, obj, v.toString(), via);
 }
 
-inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
-                                       TaintFlow* flow) {
-  if (MOZ_LIKELY(!v.isString())) {
-    return;
-  }
-  JSString* str = v.toString();
-  if (MOZ_LIKELY(!str->isTainted())) {
-    return;
-  }
-  TaintFlow candidate;
-  uint32_t found = CollectAttackerSourceMask(str->taint(), &candidate);
+// Adds the sources |found| of a flow. |flow| stays the first one, or the first
+// of a secret, which no record shows.
+inline void AccumulateInputFlow(uint32_t found, const TaintFlow& candidate,
+                                uint32_t* mask, TaintFlow* flow) {
   if (found == 0u) {
     return;
   }
@@ -212,7 +223,23 @@ inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
       ((found & kSecretAttackerSourceMask) != 0u &&
        (flow->head()->attackerSourceMask() & kSecretAttackerSourceMask) ==
            0u)) {
-    *flow = std::move(candidate);
+    *flow = candidate;
+  }
+}
+
+inline void AccumulateInputTaint(const StringTaint& taint, uint32_t* mask,
+                                 TaintFlow* flow) {
+  if (MOZ_UNLIKELY(taint.hasTaint())) {
+    TaintFlow candidate;
+    AccumulateInputFlow(CollectAttackerSourceMask(taint, &candidate), candidate,
+                        mask, flow);
+  }
+}
+
+inline void AccumulateInputObjectTaint(const Value& v, uint32_t* mask,
+                                       TaintFlow* flow) {
+  if (v.isString()) {
+    AccumulateInputTaint(v.toString()->taint(), mask, flow);
   }
 }
 
@@ -222,7 +249,19 @@ bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
 
 TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
 
-bool LookupInputObjectFlow(JSObject* obj, TaintFlow* outFlow);
+// The flow that the enumerated keys of |obj| carry, if they carry one.
+bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
+
+// The flow of a cookie that |obj| got as a key or a value, if it got one. What
+// it holds now can be a number out of that cookie, which carries no taint.
+void LookupCookieFlow(JSObject* obj, TaintFlow* outFlow);
+
+// Whether |value| is a text that came out of a cookie, which no record shows.
+inline bool IsCookieText(const Value& value) {
+  return MOZ_UNLIKELY(value.isString() && value.toString()->isTainted()) &&
+         (CollectAttackerSourceMask(value.toString()->taint()) &
+          kSecretAttackerSourceMask) != 0u;
+}
 
 JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
                                  const TaintFlow& flow, const char* opName,

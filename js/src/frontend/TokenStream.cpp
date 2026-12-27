@@ -3231,7 +3231,7 @@ template <typename Unit, class AnyCharsAccess>
     return true;
   } while (true);
 }
-// Foxhound: TODO Add TaintFlow
+
 template <typename Unit, class AnyCharsAccess>
 bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
     char untilChar, Modifier modifier, TokenKind* out) {
@@ -3269,17 +3269,23 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
   // equivalents), \\, EOF.  Because we detect EOL sequences here and
   // put them back immediately, we can use getCodeUnit().
   int32_t unit;
-  const TaintFlow* taintFlow = nullptr;
   // Foxhound: the flow of the unit that started a character applies to the
-  // one or two UTF-16 units it appends.
-  auto appendTaint = [&](uint32_t aUnits) {
-    if (taintFlow) {
-      taintBuffer.concat(SafeStringTaint(TaintFlow(taintFlow), aUnits),
-                         this->charBuffer.length());
+  // UTF-16 units it appends. A range ends where the flow changes.
+  const TaintFlow* taintFlow = nullptr;
+  const TaintFlow* rangeFlow = nullptr;
+  uint32_t rangeStart = 0;
+  auto endTaintRange = [&]() {
+    if (rangeFlow) {
+      taintBuffer.append(
+          TaintRange(rangeStart, this->charBuffer.length(), *rangeFlow));
     }
   };
-  auto unitsOf = [](char32_t aCodePoint) -> uint32_t {
-    return aCodePoint >= unicode::NonBMPMin ? 2 : 1;
+  auto noteTaint = [&]() {
+    if (taintFlow != rangeFlow) {
+      endTaintRange();
+      rangeFlow = taintFlow;
+      rangeStart = this->charBuffer.length();
+    }
   };
   while ((unit = getCodeUnit()) != untilChar) {
     taintFlow = this->previousTaintFlow();
@@ -3311,7 +3317,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
         MOZ_ASSERT(!IsLineTerminator(cp));
       }
 
-      appendTaint(unitsOf(cp));
+      noteTaint();
       if (!AppendCodePointToCharBuffer(this->charBuffer, cp)) {
         return false;
       }
@@ -3342,7 +3348,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
         // LineContinuation represents no code points, so don't append
         // in this case.
         if (codePoint != '\n') {
-          appendTaint(unitsOf(codePoint));
+          noteTaint();
           if (!AppendCodePointToCharBuffer(this->charBuffer, codePoint)) {
             return false;
           }
@@ -3470,7 +3476,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
             }
 
             MOZ_ASSERT(code <= unicode::NonBMPMax);
-            appendTaint(unitsOf(code));
+            noteTaint();
             if (!AppendCodePointToCharBuffer(this->charBuffer, code)) {
               return false;
             }
@@ -3611,7 +3617,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
         }  // default
       }  // switch (AssertedCast<uint8_t>(CodeUnitValue(toUnit(unit))))
 
-      appendTaint(1);
+      noteTaint();
       if (!this->charBuffer.append(unit)) {
         return false;
       }
@@ -3642,8 +3648,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
       break;
     }
 
-    // Foxhound: if the incoming Unit is tainted, append the corresponding taint flow to the end
-    appendTaint(1);
+    noteTaint();
 
     if (!this->charBuffer.append(unit)) {
       return false;
@@ -3651,6 +3656,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
 
   }
 
+  endTaintRange();
   TaggedParserAtomIndex atom = drainCharBufferIntoAtom(taintBuffer);
   if (!atom) {
     return false;

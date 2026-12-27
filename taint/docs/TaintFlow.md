@@ -55,7 +55,7 @@ Every other operation has a node for each time that it ran, also in a loop: sour
 
 A node never changes once it is made, so a text that took a flow before the loop went on keeps it as it was.
 
-The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A structured clone, a message and a literal in evaluated code do not share: each of their nodes has a copy of its own.
+The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A literal in evaluated code has one node of its own and shares all others with its code. A structured clone and a message do not share: each of their nodes has a copy of its own.
 
 A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
 

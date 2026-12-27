@@ -561,28 +561,3 @@ TEST(TaintSerialization, E2ERoundTrip)
       ParseStringTaintForE2E(SerializeStringTaintForE2E(taint)));
   EXPECT_EQ(RangesOf(taint), RangesOf(parsed));
 }
-
-TEST(TaintSerialization, FullRoundTripKeepsFlowsAndLocations)
-{
-  SafeStringTaint taint = Tainted("location.href", 0, 12);
-  taint.extend(TaintOperation(
-      "String.prototype.substring",
-      TaintLocation(u"https://example.com/app.js", 42, 7, 43, 1, 1,
-                    TaintMd5{0xab, 0xcd}, u"handleInput"),
-      {u"0", u"12"}));
-
-  SafeStringTaint back(ParseStringTaint(SerializeStringTaint(taint)));
-  ASSERT_TRUE(back.hasTaint());
-  EXPECT_EQ(RangesOf(taint), RangesOf(back));
-
-  const TaintOperation& op = back.begin()->flow().head()->operation();
-  EXPECT_STREQ("String.prototype.substring", op.name());
-  EXPECT_EQ(42u, op.location().line());
-  EXPECT_EQ(7u, op.location().pos());
-  EXPECT_EQ(std::u16string(u"https://example.com/app.js"),
-            op.location().filename());
-  EXPECT_EQ(std::u16string(u"handleInput"), op.location().function());
-  ASSERT_EQ(2u, op.arguments().size());
-  EXPECT_EQ(std::u16string(u"0"), op.arguments()[0]);
-  EXPECT_STREQ("location.href", back.begin()->flow().source().name());
-}

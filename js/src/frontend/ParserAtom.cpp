@@ -104,22 +104,14 @@ HashNumber TaggedParserAtomIndex::staticOrWellKnownHash() const {
 template <typename CharT, typename SeqCharT>
 /* static */ ParserAtom* ParserAtom::allocate(
     FrontendContext* fc, LifoAlloc& alloc, InflatedChar16Sequence<SeqCharT> seq,
-    uint32_t length, HashNumber hash, const StringTaint& taint) {
+    uint32_t length, HashNumber hash, uint32_t taintNumber) {
   if (length > JSString::MAX_LENGTH) {
     ReportAllocationOverflow(fc);
     return nullptr;
   }
 
-
   constexpr size_t HeaderSize = sizeof(ParserAtom);
-
-  std::string taintData;
-  if (taint.hasTaint()) {
-    taintData = SerializeStringTaint(taint);
-  }
-  uint32_t taintDataSize = taintData.size();
-
-  void* raw = alloc.alloc(HeaderSize + (sizeof(CharT) * length) + taintDataSize);
+  void* raw = alloc.alloc(HeaderSize + (sizeof(CharT) * length));
   if (!raw) {
     js::ReportOutOfMemory(fc);
     return nullptr;
@@ -128,15 +120,10 @@ template <typename CharT, typename SeqCharT>
   constexpr bool hasTwoByteChars = (sizeof(CharT) == 2);
   static_assert(sizeof(CharT) == 1 || sizeof(CharT) == 2,
                 "CharT should be 1 or 2 byte type");
-  ParserAtom* entry = new (raw) ParserAtom(length, hash, hasTwoByteChars, taintDataSize);
+  ParserAtom* entry =
+      new (raw) ParserAtom(length, hash, hasTwoByteChars, taintNumber);
   CharT* entryBuf = entry->chars<CharT>();
   drainChar16Seq(entryBuf, seq, length);
-
-  if (taint.hasTaint()) {
-    // Copy the taint as well
-    memcpy(entry->taint(), taintData.c_str(), taintDataSize);
-  }
-
   return entry;
 }
 
@@ -146,7 +133,7 @@ bool ParserAtom::isInstantiatedAsJSAtom() const {
   }
 
   // Never use JSAtom for tainted strings
-  if (taintDataSize_ > 0) {
+  if (hasTaint()) {
     return false;
   }
 
@@ -158,8 +145,24 @@ bool ParserAtom::isInstantiatedAsJSAtom() const {
   return false;
 }
 
+SafeStringTaint LiteralTaints::instantiate(uint32_t number) const {
+  // Two strings with the same flow are parts of one string for the operations
+  // that join them. So each literal has a newest node of its own, and shares all
+  // other nodes and each operation.
+  SafeStringTaint taint;
+  for (const TaintRange& range : entries_[number - 1]) {
+    TaintNode* head = range.flow().head();
+    taint.append(TaintRange(
+        range.begin(), range.end(),
+        TaintFlow(new TaintNode(head->parent(), head->sharedOperation(),
+                                head->repeats()))));
+  }
+  return taint;
+}
+
 JSString* ParserAtom::instantiateString(JSContext* cx, FrontendContext* fc,
                                         ParserAtomIndex index,
+                                        const LiteralTaints* literalTaints,
                                         CompilationAtomCache& atomCache) const {
   MOZ_ASSERT(!isInstantiatedAsJSAtom());
 
@@ -174,10 +177,8 @@ JSString* ParserAtom::instantiateString(JSContext* cx, FrontendContext* fc,
   if (!str) {
     return nullptr;
   }
-  if (taintDataSize_ > 0) {
-    std::string taintData(taint(), taintDataSize_);
-    SafeStringTaint parsed(ParseStringTaint(taintData));
-    str->setTaint(cx, parsed);
+  if (hasTaint() && literalTaints) {
+    str->setTaint(cx, literalTaints->instantiate(taintNumber_));
   }
   if (!atomCache.setAtomAt(fc, index, str)) {
     return nullptr;
@@ -397,8 +398,23 @@ TaggedParserAtomIndex ParserAtomsTable::internChar16Seq(
     const StringTaint& taint) {
   MOZ_ASSERT(!addPtr);
 
-  ParserAtom* entry =
-      ParserAtom::allocate<AtomCharT>(fc, *alloc_, seq, length, hash, taint);
+  uint32_t taintNumber = 0;
+  if (taint.hasTaint()) {
+    if (!literalTaints_) {
+      literalTaints_ = fc->getAllocator()->new_<LiteralTaints>();
+      if (!literalTaints_) {
+        return TaggedParserAtomIndex::null();
+      }
+    }
+    taintNumber = literalTaints_->add(taint);
+    if (!taintNumber) {
+      js::ReportOutOfMemory(fc);
+      return TaggedParserAtomIndex::null();
+    }
+  }
+
+  ParserAtom* entry = ParserAtom::allocate<AtomCharT>(fc, *alloc_, seq, length,
+                                                      hash, taintNumber);
   if (!entry) {
     return TaggedParserAtomIndex::null();
   }
@@ -1219,6 +1235,7 @@ bool ParserAtomsTable::appendTo(StringBuilder& sb,
 
 bool InstantiateMarkedAtoms(JSContext* cx, FrontendContext* fc,
                             const ParserAtomSpan& entries,
+                            const LiteralTaints* literalTaints,
                             CompilationAtomCache& atomCache) {
   MOZ_ASSERT(cx->zone());
 
@@ -1237,7 +1254,7 @@ bool InstantiateMarkedAtoms(JSContext* cx, FrontendContext* fc,
     }
 
     if (!entry->isInstantiatedAsJSAtom()) {
-      if (!entry->instantiateString(cx, fc, index, atomCache)) {
+      if (!entry->instantiateString(cx, fc, index, literalTaints, atomCache)) {
         return false;
       }
     } else {

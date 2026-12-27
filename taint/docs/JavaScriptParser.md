@@ -156,7 +156,8 @@ private:
 
   uint32_t flags_ = 0;
 
-  // Sneak a taint field in here too?
+  // The number of this literal's taint in LiteralTaints, or 0.
+  uint32_t taintNumber_ = 0;
 
   // End of fields.
 };
@@ -191,7 +192,13 @@ class ParserAtomsTable {
 
 The LifoAlloc is passed to the Table via a constructor, which frees all memory when the LifoAlloc itself is deleted. This makes life difficult for storing taint information, which is shared and allocated all over the place.
 
-Solution to store a serialized Taint string after the string buffer in the a ParserAtom entry.
+So the taint of the literals lives beside the atoms, in a reference counted `LiteralTaints`, and an atom has the number of its entry:
+
+1. `getStringOrTemplateToken` collects the ranges of a literal, and `ParserAtomsTable` adds them to its list when it makes the atom.
+2. A stencil that borrows or takes over the atoms shares the list, as it does with the metadata of a module. It may be used on another thread, since the list no longer changes and the nodes of a flow are counted atomically.
+3. `ParserAtom::instantiateString` gives the string its ranges. Each range has a newest node of its own and shares all others. Two strings with one and the same flow would count as parts of one string, and a join of them would lose the border.
+
+The bytecode cache and a copy of a stencil have no list, so their literals have no taint. `ScriptLoader` keeps tainted scripts out of the cache.
 
 
 ### Names and Directives

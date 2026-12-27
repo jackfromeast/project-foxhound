@@ -1286,6 +1286,10 @@ struct CompilationStencil {
   // but not used by stencil.
   ParserAtomSpan parserAtomData;
 
+  // Foxhound: the taint of the literals among the parser atoms, or null when none
+  // has taint or this stencil comes from XDR.
+  RefPtr<LiteralTaints> literalTaints;
+
   // Variable sized container for bytecode and other immutable data. A valid
   // stencil always contains at least an entry for `TopLevelIndex` script.
   SharedDataContainer sharedData;

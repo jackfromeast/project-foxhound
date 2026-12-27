@@ -5803,7 +5803,8 @@ static bool ParseModule(JSContext* cx, unsigned argc, Value* vp) {
       }
 
       JS::SourceText<char16_t> srcBuf;
-      if (!srcBuf.initMaybeBorrowed(cx, linearChars)) {
+      if (!srcBuf.initMaybeBorrowed(cx, linearChars,
+                                    args[0].toString()->taint())) {
         return false;
       }
 
@@ -6698,7 +6699,8 @@ static bool OffThreadCompileToStencil(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   JS::SourceText<char16_t> srcBuf;
-  if (!srcBuf.init(cx, std::move(ownedChars), length)) {
+  if (!srcBuf.init(cx, std::move(ownedChars), length,
+                   args[0].toString()->taint())) {
     return false;
   }
 
@@ -6812,7 +6814,8 @@ static bool OffThreadCompileModuleToStencil(JSContext* cx, unsigned argc,
   }
 
   JS::SourceText<char16_t> srcBuf;
-  if (!srcBuf.init(cx, std::move(ownedChars), length)) {
+  if (!srcBuf.init(cx, std::move(ownedChars), length,
+                   args[0].toString()->taint())) {
     return false;
   }
 

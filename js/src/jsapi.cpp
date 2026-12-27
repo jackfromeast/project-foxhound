@@ -5688,7 +5688,18 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   }
 
   // Print a message to stdout. Also include the current JS backtrace.
-  std::string sourceName = reportStr->taint().begin()->flow().source().name();
+  // Foxhound: a name holds Latin-1 characters, and the warning takes UTF-8.
+  std::string sourceName;
+  for (const char* c = reportStr->taint().begin()->flow().source().name(); *c;
+       c++) {
+    const uint8_t unit = *c;
+    if (unit < 0x80) {
+      sourceName += *c;
+    } else {
+      sourceName += char(0xC0 | (unit >> 6));
+      sourceName += char(0x80 | (unit & 0x3F));
+    }
+  }
 
   std::cerr << "!!! Tainted flow into " << sink << " from " << sourceName << " !!!" << std::endl;
   // DumpBacktrace(cx);

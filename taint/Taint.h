@@ -1103,28 +1103,4 @@ StringTaint ParseStringTaintForE2E(const std::string& input);
 std::string SerializeStringTaintForE2E(const StringTaint& taint,
                                        bool addSinks = false);
 
-StringTaint ParseStringTaint(std::string aInput);
-
-std::string SerializeStringTaint(const StringTaint& aTaint);
-
-StringTaint LoadStringTaintFromJSON(const json& aData);
-
-json DumpStringTaintAsJSON(const StringTaint& aTaint);
-
-TaintRange LoadTaintRangeFromJSON(const json& aData);
-
-json DumpTaintRangeAsJSON(const TaintRange& aRange);
-
-TaintFlow LoadTaintFlowFromJSON(const json& aData);
-
-json DumpTaintFlowAsJSON(const TaintFlow& aFlow);
-
-TaintOperation LoadTaintOperationFromJSON(const json& aData);
-
-json DumpTaintOperationAsJSON(const TaintOperation& aOperation);
-
-TaintLocation LoadTaintLocationFromJSON(const json& aData);
-
-json DumpTaintLocationAsJSON(const TaintLocation& aLocation);
-
 #endif

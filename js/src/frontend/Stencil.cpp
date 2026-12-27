@@ -2222,7 +2222,8 @@ static JSFunction* CreateFunction(JSContext* cx,
 static bool InstantiateAtoms(JSContext* cx, FrontendContext* fc,
                              CompilationAtomCache& atomCache,
                              const CompilationStencil& stencil) {
-  return InstantiateMarkedAtoms(cx, fc, stencil.parserAtomData, atomCache);
+  return InstantiateMarkedAtoms(cx, fc, stencil.parserAtomData,
+                                stencil.literalTaints, atomCache);
 }
 
 static bool InstantiateScriptSourceObject(JSContext* cx,
@@ -2658,6 +2659,7 @@ void CompilationStencil::borrowFromExtensibleCompilationStencil(
 
   // Borrow the parser atoms as span.
   parserAtomData = extensibleStencil.parserAtoms.entries_;
+  literalTaints = extensibleStencil.parserAtoms.literalTaints_;
 
   // Borrow container.
   sharedData.setBorrow(&extensibleStencil.sharedData);
@@ -2687,6 +2689,7 @@ void CompilationStencil::assertBorrowingFromExtensibleCompilationStencil(
   AssertBorrowingSpan(objLiteralData, extensibleStencil.objLiteralData);
 
   AssertBorrowingSpan(parserAtomData, extensibleStencil.parserAtoms.entries_);
+  MOZ_ASSERT(literalTaints == extensibleStencil.parserAtoms.literalTaints_);
 
   MOZ_ASSERT(sharedData.isBorrow());
   MOZ_ASSERT(sharedData.asBorrow() == &extensibleStencil.sharedData);

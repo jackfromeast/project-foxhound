@@ -7,6 +7,7 @@
 
 #include "mozilla/MemoryReporting.h"  // mozilla::MallocSizeOf
 #include "mozilla/Range.h"            // mozilla::Range
+#include "mozilla/RefPtr.h"           // RefPtr
 #include "mozilla/Span.h"             // mozilla::Span
 #include "mozilla/TextUtils.h"
 
@@ -15,10 +16,13 @@
 
 #include "jstypes.h"
 #include "NamespaceImports.h"
+#include "Taint.h"
 
 #include "frontend/TypedIndex.h"  // TypedIndex
+#include "js/AllocPolicy.h"       // SystemAllocPolicy
 #include "js/HashTable.h"         // HashMap
 #include "js/ProtoKey.h"          // JS_FOR_EACH_PROTOTYPE
+#include "js/RefCounted.h"        // AtomicRefCounted
 #include "js/Symbol.h"            // JS_FOR_EACH_WELL_KNOWN_SYMBOL
 #include "js/TypeDecls.h"         // Latin1Char
 #include "js/Utility.h"           // UniqueChars
@@ -58,6 +62,7 @@ enum class Length1StaticParserString : uint8_t;
 enum class Length2StaticParserString : uint16_t;
 enum class Length3StaticParserString : uint8_t;
 
+class LiteralTaints;
 class ParserAtom;
 using ParserAtomIndex = TypedIndex<ParserAtom>;
 
@@ -411,16 +416,18 @@ class alignas(alignof(uint32_t)) ParserAtom {
 
   uint32_t flags_ = 0;
 
-  // Reserve some memory for Taint information
-  uint32_t taintDataSize_ = 0;
+  // Foxhound: the number of this literal's taint in LiteralTaints, or 0 for an
+  // atom without taint.
+  uint32_t taintNumber_ = 0;
 
   // End of fields.
 
-  ParserAtom(uint32_t length, HashNumber hash, bool hasTwoByteChars, uint32_t taintDataSize)
+  ParserAtom(uint32_t length, HashNumber hash, bool hasTwoByteChars,
+             uint32_t taintNumber)
       : hash_(hash),
         length_(length),
         flags_(hasTwoByteChars ? HasTwoByteCharsFlag : 0),
-        taintDataSize_(taintDataSize) {}
+        taintNumber_(taintNumber) {}
 
  public:
   // The constexpr constructor is used by XDR
@@ -435,7 +442,7 @@ class alignas(alignof(uint32_t)) ParserAtom {
   static ParserAtom* allocate(FrontendContext* fc, LifoAlloc& alloc,
                               InflatedChar16Sequence<SeqCharT> seq,
                               uint32_t length, HashNumber hash,
-                              const StringTaint& taint = EmptyTaint);
+                              uint32_t taintNumber);
 
   bool hasLatin1Chars() const { return !(flags_ & HasTwoByteCharsFlag); }
   bool hasTwoByteChars() const { return flags_ & HasTwoByteCharsFlag; }
@@ -465,7 +472,7 @@ class alignas(alignof(uint32_t)) ParserAtom {
 
   bool isUsedByStencil() const { return flags_ & UsedByStencilFlag; }
 
-  bool hasTaint() const { return taintDataSize_ > 0; }
+  bool hasTaint() const { return taintNumber_ > 0; }
 
  private:
   bool isMarkedAtomize() const { return flags_ & AtomizeFlag; }
@@ -481,6 +488,7 @@ class alignas(alignof(uint32_t)) ParserAtom {
   // Convert NotInstantiated and usedByStencil entry to a js-atom.
   JSString* instantiateString(JSContext* cx, FrontendContext* fc,
                               ParserAtomIndex index,
+                              const LiteralTaints* literalTaints,
                               CompilationAtomCache& atomCache) const;
   JSAtom* instantiateAtom(JSContext* cx, FrontendContext* fc,
                           ParserAtomIndex index,
@@ -505,19 +513,6 @@ class alignas(alignof(uint32_t)) ParserAtom {
   CharT* chars() {
     MOZ_ASSERT(sizeof(CharT) == (hasTwoByteChars() ? 2 : 1));
     return reinterpret_cast<CharT*>(this + 1);
-  }
-
-  // Pointer to the serialized taint information
-  const char* taint() const {
-    return hasTwoByteChars() ?
-      reinterpret_cast<const char*>(chars<char16_t>() + length_) :
-      reinterpret_cast<const char*>(chars<Latin1Char>() + length_);
-  }
-
-  char* taint() {
-    return hasTwoByteChars() ?
-      reinterpret_cast<char*>(chars<char16_t>() + length_) :
-      reinterpret_cast<char*>(chars<Latin1Char>() + length_);
   }
 
   const Latin1Char* latin1Chars() const { return chars<Latin1Char>(); }
@@ -579,6 +574,27 @@ struct WellKnownAtomInfoHasher {
   static inline HashNumber hash(const Lookup& l) { return l.hash(); }
   static inline bool match(const WellKnownAtomInfo* info, const Lookup& l) {
     return l.equalsEntry(info);
+  }
+};
+
+// Foxhound: the taint of the literals of one compilation. An atom has the number
+// of its entry only, since the memory of atoms is freed without destructors. A
+// stencil that borrows or takes over the atoms shares this list. The bytecode
+// cache and a copy of a stencil do not have it, so their literals have no taint.
+class LiteralTaints : public js::AtomicRefCounted<LiteralTaints> {
+  Vector<SafeStringTaint, 0, js::SystemAllocPolicy> entries_;
+
+ public:
+  // Returns the number of the new entry, or 0 when out of memory.
+  uint32_t add(const StringTaint& taint) {
+    return entries_.emplaceBack(taint) ? entries_.length() : 0;
+  }
+
+  // The taint for one string of the literal.
+  SafeStringTaint instantiate(uint32_t number) const;
+
+  size_t sizeOfIncludingThis(mozilla::MallocSizeOf mallocSizeOf) const {
+    return mallocSizeOf(this) + entries_.sizeOfExcludingThis(mallocSizeOf);
   }
 };
 
@@ -670,6 +686,7 @@ class WellKnownParserAtoms {
 
 bool InstantiateMarkedAtoms(JSContext* cx, FrontendContext* fc,
                             const ParserAtomSpan& entries,
+                            const LiteralTaints* literalTaints,
                             CompilationAtomCache& atomCache);
 
 bool InstantiateMarkedAtomsAsPermanent(JSContext* cx, FrontendContext* fc,
@@ -693,12 +710,16 @@ class ParserAtomsTable {
   EntryMap entryMap_;
   ParserAtomVector entries_;
 
+  // Foxhound: null until there is a literal with taint.
+  RefPtr<LiteralTaints> literalTaints_;
+
  public:
   explicit ParserAtomsTable(LifoAlloc& alloc);
   ParserAtomsTable(ParserAtomsTable&&) = default;
   ParserAtomsTable& operator=(ParserAtomsTable&& other) noexcept {
     entryMap_ = std::move(other.entryMap_);
     entries_ = std::move(other.entries_);
+    literalTaints_ = std::move(other.literalTaints_);
     return *this;
   }
 
@@ -706,7 +727,9 @@ class ParserAtomsTable {
 
   size_t sizeOfExcludingThis(mozilla::MallocSizeOf mallocSizeOf) const {
     return entryMap_.shallowSizeOfExcludingThis(mallocSizeOf) +
-           entries_.sizeOfExcludingThis(mallocSizeOf);
+           entries_.sizeOfExcludingThis(mallocSizeOf) +
+           (literalTaints_ ? literalTaints_->sizeOfIncludingThis(mallocSizeOf)
+                           : 0);
   }
   size_t sizeOfIncludingThis(mozilla::MallocSizeOf mallocSizeOf) const {
     return mallocSizeOf(this) + sizeOfExcludingThis(mallocSizeOf);

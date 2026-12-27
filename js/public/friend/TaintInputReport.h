@@ -240,6 +240,15 @@ extern JS_PUBLIC_API uint32_t TakeDroppedZoneMarkCount(JS::Zone* zone);
 // object keeps, so that each of their names counts as one of an input.
 extern JS_PUBLIC_API uint32_t TakeFullInputNamesCount(JS::Zone* zone);
 
+// Whether an input can have written a name of |obj|, whose ids carry no taint.
+extern JS_PUBLIC_API bool HasInputNames(JSObject* obj);
+
+// Puts the name |id| of |obj| with its taint into |name|, when an input wrote
+// it.
+extern JS_PUBLIC_API bool AddTaintOfInputName(JSContext* cx, HandleObject obj,
+                                              HandleId id,
+                                              MutableHandleValue name);
+
 }  // namespace JS
 
 #endif  // js_friend_TaintInputReport_h

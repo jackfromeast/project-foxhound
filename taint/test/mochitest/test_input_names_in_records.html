@@ -1,0 +1,86 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the names of an object that the browser reads</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Some functions of the browser take an object for a list of names and
+      // values. A name that an input wrote keeps its taint there, and one of the
+      // page has none.
+
+      const input = String.tainted("fx name", "location.search");
+      const hash = String.tainted("fxhash", "location.hash");
+      const header = String.tainted("X-Fx", "location.search");
+
+      const partsOf = text => text.taint.map(({begin, end, flow}) =>
+        `${text.slice(begin, end)}: ${flow.at(-1).operation}`).join(", ");
+
+      add_setup(() => setInputPrefs());
+
+      add_task(function test_search_params() {
+        const wanted = "fx+name: location.search, fxhash: location.hash";
+        const object = {own: 1, [input]: 2, ["x" + hash]: 3, 7: 4};
+        const parsed = JSON.parse(JSON.stringify(object));
+        for (const [what, record] of Object.entries({
+          "an object": object,
+          "a copy": {...object},
+          "a proxy": new Proxy(object, {}),
+          "an object of a class": Object.assign(new class {}(), object),
+        })) {
+          const params = new URLSearchParams(record);
+          is(params.toString(), "7=4&own=1&fx+name=2&xfxhash=3", what);
+          is(partsOf(params.toString()), wanted, `the text, ${what}`);
+          is(partsOf(new URL("https://page.test/?" + params).search), wanted,
+             `an address, ${what}`);
+          is([...params.keys()].map(partsOf).join(" | "),
+             " |  | fx name: location.search | fxhash: location.hash",
+             `the names, ${what}`);
+        }
+        is(new URLSearchParams(parsed).toString(), "7=4&own=1&fx+name=2&xfxhash=3");
+
+        // Of an object that an input wrote, each name is one of the input.
+        const whole = JSON.parse(String.tainted('{"a":1,"3":2}', "location.search"));
+        is(partsOf(new URLSearchParams(whole).toString()),
+           "3: location.search, a: location.search");
+        is(partsOf(new URLSearchParams({own: 1, other: 2}).toString()), "");
+        is(partsOf(new URLSearchParams({own: hash}).toString()),
+           "fxhash: location.hash", "a value");
+      });
+
+      add_task(function test_headers() {
+        const object = {"X-Own": "1", [header]: "2"};
+        const headers = new Headers(object);
+        is([...headers.keys()].join(), "x-fx,x-own");
+        is([...headers.keys()].map(partsOf).join(" | "), "x-fx: location.search | ");
+        is([...new Request("/", {headers: object}).headers.keys()].map(partsOf).join(" | "),
+           "x-fx: location.search | ", "the headers of a request");
+        is(headers.get("x-fx"), "2");
+      });
+
+      // The conversion throws and calls the page's code as before.
+      add_task(function test_no_other_change() {
+        const calls = [];
+        const record = new Proxy({own: 1, [input]: 2}, {
+          ownKeys: target => { calls.push("ownKeys"); return Reflect.ownKeys(target); },
+          getOwnPropertyDescriptor(target, name) {
+            calls.push(`descriptor ${name}`);
+            return Reflect.getOwnPropertyDescriptor(target, name);
+          },
+          get(target, name) { calls.push(`get ${String(name)}`); return target[name]; },
+        });
+        new URLSearchParams(record);
+        is(calls.join(), "get Symbol(Symbol.iterator),ownKeys,descriptor own,get own," +
+           "descriptor fx name,get fx name");
+        SimpleTest.doesThrow(() => new URLSearchParams({[Symbol("own")]: 1, [input]: 2}),
+                             "a symbol is no name");
+        SimpleTest.doesThrow(() => new Headers({[input]: "a name with a space"}),
+                             "a header needs a name without spaces");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

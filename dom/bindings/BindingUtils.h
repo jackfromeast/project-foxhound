@@ -17,6 +17,7 @@
 #include "js/Zone.h"
 #include "js/experimental/BindingAllocs.h"
 #include "js/experimental/JitInfo.h"  // JSJitGetterOp, JSJitInfo
+#include "js/friend/TaintInputReport.h"  // JS::HasInputNames, JS::AddTaintOfInputName
 #include "js/friend/WindowProxy.h"  // js::IsWindow, js::IsWindowProxy, js::ToWindowProxyIfWindow
 #include "jsfriendapi.h"
 #include "mozilla/Array.h"

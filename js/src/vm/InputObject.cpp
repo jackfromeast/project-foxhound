@@ -852,6 +852,24 @@ bool js::AddTaintOfName(JSContext* cx, MutableHandleValue name,
   return true;
 }
 
+bool JS::HasInputNames(JSObject* obj) {
+  return !!FindInputKeyMark(obj);
+}
+
+bool JS::AddTaintOfInputName(JSContext* cx, HandleObject obj, HandleId id,
+                             MutableHandleValue name) {
+  mozilla::Maybe<InputNameTaints> taints;
+  if (id.isSymbol() || !LookupInputNames(obj, &taints, nullptr)) {
+    return true;
+  }
+  JSString* text = IdToString(cx, id);
+  if (!text) {
+    return false;
+  }
+  name.setString(text);
+  return AddTaintOfName(cx, name, *taints);
+}
+
 uint32_t JS::TakeDroppedZoneMarkCount(JS::Zone* zone) {
   if (!zone) {
     return 0;

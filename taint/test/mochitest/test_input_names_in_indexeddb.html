@@ -1,0 +1,89 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the names of an object that comes out of IndexedDB</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A stored object tells which of its names an input wrote. A name of the
+      // page has no taint when it is read again.
+
+      const name = String.tainted("fxname", "location.search");
+      const hash = String.tainted("fxhash", "location.hash");
+
+      const partsOf = text => text.taint.map(({begin, end, flow}) =>
+        `${text.slice(begin, end)}: ${flow.at(-1).operation}`).join(", ");
+      const namesOf = object => Object.keys(object).map(partsOf).join(" | ");
+
+      function resultOf(request) {
+        return new Promise((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+      }
+
+      async function withStore(mode, use) {
+        const open = indexedDB.open("fxnames", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("items");
+        const db = await resultOf(open);
+        try {
+          return await use(db.transaction("items", mode).objectStore("items"));
+        } finally {
+          db.close();
+        }
+      }
+
+      async function storeAndRead(value) {
+        await withStore("readwrite", store => resultOf(store.put(value, "one")));
+        return withStore("readonly", store => resultOf(store.get("one")));
+      }
+
+      add_setup(async () => {
+        await setInputPrefs();
+        SimpleTest.registerCleanupFunction(() =>
+          resultOf(indexedDB.deleteDatabase("fxnames")));
+      });
+
+      add_task(async function test_an_object() {
+        const object = {own: 1, [name]: 2, ["x" + hash]: 3, 7: 4};
+        const wanted = " |  | fxname: location.search | fxhash: location.hash";
+        const read = await storeAndRead(object);
+        is(Object.keys(read).join(), "7,own,fxname,xfxhash");
+        is(namesOf(read), wanted, "the names");
+        is(partsOf(JSON.stringify(read)), "fxname: location.search, fxhash: location.hash",
+           "their text");
+        is(namesOf(await storeAndRead(read)), wanted, "stored a second time");
+        is(namesOf((await withStore("readonly", store => resultOf(store.getAll())))[0]),
+           wanted, "with all others");
+        is(await withStore("readonly", async store =>
+          namesOf((await resultOf(store.openCursor())).value)), wanted, "of a cursor");
+      });
+
+      add_task(async function test_more_objects() {
+        const list = await storeAndRead(
+          [{[hash]: 1}, {own: 1}, {own: {[name]: 1}}, {own: name}]);
+        is(list.map(namesOf).join(" / "), "fxhash: location.hash /  /  / ");
+        is(namesOf(list[2].own), "fxname: location.search", "an object in an object");
+        is(partsOf(list[3].own), "fxname: location.search", "a value");
+        is(namesOf(await storeAndRead({own: 1, other: 2})), " | ", "no input");
+
+        const parsed = await storeAndRead(
+          JSON.parse(String.tainted('{"a":1}', "location.search")));
+        parsed.later = 1;
+        is(namesOf(parsed), "a: location.search | ", "a name that the page adds later");
+      });
+
+      add_task(async function test_collections() {
+        const {map, set} = await storeAndRead(
+          {map: new Map([["own", 1], [name, 2], [hash, 3]]), set: new Set(["own", hash])});
+        is([...map.keys()].map(partsOf).join(" | "),
+           " | fxname: location.search | fxhash: location.hash", "a Map");
+        is([...set].map(partsOf).join(" | "), " | fxhash: location.hash", "a Set");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

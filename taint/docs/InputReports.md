@@ -98,6 +98,8 @@ The engine keeps a property name, and a string that is a key of a `Map` or an it
 8. An object tells 256 names and 32 sets of sources, and 32 parts of each name. What lies behind these parts counts as one with the last of them. When an object gets more names, each of its names counts as one of an input, and `object_names_cap` counts the object.
 9. A write to a proxy of the page marks the object behind it, when this object has the name then.
 
+The browser asks an object for these names as well, when one of its functions takes a list of names and values, such as `new URLSearchParams(object)` and `new Headers(object)`. The names of the attributes of an element are atoms and have no taint, so `dataset[input] = value` and `setAttribute(input, value)` lose it.
+
 Names, keys of a `Map` and items of a `Set` have taint only while input reports and `tainting.input_objects.enabled` are on.
 
 ## Comparisons

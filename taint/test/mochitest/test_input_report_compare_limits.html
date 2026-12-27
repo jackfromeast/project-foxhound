@@ -24,7 +24,9 @@
         await settle();
         let records = findRecords(state, {kind: "compare"});
         let {dropped} = state.events.at(-1);
-        let otherKeys = new Map(state.events.flatMap(d => d.other_keys ?? []));
+        let numbers = name => new Map(state.events.flatMap(d => d[name] ?? []));
+        let [otherKeys, otherInputs, otherValues] =
+          ["other_keys", "other_inputs", "other_values"].map(numbers);
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
         return {
@@ -34,6 +36,9 @@
           // it was compared with these.
           left: records.filter(r => otherKeys.has(r.seq)).map(r => `${r.excerpt} ${otherKeys.get(r.seq)}`).join(),
           other: otherKeys.size,
+          // The first record of each place with more inputs than it tells apart.
+          leftInputs: records.filter(r => otherInputs.has(r.seq)).map(r => `${r.excerpt} ${otherInputs.get(r.seq)}`).join(),
+          otherValues: otherValues.size,
         };
       }
 
@@ -68,6 +73,20 @@
         `);
         ok(has(records, "fxvalue", "fxvalue", true), "the needle that matched");
         is(dropped, 8, "the others are left out");
+      });
+
+      // A place tells 32 matches beyond its needles, so that it leaves room for
+      // others.
+      add_task(async function test_many_matches() {
+        let {records, dropped, left} = await comparesOf("?q=fxvalue", `
+          for (let i = 0; i < 5000; i++) isSame(input.get("q") + i, "fxvalue" + i);
+          const isOther = (a, b) => a !== b;
+          isOther(input.get("q"), "admin");
+        `);
+        is(records.filter(r => r.present).length, 64, "64 matches of one place");
+        ok(has(records, "admin", "fxvalue", false), "a constant at another place");
+        is(dropped, 5000 - 64, "the others are left out");
+        is(left, `fxvalue0 ${5000 - 64}`, "and counted for the place");
       });
 
       add_task(async function test_match_in_a_long_list() {
@@ -106,6 +125,15 @@
            "location.search window.name", "the same text of another source is another value");
       });
 
+      // One constant that a helper compares with seven parameters.
+      add_task(async function test_one_constant() {
+        let {records, otherValues} = await comparesOf(
+          "?a=fx1&b=fx2&c=fx3&d=fx4&e=fx5&f=fx6&redirect=fx7",
+          `for (let [, value] of input) isSame(value, "true");`);
+        is(records.map(r => r.excerpt).join(), "fx1,fx2,fx3,fx4,fx5,fx6,fx7", "a record for each");
+        is(otherValues, 0, "none is counted as another value of the first");
+      });
+
       // The flow of a value from a message has no name, so its fields share their
       // needles.
       add_task(async function test_fields_of_a_message() {
@@ -127,11 +155,22 @@
       // what they lose is counted.
       add_task(async function test_many_inputs() {
         let names = Array.from({length: 60}, (_, i) => i);
-        let {records, dropped, left} = await comparesOf(`?${names.map(i => `p${i}=fxvalue${i}`).join("&")}`,
+        let {records, dropped, left, leftInputs} = await comparesOf(`?${names.map(i => `p${i}=fxvalue${i}`).join("&")}`,
           `for (let i = 0; i < 60; i++) isSame(input.get("p" + i), "word" + i);`);
-        is(records.length, 15 + 32, "15 inputs of their own, and 32 needles for the others");
-        is(dropped, 13, "the rest is left out");
-        is(left, "fxvalue15 13", "and counted with the first of the others");
+        is(records.length, 16 + 32, "16 inputs of their own, and 32 needles for the others");
+        is(dropped, 12, "the rest is left out");
+        is(left, "", "none is counted for an input that lost nothing");
+        is(leftInputs, "fxvalue0 12", "but for the place, by its first record");
+      });
+
+      // An input that is looked for in a text of the storage or a cookie.
+      add_task(async function test_input_in_a_stored_text() {
+        let {records} = await comparesOf("?q=fxvalue", `
+          localStorage.fxseen = "one,two";
+          localStorage.fxseen.includes(input.get("q"));
+          localStorage.removeItem("fxseen");
+        `);
+        todo(records.length > 0, "a record of the search");
       });
     </script>
   </head>

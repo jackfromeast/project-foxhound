@@ -91,6 +91,8 @@ struct InputRead {
   const nsAString* mOtherValue = nullptr;
   uint32_t mOtherValueBegin = 0;
   uint32_t mOtherHash = 0;
+  // Of a comparison of two inputs without a key, its record of the engine.
+  const JS::InputRecord* mPair = nullptr;
 
   bool HasOtherInput() const {
     return mOtherSources && !mOtherSources->IsEmpty();

@@ -25,9 +25,12 @@
         let constants = findRecords(state, {kind: "compare"});
         let pairs = state.events.flatMap(d => d.compared_inputs ?? []);
         let counts = new Map(state.events.flatMap(d => d.counts));
+        let otherKeys = new Map(state.events.flatMap(d => d.other_keys ?? []));
+        let otherValues = new Map(state.events.flatMap(d => d.other_values ?? []));
+        let {dropped} = state.events.at(-1);
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
-        return {constants, pairs, counts};
+        return {constants, pairs, counts, otherKeys, otherValues, dropped};
       }
 
       add_task(async function test_message_and_address() {
@@ -109,6 +112,73 @@
           for (let i = 0; i < 32; i++) isSame(id, "word" + i);`);
         is(pairs.length, 32, "32 stored values");
         is(constants.length, 32, "32 constants");
+      });
+
+      // One busy place tells 64 pairs at most, also when all match, and never uses
+      // up what a constant elsewhere needs.
+      add_task(async function test_busy_place() {
+        let {constants, pairs, otherKeys} = await comparesOf("?id=fxid", `
+          for (let i = 0; i < 5000; i++) {
+            window.name = "fxid" + i;
+            isSame(id + i, window.name);
+          }
+          (() => id === "admin")();`);
+        is(pairs.length, 64, "64 pairs of one place");
+        is(otherKeys.get(pairs[0]?.seq), 5000 - 64, "the others are counted");
+        is(constants.map(r => r.key).join(), "admin", "a constant at another place");
+      });
+
+      // The records of two inputs have a budget of their own.
+      add_task(async function test_many_places() {
+        let {constants, pairs, dropped} = await comparesOf("?id=fxid", `
+          for (let place = 0; place < 140; place++) {
+            const isEqual = new Function("a", "b", "return a === b; //" + place);
+            for (let i = 0; i < 32; i++) {
+              window.name = "fxname" + place + "x" + i;
+              isEqual(id, window.name);
+            }
+          }
+          (() => id === "admin")();`);
+        ok(pairs.length >= 1000 && pairs.length <= 4096, `${pairs.length} pairs`);
+        is(pairs.length + dropped.compared_inputs_budget, 140 * 32, "the others are counted");
+        is(constants.map(r => r.key).join(), "admin", "a constant at another place");
+      });
+
+      // Two lists of a thousand inputs make a million comparisons at one place. It
+      // tells 32 texts of the second list, each with some of the first, and counts
+      // all others. A match and a pair with another source still have a record.
+      add_task(async function test_two_long_lists() {
+        const ids = Array.from({length: 1000}, (_, i) => `identifier-${i}`);
+        let {pairs, counts, otherKeys, otherValues} = await comparesOf("?id=fxid", `
+          addEventListener("message", ({data: {a, b, same}}) => {
+            a.filter(x => b.find(y => isSame(y, x)));
+            isSame(b[0], same);
+            isSame(b[0], id);
+          });`, {a: ids, b: ids.map(text => `${text}x`), same: `${ids[0]}x`});
+        let lists = pairs.slice(0, -2);
+        is(new Set(lists.map(r => r.other_excerpt)).size, 32, "32 texts of the second list");
+        ok(lists.every(r => !r.present), "none matched");
+        let compared = ({seq}) =>
+          (counts.get(seq) ?? 1) + (otherKeys.get(seq) ?? 0) + (otherValues.get(seq) ?? 0);
+        is(lists.reduce((sum, r) => sum + compared(r), 0), 1000 * 1000, "no comparison is lost");
+        is(otherKeys.get(lists[0]?.seq), 968 * 1000, "those with other texts are counted for the place");
+        let [match, other] = pairs.slice(-2);
+        is(`${match?.present} ${match?.other_excerpt}`, "true identifier-0x", "a match at the full place");
+        is(`${other?.other_sources} ${other?.other_excerpt}`, "location.search fxid", "another input there");
+      });
+
+      // Only different texts fill a place, not repeats of one.
+      add_task(async function test_repeats() {
+        let {pairs, counts, otherKeys} = await comparesOf("?id=fxid", `
+          window.name = "fxid";
+          for (let i = 0; i < 5000; i++) isSame(id, window.name);
+          for (let i = 0; i < 20; i++) {
+            window.name = "fxid" + i;
+            isSame(id + i, window.name);
+          }`);
+        is(pairs.length, 21, "a record for each match");
+        is(counts.get(pairs[0]?.seq), 5000, "the repeats are counted by theirs");
+        is(otherKeys.size, 0, "nothing is left out");
       });
 
       add_task(async function test_excerpt() {

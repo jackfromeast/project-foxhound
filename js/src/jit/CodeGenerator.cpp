@@ -15143,9 +15143,14 @@ void CodeGenerator::visitStringToLowerCase(LStringToLowerCase* lir) {
       lir->temp3()->isBogusTemp() ? string : ToRegister(lir->temp3());
   Register temp4 = ToRegister(lir->temp4());
 
-  using Fn = JSLinearString* (*)(JSContext*, JSString*);
-  OutOfLineCode* ool = oolCallVM<Fn, js::StringToLowerCase>(
-      lir, ArgList(string), StoreRegisterTo(output));
+  using Fn =
+      JSLinearString* (*)(JSContext*, HandleString, HandleScript, uint32_t);
+  const BytecodeSite* place = lir->mir()->place();
+  OutOfLineCode* ool = oolCallVM<Fn, StringToLowerCaseAt>(
+      lir,
+      ArgList(string, ImmGCPtr(place->script()),
+              Imm32(place->script()->pcToOffset(place->pc()))),
+      StoreRegisterTo(output));
 
   // Take the slow path if the string isn't a linear Latin-1 string.
   Imm32 linearLatin1Bits(StringFlags::LINEAR_BIT |
@@ -15276,10 +15281,14 @@ void CodeGenerator::visitStringToLowerCase(LStringToLowerCase* lir) {
 }
 
 void CodeGenerator::visitStringToUpperCase(LStringToUpperCase* lir) {
+  const BytecodeSite* place = lir->mir()->place();
+  pushArg(Imm32(place->script()->pcToOffset(place->pc())));
+  pushArg(ImmGCPtr(place->script()));
   pushArg(ToRegister(lir->string()));
 
-  using Fn = JSLinearString* (*)(JSContext*, JSString*);
-  callVM<Fn, js::StringToUpperCase>(lir);
+  using Fn =
+      JSLinearString* (*)(JSContext*, HandleString, HandleScript, uint32_t);
+  callVM<Fn, StringToUpperCaseAt>(lir);
 }
 
 void CodeGenerator::visitCharCodeToLowerCase(LCharCodeToLowerCase* lir) {

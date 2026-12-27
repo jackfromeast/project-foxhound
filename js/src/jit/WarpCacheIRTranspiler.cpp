@@ -109,6 +109,13 @@ class MOZ_RAII WarpCacheIRTranspiler : public WarpBuilderShared {
     return resumeAfterUnchecked(ins);
   }
 
+  // Foxhound: the place of this operation in the page's code, for one that is no
+  // call and records it.
+  const BytecodeSite* newPlace() {
+    return new (alloc())
+        BytecodeSite(currentBlock()->trackedTree(), loc_.toRawBytecode());
+  }
+
   // Foxhound: whether this compilation records comparisons in this script,
   // and how a pure instruction becomes a recording point. Call
   // markInputRecord after pushResult.
@@ -3044,7 +3051,8 @@ bool WarpCacheIRTranspiler::emitStringEndsWithResult(
 bool WarpCacheIRTranspiler::emitStringToLowerCaseResult(StringOperandId strId) {
   MDefinition* str = getOperand(strId);
 
-  auto* convert = MStringConvertCase::New(alloc(), str, StringCase::Lower);
+  auto* convert = MStringConvertCase::New(alloc(), str, StringCase::Lower,
+                                          newPlace());
   add(convert);
 
   pushResult(convert);
@@ -3054,7 +3062,8 @@ bool WarpCacheIRTranspiler::emitStringToLowerCaseResult(StringOperandId strId) {
 bool WarpCacheIRTranspiler::emitStringToUpperCaseResult(StringOperandId strId) {
   MDefinition* str = getOperand(strId);
 
-  auto* convert = MStringConvertCase::New(alloc(), str, StringCase::Upper);
+  auto* convert = MStringConvertCase::New(alloc(), str, StringCase::Upper,
+                                          newPlace());
   add(convert);
 
   pushResult(convert);
@@ -3931,9 +3940,7 @@ bool WarpCacheIRTranspiler::emitConcatStringsResult(StringOperandId lhsId,
   MDefinition* lhs = getOperand(lhsId);
   MDefinition* rhs = getOperand(rhsId);
 
-  auto* place = new (alloc())
-      BytecodeSite(currentBlock()->trackedTree(), loc_.toRawBytecode());
-  auto* ins = MConcat::New(alloc(), lhs, rhs, place);
+  auto* ins = MConcat::New(alloc(), lhs, rhs, newPlace());
   add(ins);
 
   pushResult(ins);

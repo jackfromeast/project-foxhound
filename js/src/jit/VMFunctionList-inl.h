@@ -345,8 +345,10 @@ namespace jit {
   _(StringSplitString, js::StringSplitString)                                  \
   _(StringStartsWith, js::StringStartsWith)                                    \
   _(StringToLowerCase, js::StringToLowerCase)                                  \
+  _(StringToLowerCaseAt, js::jit::StringToLowerCaseAt)                         \
   _(StringToNumber, js::StringToNumber)                                        \
   _(StringToUpperCase, js::StringToUpperCase)                                  \
+  _(StringToUpperCaseAt, js::jit::StringToUpperCaseAt)                         \
   _(StringTrim, js::StringTrim)                                                \
   _(StringTrimEnd, js::StringTrimEnd)                                          \
   _(StringTrimStart, js::StringTrimStart)                                      \

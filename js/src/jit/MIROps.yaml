@@ -1600,11 +1600,13 @@
   possibly_calls: true
   generate_lir: true
 
+# Foxhound: |place| is the place of the call in the page's code, as in MConcat.
 - name: StringConvertCase
   operands:
     string: String
   arguments:
     stringCase: StringCase
+    place: const BytecodeSite*
   result_type: String
   movable: true
   possibly_calls: true
@@ -1820,6 +1822,8 @@
 - name: StringReplace
   gen_boilerplate: false
 
+# Foxhound: never congruent to another one. The caller adds an operation to the
+# taint of the result, so each call needs a string of its own.
 - name: Substr
   operands:
     string: String
@@ -1827,7 +1831,6 @@
     length: Int32
   result_type: String
   folds_to: custom
-  congruent_to: if_operands_equal
   alias_set: none
   can_recover: true
   generate_lir: true

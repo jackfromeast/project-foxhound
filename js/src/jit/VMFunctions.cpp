@@ -752,15 +752,37 @@ JSString* ArrayJoin(JSContext* cx, HandleObject array, HandleString sep) {
   return argv[0].toString();
 }
 
-// Foxhound: ConcatStrings for optimised code, which names the place of the join
-// in the page's code (CodeGenerator::emitConcat).
+// Foxhound: names the place in the page's code of an operation that is no call
+// in optimised code. The frame would show the last place at which the code can
+// be left.
+class MOZ_RAII AutoTaintSite {
+  JSContext* cx_;
+  JSContext::TaintSite site_;
+
+ public:
+  AutoTaintSite(JSContext* cx, HandleScript script, uint32_t pcOffset)
+      : cx_(cx), site_{script, script->offsetToPC(pcOffset)} {
+    cx_->taintSite = &site_;
+  }
+  ~AutoTaintSite() { cx_->taintSite = nullptr; }
+};
+
 JSString* ConcatStringsAt(JSContext* cx, HandleString left, HandleString right,
                           HandleScript script, uint32_t pcOffset) {
-  JSContext::TaintSite site{script, script->offsetToPC(pcOffset)};
-  cx->taintSite = &site;
-  JSString* str = ConcatStrings<CanGC>(cx, left, right);
-  cx->taintSite = nullptr;
-  return str;
+  AutoTaintSite site(cx, script, pcOffset);
+  return ConcatStrings<CanGC>(cx, left, right);
+}
+
+JSLinearString* StringToLowerCaseAt(JSContext* cx, HandleString str,
+                                    HandleScript script, uint32_t pcOffset) {
+  AutoTaintSite site(cx, script, pcOffset);
+  return js::StringToLowerCase(cx, str);
+}
+
+JSLinearString* StringToUpperCaseAt(JSContext* cx, HandleString str,
+                                    HandleScript script, uint32_t pcOffset) {
+  AutoTaintSite site(cx, script, pcOffset);
+  return js::StringToUpperCase(cx, str);
 }
 
 bool SetArrayLength(JSContext* cx, HandleObject obj, HandleValue value,

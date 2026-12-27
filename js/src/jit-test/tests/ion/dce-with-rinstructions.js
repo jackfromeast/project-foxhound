@@ -666,7 +666,8 @@ function rconcat_string(i) {
     var x = "s" + i.toString();
     if (uceFault_concat_string(i) || uceFault_concat_string(i))
         assertEq(x, "s99");
-    assertRecoveredOnBailout(x, true);
+    // Foxhound: a join runs where it stands, since its taint needs that place.
+    assertRecoveredOnBailout(x, false);
     return i;
 }
 
@@ -675,7 +676,8 @@ function rconcat_number(i) {
     var x = "s" + i;
     if (uceFault_concat_number(i) || uceFault_concat_number(i))
         assertEq(x, "s99");
-    assertRecoveredOnBailout(x, true);
+    // Foxhound: a join runs where it stands, since its taint needs that place.
+    assertRecoveredOnBailout(x, false);
     return i;
 }
 

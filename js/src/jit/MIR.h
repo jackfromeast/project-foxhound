@@ -5874,7 +5874,8 @@ class MConcat : public MBinaryInstruction,
                 public MixPolicy<ConvertToStringPolicy<0>,
                                  ConvertToStringPolicy<1>>::Data {
   // Foxhound: the place of the join in the page's code. The tracked site is the
-  // one of its block, or of the place to which the join was moved.
+  // one of its block, or of the place to which the join was moved. A bailout
+  // has neither, so the join is not left to it.
   const BytecodeSite* place_;
 
   MConcat(MDefinition* left, MDefinition* right, const BytecodeSite* place)
@@ -5895,13 +5896,10 @@ class MConcat : public MBinaryInstruction,
 
   MDefinition* foldsTo(TempAllocator& alloc) override;
   bool congruentTo(const MDefinition* ins) const override {
-    return congruentIfOperandsEqual(ins);
+    return congruentIfOperandsEqual(ins) &&
+           place_ == ins->toConcat()->place();
   }
   AliasSet getAliasSet() const override { return AliasSet::None(); }
-
-  [[nodiscard]] bool writeRecoverData(
-      CompactBufferWriter& writer) const override;
-  bool canRecoverOnBailout() const override { return true; }
 
   ALLOW_CLONE(MConcat)
 };
@@ -6322,7 +6320,9 @@ class MStringReplace : public MTernaryInstruction,
                  MDefinition* replacement)
       : MTernaryInstruction(classOpcode, string, pattern, replacement),
         isFlatReplacement_(false) {
-    setMovable();
+    // Foxhound: neither movable nor congruent to another one. The caller adds an
+    // operation to the taint of the result, so each run needs a string of its
+    // own.
     setResultType(MIRType::String);
   }
 
@@ -6337,17 +6337,6 @@ class MStringReplace : public MTernaryInstruction,
   }
 
   bool isFlatReplacement() const { return isFlatReplacement_; }
-
-  bool congruentTo(const MDefinition* ins) const override {
-    // Foxhound: each guarded replace records its own search.
-    if (isGuard() || !ins->isStringReplace()) {
-      return false;
-    }
-    if (isFlatReplacement_ != ins->toStringReplace()->isFlatReplacement()) {
-      return false;
-    }
-    return congruentIfOperandsEqual(ins);
-  }
 
   AliasSet getAliasSet() const override { return AliasSet::None(); }
 

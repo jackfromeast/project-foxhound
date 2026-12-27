@@ -16,6 +16,8 @@ that are used often by the application will likely not show up in the trace.
 ## String operations
 
 These are added during processing of JSString objects in native C++ code. They should be available for most (ideally all) of the String.prototype methods.
+A step has the place of its operation in the page's code. In optimized code the frame shows the last place at which that code can be left, so an operation that is no call there names its own place: `newPlace()` in `WarpCacheIRTranspiler.cpp` and `AutoTaintSite` in `VMFunctions.cpp`, for joins and for `toLowerCase` and `toUpperCase`. The optimizing compiler may join two operations into one, or move one out of a function that it inlined. For an operation that adds a step to an existing string it must not, and two at different places stay two.
+
 In theory, they should still be available during JIT execution, however, a few methods are actually "inlined" by the JIT compiler and will thus not be recorded.
 
 ## Operands

@@ -39,7 +39,7 @@
           // it was compared with these.
           left: records.filter(r => otherKeys.has(r.seq)).map(r => `${r.excerpt} ${otherKeys.get(r.seq)}`).join(),
           other: otherKeys.size,
-          // The first record of each place with more inputs than it tells apart.
+          // The first record of the inputs that a place does not tell apart.
           leftInputs: records.filter(r => otherInputs.has(r.seq)).map(r => `${r.excerpt} ${otherInputs.get(r.seq)}`).join(),
           otherValues: otherValues.size,
         };
@@ -104,7 +104,7 @@
         ok(has(records, "admin", "fxvalue", false), "a constant at another place");
         is(dropped, 5000 - 80, "the others are left out");
         is(left, "", "none for an input that lost nothing");
-        is(leftInputs, `fxvalue0 ${5000 - 80}`, "but for the place, by its first record");
+        is(leftInputs, `fxvalue16 ${5000 - 80}`, "but for the further ones, by their first record");
       });
 
       add_task(async function test_match_in_a_long_list() {
@@ -219,7 +219,39 @@
         is(records.length, 16 + 32, "16 inputs of their own, and 32 needles for the others");
         is(dropped, 12, "the rest is left out");
         is(left, "", "none is counted for an input that lost nothing");
-        is(leftInputs, "fxvalue0 12", "but for the place, by its first record");
+        is(leftInputs, "fxvalue16 12", "but for the further ones, by their first record");
+      });
+
+      // A scanner, a search box or a feed gives a place a new text at each call. The
+      // texts of its source take all 16 entries, and another source still has its
+      // own needles and matches.
+      add_task(async function test_another_source_behind_many_texts() {
+        let {records, leftInputs, otherValues} = await comparesOf("?redirect=fxother", `
+          for (let i = 0; i < 20; i++) {
+            window.name = "fxname" + i;
+            isSame(window.name, "true");
+          }
+          isSame(input.get("redirect"), "true");
+          isSame(input.get("redirect"), "fxother");
+        `);
+        is(records.length, 17 + 2, "17 texts of the first source, and both of the second");
+        ok(has(records, "true", "fxother", false), "a constant that the place has seen");
+        ok(has(records, "fxother", "fxother", true), "and one that matches");
+        is(leftInputs, "fxname16 3", "the count stands for the first source");
+        is(otherValues, 0, "and not for the place");
+      });
+
+      add_task(async function test_another_source_behind_many_matches() {
+        let {records, leftInputs} = await comparesOf("?redirect=fxother", `
+          for (let i = 0; i < 100; i++) {
+            window.name = "fxname" + i;
+            isSame(window.name, "fxname" + i);
+          }
+          isSame(input.get("redirect"), "fxother");
+        `);
+        is(records.filter(r => r.present).length, 16 + 64 + 1, "80 matches of the first source");
+        ok(has(records, "fxother", "fxother", true), "and that of the second");
+        is(leftInputs, "fxname16 20", "the others are counted for the first source");
       });
 
       // An input that is looked for in a text of the storage or a cookie.

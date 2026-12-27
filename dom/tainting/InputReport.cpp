@@ -62,8 +62,8 @@ constexpr uint32_t kRepeatRecords = 4096;
 // compares one input with a whole allowlist, which a reader needs in full.
 constexpr uint32_t kMaxNeedlesPerInput = 32;
 constexpr uint32_t kMaxNeedlesPerArraySearch = 96;
-// So many inputs of one place have needles of their own. Further ones share one
-// set of needles.
+// So many inputs of one place have needles of their own. Further ones share them
+// with those of the same sources.
 constexpr uint32_t kMaxInputsPerCompareSite = 16;
 // So many needles more are kept when they matched.
 constexpr uint32_t kMaxFurtherMatches = 32;
@@ -380,36 +380,50 @@ struct OwnBudget {
   }
 };
 
+// What tells the needle of a comparison apart: its place, the input and itself.
+struct Needle {
+  nsAutoCString mSite;
+  HashNumber mInput = 0;
+  // Of the sources of the input alone.
+  HashNumber mSources = 0;
+  HashNumber mHash = 0;
+  bool mMatched = false;
+  uint32_t mCap = 0;
+};
+
 // The needles of a place that compares.
 struct ComparePlace {
+  // Of one input, or behind the first kMaxInputsPerCompareSite of all further ones
+  // with the same sources. So a place that sees a new text of one source at each
+  // call still tells what the inputs of another one are compared with.
   struct Input {
     HashNumber mHash = 0;
-    // The first record of the input at the place, or that of the place for the
-    // entry that further inputs share.
+    // Its first record.
     double mSeq = 0;
     nsTHashSet<nsUint32HashKey> mNeedles;
     // How many of them matched when there was no other room.
     uint32_t mFurtherMatches = 0;
-    // The comparisons with needles that have no record.
+    // The comparisons that have no record.
     uint32_t mLeftOut = 0;
     bool mGrew = false;
   };
-  // The entry behind the first kMaxInputsPerCompareSite is the shared one.
   nsTArray<Input> mInputs;
   uint32_t mNeedles = 0;
   bool mGrew = false;
 
-  // The index of an input's entry, or nothing for one that gets an entry with
-  // its first record.
-  Maybe<size_t> Find(HashNumber aHash) const {
-    const size_t own = std::min<size_t>(mInputs.Length(),
-                                        kMaxInputsPerCompareSite);
-    for (size_t i = 0; i < own; i++) {
-      if (mInputs[i].mHash == aHash) {
+  static bool IsShared(size_t aIndex) {
+    return aIndex >= kMaxInputsPerCompareSite;
+  }
+
+  // The index of the entry for an input, or nothing before its first record.
+  Maybe<size_t> Find(const Needle& aNeedle) const {
+    for (size_t i = 0; i < mInputs.Length(); i++) {
+      if (mInputs[i].mHash ==
+          (IsShared(i) ? aNeedle.mSources : aNeedle.mInput)) {
         return Some(i);
       }
     }
-    return mInputs.Length() > own ? Some(own) : Nothing();
+    return Nothing();
   }
 };
 
@@ -420,15 +434,6 @@ struct InputEntry {
 
   explicit operator bool() const { return mPlace != nullptr; }
   ComparePlace::Input* operator->() const { return &mPlace->mInputs[mIndex]; }
-};
-
-// What tells the needle of a comparison apart: its place, the input and itself.
-struct Needle {
-  nsAutoCString mSite;
-  HashNumber mInput = 0;
-  HashNumber mHash = 0;
-  bool mMatched = false;
-  uint32_t mCap = 0;
 };
 
 // What tells the comparisons of two inputs apart at a place that has its fill
@@ -455,7 +460,7 @@ struct GrownCounts {
   // By the first record of an input at a place, the comparisons with needles
   // without a record.
   ReadCounts mOtherKeys;
-  // By the first record of a place, those of the inputs that share an entry.
+  // By the first record of an entry that further inputs share, theirs.
   ReadCounts mOtherInputs;
 };
 
@@ -927,8 +932,12 @@ HashNumber HashOfValue(const InputRead& aRead) {
 // flow has none when a loop or a parser of the page reads the parameters, nor for
 // a cookie or the fields of a message. Comparisons with other inputs count apart
 // from those with constants, and only by their sources (PairPlace).
-HashNumber HashOfInput(const InputRead& aRead) {
-  HashNumber hash = aRead.mPair ? 0 : aRead.mInputHash;
+HashNumber HashOfInput(const InputRead& aRead, HashNumber aSources) {
+  return aRead.mPair ? aSources : AddToHash(aSources, aRead.mInputHash);
+}
+
+HashNumber HashOfSources(const InputRead& aRead) {
+  HashNumber hash = 0;
   for (const auto* sources : {aRead.mTaintSources, aRead.mOtherSources}) {
     hash = AddToHash(hash, 0);
     for (const nsCString& source : *sources) {
@@ -1091,7 +1100,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     }
   }
   if (isCompare) {
-    needle.mInput = HashOfInput(aRead);
+    needle.mSources = HashOfSources(aRead);
+    needle.mInput = HashOfInput(aRead, needle.mSources);
     needle.mHash = isOfTwoInputs ? aRead.mOtherHash : HashString(record.mKey);
     needle.mMatched = record.mPresent;
     needle.mCap = strcmp(record.mSource, "Array") == 0
@@ -1106,7 +1116,12 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   const bool isNewNeedle = isCompare && IsNewNeedle(needle);
   if (known && (mBytes > kByteCap / 2 || !own->HasRoom() ||
                 (!isNewNeedle && !known->HasRoom()))) {
-    CountOtherValue(*known, 1);
+    const InputEntry input = isCompare ? EntryOf(needle) : InputEntry();
+    if (input && ComparePlace::IsShared(input.mIndex)) {
+      LeaveOut(input);
+    } else {
+      CountOtherValue(*known, 1);
+    }
     return;
   }
   if (isNewNeedle && LeavesNeedleOut(needle)) {
@@ -1359,7 +1374,7 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::AdmitCompare(
 // record of the input there.
 InputEntry InputReportBuffer::EntryOf(const Needle& aNeedle) const {
   ComparePlace* place = mComparePlaces.Get(aNeedle.mSite);
-  const Maybe<size_t> index = place ? place->Find(aNeedle.mInput) : Nothing();
+  const Maybe<size_t> index = place ? place->Find(aNeedle) : Nothing();
   return index ? InputEntry{place, *index} : InputEntry();
 }
 
@@ -1397,13 +1412,13 @@ void InputReportBuffer::LeaveOut(const InputEntry& aInput) {
 // Notes the needle of the compare record |aSeq| at its place.
 void InputReportBuffer::NoteNeedle(const Needle& aNeedle, uint64_t aSeq) {
   ComparePlace* place = mComparePlaces.GetOrInsertNew(aNeedle.mSite);
-  Maybe<size_t> index = place->Find(aNeedle.mInput);
+  Maybe<size_t> index = place->Find(aNeedle);
   if (!index) {
     index.emplace(place->mInputs.Length());
     ComparePlace::Input* added = place->mInputs.AppendElement();
-    added->mHash = aNeedle.mInput;
-    added->mSeq = *index < kMaxInputsPerCompareSite ? double(aSeq)
-                                                    : place->mInputs[0].mSeq;
+    added->mHash =
+        ComparePlace::IsShared(*index) ? aNeedle.mSources : aNeedle.mInput;
+    added->mSeq = double(aSeq);
   }
   ComparePlace::Input& input = place->mInputs[*index];
   if (input.mNeedles.Contains(aNeedle.mHash)) {
@@ -1581,7 +1596,7 @@ GrownCounts InputReportBuffer::TakeGrownCounts() {
     for (size_t i = 0; i < place->mInputs.Length(); i++) {
       ComparePlace::Input& input = place->mInputs[i];
       if (input.mGrew) {
-        (i < kMaxInputsPerCompareSite ? grown.mOtherKeys : grown.mOtherInputs)
+        (ComparePlace::IsShared(i) ? grown.mOtherInputs : grown.mOtherKeys)
             .AppendElement(std::make_pair(input.mSeq, input.mLeftOut));
         input.mGrew = false;
       }

@@ -19,6 +19,14 @@
       const MEMBERS = ["href", "origin", "protocol", "username", "password", "host",
                        "hostname", "port", "pathname", "search", "hash"];
 
+      // The origin of the page's own address has a source of its own.
+      const ORIGIN_MEMBERS = ["origin", "protocol", "host", "hostname"];
+
+      function checkSource(record, member, what) {
+        let source = ORIGIN_MEMBERS.includes(member) ? "location.origin" : "location.href";
+        is(record?.taint_sources.join(), source, `${what}: attributed to ${source}`);
+      }
+
       add_task(async function test_url_members() {
         await setInputPrefs();
         let state = await openInputFrame("?a=fxcanary1&fxdecoy=1", "#h1");
@@ -38,7 +46,7 @@
           is(r?.key, null, `URL.${m}: no key`);
           is(r?.present, url[m] !== "", `URL.${m}: present when not empty`);
           is(r?.excerpt, url[m], `URL.${m}: excerpt`);
-          ok(r?.taint_sources.includes("location.href"), `URL.${m}: attributed to location.href`);
+          checkSource(r, m, `URL.${m}`);
         }
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
@@ -50,6 +58,7 @@
         runInFrame(state, `
           new URL(location.href).hash;
           new URL("https://example.org/a?b=1#c").search;
+          new URL(location.origin + "/a?b=1#c").host;
           Response.redirect(location.href);
         `);
         await settle();
@@ -58,6 +67,7 @@
         is(hash[0]?.present, false, "an empty hash: absent");
         ok(hash[0]?.taint_sources.includes("location.href"), "an empty hash: attributed through the URL");
         is(findRecords(state, {source: "URL", operation: "search"}).length, 0, "a constant URL is no input");
+        is(findRecords(state, {source: "URL", operation: "host"}).length, 0, "a constant path of the page is no input");
         is(findRecords(state, {source: "URL", operation: "href"}).length, 0,
            "Response.redirect() reads href from C++ and reports nothing");
         closeInputFrame(state);
@@ -113,7 +123,7 @@
           is(records[0]?.key, null, `a.${m}: no key`);
           is(records[0]?.present, a[m] !== "", `a.${m}: present when not empty`);
           is(records[0]?.excerpt, a[m], `a.${m}: excerpt`);
-          ok(records[0]?.taint_sources.includes("location.href"), `a.${m}: attributed to location.href`);
+          checkSource(records[0], m, `a.${m}`);
         }
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();

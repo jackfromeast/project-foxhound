@@ -1639,6 +1639,13 @@ void ReportURLRead(const char* aSource, const char* aOperation,
     if (NS_SUCCEEDED(aURI->GetSpec(spec))) {
       CollectAttackerSources(spec.Taint(), sources);
     }
+    // The page's own origin has a source of its own (MarkTaintSourceAddress).
+    const StringTaint& taint = aValue.Taint();
+    if (!sources.IsEmpty() && taint.hasTaint() &&
+        !strcmp(taint.begin()->flow().source().name(), "location.origin")) {
+      sources.Clear();
+      sources.AppendElement("location.origin"_ns);
+    }
   }
   InputRead read;
   read.mSource = aSource;

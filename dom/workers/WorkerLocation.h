@@ -79,9 +79,15 @@ class WorkerLocation final : public nsWrapperCache {
   }
 
  private:
-  // The address of a blob: or data: script does not begin with its origin.
+  // Only an http(s) address begins with its origin, unless a user name stands
+  // in front of the host.
   uint32_t OriginLength() const {
-    return StringBeginsWith(mHref, mOrigin) ? mOrigin.Length() : 0;
+    uint32_t length = mOrigin.Length();
+    return StringBeginsWith(mOrigin, u"http"_ns) &&
+                   StringBeginsWith(mHref, mOrigin) &&
+                   mHref.Length() > length && mHref.CharAt(length) == '/'
+               ? length
+               : 0;
   }
 
   static void Read(const nsString& aStored, nsString& aValue,

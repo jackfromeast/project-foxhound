@@ -209,17 +209,40 @@ function silentTest() {
   assertSilent(warm(has, new Set([{}]), decoy), "a Set without a text");
 }
 
-// An object that holds attacker text makes property records instead.
+// The names of an object that only holds an input as a value are those of the
+// page. An object whose names are an attacker's makes property records alone.
 function inputObjectTest() {
   setInputObjectsEnabled(true);
   try {
-    const marked = {...views(), name: attacker("up")};
-    const map = new Map([["home", attacker("up")]]);
-    assertSilent(warm(read, marked, attacker("fxdecoy")), "an input object");
-    assertSilent(warm(mapGet, map, attacker("fxdecoy")), "a Map that is one");
-    assertEveryCall(warm(read, views(), attacker("fxdecoy")),
-                    {operation: "GetElem", present: false, value: "fxdecoy"},
-                    "a table beside them");
+    const decoy = attacker("fxdecoy");
+    const inputs = {
+      "names of an input": {...views(), [attacker("up")]: 1},
+      "a prototype with such names": {__proto__: {[attacker("up")]: 1}, home: 1},
+      "a proxy of such names": new Proxy({[attacker("up")]: 1}, {}),
+    };
+    for (const [name, table] of Object.entries(inputs)) {
+      assertSilent(warm(read, table, decoy), name);
+    }
+    assertSilent(warm(mapGet, new Map([[attacker("up"), 1]]), decoy),
+                 "a Map with a name of an input");
+    assertSilent(warm(has, new Set([attacker("up")]), decoy),
+                 "a Set with one");
+    const mapOf = value => new Map([["home", value], ["detail", 1]]);
+    for (const form of [read, isIn, hasOwn]) {
+      const operation = FORMS.find(([other]) => other === form)[1];
+      assertEveryCall(warm(form, {home: attacker("up"), detail: 1}, decoy),
+                      {operation, present: false, value: "fxdecoy"},
+                      form.name + " of an object that holds an input");
+      assertEveryCall(warm(form, views(), decoy),
+                      {operation, present: false, value: "fxdecoy"},
+                      form.name + " of a table beside them");
+    }
+    assertEveryCall(warm(mapGet, mapOf(attacker("up")), attacker("home")),
+                    {source: "Map", operation: "MapGet", present: true,
+                     value: "home", table: "Map"}, "a Map that holds an input");
+    assertEveryCall(warm(has, mapOf(attacker("up")), decoy),
+                    {source: "Map", operation: "MapHas", present: false,
+                     value: "fxdecoy", table: "Map"}, "has of such a Map");
   } finally {
     setInputObjectsEnabled(false);
   }

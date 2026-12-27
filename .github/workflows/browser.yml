@@ -82,7 +82,7 @@ jobs:
 
       - name: Tainting Tests
         run: |
-          ./mach test --log-xunit=taint_test_output.xml --headless taint
+          ./mach test --log-xunit=taint_test_output.xml --headless taint dom/base/test/test_input_*
 
       - name: Upload Test Results
         if: always()

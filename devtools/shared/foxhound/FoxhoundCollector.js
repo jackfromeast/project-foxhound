@@ -357,6 +357,7 @@ var FoxhoundCollector = class FoxhoundCollector {
         steps: flow.slice(0, 64).map((step) => ({
           operation: String(step.operation),
           source: Boolean(step.source),
+          repeats: Boolean(step.repeats),
           builtin: Boolean(step.builtin),
           arguments: Array.from(step.arguments || []).slice(0, 4).map((arg) => this._covClip(arg)),
           location: step.location ? {

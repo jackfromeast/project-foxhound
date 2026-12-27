@@ -120,8 +120,6 @@ struct InputRecord {
   size_t valueBegin = 0;
   // HashInputText of the text of which |value| is a part.
   uint32_t valueHash = 0;
-  // Of a compare record: the taint of the input. Valid until the next GC.
-  const StringTaint* inputTaint = nullptr;
   // Of a compare record whose needle is an input too: all sources of the needle.
   // It has no key, except for the origin of a message (vm/InputCompare.cpp), but
   // what the fields of |value| say of the input. A needle with cookie taint has

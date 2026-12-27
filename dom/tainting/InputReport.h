@@ -80,8 +80,9 @@ struct InputRead {
   uint32_t mValueBegin = 0;
   // JS::HashInputText of the text when mValue is only a part of it.
   Maybe<uint32_t> mValueHash;
-  // Of a compare record: the taint of the input.
-  const StringTaint* mInputTaint = nullptr;
+  // Of a compare record: JS::HashInputText of the input, also when no record may
+  // show its text.
+  uint32_t mInputHash = 0;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // Of a comparison of two inputs: the sources of the other one. When it is no

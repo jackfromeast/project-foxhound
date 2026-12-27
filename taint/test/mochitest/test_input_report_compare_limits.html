@@ -17,11 +17,14 @@
         const words = n => Array.from({length: n}, (_, i) => "word" + i);
       `;
 
-      async function comparesOf(query, code) {
+      async function comparesOf(query, code, message) {
         await setInputPrefs();
         let state = await openInputFrame(query);
         runInFrame(state, `{ ${HELPER} ${code} }`);
-        await settle();
+        if (message) {
+          state.win.postMessage(message, "*");
+        }
+        await settle(message ? 100 : 0);
         let records = findRecords(state, {kind: "compare"});
         let {dropped} = state.events.at(-1);
         let numbers = name => new Map(state.events.flatMap(d => d[name] ?? []));
@@ -75,18 +78,33 @@
         is(dropped, 8, "the others are left out");
       });
 
-      // A place tells 32 matches beyond its needles, so that it leaves room for
-      // others.
+      // A place tells 32 matches of an input beyond its needles, so that it leaves
+      // room for others.
       add_task(async function test_many_matches() {
-        let {records, dropped, left} = await comparesOf("?q=fxvalue", `
-          for (let i = 0; i < 5000; i++) isSame(input.get("q") + i, "fxvalue" + i);
-          const isOther = (a, b) => a !== b;
-          isOther(input.get("q"), "admin");
+        const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let {records, dropped, left} = await comparesOf(`?q=${letters}`, `
+          const hasPart = (text, part) => text.includes(part);
+          for (let i = 0; i < 100; i++) hasPart(input.get("q"), "${letters}".slice(i % 50, i % 50 + 2 + (i >= 50)));
+          isSame(input.get("q"), "admin");
         `);
         is(records.filter(r => r.present).length, 64, "64 matches of one place");
+        ok(has(records, "admin", letters, false), "a constant at another place");
+        is(dropped, 100 - 64, "the others are left out");
+        is(left, `${letters} ${100 - 64}`, "and counted for the place");
+      });
+
+      // The same with a match for each of many inputs. 16 have their own needles,
+      // and the others share 32 and as many matches.
+      add_task(async function test_many_inputs_that_match() {
+        let {records, dropped, left, leftInputs} = await comparesOf("?q=fxvalue", `
+          for (let i = 0; i < 5000; i++) isSame(input.get("q") + i, "fxvalue" + i);
+          (() => input.get("q") === "admin")();
+        `);
+        is(records.filter(r => r.present).length, 16 + 64, "80 matches of one place");
         ok(has(records, "admin", "fxvalue", false), "a constant at another place");
-        is(dropped, 5000 - 64, "the others are left out");
-        is(left, `fxvalue0 ${5000 - 64}`, "and counted for the place");
+        is(dropped, 5000 - 80, "the others are left out");
+        is(left, "", "none for an input that lost nothing");
+        is(leftInputs, `fxvalue0 ${5000 - 80}`, "but for the place, by its first record");
       });
 
       add_task(async function test_match_in_a_long_list() {
@@ -134,20 +152,61 @@
         is(otherValues, 0, "none is counted as another value of the first");
       });
 
-      // The flow of a value from a message has no name, so its fields share their
-      // needles.
+      // Every way to an input, with two names each. The first one fills the place,
+      // and the second one still has needles there. Most of these ways leave no
+      // name in the flow.
+      const QUERY = "?q=fxone&redirect=fxtwo";
+      const WAYS = {
+        "get()": `[input.get("q"), input.get("redirect")]`,
+        "get() of an address": `["q", "redirect"].map(name => new URL(location.href).searchParams.get(name))`,
+        "getAll()": `[input.getAll("q")[0], input.getAll("redirect")[0]]`,
+        "a loop": `Array.from(input, ([, value]) => value)`,
+        "Object.fromEntries()": `Object.values(Object.fromEntries(input))`,
+        "a parser with split()": `location.search.slice(1).split("&").map(pair => pair.split("=")[1])`,
+        "a parser with a pattern": `["q", "redirect"].map(name => new RegExp(name + "=([^&]*)").exec(location.search)[1])`,
+        "a parser that decodes": `location.search.slice(1).split("&").map(pair => decodeURIComponent(pair.split("=")[1]))`,
+        "fields of JSON in a parameter": `Object.values(JSON.parse(new URLSearchParams("j=" + JSON.stringify({a: input.get("q"), b: input.get("redirect")})).get("j")))`,
+      };
+
+      async function checkTwoInputs(way, setup, two = ["fxone", "fxtwo"], message) {
+        let {records, left} = await comparesOf(QUERY, setup, message);
+        ok(has(records, "admin", two[1], false), `${way}: the second input at the full place`);
+        is(records.filter(r => r.excerpt === two[0]).length, 32, `${way}: the first one has 32 needles`);
+        is(left, `${two[0]} 8`, `${way}: and its others are counted`);
+      }
+
+      const COMPARE = `for (let word of words(40)) isSame(one, word); isSame(two, "admin");`;
+
+      add_task(async function test_each_way_to_a_parameter() {
+        for (let [way, code] of Object.entries(WAYS)) {
+          await checkTwoInputs(way, `const [one, two] = ${code}; ${COMPARE}`);
+        }
+      });
+
       add_task(async function test_fields_of_a_message() {
-        await setInputPrefs();
-        let state = await openInputFrame();
-        runInFrame(state, `{ ${HELPER} addEventListener("message", ({data}) => {
-          for (let word of words(40)) isSame(data.type, word);
-          isSame(data.action, "open");
-        }); }`);
-        state.win.postMessage({type: "fxtype", action: "fxaction"}, "*");
-        await settle(100);
-        todo(has(findRecords(state, {kind: "compare"}), "open", "fxaction", false),
-             "another field of a message at the full place");
-        closeInputFrame(state);
+        for (let [way, data] of [["fields of a message", "data"], ["fields of a JSON text", "JSON.parse(data)"]]) {
+          let message = {type: "fxone", action: "fxtwo"};
+          await checkTwoInputs(way, `addEventListener("message", ({data}) => {
+            const {type: one, action: two} = ${data}; ${COMPARE} });`,
+            undefined, data === "data" ? message : JSON.stringify(message));
+        }
+      });
+
+      // The storage and cookies are the page's own. A cookie counts when a pref asks
+      // for it, and no record shows its text.
+      add_task(async function test_two_cookies() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_comparisons.cookies", true]]});
+        let {records, dropped} = await comparesOf("", `
+          document.cookie = "fxa=fxone";
+          document.cookie = "fxb=fxtwo";
+          const [one, two] = ["fxa", "fxb"].map(name => document.cookie.split(name + "=")[1].split(";")[0]);
+          document.cookie = "fxa=; max-age=0";
+          document.cookie = "fxb=; max-age=0";
+          ${COMPARE}`);
+        is(records.filter(r => r.key.startsWith("word")).length, 32, "the first cookie has 32 needles");
+        is(records.filter(r => r.key === "admin").length, 1, "the second cookie at the full place");
+        is(dropped, 8, "the others are counted");
+        ok(!JSON.stringify(records).includes("fxone"), "no record shows a cookie");
         await SpecialPowers.popPrefEnv();
       });
 

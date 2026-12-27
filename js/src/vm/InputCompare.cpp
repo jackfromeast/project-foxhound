@@ -333,7 +333,6 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
   SetValue(record, haystack, excerpt);
-  record.inputTaint = &haystack->taint();
   JS::ReportInputRecord(cx, record);
 }
 

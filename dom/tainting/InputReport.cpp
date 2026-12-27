@@ -65,8 +65,6 @@ constexpr uint32_t kMaxNeedlesPerArraySearch = 96;
 // So many inputs of one place have needles of their own. Further ones share one
 // set of needles.
 constexpr uint32_t kMaxInputsPerCompareSite = 16;
-// How many steps of the flows of an input are searched for its name.
-constexpr uint32_t kMaxStepsToName = 64;
 // So many needles more are kept when they matched.
 constexpr uint32_t kMaxFurtherMatches = 32;
 constexpr uint32_t kMaxTablesPerLookupSite = 32;
@@ -924,47 +922,18 @@ HashNumber HashOfValue(const InputRead& aRead) {
   return hash;
 }
 
-// The name that page code asked for to get a text, of a parameter, of an item of
-// the storage or of a value that a server wrote back, or null.
-const std::u16string* AskedName(const StringTaint& aTaint) {
-  static constexpr std::string_view kAsking[] = {
-      "URLParams(value)", "localStorage.getItem", "sessionStorage.getItem",
-      "server.reflection"};
-  uint32_t steps = 0;
-  for (const TaintRange& range : aTaint) {
-    for (const TaintNode& node : range.flow()) {
-      if (++steps > kMaxStepsToName) {
-        return nullptr;
-      }
-      const TaintOperation& operation = node.operation();
-      if (!operation.arguments().empty() &&
-          std::find(std::begin(kAsking), std::end(kAsking), operation.name()) !=
-              std::end(kAsking)) {
-        return &operation.arguments()[0];
-      }
-    }
-  }
-  return nullptr;
-}
-
-// Tells the inputs that one place compares apart, by their sources and the name
-// that they were asked for with, as far as their flows have one. Comparisons with
-// other inputs, whose texts can change all the time, count apart from those with
-// constants.
+// Tells the inputs that one place compares apart, by their sources and their
+// text, which is all that a record shows of them. A name would be no help: the
+// flow has none when a loop or a parser of the page reads the parameters, nor for
+// a cookie or the fields of a message. Comparisons with other inputs count apart
+// from those with constants, and only by their sources (PairPlace).
 HashNumber HashOfInput(const InputRead& aRead) {
-  HashNumber hash = 0;
+  HashNumber hash = aRead.mPair ? 0 : aRead.mInputHash;
   for (const auto* sources : {aRead.mTaintSources, aRead.mOtherSources}) {
     hash = AddToHash(hash, 0);
     for (const nsCString& source : *sources) {
       hash = AddToHash(hash, HashString(source));
     }
-  }
-  // Comparisons of two inputs are told apart by the sources alone (PairPlace).
-  if (const std::u16string* name =
-          aRead.mInputTaint && !aRead.HasOtherInput()
-              ? AskedName(*aRead.mInputTaint)
-              : nullptr) {
-    hash = AddToHash(hash, HashString(name->data(), name->length()));
   }
   return hash;
 }
@@ -2389,7 +2358,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     read.mOtherValue = &otherValue;
     read.mOtherValueBegin = aRecord.otherValueBegin;
   }
-  read.mInputTaint = aRecord.inputTaint;
+  read.mInputHash = aRecord.valueHash;
   const bool isOfInput = read.mKind == InputReportKind::Compare || read.mLookup;
   read.mNeedsAttackerSource =
       isOfInput || read.mKind == InputReportKind::Property;

@@ -21,7 +21,7 @@ const LONGEST = 500;
 const TEXTS = [
   "a=1&b=%3Cimg%3E&c=x", "<b>one</b> two", "\u00e9\u4e2d%u0041 +z", "  Pad_Me  ", "/p/a?x=y#z",
   '{"k":"v","n":["p","q"],"a":{"b":1}}', "ab".repeat(24), "k", "", "0", "1", "42", "-0", "1e3",
-  "length", "__proto__", "constructor", "toString", "NFC", "en-US", "true", "null", "a,b,,c",
+  "length", "__proto__", "constructor", "prototype", "use strict", "toString", "NFC", "en-US", "true", "null", "a,b,,c",
   "\ud83d\ude00 \ud83d", "(a+)(b)?", "[", "%E0%A4%A", "2026-12-27T01:02:03Z",
     "I\u0130i\u0131\u00df",
   "foo bar foo", "1+1", "\u0000\u0001", "aabbab", "\u200b\u00a0x\u2028",
@@ -204,7 +204,12 @@ const OPERATIONS = {
     return [r[Symbol.replace](a, b), r[Symbol.match](a)]; },
 
   evalText: a => (0, eval)(a),
-  evalObject: (a, b) => (0, eval)(`({${quoted(a + "!")}: ${quoted(b)}, x: [1]})`),
+  evalObject: (a, b) => (0, eval)(`({${quoted(a)}: ${quoted(b)}, x: [1], k: 2, length: 3})`),
+  evalRest: (a, b) => (0, eval)(`(({${quoted(a)}: x, ${quoted(b)}: y, ...z}) => [x, y, z])`)({[a]: 1, k: 2}),
+  evalClass: (a, b) => (0, eval)(`(class { ${quoted(a)}() { return 1; } static ${quoted(b)} = 2; k() {} })`),
+  evalDirective: a => (0, eval)(`${quoted(a)}; (function () { return typeof this; })()`),
+  evalLazy: (a, b) => (0, eval)(`(function () { return function () { ${quoted(a)};
+    return function () { return [typeof this, ${quoted(b)}]; }; }; })()()()`),
   functionText: (a, b) => { const f = new Function("x", `return x + ${quoted(a)}`);
     return [f(b), String(f)]; },
   compileError: a => new Function("var = " + a),

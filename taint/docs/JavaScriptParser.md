@@ -192,3 +192,10 @@ class ParserAtomsTable {
 The LifoAlloc is passed to the Table via a constructor, which frees all memory when the LifoAlloc itself is deleted. This makes life difficult for storing taint information, which is shared and allocated all over the place.
 
 Solution to store a serialized Taint string after the string buffer in the a ParserAtom entry.
+
+
+### Names and Directives
+
+Well-known atoms (`length`, `constructor`, ...) and tiny ones have no `ParserAtom`, so they cannot hold taint. A tainted literal with the same characters gets a `ParserAtom` of its own (`ParserAtomsTable::internChar16`). The parser and the emitter compare atoms by identity, and two atoms with the same characters are not equal for them.
+
+So each place that uses a literal as a name or looks for a directive takes its atom through `ParserAtomsTable::internWithoutTaint`, which gives the atom that untainted code has. These are the names of an object literal, a class and a destructuring pattern (`propertyName`), directives (`maybeParseDirective`), the names of exports and imports (`moduleExportName`) and the keys of import attributes (`withClause`). A literal that is a value keeps its own atom, and with it its taint. New code of Firefox that compares the atom of a literal needs the same.

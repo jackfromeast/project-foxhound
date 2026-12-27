@@ -27,7 +27,7 @@
           <div onclick="seen.push(${escaped(literal(value))}, typeof this)"></div>
           <script type="application/json">${literal({value, [value]: [value]})}<\/script>
           <script>"use strict";
-            const state = {${literal(value)}: 1, value: ${literal(value)}, b: 2};
+            const state = {${literal(value)}: 1, value: ${literal(value)}, currencyDisplay: 2};
             look(() => [state, Object.keys(state), state[state.value], state.value.length]);
             look(() => (function () { return typeof this; })());
             look(() => JSON.parse(document.querySelector("[type='application/json']").textContent));
@@ -62,12 +62,12 @@
         return found;
       }
 
-      async function check(value, compare) {
+      async function check(value) {
         const html = documentWith(value);
         const [reflected, plain] = [await load(html, value), await load(html, "other")];
         ok(reflected.marked, `the title with ${literal(value)} carries taint`);
         ok(!plain.marked, `the title with ${literal(value)} carries no taint at another address`);
-        compare(reflected.text, plain.text, `the document with ${literal(value)} is the same`);
+        is(reflected.text, plain.text, `the document with ${literal(value)} is the same`);
       }
 
       add_setup(async function () {
@@ -77,15 +77,15 @@
       add_task(async function test_same_document() {
         for (const value of ["fxValue-91723-abc", 'q8Zk2 <b>Lm&"x" 77', "\u00e9\u4e2dab12CD\u{1f600}ef9 z",
                              "a1B2c3D4e5F6".repeat(30), "fxA9_line\ntwo\tT5", "%41%42cD34 %E9"]) {
-          await check(value, is);
+          await check(value);
         }
       });
 
-      // Known failure, see js/src/tests/non262/taint/tainted-code-directives.js:
-      // the parser does not know a tainted "__proto__" or "use strict".
+      // The last one is also a name in the document's own code.
       add_task(async function test_values_with_a_meaning_in_code() {
-        await check("__proto__", todo_is);
-        await check("use strict", todo_is);
+        for (const value of ["__proto__", "use strict", "currencyDisplay"]) {
+          await check(value);
+        }
       });
     </script>
   </head>

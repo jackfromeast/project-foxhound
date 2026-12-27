@@ -295,16 +295,18 @@ function noSinkNoise() {
   assertEq(canary.arguments[1], "untainted");
 }
 
-// The origin keeps its sink step when an attacker range is reported with it,
-// as eval and Function compile the page's own string.
-function evalStepOnThePageString() {
+// The code that eval compiles has the step of the sink, with the origin too. The
+// page's own string has not.
+function evalStepInTheCode() {
   captured.length = 0;
-  const code = origin("/*o*/") + String.tainted("var fxOriginEval = 1;", "MessageEvent");
+  const code = origin("var fxOriginEval = 'o';") + String.tainted("var fxInputEval = 'i';", "MessageEvent");
   eval(code);
   assertEq(captured.length, 1);
   assertEq(JSON.stringify(sourcesOf(captured[0])), '["MessageEvent"]');
-  assertEq(code.taint.every(range => range.flow.some(op => op.operation === "eval")),
-           true, "every range of the page string gets the eval step");
+  const hasStep = text => text.taint.map(range => range.flow.some(op => op.operation === "eval")).join();
+  assertEq(hasStep(fxOriginEval), "true", "the literal of the origin");
+  assertEq(hasStep(fxInputEval), "true", "the literal of the input");
+  assertEq(hasStep(code), "false,false", "the page's own string");
 }
 
 function sourceOff() {
@@ -325,7 +327,7 @@ if (typeof setInputComparisonsEnabled === "function") {
     arrayOfOrigins();
     bothSources();
     noSinkNoise();
-    evalStepOnThePageString();
+    evalStepInTheCode();
     sourceOff();
   } finally {
     setInputRecording(false);

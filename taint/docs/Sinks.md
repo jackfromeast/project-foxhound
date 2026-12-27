@@ -35,9 +35,9 @@ never gets a second report.
 The `canary` operation is a source operation with the arguments
 `[token, reason]` and the location of the sink call. It is overlaid on the
 token's 32 characters of a copy of the sink string: the page's string, an atom
-or a cached external string never gets it, and a tainted page string still gets
-the sink operation in place, as before, so `eval` and `Function` keep that step
-in later flows. A token across a range boundary becomes several ranges, each
+or a cached external string never gets it. The operation of the sink goes to a
+copy as well, which `eval` and `Function` compile, so the literals of the code
+keep that step. A token across a range boundary becomes several ranges, each
 with the same `canary` operation; group them by the token.
 
 ## Who triggers it
@@ -104,9 +104,8 @@ string without the ranges whose flow has that bit and no attacker source
 `innerHTML = e.origin + e.data` reports the data ranges, and a token after an
 origin gets an `untainted` canary report. A range that also carries an
 attacker source, such as an origin string posted on to another frame, stays.
-The page's own string keeps its taint, so its later comparisons still record,
-and it gets the sink step when a range of the copy is tainted. If the copy
-cannot be made, the report is dropped. The DOM's sink pre-checks and its
+The page's own string keeps its taint, so its later comparisons still record.
+If the copy cannot be made, the report is dropped. The DOM's sink pre-checks and its
 run-or-load checks for insertions and reported marks count only the ranges a
 report keeps (`HasSinkTaint`), so an origin in a link or frame URL neither
 reports nor makes an insertion report flows that were already reported. An
@@ -185,10 +184,9 @@ marks when the page makes the object, and the content of an `ArrayBuffer`, a
 `Blob` or a file is not looked at. A message, a body or a parameter that is a
 text is reported as before, with taint from any source.
 
-The step of `window.postMessage` goes to the texts that are sent and not to those
-of the page, which would get one more for each message. Only a text of up to
-three characters can still get it, since a copy of it can be an atom. Other sinks
-still add a step to the page's text each time.
+The step of `window.postMessage` goes to the texts that are sent and to the one
+in the report. A text of the page never gets the step of a sink, since it would
+have one more after each use.
 
 There is no report for `postMessage` of a `MessagePort`, a `BroadcastChannel` or
 a worker, and a sink inside of a worker reports only to listeners in that

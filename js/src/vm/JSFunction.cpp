@@ -1496,7 +1496,7 @@ static bool CreateDynamicFunction(JSContext* cx, const CallArgs& args,
   }
   
   // Foxhound: Function.ctor sink.
-  JS_ReportTaintSink(cx, functionText, "Function.ctor");
+  functionText = JS_ReportTaintSinkOfCode(cx, functionText, "Function.ctor");
 
   SourceText<char16_t> srcBuf;
   if (!srcBuf.initMaybeBorrowed(cx, linearChars, functionText->taint())) {

@@ -5646,29 +5646,6 @@ const TaintFlow& JS::TaintSinkTexts::withStep(const TaintFlow& flow) {
   return lastWithStep_;
 }
 
-// Reports a copy, since the step of the sink would stay in the page's string and
-// come again each time that the page uses it.
-static void ReportCopyToSink(JSContext* cx, JS::HandleString str,
-                             const char* sink, JS::HandleValue arg) {
-  JS::RootedString reported(cx, str);
-  if (str->isTainted()) {
-    JS::Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
-    JSString* copy = nullptr;
-    if (linear) {
-      SafeStringTaint taint(linear->taint());
-      copy = CopyWithTaint(cx, linear, taint);
-    }
-    if (!copy) {
-      JS_ClearPendingException(cx);
-    } else if (copy->isTainted()) {
-      // The copy of up to three characters can be an atom, which holds no
-      // taint. Then the step goes to the string itself.
-      reported = copy;
-    }
-  }
-  JS_ReportTaintSink(cx, reported, sink, arg);
-}
-
 void JS::TaintSinkTexts::report() {
   if (count_ == 0) {
     JS_NoteSinkCoverage(cx_, sink_, false, false);
@@ -5702,7 +5679,7 @@ void JS::TaintSinkTexts::report() {
     }
     argument.setObject(*list);
     text = longest_[i].toString();
-    ReportCopyToSink(cx_, text, sink_, argument);
+    JS_ReportTaintSink(cx_, text, sink_, argument);
   }
 }
 
@@ -5740,9 +5717,12 @@ static bool ShowReportToDebugger(JSContext* cx, JS::HandleValue detail) {
 // report would go on without an end.
 static constexpr uint32_t kMaxNestedTaintReports = 2;
 
-JS_PUBLIC_API bool
-JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
-{
+// Foxhound: with |withStep|, gives a copy of |str| whose flows have the step of
+// the sink, or |str| itself when it has no taint or the sink sends no report.
+static bool ReportTaintSink(JSContext* cx, JS::HandleString str,
+                            const char* sink, JS::HandleValue arg,
+                            JS::MutableHandleString withStep) {
+  withStep.set(str);
   MOZ_ASSERT(!cx->isExceptionPending());
   if (!sink || !str) {
     return false;
@@ -5840,13 +5820,21 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     return dropReport();
   }
 
-  // Extend the taint flow to include the sink function. A tainted page
-  // string keeps the step, as eval and Function compile it afterwards.
+  // Extend the taint flow to include the sink function. The step goes to
+  // copies, since it would stay in the page's string and come again each time
+  // that the page uses it.
   if (tainted) {
-    str->taint().extend(sinkOperation);
+    JSString* copy = NewDependentString(cx, str, 0, str->length());
+    if (!copy) {
+      return dropReport();
+    }
+    copy->taint().extend(sinkOperation);
+    withStep.set(copy);
   }
   if (reportStr != str) {
     reportStr->taint().extend(sinkOperation);
+  } else {
+    reportStr = withStep;
   }
   if (tooDeep) {
     return false;
@@ -5884,6 +5872,21 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 #endif
 
   return detail.isObject();
+}
+
+JS_PUBLIC_API bool
+JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
+{
+  RootedString withStep(cx);
+  return ReportTaintSink(cx, str, sink, arg, &withStep);
+}
+
+JS_PUBLIC_API JSString* JS_ReportTaintSinkOfCode(JSContext* cx,
+                                                 JS::HandleString code,
+                                                 const char* sink) {
+  RootedString withStep(cx);
+  ReportTaintSink(cx, code, sink, JS::NullHandleValue, &withStep);
+  return withStep;
 }
 
 bool JS::IsWasmModuleObject(HandleObject obj) {

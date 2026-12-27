@@ -40,11 +40,9 @@ function strSplitTestRegex() {
     parts = str.split(/ta/);
     assertLastTaintOperationEquals(parts[1], 'split');
 
-    // Same for a user-defined @@split. It has to hand back a new string: the
-    // operation is recorded on whatever it returns, so a splitter returning the
-    // subject itself would record on the subject.
+    // A user-defined @@split gives an array of the page, which gets no step.
     var splitter = { [Symbol.split](s) { return [s.substring(0)]; } };
-    assertLastTaintOperationEquals(str.split(splitter)[0], 'split');
+    assertLastTaintOperationEquals(str.split(splitter)[0], 'substring');
     assertNotHasTaintOperation(str, 'split');
 }
 

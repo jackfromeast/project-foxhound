@@ -185,6 +185,10 @@ void WarpClassBodyEnvironment::dumpData(GenericPrinter& out) const {
   out.printf("    template: 0x%p\n", templateObj());
 }
 
+void WarpTaintedLiteral::dumpData(GenericPrinter& out) const {
+  out.printf("    literal: 0x%p\n", literal());
+}
+
 void WarpBailout::dumpData(GenericPrinter& out) const {
   // No fields.
 }
@@ -351,6 +355,10 @@ void WarpLexicalEnvironment::traceData(JSTracer* trc) {
 
 void WarpClassBodyEnvironment::traceData(JSTracer* trc) {
   TraceOffthreadGCPtr(trc, templateObj_, "warp-classbodyenv-template");
+}
+
+void WarpTaintedLiteral::traceData(JSTracer* trc) {
+  TraceOffthreadGCPtr(trc, literal_, "warp-tainted-literal");
 }
 
 void WarpBailout::traceData(JSTracer* trc) {

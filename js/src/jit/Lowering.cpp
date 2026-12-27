@@ -4107,6 +4107,10 @@ void LIRGenerator::visitUnaryCache(MUnaryCache* ins) {
   assignSafepoint(lir, ins);
 }
 
+void LIRGenerator::visitTaintedLiteral(MTaintedLiteral* ins) {
+  define(new (alloc()) LTaintedLiteral(), ins);
+}
+
 void LIRGenerator::visitModuleMetadata(MModuleMetadata* ins) {
   LModuleMetadata* lir = new (alloc()) LModuleMetadata();
   defineReturn(lir, ins);

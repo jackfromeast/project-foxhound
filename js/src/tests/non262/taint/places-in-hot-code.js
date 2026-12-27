@@ -112,6 +112,23 @@ function rows(url, title, text, count) {
   check('joins that optimized code moves out of a function', first, run());
 }
 
+// A join in a function that is given to map, which optimized code inlines too.
+{
+  const list = [1, 2, 3];
+  const joinEach = (text) => list.map(function each() {
+    return text + '!';
+  });
+  const run = () => placesOf(joinEach(input('ab'))[2]);
+  const first = run();
+  assertEq(first.includes('concat each@'), true);
+  for (let i = 0; i < 6000; i++) {
+    joinEach('ab' + i % 5);
+  }
+  // The first one with taint can throw the optimized code away.
+  const later = new Set(Array.from({length: 300}, run));
+  check('a join in a function given to map', first, [...later].join(' or '));
+}
+
 assertEq(problems.join('\n'), '');
 
 if (typeof reportCompare === 'function')

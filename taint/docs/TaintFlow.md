@@ -16,7 +16,13 @@ that are used often by the application will likely not show up in the trace.
 ## String operations
 
 These are added during processing of JSString objects in native C++ code. They should be available for most (ideally all) of the String.prototype methods.
-A step has the place of its operation in the page's code. In optimized code the frame shows the last place at which that code can be left, so an operation that is no call there names its own place: `newPlace()` in `WarpCacheIRTranspiler.cpp` and `AutoTaintSite` in `VMFunctions.cpp`, for joins and for `toLowerCase` and `toUpperCase`. The optimizing compiler may join two operations into one, or move one out of a function that it inlined. For an operation that adds a step to an existing string it must not, and two at different places stay two.
+A step has the place of its operation in the page's code. In optimized code the frame shows the last place at which that code can be left, so an operation that is no call there names its own place: `newPlace()` in `WarpCacheIRTranspiler.cpp` and `AutoTaintSite` in `VMFunctions.cpp`, for joins and for `toLowerCase` and `toUpperCase`. The optimizing compiler may join two operations into one, or move one out of a function that it inlined. Two joins or changes of case at different places stay two.
+
+The string methods that are written in script, such as `slice` and `replace`, note their step with `AddTaintOperation`. It gives a text without taint back as it is, and for one with taint a copy that has the step. So the page's own text never gets a step of a method, also when it is the whole result, and two calls may share a string. A sink adds its step to the string that it gets.
+
+A literal of code with taint is a string of the script with the taint of its place in the code. When the code is optimized, the literals become atoms, which hold no taint. Only a literal with a source that an attacker can fill (`CollectAttackerSourceMask`), such as a reflected parameter, stays as it is and keeps its taint for good. For the compiler each constant is a text without taint, so this literal is no constant there (`MTaintedLiteral`). The literals of code that came by `fetch` or `XMLHttpRequest` have taint only until the code is optimized. Each join with them is a call that notes a step, and a page can fetch all of its code.
+
+Numbers hold no taint. So the compiler must not make a character of a text out of its number: `charAt`, `s[i]` and `at` test the text for taint first, and a slice of one character stays a slice. `String.fromCharCode(s.charCodeAt(0))` has no taint in any code.
 
 In theory, they should still be available during JIT execution, however, a few methods are actually "inlined" by the JIT compiler and will thus not be recorded.
 

@@ -43,6 +43,7 @@ class WarpScriptSnapshot;
   _(WarpVarEnvironment)                 \
   _(WarpLexicalEnvironment)             \
   _(WarpClassBodyEnvironment)           \
+  _(WarpTaintedLiteral)                 \
   _(WarpBailout)                        \
   _(WarpCacheIR)                        \
   _(WarpCacheIRWithShapeList)           \
@@ -551,6 +552,25 @@ class WarpClassBodyEnvironment : public WarpOpSnapshot {
   ClassBodyLexicalEnvironmentObject* templateObj() const {
     return templateObj_;
   }
+
+  void traceData(JSTracer* trc);
+
+#ifdef JS_JITSPEW
+  void dumpData(GenericPrinter& out) const;
+#endif
+};
+
+// Foxhound: a literal with taint, which is no atom (JSScript::atomizeString).
+class WarpTaintedLiteral : public WarpOpSnapshot {
+  OffthreadGCPtr<JSString*> literal_;
+
+ public:
+  static constexpr Kind ThisKind = Kind::WarpTaintedLiteral;
+
+  WarpTaintedLiteral(uint32_t offset, JSString* literal)
+      : WarpOpSnapshot(ThisKind, offset), literal_(literal) {}
+
+  JSString* literal() const { return literal_; }
 
   void traceData(JSTracer* trc);
 

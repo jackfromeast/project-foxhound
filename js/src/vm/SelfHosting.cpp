@@ -1519,8 +1519,36 @@ static bool TaintArgumentText(JSContext* cx, HandleValue value,
   return true;
 }
 
-// Foxhound: Adds an operation to the flows of a string, with the text of each
-// argument that follows. Full keeps the whole text of an argument.
+// Foxhound: Gives a copy of |str| whose flows have one operation more. |str| can
+// be a text of the page, which must stay as it is. The copy of a rope is a rope
+// of the same two parts, so that it neither joins |str| nor keeps it alive. Not
+// for a short one: its parts can have become Latin-1 since, and a rope must not
+// fit inline.
+static JSString* CopyWithTaintOperation(JSContext* cx, HandleString str,
+                                        const char* name,
+                                        std::vector<std::u16string>&& args) {
+  TaintOperation operation(name, TaintLocationFromContext(cx), std::move(args));
+  JSString* copy;
+  if (str->isRope() &&
+      !JSInlineString::lengthFits<JS::Latin1Char>(str->length())) {
+    RootedString left(cx, str->asRope().leftChild());
+    RootedString right(cx, str->asRope().rightChild());
+    copy = JSRope::new_<CanGC>(cx, left, right, str->length());
+    if (copy) {
+      copy->setTaint(cx, str->taint());
+    }
+  } else {
+    copy = NewDependentString(cx, str, 0, str->length());
+  }
+  if (copy) {
+    copy->taint().extend(std::move(operation));
+  }
+  return copy;
+}
+
+// Foxhound: Gives the result of a string method, a copy with the operation when
+// it has taint and the string itself when not. The operation has the text of
+// each argument that follows, with Full the whole text.
 template <bool Full>
 static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
   // String, operation, args...
@@ -1529,6 +1557,7 @@ static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
 
   RootedString str(cx, args[0].toString());
   if (!str->isTainted()) {
+    args.rval().setString(str);
     return true;
   }
 
@@ -1545,8 +1574,12 @@ static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
     }
   }
 
-  str->taint().extend(TaintOperation(
-      op_chars.get(), TaintLocationFromContext(cx), std::move(taint_args)));
+  JSString* result =
+      CopyWithTaintOperation(cx, str, op_chars.get(), std::move(taint_args));
+  if (!result) {
+    return false;
+  }
+  args.rval().setString(result);
   return true;
 }
 
@@ -1565,6 +1598,9 @@ static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
   }
 
   Rooted<ArrayObject*> array(cx, &args[0].toObject().as<ArrayObject>());
+  if (array->denseElementsAreFrozen()) {
+    return true;
+  }
   RootedString str(cx);
   UniqueChars op_chars;
   std::u16string argument;
@@ -1582,34 +1618,15 @@ static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
         return false;
       }
     }
-    str->taint().extend(TaintOperation(
-        op_chars.get(), TaintLocationFromContext(cx),
-        {argument, taintarg_full(cx, str), taintarg(cx, int32_t(i))}));
+    JSString* copy = CopyWithTaintOperation(
+        cx, str, op_chars.get(),
+        {argument, taintarg_full(cx, str), taintarg(cx, int32_t(i))});
+    if (!copy) {
+      return false;
+    }
+    array->setDenseElement(i, StringValue(copy));
   }
   return true;
-}
-
-// Foxhound: Gives a tainted string a copy, so that an operation added to the
-// result leaves the string itself alone. One without taint gets no operation
-// and needs no copy.
-static bool
-taint_copyString(JSContext* cx, unsigned argc, Value* vp)
-{
-    CallArgs args = CallArgsFromVp(argc, vp);
-
-    RootedString str(cx, args[0].toString());
-    if (!str->isTainted()) {
-        args.rval().setString(str);
-        return true;
-    }
-
-    JSString* res = NewDependentString(cx, str, 0, str->length());
-    if (!res) {
-        return false;
-    }
-    args.rval().setString(res);
-
-    return true;
 }
 
 // Foxhound: Gives |str| the taint that |source| has from |begin| to |end|. The
@@ -1949,7 +1966,6 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_FN("ConstructorForTypedArray", intrinsic_ConstructorForTypedArray, 1, 0),
     JS_FN("CopyDataPropertiesOrGetOwnKeys",
           intrinsic_CopyDataPropertiesOrGetOwnKeys, 3, 0),
-    JS_FN("CopyString", taint_copyString, 1, 0),
     JS_FN("CopyStringWithTaintOf", taint_copyStringWithTaintOf, 4, 0),
     JS_FN("CreateAsyncFromSyncIterator", intrinsic_CreateAsyncFromSyncIterator,
           2, 0),

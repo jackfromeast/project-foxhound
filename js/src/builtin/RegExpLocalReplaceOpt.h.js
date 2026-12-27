@@ -49,9 +49,7 @@ function FUNC_NAME(
       }
 
       // Steps 12-16.
-      // Foxhound: return new string so the caller can record an operation
-      // without extending the taint of S itself.
-      return CopyString(S);
+      return S;
     }
   } else {
     // 21.2.5.2.2 RegExpBuiltinExec, step 8.
@@ -70,8 +68,7 @@ function FUNC_NAME(
     }
 
     // Steps 13-17.
-    // Foxhound: return new string
-    return CopyString(S);
+    return S;
   }
 #else
   // Step 12.a.
@@ -85,8 +82,7 @@ function FUNC_NAME(
     }
 
     // Steps 13-17.
-    // Foxhound: return new string
-    return CopyString(S);
+    return S;
   }
 #endif
 

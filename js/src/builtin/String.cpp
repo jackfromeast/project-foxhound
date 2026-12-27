@@ -1053,9 +1053,7 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
   if (str->isRope()) {
     JSRope* rope = &str->asRope();
 
-    // Foxhound: a tainted rope needs a copy, otherwise the caller's taint
-    // operation would be recorded on the input string.
-    if (rope->length() == len && !rope->isTainted()) {
+    if (rope->length() == len) {
       // Substring is the full rope.
       MOZ_ASSERT(begin == 0);
       return rope;
@@ -4055,9 +4053,9 @@ JSString* js::StringFlatReplaceString(JSContext* cx, HandleString string,
   return sb.finishString();
 }
 
-static JSString* ReplaceStringRaw(JSContext* cx, HandleString string,
-                                  HandleString pattern,
-                                  HandleString replacement) {
+JSString* js::str_replace_string_raw(JSContext* cx, HandleString string,
+                                     HandleString pattern,
+                                     HandleString replacement) {
   Rooted<JSLinearString*> pat(cx, pattern->ensureLinear(cx));
   if (!pat) {
     return nullptr;
@@ -4111,21 +4109,6 @@ static JSString* ReplaceStringRaw(JSContext* cx, HandleString string,
     return BuildFlatRopeReplacement(cx, string, repl, match, patternLength);
   }
   return BuildFlatReplacement(cx, string, repl, match, patternLength);
-}
-
-JSString* js::str_replace_string_raw(JSContext* cx, HandleString string,
-                                     HandleString pattern,
-                                     HandleString replacement) {
-  RootedString result(cx, ReplaceStringRaw(cx, string, pattern, replacement));
-
-  // Foxhound: without a match the result is the string itself, and when the
-  // replacement covers the whole string it is the replacement. Copy a tainted
-  // one, the caller records its taint operation on the result.
-  if (result && result->isTainted() &&
-      (result == string || result == replacement)) {
-    return NewDependentString(cx, result, 0, result->length());
-  }
-  return result;
 }
 
 template <typename StrChar, typename RepChar>
@@ -4236,10 +4219,7 @@ static JSString* ReplaceAll(JSContext* cx, JSLinearString* string,
 
   // Nothing to replace, so return early.
   if (position < 0) {
-    // Foxhound: copy a tainted string to add the taint operation later on
-    return string->isTainted()
-               ? NewDependentString(cx, string, 0, string->length())
-               : string;
+    return string;
   }
 
   // Steps 11, 12 moved into ReplaceAll_internal.
@@ -4411,9 +4391,7 @@ JSString* js::str_replaceAll_string_raw(JSContext* cx, HandleString string,
 
   // Directly return when we're guaranteed to find no match.
   if (searchLength > stringLength) {
-    // Foxhound: copy a tainted string to add the taint operation later on
-    return string->isTainted() ? NewDependentString(cx, string, 0, stringLength)
-                               : string;
+    return string;
   }
 
   Rooted<JSLinearString*> str(cx, string->ensureLinear(cx));

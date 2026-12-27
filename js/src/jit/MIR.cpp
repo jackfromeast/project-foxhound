@@ -2131,40 +2131,6 @@ static bool IsSubstrLast(MSubstr* substr, int32_t start) {
   return matchesBegin() && (matchesSliceLength() || matchesSubstrLength());
 }
 
-MDefinition* MSubstr::foldsTo(TempAllocator& alloc) {
-  // Fold |str.substring(0, 1)| to |str.charAt(0)|.
-  if (IsSubstrTo(this, 1)) {
-    MOZ_ASSERT(IsConstantZeroInt32(begin()));
-
-    auto* charCode = MCharCodeAtOrNegative::New(alloc, string(), begin());
-    block()->insertBefore(this, charCode);
-
-    return MFromCharCodeEmptyIfNegative::New(alloc, charCode);
-  }
-
-  // Fold |str.slice(-1)| and |str.substr(-1)| to |str.charAt(str.length + -1)|.
-  if (IsSubstrLast(this, -1)) {
-    auto* length = MStringLength::New(alloc, string());
-    block()->insertBefore(this, length);
-
-    auto* index = MConstant::NewInt32(alloc, -1);
-    block()->insertBefore(this, index);
-
-    // Folded MToRelativeStringIndex, see MToRelativeStringIndex::foldsTo.
-    //
-    // Safe to truncate because |length| is never negative.
-    auto* add = MAdd::New(alloc, index, length, TruncateKind::Truncate);
-    block()->insertBefore(this, add);
-
-    auto* charCode = MCharCodeAtOrNegative::New(alloc, string(), add);
-    block()->insertBefore(this, charCode);
-
-    return MFromCharCodeEmptyIfNegative::New(alloc, charCode);
-  }
-
-  return this;
-}
-
 MDefinition* MCharCodeAt::foldsTo(TempAllocator& alloc) {
   MDefinition* string = this->string();
   if (!string->isConstant() && !string->isFromCharCode()) {

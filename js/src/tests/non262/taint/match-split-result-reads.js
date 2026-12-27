@@ -17,13 +17,12 @@ assertEq(tainted.match({[Symbol.match]: () => result}), result);
 assertEq(tainted.split({[Symbol.split]: () => result}), result);
 assertEq(reads.join(), "");
 
-// The strings of an array still get the step, whoever made the array, and
-// nothing else in it is called.
+// The strings of the page's own array get no step, and nothing in it is called.
 const array = [tainted, 1, , {toString() { reads.push("toString"); return ""; }}, "x"];
 Object.defineProperty(array, 5, {get() { reads.push("5"); return "x"; }});
 assertEq("abc".match({[Symbol.match]: () => array}), array);
 assertEq(reads.join(), "");
-assertEq(tainted.taint[0].flow[0].operation, "match");
+assertEq(tainted.taint[0].flow.some(({operation}) => operation === "match"), false);
 assertEq(tainted.match(/b/)[0].taint[0].flow[0].operation, "match");
 
 if (typeof reportCompare === "function")

@@ -6320,9 +6320,7 @@ class MStringReplace : public MTernaryInstruction,
                  MDefinition* replacement)
       : MTernaryInstruction(classOpcode, string, pattern, replacement),
         isFlatReplacement_(false) {
-    // Foxhound: neither movable nor congruent to another one. The caller adds an
-    // operation to the taint of the result, so each run needs a string of its
-    // own.
+    setMovable();
     setResultType(MIRType::String);
   }
 
@@ -6337,6 +6335,17 @@ class MStringReplace : public MTernaryInstruction,
   }
 
   bool isFlatReplacement() const { return isFlatReplacement_; }
+
+  bool congruentTo(const MDefinition* ins) const override {
+    // Foxhound: each guarded replace records its own search.
+    if (isGuard() || !ins->isStringReplace()) {
+      return false;
+    }
+    if (isFlatReplacement_ != ins->toStringReplace()->isFlatReplacement()) {
+      return false;
+    }
+    return congruentIfOperandsEqual(ins);
+  }
 
   AliasSet getAliasSet() const override { return AliasSet::None(); }
 

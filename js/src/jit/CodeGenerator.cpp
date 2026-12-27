@@ -13909,6 +13909,10 @@ static void ConcatInlineString(MacroAssembler& masm, Register lhs, Register rhs,
   copyChars(rhs);
 }
 
+void CodeGenerator::visitTaintedLiteral(LTaintedLiteral* lir) {
+  masm.movePtr(ImmGCPtr(lir->mir()->literal()), ToRegister(lir->output()));
+}
+
 void CodeGenerator::visitSubstr(LSubstr* lir) {
   Register string = ToRegister(lir->string());
   Register begin = ToRegister(lir->begin());

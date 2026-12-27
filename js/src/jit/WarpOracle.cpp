@@ -521,11 +521,18 @@ AbortReasonOr<WarpScriptSnapshot*> WarpScriptOracle::createScriptSnapshot() {
         break;
       }
 
-      case JSOp::String:
+      case JSOp::String: {
         if (!loc.atomizeString(cx_, script_)) {
           return abort(AbortReason::Alloc);
         }
+        JSString* str = loc.getString(script_);
+        if (!str->isAtom() &&
+            !AddOpSnapshot<WarpTaintedLiteral>(alloc_, opSnapshots, offset,
+                                               str)) {
+          return abort(AbortReason::Alloc);
+        }
         break;
+      }
       case JSOp::GetName:
       case JSOp::GetGName:
       case JSOp::GetProp:

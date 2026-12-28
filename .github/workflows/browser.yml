@@ -215,6 +215,12 @@ jobs:
           rustup default ${RUST_VERSION}
           which -a rustup rustc
 
+      # The folder is clean in each run, so an old object can hide nothing. This cache
+      # knows a file by its text and its options, and mach bootstrap has brought it.
+      - name: Use the compiler cache
+        if: runner.environment != 'github-hosted'
+        run: echo "ac_add_options --with-ccache=sccache" >> .mozconfig
+
       - name: Build
         run: |
           python3.11 ./mach build

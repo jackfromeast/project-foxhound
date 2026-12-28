@@ -14,6 +14,7 @@
 #include "mozilla/dom/SafeRefPtr.h"
 #include "nsICacheInfoChannel.h"
 #include "nsIInputStream.h"
+#include "Taint.h"
 #include "nsISupportsImpl.h"
 #include "nsProxyRelease.h"
 
@@ -199,6 +200,18 @@ class InternalResponse final : public AtomicSafeRefCounted<InternalResponse> {
     return mBodyBlobImpl;
   }
 
+  // Foxhound: the taint of a body that the page made, by bytes.
+  void SetBodyTaint(const StringTaint& aTaint) { mBodyTaint = aTaint; }
+
+  const StringTaint& BodyTaint() const {
+    return mWrappedResponse ? mWrappedResponse->BodyTaint() : mBodyTaint;
+  }
+
+  // Foxhound: the cache keeps no taint, so the bytes are looked for among those
+  // that the page put there.
+  void SetIsOwnFromCache() { mIsOwnFromCache = true; }
+  bool IsOwnFromCache() const { return mIsOwnFromCache; }
+
   void SetBodyLocalPath(nsAString& aLocalPath) { mBodyLocalPath = aLocalPath; }
 
   const nsAString& BodyLocalPath() const {
@@ -377,6 +390,8 @@ class InternalResponse final : public AtomicSafeRefCounted<InternalResponse> {
   RefPtr<InternalHeaders> mHeaders;
   nsCOMPtr<nsIInputStream> mBody;
   RefPtr<BlobImpl> mBodyBlobImpl;
+  SafeStringTaint mBodyTaint;
+  bool mIsOwnFromCache = false;
   nsString mBodyLocalPath;
   int64_t mBodySize;
   // It's used to passed to the CacheResponse to generate padding size. Once, we

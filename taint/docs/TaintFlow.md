@@ -85,6 +85,8 @@ The bytes of an `ArrayBuffer` have taint like the characters of a text: ranges, 
 
 **A `Blob` has the taint of its parts by bytes** (`BlobImpl::Taint()`). That of a text part stands with its string, and an array is asked for its own when the `Blob` is made. `text()`, `bytes()`, `arrayBuffer()`, `FileReader`, `FileReaderSync` and a slice take it over. A `Blob` that comes from another process has none: one that `fetch()` or a stream gives, and one out of IndexedDB.
 
+**So has the body of a request or an answer that the page makes**, of a text, an array, a `Blob` or `URLSearchParams`, also after `clone()`. `text()` and `json()` lay `fetch.text()` or `fetch.json()` over it, as over an answer of a server, since the page can have made the body of one that lost its taint. The Cache API keeps no taint. So the thread remembers the bytes of what the page puts there, as it does for bytes that code of the page writes, and an answer that the page made looks for its own among them. `Response.json()`, a stream as a body, and `blob()` lose the taint. So does a body that goes to a service worker, and one that a service worker answers with.
+
 A character has the taint of its bytes, also in other encodings than UTF-8 and among bytes that are no text. Only there the character behind a range can have it too, when it has one byte.
 
 A buffer without taint has a bit in its flags that is not set, and nothing else. A typed array that has no buffer object yet has its taint beside itself, until it gets one. A `SharedArrayBuffer` has no taint.

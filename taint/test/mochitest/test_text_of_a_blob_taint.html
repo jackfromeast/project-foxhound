@@ -56,17 +56,14 @@
           "a File": blob => new File([blob], "a.txt").text(),
           "a Blob of the Blob": blob => new Blob(["", blob]).text(),
           "structuredClone()": blob => structuredClone(blob).text(),
+          "a Response of a Blob": blob => new Response(blob).text(),
         })) {
           is(marked(await read(new Blob(parts()))), text, what);
         }
 
-        // Both read a stream, and that of the first one comes from another process.
-        for (const [what, read] of Object.entries({
-          "fetch() of a blob: address": async blob => (await fetch(URL.createObjectURL(blob))).text(),
-          "a Response of a Blob": blob => new Response(blob).text(),
-        })) {
-          todo_is(marked(await read(new Blob(parts()))), text, what);
-        }
+        // It comes from another process.
+        const answer = await fetch(URL.createObjectURL(new Blob(parts())));
+        todo_is(marked(await answer.text()), text, "fetch() of a blob: address");
 
         const binary = await readIn(new FileReader(), "readAsBinaryString", new Blob(parts()));
         is(marked(binary), "own «one»\xc3\xa9«two» end", "readAsBinaryString()");

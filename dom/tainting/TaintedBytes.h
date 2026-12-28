@@ -43,6 +43,8 @@ class TaintedBytesRing {
   // The taint of |aBytes| as they stand in bytes that are remembered. None when
   // they do not lie within any.
   SafeStringTaint TaintOf(Span<const uint8_t> aBytes) const;
+  // The same when they are all of what is remembered.
+  SafeStringTaint TaintOfWhole(Span<const uint8_t> aBytes) const;
   bool HoldsAnyOf(size_t aLength) const;
 
  private:
@@ -76,6 +78,9 @@ void TaintNewBytes(JSObject* aBytes, const StringTaint& aTaint);
 // The same for what a stream of an encoder gave for |aText|.
 void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
                           bool aFlush);
+
+// The taint of remembered bytes that are the same as these.
+SafeStringTaint RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes);
 
 // The taint of |aBytes|, which stand in the buffer or view |aObject|. When code
 // of the page can have written them, at least four are looked for in the bytes

@@ -113,6 +113,9 @@ struct ParentToChildInternalResponse {
   ParentToChildStream? body;
   int64_t bodySize;
   ParentToChildStream? alternativeBody;
+  // Foxhound: the inputs that the answer to a worker can write back. The parent
+  // collects them, and no child ever sends any.
+  ReflectionLoadData? reflections;
 };
 
 struct ChildToParentInternalResponse {

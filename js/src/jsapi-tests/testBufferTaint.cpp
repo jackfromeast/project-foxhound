@@ -275,6 +275,12 @@ END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_LivesAsLongAsTheBuffer)
 
 BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_NoBytesLeft) {
   CHECK(makeArray("a", 24, {{4, 12, "one"}}));
+  // An empty view, also one within the tainted bytes.
+  for (const char* empty : {"a.subarray(8, 8)", "a.subarray(4, 4)",
+                            "a.subarray(12, 12)", "a.subarray(24)"}) {
+    CHECK(checkRanges(empty, ""));
+  }
+  EXEC("new Uint8Array(24).set(a.subarray(8, 8), 5);");
   EXEC("var detached = a.buffer; detached.transfer();");
   CHECK(checkRanges("detached", ""));
   CHECK(checkRanges("a", ""));
@@ -684,3 +690,60 @@ BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_ElementsOfADataView) {
   return true;
 }
 END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_ElementsOfADataView)
+
+// The zone counts what the table keeps for a buffer, so that it collects dead
+// ones in time, and takes it off again when the buffer goes away.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_CountedMemory) {
+  AutoLeaveZeal leave(cx);
+  constexpr uint32_t kLength = 1000;
+  constexpr uint32_t kBuffers = 100;
+  // What each entry takes at least beside the copy of its bytes.
+  constexpr size_t kLeast = 800;
+  const auto counted = [this] { return cx->zone()->mallocHeapSize.bytes(); };
+  const auto collect = [this] {
+    JS_GC(cx);
+    cx->runtime()->gc.waitBackgroundSweepEnd();
+    cx->runtime()->gc.waitBackgroundFreeEnd();
+  };
+
+  // The same buffers without taint and with it.
+  size_t bytes[2];
+  for (const bool hasTaint : {false, true}) {
+    collect();
+    const size_t before = counted();
+    JS::RootedVector<JSObject*> arrays(cx);
+    for (uint32_t i = 0; i < kBuffers; i++) {
+      JS::RootedObject array(cx, JS_NewUint8Array(cx, kLength));
+      CHECK(array && arrays.append(array));
+      if (hasTaint) {
+        CHECK(taint(array, kLength, {{0, kLength, "one"}}));
+      }
+    }
+    bytes[hasTaint] = counted() - before;
+  }
+  if (bytes[true] < bytes[false] + kBuffers * (kLength + kLeast)) {
+    fprintf(stderr, "%zu bytes with taint, %zu without\n", bytes[true],
+            bytes[false]);
+    CHECK(false);
+  }
+
+  // Other taint and none take the place of the first one.
+  JS::RootedObject array(cx, JS_NewUint8Array(cx, kLength));
+  CHECK(array);
+  const size_t plain = counted();
+  CHECK(taint(array, kLength, {{0, kLength, "one"}}));
+  const size_t one = counted();
+  CHECK(one > plain);
+  for (int i = 0; i < 10; i++) {
+    CHECK(taint(array, kLength, {{0, kLength, "one"}}));
+    CHECK_EQUAL(counted(), one);
+  }
+  CHECK(taint(array, kLength, {}));
+  CHECK(counted() < one - kLength);
+
+  array = nullptr;
+  collect();
+  CHECK(cx->zone()->bufferTaint().empty());
+  return true;
+}
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_CountedMemory)

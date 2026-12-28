@@ -13,6 +13,7 @@
 #include "mozilla/dom/FetchTypes.h"
 #include "mozilla/dom/PerformanceTimingTypes.h"
 #include "mozilla/dom/ProcessIsolation.h"
+#include "mozilla/dom/ReflectionCandidates.h"
 #include "mozilla/dom/ServiceWorkerDescriptor.h"
 #include "mozilla/ipc/BackgroundParent.h"
 #include "nsIContentPolicy.h"
@@ -355,8 +356,16 @@ void FetchParent::OnResponseAvailableInternal(
     mExtendForCSPEventListener = true;
   }
 
-  (void)SendOnResponseAvailableInternal(
-      aResponse->ToParentToChildInternalResponse());
+  ParentToChildInternalResponse response =
+      aResponse->ToParentToChildInternalResponse();
+  if (Maybe<net::ReflectionLoadData>& inputs = response.reflections();
+      mIsWorkerFetch && inputs) {
+    KeepReflectionsWithTaint(*inputs);
+    if (inputs->candidates().IsEmpty()) {
+      inputs.reset();
+    }
+  }
+  (void)SendOnResponseAvailableInternal(std::move(response));
 }
 
 void FetchParent::OnResponseEnd(const ResponseEndArgs& aArgs) {

@@ -489,6 +489,7 @@ SafeRefPtr<Request> Request::Constructor(
       }
 
       request->SetBody(temporaryBody, contentLength);
+      request->SetBodyTaint(TaintOfBody(bodyInit));
     }
   }
 

@@ -33,7 +33,35 @@ static constexpr uint32_t kShortestRest = 4;
 
 static constexpr size_t kHashedBlock = 1024;
 
-BufferTaint::~BufferTaint() { clear(0, UINT32_MAX); }
+// About what an entry takes with its place in the table, a piece with its place
+// among the others, and the operations of a flow, which live as long as the
+// entry.
+static constexpr size_t kEntryBytes = 256;
+static constexpr size_t kPieceBytes = 96;
+static constexpr size_t kFlowBytes = 768;
+
+BufferTaint::BufferTaint(JS::Zone* zone)
+    : alloc_(zone), zone_(ZoneAllocator::from(zone)), hashes_(zone) {
+  zone_->registerNonGCMemory(this, MemoryUse::TrackedAllocPolicy);
+  count(kEntryBytes);
+}
+
+BufferTaint::~BufferTaint() {
+  clear(0, UINT32_MAX);
+  count(0);
+  zone_->unregisterNonGCMemory(this, MemoryUse::TrackedAllocPolicy);
+}
+
+void BufferTaint::count(size_t bytes) {
+  if (bytes > counted_) {
+    zone_->incNonGCMemory(this, bytes - counted_,
+                          MemoryUse::TrackedAllocPolicy);
+  } else if (bytes < counted_) {
+    zone_->decNonGCMemory(this, counted_ - bytes, MemoryUse::TrackedAllocPolicy,
+                          false);
+  }
+  counted_ = bytes;
+}
 
 template <typename Map>
 auto BufferTaint::firstBehind(Map& pieces, uint32_t begin) {
@@ -82,12 +110,17 @@ void BufferTaint::replace(Bytes bytes, uint32_t offset,
           bytes.data() + range.begin());
     }
   }
+  count(kEntryBytes + pieces_.size() * kPieceBytes +
+        (hasTaint() ? kFlowBytes : 0));
 }
 
 SafeStringTaint BufferTaint::taintOf(Bytes bytes, uint32_t offset,
                                      bool* changed) const {
   SafeStringTaint taint;
   *changed = false;
+  if (bytes.empty()) {
+    return taint;
+  }
   const uint32_t last = offset + bytes.size();
   for (auto next = firstBehind(pieces_, offset);
        next != pieces_.end() && next->first < last; next++) {

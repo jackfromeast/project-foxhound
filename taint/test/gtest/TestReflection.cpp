@@ -115,6 +115,43 @@ TEST(Reflection, RejectsTheRequestsOwnOrigin)
   EXPECT_TRUE(Qualifies("http://127.0.0.1:4124/", "http://127.0.0.1:4123/x"));
 }
 
+// A worker gets the values that give taint, and nothing of earlier requests.
+TEST(Reflection, KeepsOnlyWhatGivesTaint)
+{
+  net::ReflectionLoadData data;
+  const char* urls[] = {"https://site.example/?a=1", "https://site.example/old",
+                        "https://site.example/link", "https://site.example/api"};
+  for (const char* url : urls) {
+    data.urls().AppendElement(url);
+  }
+  const auto add = [&data](const char* aValue, uint32_t aUrl, bool aTaint) {
+    ReflectionCandidate candidate = Candidate("key", aValue);
+    candidate.url() = aUrl;
+    candidate.taint() = aTaint;
+    data.candidates().AppendElement(candidate);
+  };
+  add("own-value-1", 0, false);
+  add("old-token-2", 1, false);
+  add("link-value-3", 2, true);
+  add("old-token-4", 3, false);
+  add("link-value-5", 2, true);
+
+  KeepReflectionsWithTaint(data);
+  ASSERT_EQ(2u, data.candidates().Length());
+  EXPECT_TRUE(data.candidates()[0].value().EqualsLiteral("link-value-3"));
+  EXPECT_TRUE(data.candidates()[1].value().EqualsLiteral("link-value-5"));
+  ASSERT_EQ(1u, data.urls().Length());
+  EXPECT_TRUE(data.urls()[0].EqualsLiteral("https://site.example/link"));
+  EXPECT_EQ(0u, data.candidates()[0].url());
+  EXPECT_EQ(0u, data.candidates()[1].url());
+
+  data.candidates().Clear();
+  add("old-token-6", 0, false);
+  KeepReflectionsWithTaint(data);
+  EXPECT_TRUE(data.candidates().IsEmpty());
+  EXPECT_TRUE(data.urls().IsEmpty());
+}
+
 TEST(Reflection, SubTokens)
 {
   nsAutoCString subToken;

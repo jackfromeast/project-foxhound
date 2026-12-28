@@ -277,14 +277,18 @@ NS_IMPL_ISUPPORTS(ConsumeBodyDoneObserver, nsIStreamLoaderObserver)
 
 }  // namespace
 
+BodyInputs::BodyInputs() = default;
+BodyInputs::BodyInputs(BodyInputs&&) = default;
+BodyInputs& BodyInputs::operator=(BodyInputs&&) = default;
+BodyInputs::~BodyInputs() = default;
+
 /* static */ already_AddRefed<Promise> BodyConsumer::Create(
     nsIGlobalObject* aGlobal, nsISerialEventTarget* aMainThreadEventTarget,
     nsIInputStream* aBodyStream, AbortSignalImpl* aSignalImpl,
     ConsumeType aType, BlobImpl* aBodyBlobImpl, const nsAString& aBodyLocalPath,
     const nsACString& aBodyMimeType, const nsACString& aMixedCaseMimeType,
     MutableBlobStorage::MutableBlobStorageType aBlobStorageType,
-    const nsACString& aInitialURL, ErrorResult& aRv,
-    ReflectionData* aReflectionData) {
+    const nsACString& aInitialURL, ErrorResult& aRv, BodyInputs&& aInputs) {
   MOZ_ASSERT(aBodyStream);
   MOZ_ASSERT(aMainThreadEventTarget);
 
@@ -299,9 +303,7 @@ NS_IMPL_ISUPPORTS(ConsumeBodyDoneObserver, nsIStreamLoaderObserver)
       aMainThreadEventTarget, aGlobal, aBodyStream, promise, aType,
       aBodyBlobImpl, aBodyLocalPath, aBodyMimeType, aMixedCaseMimeType,
       aBlobStorageType, aInitialURL, taintLocation);
-  if (NS_IsMainThread()) {
-    consumer->mReflectionData = aReflectionData;
-  }
+  consumer->mInputs = std::move(aInputs);
 
   RefPtr<ThreadSafeWorkerRef> workerRef;
 
@@ -627,17 +629,17 @@ void BodyConsumer::DispatchContinueConsumeBlobBody(
 template <typename CharT>
 void BodyConsumer::ScanReflections(Span<const CharT> aText,
                                    StringTaint& aTaint) {
-  nsPIDOMWindowInner* inner = mGlobal ? mGlobal->GetAsInnerWindow() : nullptr;
-  if (!inner || !InputReflectionsEnabled()) {
+  if (!InputReflectionsEnabled()) {
     return;
   }
-  ReflectionScanner scanner(mReflectionData);
+  // A worker has none, so its answers have taint but no records.
+  nsPIDOMWindowInner* inner = mGlobal ? mGlobal->GetAsInnerWindow() : nullptr;
+  Document* doc = inner ? inner->GetExtantDoc() : nullptr;
+  ReflectionScanner scanner(mInputs.mReflectionData);
   nsTArray<ReflectionMatcher::Match> matches;
-  scanner.Scan(inner->GetExtantDoc(), aText, 0, ReflectionWhere::ResponseBody,
-               &matches);
+  scanner.Scan(doc, aText, 0, ReflectionWhere::ResponseBody, &matches);
   if (!matches.IsEmpty()) {
-    scanner.Overlay(inner->GetExtantDoc(), matches, 0,
-                    ReflectionWhere::ResponseBody, aTaint);
+    scanner.Overlay(doc, matches, 0, ReflectionWhere::ResponseBody, aTaint);
   }
 }
 
@@ -646,7 +648,8 @@ void BodyConsumer::ScanReflections(Span<const CharT> aText,
 // as a Blob does, and a decoder has to look for those. Looking through a large
 // file takes long, and most of them are no text.
 Maybe<SafeStringTaint> BodyConsumer::SearchAnswer(Span<const uint8_t> aBytes) {
-  if (MOZ_LIKELY(!mReflectionData) || aBytes.Length() > kTaintedBytesMax) {
+  if (MOZ_LIKELY(!mInputs.mReflectionData) ||
+      aBytes.Length() > kTaintedBytesMax) {
     return Nothing();
   }
   SafeStringTaint taint;
@@ -655,33 +658,15 @@ Maybe<SafeStringTaint> BodyConsumer::SearchAnswer(Span<const uint8_t> aBytes) {
   return Some(std::move(taint));
 }
 
-// Foxhound: a text of a Blob is an input where the page put one, and not only
-// an answer. Both are walked once, since a Blob can have a range for each text
-// of a large JSON.
-static SafeStringTaint TaintWithOwn(const StringTaint& aTaint,
-                                    const StringTaint& aOwn) {
-  SafeStringTaint merged;
-  auto below = aTaint.begin();
-  uint32_t at = 0;
-  const auto appendUpTo = [&](uint32_t aEnd) {
-    for (; below != aTaint.end() && below->begin() < aEnd; below++) {
-      const uint32_t begin = std::max(at, below->begin());
-      const uint32_t end = std::min(aEnd, below->end());
-      if (begin < end) {
-        merged.append(TaintRange(begin, end, below->flow()));
-      }
-      if (below->end() > aEnd) {
-        break;
-      }
-    }
-  };
-  for (const TaintRange& range : aOwn) {
-    appendUpTo(range.begin());
-    merged.append(range);
-    at = range.end();
+// Foxhound: by bytes, of a body or a Blob that the page made.
+SafeStringTaint BodyConsumer::TaintOfOwnBody(Span<const uint8_t> aBytes) {
+  // The taint of a Blob holds for all of it.
+  if (mBodyBlobImpl &&
+      mBodyBlobImpl->GetSize(IgnoreErrors()) == aBytes.Length()) {
+    return mBodyBlobImpl->Taint();
   }
-  appendUpTo(UINT32_MAX);
-  return merged;
+  return mInputs.mIsOwnFromCache ? RecallTaintedBytes(aBytes)
+                                 : std::move(mInputs.mTaint);
 }
 
 /*
@@ -745,12 +730,8 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
 
   JS_SetFallbackTaintLocation(cx, mTaintLocation);
 
-  // Foxhound: by bytes, when all of the body is that Blob.
-  SafeStringTaint blobTaint;
-  if (mBodyBlobImpl &&
-      mBodyBlobImpl->GetSize(IgnoreErrors()) == aResultLength) {
-    blobTaint = mBodyBlobImpl->Taint();
-  }
+  const SafeStringTaint ownTaint =
+      TaintOfOwnBody(Span(resultPtr.get(), aResultLength));
 
   switch (mConsumeType) {
     case ConsumeType::ArrayBuffer: {
@@ -763,8 +744,8 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
         if (taint) {
           TaintNewBytes(arrayBuffer, *taint);
         }
-        if (blobTaint.hasTaint()) {
-          JS::SetTaintOfBytes(arrayBuffer, SIZE_MAX, blobTaint);
+        if (ownTaint.hasTaint()) {
+          JS::SetTaintOfBytes(arrayBuffer, SIZE_MAX, ownTaint);
         }
         JS::Rooted<JS::Value> val(cx, JS::ObjectValue(*arrayBuffer));
         localPromise->MaybeResolve(val);
@@ -785,8 +766,8 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
         if (taint) {
           TaintNewBytes(bytes, *taint);
         }
-        if (blobTaint.hasTaint()) {
-          JS::SetTaintOfBytes(bytes, SIZE_MAX, blobTaint);
+        if (ownTaint.hasTaint()) {
+          JS::SetTaintOfBytes(bytes, SIZE_MAX, ownTaint);
         }
         JS::Rooted<JS::Value> val(cx, JS::ObjectValue(*bytes));
         localPromise->MaybeResolve(val);
@@ -810,27 +791,22 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
       nsString decoded;
       if (NS_SUCCEEDED(
               BodyUtil::ConsumeText(aResultLength, resultPtr.get(), decoded))) {
-        const SafeStringTaint own =
-            TaintOfText(Span(resultPtr.get(), aResultLength), blobTaint,
-                        *UTF_8_ENCODING, false, decoded.Length());
+        // An input stays one, though the text has the source of an answer too.
+        decoded.AssignTaint(TaintOfText(Span(resultPtr.get(), aResultLength),
+                                        ownTaint, *UTF_8_ENCODING, false,
+                                        decoded.Length()));
         if (mConsumeType == ConsumeType::Text) {
           MarkTaintSource(decoded, "fetch.text()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
-          if (MOZ_UNLIKELY(mReflectionData)) {
+          if (MOZ_UNLIKELY(mInputs.mReflectionData)) {
             ScanReflections(Span<const char16_t>(decoded), decoded.Taint());
-          }
-          if (own.hasTaint()) {
-            decoded.AssignTaint(TaintWithOwn(decoded.Taint(), own));
           }
           localPromise->MaybeResolve(decoded);
         } else {
           MarkTaintSource(decoded, "fetch.json()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
-          if (MOZ_UNLIKELY(mReflectionData)) {
+          if (MOZ_UNLIKELY(mInputs.mReflectionData)) {
             ScanReflections(Span<const char16_t>(decoded), decoded.Taint());
-          }
-          if (own.hasTaint()) {
-            decoded.AssignTaint(TaintWithOwn(decoded.Taint(), own));
           }
           JS::Rooted<JS::Value> json(cx);
           BodyUtil::ConsumeJson(cx, &json, decoded, error);

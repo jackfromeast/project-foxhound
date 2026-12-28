@@ -246,7 +246,7 @@ void TaintedBytesRing::Remember(Span<const uint8_t> aBytes,
                                    fallible)) {
     return;
   }
-  entry.mTaint = aTaint.safeCopy();
+  entry.mTaint = aTaint.safeSubTaint(0, aBytes.Length());
   entry.mIsAnswer = aIsAnswer;
   mTotal += aBytes.Length();
   mEntries.AppendElement(std::move(entry));
@@ -256,6 +256,16 @@ bool TaintedBytesRing::HoldsAnyOf(size_t aLength) const {
   return std::any_of(
       mEntries.begin(), mEntries.end(),
       [&](const Entry& aEntry) { return aEntry.mBytes.Length() >= aLength; });
+}
+
+SafeStringTaint TaintedBytesRing::TaintOfWhole(
+    Span<const uint8_t> aBytes) const {
+  for (size_t i = mEntries.Length(); i-- > 0;) {
+    if (Span<const uint8_t>(mEntries[i].mBytes) == aBytes) {
+      return mEntries[i].mTaint.safeCopy();
+    }
+  }
+  return SafeStringTaint();
 }
 
 SafeStringTaint TaintedBytesRing::TaintOf(Span<const uint8_t> aBytes) const {
@@ -348,6 +358,11 @@ void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
                          bytes.Length());
   }
   TaintNewBytes(aBytes, taint);
+}
+
+SafeStringTaint RecallTaintedBytes(Span<const uint8_t> aBytes) {
+  const TaintedBytesRing* ring = CurrentRing();
+  return ring ? ring->TaintOfWhole(aBytes) : SafeStringTaint();
 }
 
 SafeStringTaint TaintOfPageBytes(JSObject* aObject, Span<const uint8_t> aBytes,

@@ -42,6 +42,12 @@ class BufferTaint {
   std::map<uint32_t, Piece> pieces_;
   ZoneAllocPolicy alloc_;
 
+  // What the zone counts for the entry itself, beside the copies and hashes, so
+  // that it collects buffers that are dead before their entries take much
+  // memory.
+  ZoneAllocator* const zone_;
+  size_t counted_ = 0;
+
   // A hash for each block of a buffer whose bytes are known, and none for any
   // other buffer.
   Vector<uint32_t, 0, ZoneAllocPolicy> hashes_;
@@ -50,7 +56,7 @@ class BufferTaint {
  public:
   using Bytes = mozilla::Span<const uint8_t>;
 
-  explicit BufferTaint(JS::Zone* zone) : alloc_(zone), hashes_(zone) {}
+  explicit BufferTaint(JS::Zone* zone);
   ~BufferTaint();
 
   BufferTaint(const BufferTaint&) = delete;
@@ -73,6 +79,7 @@ class BufferTaint {
   void add(uint32_t begin, uint32_t end, const TaintFlow& flow,
            const uint8_t* bytes);
   void clear(uint32_t begin, uint32_t end);
+  void count(size_t bytes);
   // The first piece that ends behind |begin|.
   template <typename Map>
   static auto firstBehind(Map& pieces, uint32_t begin);

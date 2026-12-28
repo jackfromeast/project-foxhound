@@ -225,10 +225,12 @@ void nsHtml5Tokenizer::setLineNumber(int32_t line) {
   this->line = line;
 }
 
-void nsHtml5Tokenizer::appendCharRefBuf(char16_t c, const TaintFlow& flow) {
+void nsHtml5Tokenizer::appendCharRefBuf(char16_t c, const TaintFlow* flow) {
   MOZ_RELEASE_ASSERT(charRefBufLen < charRefBuf.length,
                      "Attempted to overrun charRefBuf!");
-  charRefTaint.concat(flow, charRefBufLen);
+  if (MOZ_UNLIKELY(flow)) {
+    charRefTaint.concat(*flow, charRefBufLen);
+  }
   charRefBuf[charRefBufLen++] = c;
 }
 
@@ -1005,8 +1007,8 @@ void nsHtml5Tokenizer::emitOrAppendTwo(const char16_t* val,
                                        const StringTaint& taint,
                                        int32_t returnState) {
   if ((returnState & nsHtml5Tokenizer::DATA_AND_RCDATA_MASK)) {
-    appendStrBuf(val[0], taint.atRef(0));
-    appendStrBuf(val[1], taint.atRef(1));
+    appendStrBuf(val[0], taint.at(0));
+    appendStrBuf(val[1], taint.at(1));
   } else {
     tokenHandler->characters(val, taint, 0, 2);
   }
@@ -1016,7 +1018,7 @@ void nsHtml5Tokenizer::emitOrAppendOne(const char16_t* val,
                                        const StringTaint& taint,
                                        int32_t returnState) {
   if ((returnState & nsHtml5Tokenizer::DATA_AND_RCDATA_MASK)) {
-    appendStrBuf(val[0], taint.atRef(0));
+    appendStrBuf(val[0], taint.at(0));
   } else {
     tokenHandler->characters(val, taint, 0, 1);
   }

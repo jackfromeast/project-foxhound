@@ -46,6 +46,25 @@ nsresult net_ParseFileURL(const nsACString& inURL, nsACString& outDirectory,
 mozilla::Maybe<mozilla::CompactPair<uint32_t, uint32_t>> net_CoalesceDirs(
     char* path);
 
+// Foxhound: the number of UTF-16 characters that a byte of UTF-8 begins. The
+// taint of a UTF-8 string counts in them, as in the string that a page has.
+inline uint32_t net_UTF16Length(char aByte) {
+  const auto byte = static_cast<uint8_t>(aByte);
+  return (byte & 0xC0) == 0x80 ? 0 : byte >= 0xF0 ? 2 : 1;
+}
+inline uint32_t net_UTF16Length(mozilla::Span<const char> aText) {
+  uint32_t length = 0;
+  for (const char c : aText) {
+    length += net_UTF16Length(c);
+  }
+  return length;
+}
+
+// Foxhound: |aLength| characters that all carry the inputs of |aTaint|, for a
+// text that was rewritten so that nothing tells the places. One flow for each
+// input, since a merged flow has the steps of all flows in it.
+SafeStringTaint net_MergedTaint(const StringTaint& aTaint, uint32_t aLength);
+
 /**
  * Check if a URL is absolute
  *
@@ -244,15 +263,16 @@ class URLParams final {
   static bool Parse(const nsACString& aInput, bool aShouldDecode,
                     ParamHandler aParamHandler) {
     const char* start = aInput.BeginReading();
-    // Foxhound: keep track of start of the string
-    const char* stringStart = start;
+    // Foxhound: where |start| is in the taint of aInput
+    uint32_t taintOffset = 0;
     const char* const end = aInput.EndReading();
 
     while (start != end) {
       nsAutoCString name;
       nsAutoCString value;
 
-      if (!ParseNextInternal(start, end, stringStart, aInput.Taint(), aShouldDecode, &name, &value)) {
+      if (!ParseNextInternal(start, end, aInput.Taint(), taintOffset,
+                             aShouldDecode, &name, &value)) {
         continue;
       }
 
@@ -344,8 +364,9 @@ class URLParams final {
 
  private:
   static bool ParseNextInternal(const char*& aStart, const char* aEnd,
-                                const char* stringStart, const StringTaint& aTaint,
-                                bool aShouldDecode, nsACString* aOutputName,
+                                const StringTaint& aTaint,
+                                uint32_t& aTaintOffset, bool aShouldDecode,
+                                nsACString* aOutputName,
                                 nsACString* aOutputValue);
 
   struct Param {

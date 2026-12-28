@@ -688,16 +688,6 @@ static inline bool IsUseOfName(ParseNode* pn, TaggedParserAtomIndex name) {
   return pn->isName(name);
 }
 
-static inline bool IsIgnoredDirectiveName(TaggedParserAtomIndex atom) {
-  return atom != TaggedParserAtomIndex::WellKnown::use_strict_();
-}
-
-static inline bool IsIgnoredDirective(ParseNode* pn) {
-  return pn->isKind(ParseNodeKind::ExpressionStmt) &&
-         UnaryKid(pn)->isKind(ParseNodeKind::StringExpr) &&
-         IsIgnoredDirectiveName(UnaryKid(pn)->as<NameNode>().atom());
-}
-
 static inline bool IsEmptyStatement(ParseNode* pn) {
   return pn->isKind(ParseNodeKind::EmptyStmt);
 }
@@ -1533,6 +1523,16 @@ class MOZ_STACK_CLASS ModuleValidatorShared {
     return bufferArgumentName_;
   }
   const CodeMetadata* codeMeta() { return codeMeta_; }
+
+  bool isIgnoredDirectiveName(TaggedParserAtomIndex atom) {
+    return parserAtoms_.internWithoutTaint(fc_, atom) !=
+           TaggedParserAtomIndex::WellKnown::use_strict_();
+  }
+  bool isIgnoredDirective(ParseNode* pn) {
+    return pn->isKind(ParseNodeKind::ExpressionStmt) &&
+           UnaryKid(pn)->isKind(ParseNodeKind::StringExpr) &&
+           isIgnoredDirectiveName(UnaryKid(pn)->as<NameNode>().atom());
+  }
   const ModuleMetadata* moduleMeta() { return moduleMeta_; }
 
   void initModuleFunctionName(TaggedParserAtomIndex name) {
@@ -2854,7 +2854,7 @@ static bool CheckPrecedingStatements(ModuleValidatorShared& m,
 
   ParseNode* stmt = ListHead(stmtList);
   for (unsigned i = 0, n = ListLength(stmtList); i < n; i++) {
-    if (!IsIgnoredDirective(stmt)) {
+    if (!m.isIgnoredDirective(stmt)) {
       return m.fail(stmt, "invalid asm.js statement");
     }
   }
@@ -3185,8 +3185,7 @@ static bool CheckModuleProcessingDirectives(ModuleValidator<Unit>& m) {
       return true;
     }
 
-    // TODO: Foxhound: change this to .str()
-    if (!IsIgnoredDirectiveName(ts.anyCharsAccess().currentToken().atom())) {
+    if (!m.isIgnoredDirectiveName(ts.anyCharsAccess().currentToken().atom())) {
       return m.failCurrentOffset("unsupported processing directive");
     }
 
@@ -3267,7 +3266,7 @@ static bool CheckProcessingDirectives(ModuleValidatorShared& m,
                                       ParseNode** stmtIter) {
   ParseNode* stmt = *stmtIter;
 
-  while (stmt && IsIgnoredDirective(stmt)) {
+  while (stmt && m.isIgnoredDirective(stmt)) {
     stmt = NextNode(stmt);
   }
 

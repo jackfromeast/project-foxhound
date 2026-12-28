@@ -11,6 +11,7 @@
 #include <type_traits>
 
 #include "Taint.h"
+#include "TaintReport.h"
 #include "js/Array.h"
 #include "js/HeapAPI.h"
 #include "js/PropertyAndElement.h"
@@ -460,8 +461,7 @@ class InputReportBuffer final {
       : mGlobal(aGlobal),
         mDoc(double(RandomUint64OrDie() & ((uint64_t(1) << 53) - 1))) {}
 
-  double Doc() const { return mDoc; }
-  // The id as the decimal string a taint report's JS::ToString(doc) gives.
+  // The id as a decimal string.
   nsAutoString DocId() const {
     nsAutoString id;
     id.AppendInt(uint64_t(mDoc));
@@ -585,8 +585,8 @@ bool IsWindowGlobal(nsIGlobalObject* aGlobal) {
   return aGlobal && aGlobal->GetAsInnerWindow();
 }
 
-// A report also goes to the parent window for about:, data: and javascript:
-// documents (srcdoc is about:srcdoc) whose principal the parent covers.
+}  // namespace
+
 nsGlobalWindowInner* ParentCopyTarget(Document* aDoc) {
   nsIURI* uri = aDoc->GetDocumentURI();
   if (!uri || !(uri->SchemeIs("about") || uri->SchemeIs("data") ||
@@ -609,6 +609,8 @@ nsGlobalWindowInner* ParentCopyTarget(Document* aDoc) {
   }
   return nsGlobalWindowInner::Cast(parentInner);
 }
+
+namespace {
 
 bool DefineString(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
                   const nsAString& aValue) {
@@ -2016,9 +2018,6 @@ Maybe<Reader> FindReader(JSContext* aCx,
   if (site.introducedByDebugger || !site.realm) {
     return Nothing();
   }
-  if (site.filename && strcmp(site.filename, "taint_reporting.js") == 0) {
-    return Nothing();
-  }
   if (nsContentUtils::ThreadsafeIsSystemCaller(aCx)) {
     return Nothing();
   }
@@ -2257,6 +2256,11 @@ void ReportInvalidURL(const nsACString& aText) {
   ReportInputRead(read);
 }
 
+TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal) {
+  InputReportBuffer& buffer = aGlobal->EnsureInputReports();
+  return {buffer.DocId(), buffer.NextSeq()};
+}
+
 void AddReflectionRecord(nsIGlobalObject* aGlobal,
                          const ReflectionRecord& aRecord, uint32_t aCount) {
   if (aGlobal && aCount > 0 && InputReportsEnabled()) {
@@ -2411,26 +2415,8 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
              reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
 }
 
-bool GetTaintReportTargets(JSContext* aCx, JS::Handle<JSObject*> aGlobal,
-                           JS::TaintReportTargets* aTargets) {
-  if (!InputReportsEnabled() || !NS_IsMainThread()) {
-    return false;
-  }
-  nsIGlobalObject* global = xpc::NativeGlobal(aGlobal);
-  nsPIDOMWindowInner* inner = global ? global->GetAsInnerWindow() : nullptr;
-  Document* doc = inner ? inner->GetExtantDoc() : nullptr;
-  if (!doc) {
-    return false;
-  }
-  InputReportBuffer& buffer = global->EnsureInputReports();
-  aTargets->doc = buffer.Doc();
-  aTargets->seq = buffer.NextSeq();
-  aTargets->toParent = ParentCopyTarget(doc) != nullptr;
-  return true;
-}
-
 const JS::InputReportCallbacks kInputReportCallbacks = {ReportEngineRecord,
-                                                        GetTaintReportTargets};
+                                                        SendTaintReport};
 
 constexpr const char* kInputObjectsPrefs[] = {
     "tainting.active",

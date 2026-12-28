@@ -2361,7 +2361,8 @@ function setupSinkChecks(sink_names, contents, operation_index=2, flow_index=0) 
       SimpleTest.is(report.detail.str, contents[i], `Check sink string content for string: ${contents[i]}`);
     }
     let flow = report.detail.str.taint[flow_index].flow;
-    let operation = flow[operation_index].operation;
+    // operation_index counts the steps from 1.
+    let operation = flow[operation_index - 1].operation;
     SimpleTest.is(operation, sink_names[i], `Does operation in flow (${operation}) match expected sink (${sink_names[i]})?`);
 
     i += 1;

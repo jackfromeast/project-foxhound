@@ -24,6 +24,7 @@ EXPORTS.mozilla.dom += [
 UNIFIED_SOURCES += [
     "InputReport.cpp",
     "nsTaintingUtils.cpp",
+    "TaintReport.cpp",
 ]
 
 SOURCES += [

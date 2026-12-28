@@ -23,6 +23,7 @@
 
 #include "jstypes.h"
 
+#include "js/RootingAPI.h"
 #include "js/TypeDecls.h"
 
 class StringTaint;
@@ -147,23 +148,24 @@ struct InputRecord {
   const InputReadSite* site = nullptr;
 };
 
-// What a taint report needs to know from the embedder while input reports are
-// on: the document id and the next sequence number of the global the sink runs
-// in, and whether its report also goes to the parent window.
-struct TaintReportTargets {
-  // A taint report carries it as a decimal string.
-  double doc = 0;
-  double seq = 0;
-  bool toParent = false;
+// A flow into a sink.
+struct TaintReport {
+  JS::Handle<JSString*> str;
+  const char* sink;
+  // The stack at the sink, or null.
+  JS::Handle<JSObject*> stack;
+  // What Date.now() gives at the sink.
+  double timestamp;
 };
 
 struct InputReportCallbacks {
   // Takes a record made inside the engine.
   void (*report)(JSContext* cx, const InputRecord& record);
-  // Called by JS_ReportTaintSink. Returns false while input reports are off,
-  // and the report keeps its old targets and fields.
-  bool (*taintReportTargets)(JSContext* cx, JS::Handle<JSObject*> global,
-                             TaintReportTargets* targets);
+  // Tells the page of a flow, within an AutoTaintReportDispatch, and gives the
+  // object that it told. Returns false when it told nothing, maybe with an
+  // exception pending. May be null.
+  bool (*reportTaint)(JSContext* cx, const TaintReport& report,
+                      JS::MutableHandle<JS::Value> detail);
 };
 
 // Installs the callbacks of the context. They must outlive it.
@@ -178,8 +180,9 @@ extern JS_PUBLIC_API void ReportInputRecord(JSContext* cx,
                                             const InputRecord& record);
 
 // Whether a taint or input report is being dispatched on this context. Reads
-// made meanwhile, by the dispatching code or by a listener, are not recorded,
-// so that a report never feeds itself.
+// made meanwhile, by a listener, are not recorded, so that a report never feeds
+// itself. A flow is still reported, but not within two reports, see
+// JS_ReportTaintSink.
 extern JS_PUBLIC_API bool IsInTaintReportDispatch(JSContext* cx);
 
 class MOZ_RAII JS_PUBLIC_API AutoTaintReportDispatch {

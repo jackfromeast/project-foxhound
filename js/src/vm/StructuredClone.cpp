@@ -401,6 +401,7 @@ struct SCOutput {
   void extractBuffer(JSStructuredCloneData* data) { *data = std::move(buf); }
 
   uint64_t tell() const { return buf.Size(); }
+  void noteTaintSince(uint64_t start) { buf.NoteTaintSince(start); }
   uint64_t count() const { return buf.Size() / sizeof(uint64_t); }
   Iter iter() { return Iter(buf); }
 
@@ -1563,6 +1564,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
     return true;
   }
 
+  const uint64_t start = out.tell();
   if (!out.writePair(SCTAG_STRING_TAINT, uint32_t(ranges.length() / 2)) ||
       !out.write(newNodes.length())) {
     return false;
@@ -1580,6 +1582,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
       return false;
     }
   }
+  out.noteTaintSince(start);
   return true;
 }
 
@@ -1971,8 +1974,13 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
     return true;
   }
   taintCost += kTaintNodeCost;
-  return out.writePair(SCTAG_INPUT_OBJECT_MARK,
-                       meta->hasInputKey ? mask | kMarkHasInputKey : mask);
+  const uint64_t start = out.tell();
+  if (!out.writePair(SCTAG_INPUT_OBJECT_MARK,
+                     meta->hasInputKey ? mask | kMarkHasInputKey : mask)) {
+    return false;
+  }
+  out.noteTaintSince(start);
+  return true;
 }
 
 static bool TaintIndexedDBCollectionKeys(JSContext* cx,

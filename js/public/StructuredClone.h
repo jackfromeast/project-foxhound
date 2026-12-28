@@ -487,6 +487,10 @@ class MOZ_NON_MEMMOVABLE JS_PUBLIC_API JSStructuredCloneData {
       js::Vector<RefPtr<mozilla::StringBuffer>, 4, js::SystemAllocPolicy>;
   StringBuffers stringBufferRefsHeld_;
 
+  // Foxhound: the bytes among the data that hold taint. Known only to the
+  // buffer that a value was written to.
+  size_t taintSize_ = 0;
+
   friend struct JSStructuredCloneWriter;
   friend class JS_PUBLIC_API JSAutoStructuredCloneBuffer;
   template <typename T, typename AllocPolicy>
@@ -545,6 +549,12 @@ class MOZ_NON_MEMMOVABLE JS_PUBLIC_API JSStructuredCloneData {
 
   size_t Size() const { return bufList_.Size(); }
 
+  // Foxhound: counts what was written since the buffer had |start| bytes as
+  // taint.
+  void NoteTaintSince(size_t start) { taintSize_ += Size() - start; }
+  // Foxhound: the size that the same value has without taint.
+  size_t SizeWithoutTaint() const { return Size() - taintSize_; }
+
   const Iterator Start() const { return bufList_.Iter(); }
 
   [[nodiscard]] bool Advance(Iterator& iter, size_t distance) const {
@@ -585,6 +595,7 @@ class MOZ_NON_MEMMOVABLE JS_PUBLIC_API JSStructuredCloneData {
   void Clear() {
     discardTransferables();
     bufList_.Clear();
+    taintSize_ = 0;
   }
 
   // Return a new read-only JSStructuredCloneData that "borrows" the contents

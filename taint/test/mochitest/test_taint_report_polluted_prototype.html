@@ -7,8 +7,7 @@
     <script src="input_report_utils.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      // taint_reporting.js builds each report from object literals with a
-      // null prototype. A page, or an agent testing prototype pollution, that
+      // Each report is an object with a null prototype. A page, or an agent testing prototype pollution, that
       // puts setters or plain values on Object.prototype under the names of
       // report fields changes nothing in the report, with input reports on and
       // off.

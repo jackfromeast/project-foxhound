@@ -21,7 +21,7 @@
       addEventListener("__taintreport", (report) => {
 
         let flow = report.detail.str.taint[0].flow;
-        is(flow[1].operation, sink_names[i]);
+        is(flow[0].operation, sink_names[i]);
 
         i += 1;
         if (i >= sink_names.length) {

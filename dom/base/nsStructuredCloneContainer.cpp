@@ -147,7 +147,9 @@ nsStructuredCloneContainer::GetSerializedNBytes(uint64_t* aSize) {
     return NS_ERROR_FAILURE;
   }
 
-  *aSize = BufferData().Size();
+  // Foxhound: docshell limits the state of a history entry with this. Taint
+  // must not make a page's state too large.
+  *aSize = BufferData().SizeWithoutTaint();
   return NS_OK;
 }
 

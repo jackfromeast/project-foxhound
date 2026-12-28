@@ -24,6 +24,7 @@
 #include "nsString.h"
 #include "nsTArray.h"
 
+class nsGlobalWindowInner;
 class nsIGlobalObject;
 class nsIURI;
 class StringTaint;
@@ -33,6 +34,8 @@ struct InputRecord;
 }
 
 namespace mozilla::dom {
+
+class Document;
 
 enum class InputReportKind : uint8_t {
   Read,
@@ -189,6 +192,19 @@ struct ReflectionDrops {
   bool IsEmpty() const { return mRecords == 0 && mValues == 0; }
 };
 void AddReflectionDrops(nsIGlobalObject* aGlobal, const ReflectionDrops& aDrops);
+
+// What a taint report carries of the document it is made in: the id that the
+// input reports of the document have too, and the next number of their count.
+struct TaintReportIds {
+  nsString mDoc;
+  double mSeq;
+};
+TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal);
+
+// The window that also gets the reports of an about:, data: or javascript:
+// document (srcdoc is about:srcdoc): its parent, when that covers the
+// document's principal.
+nsGlobalWindowInner* ParentCopyTarget(Document* aDoc);
 
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);

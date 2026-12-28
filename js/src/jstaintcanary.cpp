@@ -111,8 +111,7 @@ JS_PUBLIC_API bool JS::IsTaintCanaryPageCaller(JSContext* cx) {
   if (site.realm && trusted && site.realm->principals() == trusted) {
     return false;
   }
-  return !site.introducedByDebugger &&
-         !(site.filename && strcmp(site.filename, "taint_reporting.js") == 0);
+  return !site.introducedByDebugger;
 }
 
 JS_PUBLIC_API void JS::SetTaintCanaryFallback(bool enabled) {

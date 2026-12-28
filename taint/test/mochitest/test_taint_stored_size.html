@@ -6,18 +6,18 @@
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      // Known failures: a structured clone also holds the flows of tainted
-      // strings (StructuredClone.cpp). nsDocShell::UpdateURLAndHistory compares
-      // its whole size with browser.history.maxStateObjectSize, and IndexedDB
-      // stores all of it.
+      // A structured clone also holds the flows of tainted strings
+      // (StructuredClone.cpp). They do not count for the size of a history
+      // state. Known failure: IndexedDB stores all of a clone, so there they
+      // take room.
 
       const LIMIT = 100000;
       const TEXTS = 1000;
 
       const listOf = (text, length) => Array.from({length}, (_, i) => text.slice(0, 3) + i);
 
-      function errorOf(text) {
-        const list = listOf(text, TEXTS);
+      function errorOf(text, length = TEXTS) {
+        const list = {[text]: 1, list: listOf(text, length)};
         try {
           history.replaceState(list, "");
           return "";
@@ -31,7 +31,22 @@
       add_task(async function test_history_state() {
         await SpecialPowers.pushPrefEnv({set: [["browser.history.maxStateObjectSize", LIMIT]]});
         is(errorOf("abcd"), "", "the state is below the limit");
-        todo_is(errorOf(String.tainted("abcd")), "", "the same state with taint is below the limit too");
+        is(errorOf(String.tainted("abcd")), "", "the same state with taint is below the limit too");
+        // The largest state that fits is the same with and without taint.
+        let [fits, fails] = [TEXTS, 20 * TEXTS];
+        while (fails - fits > 1) {
+          const middle = (fits + fails) >> 1;
+          if (errorOf("abcd", middle)) {
+            fails = middle;
+          } else {
+            fits = middle;
+          }
+        }
+        is(errorOf(String.tainted("abcd", "location.search"), fits), "", `${fits} texts with taint are below the limit`);
+        isnot(errorOf(String.tainted("abcd", "location.search"), fails), "", `${fails} texts with taint are above it`);
+        history.replaceState(listOf(String.tainted("abcd"), TEXTS), "");
+        is(history.state[7].taint.length, 1, "the state keeps its taint");
+        history.replaceState(null, "");
       });
 
       async function roomFor(text) {

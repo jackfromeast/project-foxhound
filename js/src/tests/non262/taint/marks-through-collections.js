@@ -3,8 +3,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// A collection makes one string of two equal ones that have no taint. Those that
-// have some stay apart, each with its own, also as pieces of a longer text.
+// A collection makes one string of two equal ones that have no taint, and puts
+// the atom in the place of one that was the name of a property. Those that have
+// some stay apart, each with its own, also as pieces of a longer text.
 
 const LATIN1 = "abcdefghijklmnopqrstuvwxyz0123456789 and more of it";
 const TEXTS = [LATIN1, LATIN1 + "\u4e00"];
@@ -25,18 +26,30 @@ const KINDS = {
   },
 };
 
+// What a page does with it before the collection. Reflect.set makes the atom each
+// time, where compiled code only compares. The collection knows that atom when a
+// piece of the text exists.
+const USES = {
+  nothing: () => {},
+  name: text => Reflect.set({}, text, true),
+  nameAndPiece: text => text.slice(1) && Reflect.set({}, text, true),
+};
+
 const marksOf = text => text.taint.map(({begin, end, flow}) => `${begin}-${end} ${flow.at(-1).operation}`).join();
 
-function check(text, first, second, collect) {
+function check(text, first, second, collect, use) {
   const made = [];
   for (let i = 0; i < 4; i++) {
     made.push(KINDS[first](text, "location.hash"), KINDS[second](text, "window.name"));
+  }
+  for (const [copy] of made) {
+    USES[use](copy);
   }
   for (const run of [minorgc, collect]) {
     run();
     for (const [copy, marks] of made) {
       assertEq(copy, text);
-      assertEq(marksOf(copy), marks, `${first} and ${second}`);
+      assertEq(marksOf(copy), marks, `${first} and ${second}, ${use}`);
     }
   }
 }
@@ -44,8 +57,10 @@ function check(text, first, second, collect) {
 for (const text of TEXTS) {
   for (const first in KINDS) {
     for (const second in KINDS) {
-      check(text, first, second, minorgc);
-      check(text, first, second, gc);
+      for (const use in USES) {
+        check(text, first, second, minorgc, use);
+        check(text, first, second, gc, use);
+      }
     }
   }
 }

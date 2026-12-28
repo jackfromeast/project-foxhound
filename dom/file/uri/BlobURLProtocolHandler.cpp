@@ -759,10 +759,15 @@ nsresult BlobURLProtocolHandler::GetURIPrefix(nsIPrincipal* aPrincipal,
 
 /* static */
 SafeStringTaint BlobURLProtocolHandler::GetTaint(const nsACString& aUri) {
-  MOZ_ASSERT(NS_IsMainThread(),
-             "without locking gDataTable is main-thread only");
-  DataInfo* info = GetDataInfo(aUri, true /* aAlsoIfRevoked */);
-  return info && info->mBlobImpl ? info->mBlobImpl->Taint() : SafeStringTaint();
+  RefPtr<BlobImpl> blobImpl;
+  {
+    // A worker asks too.
+    StaticMutexAutoLock lock(sMutex);
+    if (DataInfo* info = GetDataInfo(aUri, true /* aAlsoIfRevoked */)) {
+      blobImpl = info->mBlobImpl;
+    }
+  }
+  return blobImpl ? blobImpl->Taint() : SafeStringTaint();
 }
 
 /* static */

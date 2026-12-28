@@ -1301,6 +1301,8 @@ FetchDriver::OnStartRequest(nsIRequest* aRequest) {
     rv = bc->GetBackingBlob(getter_AddRefs(blobImpl));
     if (!NS_WARN_IF(NS_FAILED(rv))) {
       response->SetBodyBlobImpl(blobImpl);
+      // Foxhound: beside it, since a clone does not keep the blob.
+      response->SetBodyTaint(blobImpl->Taint());
     }
   }
 

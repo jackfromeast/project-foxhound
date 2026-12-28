@@ -497,6 +497,16 @@ TEST(StringTaint, Base64MarksTheCharactersThatHoldABitOfTheRange)
   }
 }
 
+TEST(StringTaint, Base64OfALongText)
+{
+  // The bits of these do not fit in 32 bits, in either direction.
+  SafeStringTaint taint = Tainted("src", 600'000'000, 600'000'003);
+  taint.toBase64();
+  EXPECT_EQ(Ranges({{800'000'000, 800'000'004}}), RangesOf(taint));
+  taint.fromBase64();
+  EXPECT_EQ(Ranges({{600'000'000, 600'000'003}}), RangesOf(taint));
+}
+
 TEST(StringTaint, Base64OfNeighborsWithAFlowEach)
 {
   SafeStringTaint taint;

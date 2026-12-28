@@ -88,6 +88,9 @@ class BlobImpl : public SupportsThreadSafeWeakPtr<BlobImpl>,
 
   // Foxhound: the taint of the text in this blob, by bytes.
   virtual SafeStringTaint Taint() const { return SafeStringTaint(); }
+  // For who has just made a blob of bytes that came without their taint. No
+  // other thread may know the blob yet.
+  virtual void SetTaint(const StringTaint& aTaint) {}
 
   virtual int64_t GetFileId() const = 0;
 

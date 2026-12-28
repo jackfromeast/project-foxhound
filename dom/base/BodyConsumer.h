@@ -91,6 +91,7 @@ class BodyConsumer final : public AbortFollower,
   void ScanReflections(Span<const CharT> aText, StringTaint& aTaint);
   Maybe<SafeStringTaint> SearchAnswer(Span<const uint8_t> aBytes);
   SafeStringTaint TaintOfOwnBody(Span<const uint8_t> aBytes);
+  void TaintNewBlob(BlobImpl& aBlobImpl);
 
   void BeginConsumeBodyMainThread(ThreadSafeWorkerRef* aWorkerRef);
 

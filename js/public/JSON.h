@@ -72,11 +72,14 @@ extern JS_PUBLIC_API bool ToJSONMaybeSafely(JSContext* cx,
  *
  * In cases where JSON.stringify would return undefined, this function does not
  * call |callback| at all.
+ *
+ * Foxhound: |taint| gets the taint of the data.
  */
 extern JS_PUBLIC_API bool ToJSON(JSContext* cx, Handle<Value> value,
                                  Handle<JSObject*> replacer,
                                  Handle<Value> space,
-                                 JSONWriteCallback callback, void* data);
+                                 JSONWriteCallback callback, void* data,
+                                 SafeStringTaint* taint = nullptr);
 
 } /* namespace JS */
 

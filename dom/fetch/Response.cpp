@@ -23,6 +23,7 @@
 #include "nsIURI.h"
 #include "nsNetUtil.h"
 #include "nsPIDOMWindow.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -345,6 +346,7 @@ already_AddRefed<Response> Response::CreateFromJson(const GlobalObject& aGlobal,
     aRv.ThrowTypeError<MSG_JSON_INVALID_VALUE>();
     return nullptr;
   }
+  MarkTaintOperation(result, "Response.json");
   return CreateAndInitializeAResponse(aGlobal, body, "application/json"_ns,
                                       aInit, aRv);
 }

@@ -17,12 +17,15 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/UniquePtr.h"
+#include "mozilla/dom/BlobImpl.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/ReflectionCandidates.h"
 #include "mozilla/dom/ReflectionData.h"
 #include "nsIGlobalObject.h"
+#include "nsIInputStream.h"
 #include "nsPIDOMWindow.h"
+#include "nsStreamUtils.h"
 #include "nsString.h"
 
 using namespace mozilla;
@@ -251,6 +254,30 @@ void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
                          bytes.Length());
   }
   TaintNewBytes(aBytes, taint);
+}
+
+nsTArray<uint8_t> BytesInMemory(BlobImpl& aBlob) {
+  IgnoredErrorResult error;
+  const uint64_t size = aBlob.GetSize(error);
+  if (error.Failed() || size == 0 || size > kTaintedBytesMax ||
+      !aBlob.IsMemoryFile()) {
+    return {};
+  }
+  nsCOMPtr<nsIInputStream> stream;
+  aBlob.CreateInputStream(getter_AddRefs(stream), error);
+  nsTArray<uint8_t> bytes;
+  // It gives what is there and does not wait.
+  if (error.Failed() || !stream ||
+      NS_FAILED(NS_ConsumeStream(stream, uint32_t(size), bytes)) ||
+      bytes.Length() != size) {
+    return {};
+  }
+  return bytes;
+}
+
+bool RemembersBytes(uint64_t aLength) {
+  const TaintedBytesRing* ring = CurrentRing();
+  return ring && ring->HoldsAnyOf(aLength);
 }
 
 SafeStringTaint RecallTaintedBytes(Span<const uint8_t> aBytes) {

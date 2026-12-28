@@ -24,6 +24,7 @@ class nsIGlobalObject;
 namespace mozilla {
 class Encoding;
 namespace dom {
+class BlobImpl;
 class ReflectionData;
 class ReflectionScanner;
 }  // namespace dom
@@ -109,6 +110,14 @@ void TaintNewBytes(JSObject* aBytes, const StringTaint& aTaint);
 // The same for what a stream of an encoder gave for |aText|.
 void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
                           bool aFlush);
+
+// The bytes of |aBlob| when they are in memory and at most kTaintedBytesMax,
+// else none. Never waits for a file or for another process.
+nsTArray<uint8_t> BytesInMemory(mozilla::dom::BlobImpl& aBlob);
+
+// Whether this thread remembers a text of at least |aLength| bytes. Else nobody
+// has to get them for the next function.
+bool RemembersBytes(uint64_t aLength);
 
 // The taint of remembered bytes that are the same as these.
 SafeStringTaint RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes);

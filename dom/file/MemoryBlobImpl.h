@@ -53,6 +53,7 @@ class MemoryBlobImpl final : public BaseBlobImpl {
   bool IsMemoryFile() const override { return true; }
 
   SafeStringTaint Taint() const override { return mTaint; }
+  void SetTaint(const StringTaint& aTaint) override { mTaint = aTaint; }
 
   size_t GetAllocationSize() const override { return mLength; }
 
@@ -162,8 +163,9 @@ class MemoryBlobImpl final : public BaseBlobImpl {
   // Used when backed by a memory store
   RefPtr<DataOwner> mDataOwner;
 
-  // Foxhound: by bytes, of an array that the page made a Blob of.
-  const SafeStringTaint mTaint;
+  // Foxhound: by bytes, of an array that the page made a Blob of, or of an
+  // answer that is read as one.
+  SafeStringTaint mTaint;
 };
 
 }  // namespace mozilla::dom

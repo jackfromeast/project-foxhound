@@ -75,9 +75,177 @@ add_task(async function test_other_bodies() {
   is(rangesOf(await new Response("own").text()), "[]", "a plain text");
   // A text that is equal by chance is none.
   is(rangesOf(await new Response("value").text()), "[]", "the same text of the page");
-  todo_is(rangesOf((await Response.json({text: input("value")}).json()).text), "[[0,5]]", "Response.json()");
   todo_is(rangesOf(await new Response(new Response(input("value")).body).text()), "[[0,5]]", "a stream");
-  todo_is(rangesOf(await (await new Response(input("value")).blob()).text()), "[[0,5]]", "blob()");
+});
+
+add_task(async function test_response_json() {
+  const make = () => Response.json({own: "own", deep: ["é", input("value")]});
+  const read = await make().json();
+  is(rangesOf(read.own), "[]", "a text of the page");
+  is(rangesOf(read.deep[1]), "[[0,5]]", "an input");
+  const text = await make().text();
+  is(text, '{"own":"own","deep":["é","value"]}', "the text");
+  is(rangesOf(text), "[[26,31]]", "the text has the input too");
+  const {flow} = text.taint.find(range => range.begin === 26);
+  is(flow.filter(({operation}) => operation === "Response.json").length, 1, "with a step for the call");
+  is(rangesOf(await Response.json("own").text()), "[]", "no input");
+  let error;
+  try {
+    Response.json(undefined);
+  } catch (e) {
+    error = e;
+  }
+  ok(error instanceof TypeError, "a value without a JSON text");
+});
+
+const decode = bytes => new TextDecoder().decode(bytes);
+
+async function textOfStream(stream) {
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const piece of stream) {
+    text += decoder.decode(piece, {stream: true});
+  }
+  return text;
+}
+
+// All that reads a Blob or an answer, by the text that it gives.
+const READERS = {
+  text: body => body.text(),
+  arrayBuffer: async body => decode(await body.arrayBuffer()),
+  bytes: async body => decode(await body.bytes()),
+  stream: body => textOfStream(body.body ?? body.stream()),
+};
+
+add_task(async function test_answers_as_a_blob() {
+  const text = `é<${input("value")}>`;
+  const address = body => fetch(URL.createObjectURL(new Blob([body])));
+  const ways = {
+    "a text": () => new Response(text),
+    "an array": () => new Response(encode(text)),
+    "a Blob": () => new Response(new Blob([text])),
+    "a request": () => post(text),
+    "a clone": () => new Response(text).clone(),
+    "a blob: address": () => address(text),
+    "a clone of a blob: address": async () => (await address(text)).clone(),
+  };
+  // Up to 1 MB are in memory, and more in a file. With the preference all are.
+  for (const most of [1024 * 1024, 1]) {
+    await SpecialPowers.pushPrefEnv({set: [["dom.blob.memoryToTemporaryFile", most]]});
+    for (const [name, make] of Object.entries(ways)) {
+      const what = `${name}, up to ${most} bytes in memory`;
+      for (const [reader, read] of Object.entries(READERS)) {
+        is(rangesOf(await read(await (await make()).blob())), "[[2,7]]", `${what}: blob(), ${reader}`);
+      }
+      const blob = await (await make()).blob();
+      is(rangesOf(await blob.slice(3, 8).text()), "[[0,5]]", `${what}: a part`);
+      is(rangesOf(await new Blob(["own", blob]).text()), "[[5,10]]", `${what}: in another Blob`);
+      is(rangesOf(await new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsText(blob);
+      })), "[[2,7]]", `${what}: a FileReader`);
+    }
+    is(rangesOf(await (await new Response("own value").blob()).text()), "[]", "a text of the page");
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_a_blob_address() {
+  const text = `é<${input("value")}>`;
+  const json = JSON.stringify({own: "own", text: input("value")});
+  const urlOf = (...parts) => URL.createObjectURL(new Blob(parts));
+  for (const [reader, read] of Object.entries(READERS)) {
+    is(rangesOf(await read(await fetch(urlOf(text)))), "[[2,7]]", `fetch(), ${reader}`);
+  }
+  const {own, text: value} = await (await fetch(urlOf(json))).json();
+  is(rangesOf(own), "[]", "fetch(), json(): a text of the page");
+  is(rangesOf(value), "[[0,5]]", "fetch(), json(): an input");
+  is(rangesOf(await (await fetch(urlOf("own value"))).text()), "[]", "fetch(): no input");
+  const part = await fetch(urlOf(text), {headers: {Range: "bytes=3-5"}});
+  is(rangesOf(await part.text()), "[[0,3]]", "fetch(): a part");
+  const url = urlOf(text);
+  const answer = fetch(url);
+  URL.revokeObjectURL(url);
+  is(rangesOf(await (await answer).text()), "[[2,7]]", "fetch(): an address that is revoked at once");
+
+  const request = (type, address) => new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", address);
+    xhr.responseType = type;
+    xhr.onload = () => resolve(xhr.response);
+    xhr.send();
+  });
+  is(rangesOf(await request("text", urlOf(text))), "[[2,7]]", "XMLHttpRequest: a text");
+  is(rangesOf(decode(await request("arraybuffer", urlOf(text)))), "[[2,7]]", "XMLHttpRequest: a buffer");
+  is(rangesOf(await (await request("blob", urlOf(text))).text()), "[[2,7]]", "XMLHttpRequest: a Blob");
+  is(rangesOf(decode(await request("arraybuffer", urlOf("own value")))), "[]", "XMLHttpRequest: no input");
+
+  // The code of a script that the page loads from an answer.
+  const code = await new Response(`window.fxLoaded = "é${input("value")}";`).blob();
+  const script = document.createElement("script");
+  script.src = URL.createObjectURL(code);
+  await new Promise(resolve => {
+    script.onload = resolve;
+    document.head.append(script);
+  });
+  is(rangesOf(window.fxLoaded), "[[1,6]]", "a script of an answer");
+});
+
+// A worker asks the parent process, or as it did before the thread of the page.
+add_task(async function test_a_blob_address_in_a_worker() {
+  const code = `onmessage = async ({data: url}) => {
+    const decode = bytes => new TextDecoder().decode(bytes);
+    const texts = {
+      text: await (await fetch(url)).text(),
+      arrayBuffer: decode(await (await fetch(url)).arrayBuffer()),
+      blob: await (await (await fetch(url)).blob()).text(),
+      own: await (await new Response(await (await fetch(url)).text()).blob()).text(),
+      json: await Response.json(await (await fetch(url)).text()).json(),
+    };
+    for (const type of ["text", "arraybuffer", "blob"]) {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", url, false);
+      xhr.responseType = type;
+      xhr.send();
+      texts["XMLHttpRequest, " + type] = type === "text" ? xhr.response
+        : type === "blob" ? new FileReaderSync().readAsText(xhr.response) : decode(xhr.response);
+    }
+    postMessage(texts);
+  };`;
+  for (const byParent of [true, false]) {
+    await SpecialPowers.pushPrefEnv({set: [["dom.workers.pFetch.enabled", byParent]]});
+    const worker = new Worker(URL.createObjectURL(new Blob([code])));
+    const answer = new Promise(resolve => { worker.onmessage = ({data}) => resolve(data); });
+    worker.postMessage(URL.createObjectURL(new Blob([`é<${input("value")}>`])));
+    for (const [name, text] of Object.entries(await answer)) {
+      is(text, "é<value>", `${name}: the same text`);
+      is(rangesOf(text), "[[2,7]]", `${name}, ${byParent ? "by the parent process" : "by the page's thread"}`);
+    }
+    worker.terminate();
+  }
+});
+
+// What a server writes back.
+add_task(async function test_an_echo_as_a_blob() {
+  await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+  const value = "fxblobvalue33";
+  const win = await windowOf(`input_reflection.sjs?mode=landing&x=${value}`);
+  const url = new URL(`input_reflection.sjs?mode=api&q=${value}`, location.href).href;
+  const blob = await (await win.fetch(url)).blob();
+  const requested = await new Promise(resolve => {
+    const xhr = new win.XMLHttpRequest();
+    xhr.open("GET", url);
+    xhr.responseType = "blob";
+    xhr.onload = () => resolve(xhr.response);
+    xhr.send();
+  });
+  for (const [name, read] of [["fetch()", blob], ["XMLHttpRequest", requested]]) {
+    const text = await read.text();
+    const at = text.indexOf(value);
+    ok(at > 0, `${name}: the server writes the value`);
+    is(rangesOf(text, "server.reflection"), JSON.stringify([[at, at + value.length]]), `${name}: an echo in a Blob`);
+  }
 });
 
 add_task(async function test_the_cache() {
@@ -98,6 +266,7 @@ add_task(async function test_the_cache() {
     is(rangesOf(read, "fetch.text()"), "[[0,8]]", `${name}: and all of it is an answer`);
   }
   is(rangesOf((await (await answer("json")).json()).text), "[[2,7]]", "json()");
+  is(rangesOf(await (await (await answer("text")).blob()).text()), "[[2,7]]", "blob()");
   is(rangesOf(await (await answer("plain")).text()), "[]", "words of the page");
   is(rangesOf(await (await answer("part")).text()), "[]", "words that an input holds too");
   await win.caches.delete("own answers");

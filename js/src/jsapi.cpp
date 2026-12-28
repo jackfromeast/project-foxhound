@@ -3856,7 +3856,8 @@ JS_PUBLIC_API bool JS_StringifyWithLengthHint(JSContext* cx,
 
 JS_PUBLIC_API bool JS::ToJSON(JSContext* cx, HandleValue value,
                               HandleObject replacer, HandleValue space,
-                              JSONWriteCallback callback, void* data) {
+                              JSONWriteCallback callback, void* data,
+                              SafeStringTaint* taint) {
   AssertHeapIsIdle();
   CHECK_THREAD(cx);
   cx->check(replacer, space);
@@ -3870,6 +3871,9 @@ JS_PUBLIC_API bool JS::ToJSON(JSContext* cx, HandleValue value,
   }
   if (sb.empty()) {
     return true;
+  }
+  if (taint) {
+    *taint = sb.taint();
   }
   return callback(sb.rawTwoByteBegin(), sb.length(), data);
 }

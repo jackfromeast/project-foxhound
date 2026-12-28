@@ -669,6 +669,26 @@ SafeStringTaint BodyConsumer::TaintOfOwnBody(Span<const uint8_t> aBytes) {
                                  : std::move(mInputs.mTaint);
 }
 
+// Foxhound: gives a Blob that was just made of the body what the other readers
+// tell of its bytes. An answer is searched and a cached one is looked for when
+// it is in memory, as all under 1 MB are, and only when there is anything to
+// find, since that takes a copy of the bytes.
+void BodyConsumer::TaintNewBlob(BlobImpl& aBlobImpl) {
+  nsTArray<uint8_t> bytes;
+  if ((mInputs.mReflectionData && mInputs.mReflectionData->HasCandidates()) ||
+      (mInputs.mIsOwnFromCache &&
+       RemembersBytes(aBlobImpl.GetSize(IgnoreErrors())))) {
+    bytes = BytesInMemory(aBlobImpl);
+  }
+  SafeStringTaint taint = TaintOfOwnBody(bytes);
+  if (!taint.hasTaint() && !bytes.IsEmpty()) {
+    taint = SearchAnswer(bytes).valueOr(SafeStringTaint());
+  }
+  if (taint.hasTaint()) {
+    aBlobImpl.SetTaint(taint);
+  }
+}
+
 /*
  * ContinueConsumeBody() is to be called on the target thread whenever the
  * final result of the fetch is known. The fetch promise is resolved or
@@ -841,6 +861,10 @@ void BodyConsumer::ContinueConsumeBlobBody(BlobImpl* aBlobImpl,
   RefPtr<Promise> localPromise = std::move(mConsumePromise);
 
   if (!aShuttingDown) {
+    // The Blob of a blob: address has its own already.
+    if (aBlobImpl != mBodyBlobImpl) {
+      TaintNewBlob(*aBlobImpl);
+    }
     RefPtr<dom::Blob> blob = dom::Blob::Create(mGlobal, aBlobImpl);
     if (NS_WARN_IF(!blob)) {
       localPromise->MaybeReject(NS_ERROR_FAILURE);

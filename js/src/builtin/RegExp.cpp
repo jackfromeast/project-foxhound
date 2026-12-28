@@ -2134,8 +2134,10 @@ static void DoReplace(Handle<JSLinearString*> matched,
   uint32_t currentNamedCapture = 0;
   do {
     /* Move one of the constant portions of the replacement value. */
+    // Foxhound: as a substring, which has its taint.
     size_t len = currentDollar - currentChar;
-    sb.infallibleAppend(currentChar, len);
+    sb.infallibleAppendSubstring(replacement, currentChar - replacementBegin,
+                                 len);
     currentChar = currentDollar;
 
     JSSubString sub;
@@ -2144,7 +2146,9 @@ static void DoReplace(Handle<JSLinearString*> matched,
                         namedCaptures, replacement, replacementBegin,
                         currentDollar, replacementEnd, &sub, &skip,
                         &currentNamedCapture)) {
-      sb.infallibleAppendSubstring(sub.base, sub.offset, sub.length);
+      const size_t sign = currentDollar - replacementBegin;
+      MOZ_ALWAYS_TRUE(sb.appendSubstringForSign(
+          sub.base, sub.offset, sub.length, replacement, sign, sign + skip));
       currentChar += skip;
       currentDollar += skip;
     } else {
@@ -2153,8 +2157,9 @@ static void DoReplace(Handle<JSLinearString*> matched,
 
     currentDollar = js_strchr_limit(currentDollar, '$', replacementEnd);
   } while (currentDollar);
-  sb.infallibleAppend(currentChar,
-                      replacement->length() - (currentChar - replacementBegin));
+  const size_t restStart = currentChar - replacementBegin;
+  sb.infallibleAppendSubstring(replacement, restStart,
+                               replacement->length() - restStart);
 }
 
 /*

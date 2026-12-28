@@ -387,6 +387,15 @@ class StringBuilder : public TaintableString {
   void infallibleAppendSubstring(const JSLinearString* base, size_t off,
                                  size_t len);
 
+  // Foxhound: as appendSubstring, for a text that a sign of |replacement| stands
+  // for, such as $& for the match. The sign is at |signBegin| to |signEnd|.
+  // Whoever wrote it decided that the text stands there, so the characters of
+  // the text without taint get the taint of the sign.
+  [[nodiscard]] bool appendSubstringForSign(const JSLinearString* base,
+                                            size_t off, size_t len,
+                                            const JSLinearString* replacement,
+                                            size_t signBegin, size_t signEnd);
+
   /*
    * Because inflation is fallible, these methods should only be used after
    * calling ensureTwoByteChars().

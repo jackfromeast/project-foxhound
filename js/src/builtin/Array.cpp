@@ -1468,7 +1468,8 @@ bool js::array_join(JSContext* cx, unsigned argc, Value* vp) {
     if (!ArrayJoinKernel(cx, sepOp, obj, length, sb)) {
       return false;
     }
-  } else if (seplen == 1) {
+  } else if (seplen == 1 && !sepstr->isTainted()) {
+    // Foxhound: a character alone has no taint.
     char16_t c = sepstr->latin1OrTwoByteChar(0);
     if (c <= JSString::MAX_LATIN1_CHAR) {
       Latin1Char l1char = Latin1Char(c);

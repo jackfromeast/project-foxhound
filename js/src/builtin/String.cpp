@@ -3796,83 +3796,79 @@ static JSString* BuildFlatRopeReplacement(JSContext* cx, HandleString textstr,
   return builder.result();
 }
 
+// Foxhound: appends each part of |replacement| as a substring, which has its
+// taint.
 template <typename CharT>
 static bool AppendDollarReplacement(StringBuilder& newReplaceChars,
                                     size_t firstDollarIndex, size_t matchStart,
                                     size_t matchLimit,
                                     const JSLinearString* text,
-                                    const CharT* repChars, size_t repLength,
-                                    const StringTaint& repTaint) {
+                                    const JSLinearString* replacement,
+                                    const CharT* repChars) {
+  const size_t repLength = replacement->length();
   MOZ_ASSERT(firstDollarIndex < repLength);
   MOZ_ASSERT(matchStart <= matchLimit);
   MOZ_ASSERT(matchLimit <= text->length());
 
-  // Move the pre-dollar chunk in bulk.
-  if (!newReplaceChars.append(repChars, firstDollarIndex)) {
-    return false;
-  }
+  // The part of the replacement that is not appended yet.
+  size_t partStart = 0;
+  auto appendPartTo = [&](size_t end) {
+    return newReplaceChars.appendSubstring(replacement, partStart,
+                                           end - partStart);
+  };
 
-  // Move the rest char-by-char, interpreting dollars as we encounter them.
-  const CharT* repLimit = repChars + repLength;
-  // Foxhound: index to keep track of taint information
+  // The text that a sign stands for.
+  const JSLinearString* source;
+  size_t sourceStart;
+  size_t sourceEnd;
+
   size_t index = firstDollarIndex;
-  for (const CharT* it = repChars + firstDollarIndex; it < repLimit; ++it, ++index) {
-    // Foxhound: propagate the taint information
-    const TaintFlow *flow = repTaint.at(index);
-
-    if (*it != '$' || it == repLimit - 1) {
-      if (flow) {
-        newReplaceChars.taint().set(newReplaceChars.length(), *flow);
-      }
-      if (!newReplaceChars.append(*it)) {
-        return false;
-      }
+  while (index + 1 < repLength) {
+    if (repChars[index] != '$') {
+      index++;
       continue;
     }
 
-    switch (*(it + 1)) {
+    switch (repChars[index + 1]) {
       case '$':
-        if (flow) {
-          newReplaceChars.taint().set(newReplaceChars.length(), *flow);
-        }
         // Eat one of the dollars.
-        if (!newReplaceChars.append(*it)) {
-          return false;
-        }
+        source = replacement;
+        sourceStart = index;
+        sourceEnd = index + 1;
         break;
       case '&':
-        if (!newReplaceChars.appendSubstring(text, matchStart,
-                                             matchLimit - matchStart)) {
-          return false;
-        }
+        source = text;
+        sourceStart = matchStart;
+        sourceEnd = matchLimit;
         break;
       case '`':
-        if (!newReplaceChars.appendSubstring(text, 0, matchStart)) {
-          return false;
-        }
+        source = text;
+        sourceStart = 0;
+        sourceEnd = matchStart;
         break;
       case '\'':
-        if (!newReplaceChars.appendSubstring(text, matchLimit,
-                                             text->length() - matchLimit)) {
-          return false;
-        }
+        source = text;
+        sourceStart = matchLimit;
+        sourceEnd = text->length();
         break;
       default:
-        if (flow) {
-          newReplaceChars.taint().set(newReplaceChars.length(), *flow);
-        }
         // The dollar we saw was not special (no matter what its mother told
         // it).
-        if (!newReplaceChars.append(*it)) {
-          return false;
-        }
+        index++;
         continue;
     }
-    ++it;  // We always eat an extra char in the above switch.
-    ++index;
+    if (!appendPartTo(index) ||
+        !newReplaceChars.appendSubstringForSign(source, sourceStart,
+                                                sourceEnd - sourceStart,
+                                                replacement, index,
+                                                index + 2)) {
+      return false;
+    }
+    index += 2;  // We always eat an extra char in the above switch.
+    partStart = index;
   }
 
-  return true;
+  return appendPartTo(repLength);
 }
 
 /*
@@ -3909,15 +3905,13 @@ static JSLinearString* InterpretDollarReplacement(
   if (repstr->hasLatin1Chars()) {
     AutoCheckCannotGC nogc;
     res = AppendDollarReplacement(newReplaceChars, firstDollarIndex, matchStart,
-                                  matchLimit, textstr,
-                                  repstr->latin1Chars(nogc), repstr->length(),
-                                  repstr->taint());
+                                  matchLimit, textstr, repstr.get(),
+                                  repstr->latin1Chars(nogc));
   } else {
     AutoCheckCannotGC nogc;
     res = AppendDollarReplacement(newReplaceChars, firstDollarIndex, matchStart,
-                                  matchLimit, textstr,
-                                  repstr->twoByteChars(nogc), repstr->length(),
-                                  repstr->taint());
+                                  matchLimit, textstr, repstr.get(),
+                                  repstr->twoByteChars(nogc));
   }
   if (!res) {
     return nullptr;
@@ -4165,8 +4159,7 @@ static bool ReplaceAllInternal(const AutoCheckCannotGC& nogc,
     if (dollarIndex != UINT32_MAX) {
       size_t matchLimit = position + searchLength;
       if (!AppendDollarReplacement(result, dollarIndex, position, matchLimit,
-                                   string, repChars, replaceLength,
-                                   replaceString->taint())) {
+                                   string, replaceString, repChars)) {
         return false;
       }
     } else {
@@ -4289,8 +4282,7 @@ static bool ReplaceAllInterleaveInternal(const AutoCheckCannotGC& nogc,
   auto appendReplacement = [&](size_t match) {
     if (dollarIndex != UINT32_MAX) {
       return AppendDollarReplacement(result, dollarIndex, match, match, string,
-                                     repChars, replaceLength,
-                                       replaceString->taint());
+                                     replaceString, repChars);
     }
       // Foxhound: propagate taint
       result.taint().concat(replaceString->taint(), result.length());

@@ -2502,6 +2502,11 @@ void WebSocket::Send(const ArrayBuffer& aData, ErrorResult& aRv) {
       sizeof(std::remove_reference_t<decltype(aData)>::element_type) == 1,
       "byte-sized data required");
 
+  // Foxhound: WebSocket.send() sink
+  nsAutoString url;
+  GetUrl(url);
+  ReportTaintSinkBytes(aData.Obj(), "WebSocket.send", url);
+
   nsCString msgString;
   if (!aData.AppendDataTo(msgString)) {
     aRv.Throw(NS_ERROR_FILE_TOO_BIG);
@@ -2516,6 +2521,11 @@ void WebSocket::Send(const ArrayBufferView& aData, ErrorResult& aRv) {
   static_assert(
       sizeof(std::remove_reference_t<decltype(aData)>::element_type) == 1,
       "byte-sized data required");
+
+  // Foxhound: WebSocket.send() sink
+  nsAutoString url;
+  GetUrl(url);
+  ReportTaintSinkBytes(aData.Obj(), "WebSocket.send", url);
 
   nsCString msgString;
   if (!aData.AppendDataTo(msgString)) {

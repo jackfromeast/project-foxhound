@@ -175,6 +175,7 @@ address is shown:
 | `window.postMessage`, also to a window of another site, `MessagePort.postMessage`, `BroadcastChannel.postMessage` | an object | all that are sent: at any depth, also what a getter gave, in `Map`s, `Set`s and errors |
 | `fetch.body`, `XMLHttpRequest.send`, `navigator.sendBeacon(body)` | `FormData` | each field name and each value that is a text |
 | the same three | `URLSearchParams` | the parameters as they are sent, as one text |
+| the same three, `WebSocket.send`, and within a message | an `ArrayBuffer` or a view of one | the bytes, when they are UTF-8 and have an attacker source |
 
 The set is that of the attacker sources of all ranges of the text. Other sources
 do not count, and texts that hold only a canary token are one set, whatever the
@@ -187,12 +188,19 @@ left out:
 |---|---|
 | `23 more with the same sources` | So many further texts have this set of sources. A text in two fields counts twice |
 | `, 4 more with other sources` | There were more than 16 sets, and so many texts have one that no report shows |
+| `bytes 89744 to 93840 of 270024` | The text is only this part of the bytes |
+
+Of more than 4 KB of bytes a report shows up to 4 KB around the first input of
+each source, from 256 bytes before it. When the bytes around an input are no
+UTF-8, as in a packed message, each input is a text of its own, without the
+text that stands around it. So behind a binary header the names of the fields
+are missing. Bytes that are no text make no report.
 
 The texts of a message are collected while its clone is written. So a private
 field, a symbol or a property that is not enumerable makes no report, and
 neither does a message that cannot be cloned. The names of fields lose their
-marks when the page makes the object, and the content of an `ArrayBuffer`, a
-`Blob` or a file is not looked at. A message, a body or a parameter that is a
+marks when the page makes the object, and the content of a `Blob`, a file or a
+stream is not looked at. A message, a body or a parameter that is a
 text is reported as before, with taint from any source.
 
 The step of a message goes to the texts that are sent and to the one in the
@@ -235,7 +243,8 @@ Whoever listens in the worker and in the window gets each flow twice, and leaves
 out those with `worker` in the window.
 
 Each sink of a page that a worker has as well tells the same there, with the same
-name, argument and preference:
+name, argument and preference, also of [bytes](#messages-forms-and-parameters) in
+a body, a socket or a message:
 
 | Sinks | dedicated | shared | service |
 |---|---|---|---|

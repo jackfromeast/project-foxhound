@@ -3255,6 +3255,14 @@ void XMLHttpRequestMainThread::Send(
     return;
   }
 
+  if (!mForWorker && mRequestURL) {
+    ReportBody(aData.Value(), mRequestURL);
+    // Foxhound: a listener of the report can send the request itself.
+    if (!CanSend(aRv)) {
+      return;
+    }
+  }
+
   if (aData.Value().IsDocument()) {
     BodyExtractor<Document> body(&aData.Value().GetAsDocument());
     SendInternal(&body, true, aRv);
@@ -3278,14 +3286,6 @@ void XMLHttpRequestMainThread::Send(
         &aData.Value().GetAsArrayBufferView());
     SendInternal(&body, false, aRv);
     return;
-  }
-
-  if (!mForWorker && mRequestURL) {
-    ReportBody(aData.Value(), mRequestURL);
-    // Foxhound: a listener of the report can send the request itself.
-    if (!CanSend(aRv)) {
-      return;
-    }
   }
 
   if (aData.Value().IsFormData()) {

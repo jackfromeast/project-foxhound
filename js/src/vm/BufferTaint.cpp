@@ -441,6 +441,10 @@ void TaintOfCopy::giveTo(JSObject* target, size_t offset) {
 
 JSObject* js::OwnerOfBytes(JSObject* obj) { return FindOwnedBytes(obj).owner; }
 
+BufferTaint::Bytes js::SpanOfBytes(JSObject* obj) {
+  return FindOwnedBytes(obj).bytes();
+}
+
 void js::OverlayTaintOfBytes(JSObject* owner, const TaintFlow& flow) {
   const OwnedBytes found = FindOwnedBytes(owner);
   if (!found.owner || found.length == 0 ||

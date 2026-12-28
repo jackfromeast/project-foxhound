@@ -1227,37 +1227,66 @@ static bool IsInputForSink(const nsTSubstring<CharT>& str) {
          MayHoldCanary(mozilla::Span(str.BeginReading(), str.Length()));
 }
 
-void ReportTaintSinkBody(FormData& aBody, const char* aName, const nsAString& aUrl) {
+// Reports the texts of a body that |aAdd| hands over.
+template <typename Add>
+static void ReportTextsToSink(const char* aName, const nsAString& aUrl, Add aAdd) {
   JSContext* cx = TaintSinkContext();
   if (!CanReportTaintSink(cx, aName)) {
     return;
   }
-  JS::Rooted<JS::Value> value(cx);
-  if (!mozilla::dom::ToJSValue(cx, aUrl, &value)) {
+  JS::Rooted<JS::Value> url(cx);
+  if (!mozilla::dom::ToJSValue(cx, aUrl, &url)) {
     JS_ClearPendingException(cx);
     return;
   }
-  JS::Rooted<JSString*> string(cx, value.toString());
+  JS::Rooted<JSString*> string(cx, url.toString());
   JS::TaintSinkTexts texts(cx, aName, string);
-  auto add = [&](const nsAString& aText) {
-    if (!IsInputForSink(aText)) {
-      return;
-    }
-    if (!mozilla::dom::ToJSValue(cx, aText, &value)) {
-      JS_ClearPendingException(cx);
-      return;
-    }
-    string = value.toString();
-    texts.add(string);
-  };
-  aBody.ForEach([&](const nsString& aField, const OwningBlobOrDirectoryOrUSVString& aValue) {
-    add(aField);
-    if (aValue.IsUSVString()) {
-      add(aValue.GetAsUSVString());
-    }
-    return true;
-  });
+  aAdd(cx, texts);
   texts.report();
+}
+
+void ReportTaintSinkBody(FormData& aBody, const char* aName, const nsAString& aUrl) {
+  ReportTextsToSink(aName, aUrl, [&](JSContext* cx, JS::TaintSinkTexts& texts) {
+    JS::Rooted<JS::Value> value(cx);
+    JS::Rooted<JSString*> string(cx);
+    auto add = [&](const nsAString& aText) {
+      if (!IsInputForSink(aText)) {
+        return;
+      }
+      if (!mozilla::dom::ToJSValue(cx, aText, &value)) {
+        JS_ClearPendingException(cx);
+        return;
+      }
+      string = value.toString();
+      texts.add(string);
+    };
+    aBody.ForEach([&](const nsString& aField, const OwningBlobOrDirectoryOrUSVString& aValue) {
+      add(aField);
+      if (aValue.IsUSVString()) {
+        add(aValue.GetAsUSVString());
+      }
+      return true;
+    });
+  });
+}
+
+void ReportTaintSinkBytes(JSObject* aBytes, const char* aName, const nsAString& aUrl) {
+  SafeStringTaint taint;
+  {
+    JS::AutoCheckCannotGC nogc;
+    bool changed;
+    taint = JS::GetTaintOfBytes(aBytes, &changed, nogc);
+  }
+  if (CollectAttackerSourceMask(taint) == 0u) {
+    if (JSContext* cx = TaintSinkContext(); cx && isSinkActive(aName)) {
+      JS_NoteSinkCoverage(cx, aName, false, false);
+    }
+    return;
+  }
+  JS::Rooted<JSObject*> bytes(RootingCx(), aBytes);
+  ReportTextsToSink(aName, aUrl, [&](JSContext* cx, JS::TaintSinkTexts& texts) {
+    texts.addBytes(bytes, taint);
+  });
 }
 
 void ReportTaintSinkBody(const URLSearchParams& aBody, const char* aName, const nsAString& aUrl) {

@@ -15,6 +15,7 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/PodOperations.h"
 #include "mozilla/Sprintf.h"
+#include "mozilla/Utf8.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -36,6 +37,8 @@
 
 #include "jsfriendapi.h"
 #include "jstypes.h"
+
+#include "TaintUTF8.h"
 
 #include "builtin/AtomicsObject.h"
 #include "builtin/Date.h"  // js::DateNow
@@ -5639,7 +5642,7 @@ JS::TaintSinkTexts::TaintSinkTexts(JSContext* cx, const char* sink,
                                    HandleString arg, bool isText)
     : cx_(cx), sink_(sink), arg_(cx, arg), isText_(isText), longest_(cx) {}
 
-bool JS::TaintSinkTexts::add(HandleString text) {
+bool JS::TaintSinkTexts::add(HandleString text, const Part& part) {
   // Texts that only hold a canary token are the set without a source.
   const uint32_t sources =
       text->isTainted() ? CollectAttackerSourceMask(text->taint()) : 0;
@@ -5653,6 +5656,7 @@ bool JS::TaintSinkTexts::add(HandleString text) {
       sets_[i].more++;
       if (text->length() > longest_[i].toString()->length()) {
         longest_[i].setString(text);
+        sets_[i].part = part;
       }
       return true;
     }
@@ -5662,8 +5666,89 @@ bool JS::TaintSinkTexts::add(HandleString text) {
     return true;
   }
   longest_[count_].setString(text);
-  sets_[count_++] = {sources, 0};
+  sets_[count_++] = {sources, 0, part};
   return true;
+}
+
+// The text of the bytes [begin, end) of |bytes|, or null when they are no
+// UTF-8. Moves both ends to whole characters.
+static JSString* TextOfBytes(JSContext* cx, HandleObject bytes, size_t* begin,
+                             size_t* end, const StringTaint& taint) {
+  // A copy, since a small buffer can move while the string is made.
+  Vector<char, 0, SystemAllocPolicy> part;
+  {
+    JS::AutoCheckCannotGC nogc;
+    const auto all = mozilla::AsChars(SpanOfBytes(bytes));
+    const auto cutsCharacter = [&](size_t at) {
+      return *begin < *end && 0 < at && at < all.size() &&
+             mozilla::IsTrailingUnit(mozilla::Utf8Unit(all[at]));
+    };
+    for (int i = 0; i < 3 && cutsCharacter(*begin); i++) {
+      (*begin)++;
+    }
+    for (int i = 0; i < 3 && cutsCharacter(*end); i++) {
+      (*end)--;
+    }
+    const auto shown = all.Subspan(*begin, *end - *begin);
+    if (shown.empty() || !mozilla::IsUtf8(shown) ||
+        !part.append(shown.data(), shown.size())) {
+      return nullptr;
+    }
+  }
+  JSString* text =
+      JS_NewStringCopyUTF8N(cx, JS::UTF8Chars(part.begin(), part.length()));
+  if (!text) {
+    JS_ClearPendingException(cx);
+  } else if (!text->isAtom()) {
+    text->setTaint(
+        cx,
+        TaintOfUtf8(mozilla::AsBytes(mozilla::Span<const char>(part)),
+                    taint.safeSubTaint(*begin, *end), false, text->length()));
+  }
+  return text;
+}
+
+bool JS::TaintSinkTexts::addBytes(HandleObject bytes,
+                                  const StringTaint& taint) {
+  // To make a text of these costs less than its report.
+  constexpr size_t kMaxShown = 4096;
+  constexpr size_t kLead = 256;
+  const size_t all = SpanOfBytes(bytes).size();
+  bool counts = false;
+  uint32_t shown = 0;
+  RootedString text(cx_);
+  for (auto range = taint.begin(); range != taint.end(); range++) {
+    const TaintNode* head = range->flow().head();
+    if (!head || (head->attackerSourceMask() & ~shown) == 0u) {
+      continue;
+    }
+    const size_t first = range->begin();
+    size_t begin = all <= kMaxShown || first < kLead ? 0 : first - kLead;
+    size_t end = std::min(all, begin + kMaxShown);
+    // Of an input that begins shortly before the end this text would show some
+    // characters, and no other one would show it. So it ends in front of it.
+    const auto last = std::partition_point(
+        range, taint.end(),
+        [&](const auto& other) { return other.end() <= end; });
+    if (last != range && last != taint.end() && last->begin() < end &&
+        end - last->begin() < kLead) {
+      end = last->begin();
+    }
+    text = TextOfBytes(cx_, bytes, &begin, &end, taint);
+    const bool showsPlace = text;
+    if (!text) {
+      // The input can be a text among bytes that are none, as in a packed
+      // message. Then each input is a text of its own.
+      begin = first;
+      end = std::min<size_t>(range->end(), first + kMaxShown);
+      text = TextOfBytes(cx_, bytes, &begin, &end, taint);
+    }
+    if (text && add(text, end - begin < all ? Part{begin, end, all} : Part())) {
+      shown |= showsPlace ? CollectAttackerSourceMask(text->taint()) : 0;
+      counts = true;
+    }
+  }
+  return counts;
 }
 
 const TaintFlow& JS::TaintSinkTexts::withStep(const TaintFlow& flow) {
@@ -5686,16 +5771,23 @@ void JS::TaintSinkTexts::report() {
   for (size_t i = 0; i < count_; i++) {
     JS::RootedValueArray<2> args(cx_);
     args[0].setString(arg_);
-    const bool isAll = sets_[i].more == 0 && withOtherSources_ == 0;
+    const auto& [sources, more, part] = sets_[i];
+    std::string left;
+    if (part.all != 0) {
+      left = "bytes " + std::to_string(part.begin) + " to " +
+             std::to_string(part.end) + " of " + std::to_string(part.all);
+    }
+    if (more != 0 || withOtherSources_ != 0) {
+      left += left.empty() ? "" : ", ";
+      left += std::to_string(more) + " more with the same sources";
+    }
+    if (withOtherSources_ != 0) {
+      left +=
+          ", " + std::to_string(withOtherSources_) + " more with other sources";
+    }
+    const bool isAll = left.empty();
     if (!isAll) {
-      char more[128];
-      SprintfLiteral(more, "%zu more with the same sources", sets_[i].more);
-      if (withOtherSources_ != 0) {
-        const size_t length = strlen(more);
-        SprintfBuf(more + length, sizeof(more) - length,
-                   ", %zu more with other sources", withOtherSources_);
-      }
-      JSString* string = JS_NewStringCopyZ(cx_, more);
+      JSString* string = JS_NewStringCopyZ(cx_, left.c_str());
       if (!string) {
         JS_ClearPendingException(cx_);
         return;

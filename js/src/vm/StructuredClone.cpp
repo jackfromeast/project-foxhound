@@ -1826,17 +1826,19 @@ bool JSStructuredCloneWriter::writeDataView(HandleObject obj) {
 bool JSStructuredCloneWriter::writeArrayBuffer(HandleObject obj) {
   Rooted<ArrayBufferObject*> buffer(context(),
                                     obj->maybeUnwrapAs<ArrayBufferObject>());
-  JSAutoRealm ar(context(), buffer);
-
-  {
-    JS::AutoCheckCannotGC nogc;
-    bool ofMessage;
-    const SafeStringTaint taint = TaintOfAllBytes(buffer, &ofMessage);
-    if (taint.hasTaint() && !writeTaintRecord(taint, buffer->byteLength(),
-                                              ofMessage ? SCTAG_MESSAGE_TAINT
-                                                        : SCTAG_BYTES_TAINT)) {
-      return false;
+  bool ofMessage;
+  SafeStringTaint taint = TaintOfAllBytes(buffer, &ofMessage);
+  if (JS::TaintSinkTexts* texts = cloneDataPolicy.taintSinkTexts();
+      texts && taint.hasTaint() && texts->addBytes(buffer, taint)) {
+    for (TaintRange& range : taint) {
+      range.flow() = texts->withStep(range.flow());
     }
+  }
+  JSAutoRealm ar(context(), buffer);
+  if (taint.hasTaint() &&
+      !writeTaintRecord(taint, buffer->byteLength(),
+                        ofMessage ? SCTAG_MESSAGE_TAINT : SCTAG_BYTES_TAINT)) {
+    return false;
   }
 
   StructuredDataType type =

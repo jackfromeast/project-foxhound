@@ -161,6 +161,9 @@ MOZ_ALWAYS_INLINE void CopyTaintOfBytes(const Target& target,
 
 bool HasTaintOfBytes(JSObject* obj);
 
+// The bytes that |obj| shows.
+mozilla::Span<const uint8_t> SpanOfBytes(JSObject* obj);
+
 // The object that the table knows the bytes of |obj| by. Null when it has none,
 // or shared ones.
 JSObject* OwnerOfBytes(JSObject* obj);

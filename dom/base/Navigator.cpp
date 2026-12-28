@@ -1219,11 +1219,13 @@ bool Navigator::SendBeacon(const nsAString& aUrl,
   }
 
   if (aData.Value().IsArrayBuffer()) {
+    ReportTaintSinkBytes(aData.Value().GetAsArrayBuffer().Obj(), "navigator.sendBeacon(body)", aUrl);
     BodyExtractor<const ArrayBuffer> body(&aData.Value().GetAsArrayBuffer());
     return SendBeaconInternal(aUrl, &body, eBeaconTypeArrayBuffer, aRv);
   }
 
   if (aData.Value().IsArrayBufferView()) {
+    ReportTaintSinkBytes(aData.Value().GetAsArrayBufferView().Obj(), "navigator.sendBeacon(body)", aUrl);
     BodyExtractor<const ArrayBufferView> body(
         &aData.Value().GetAsArrayBufferView());
     return SendBeaconInternal(aUrl, &body, eBeaconTypeArrayBuffer, aRv);

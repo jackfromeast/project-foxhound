@@ -152,6 +152,9 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
 // as they are sent.
 void ReportTaintSinkBody(mozilla::dom::FormData& aBody, const char* aName, const nsAString& aUrl);
 void ReportTaintSinkBody(const mozilla::dom::URLSearchParams& aBody, const char* aName, const nsAString& aUrl);
+// The same for a buffer or a view, whose bytes are reported when they are a text
+// with an attacker's input.
+void ReportTaintSinkBytes(JSObject* aBytes, const char* aName, const nsAString& aUrl);
 
 // Foxhound: ReportTaintSink, returning whether a report went out.
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node);

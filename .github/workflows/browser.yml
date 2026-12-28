@@ -168,7 +168,11 @@ jobs:
   
  # Test complete build on MacOS
   macos-build:
-    runs-on: macos-latest
+    # A Mac of our own takes this job when the repository variable MACOS_RUNNER has its
+    # label. A pull request out of another repository stays with GitHub. This line is no
+    # protection, since such a pull request can change it: the setting of the repository
+    # is, by which a run of an outside contributor waits for an approval.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-latest' }}
     name: MacOS
     steps:
 
@@ -181,6 +185,7 @@ jobs:
       # The Homebrew rustup of the runner image breaks `rustup which rustc` in
       # configure, so the build uses the upstream rustup instead.
       - name: Install Rust
+        if: runner.environment == 'github-hosted'
         run: |
           source .PLAYWRIGHT_VERSION
           brew uninstall --ignore-dependencies rustup || true
@@ -188,10 +193,22 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain "${RUST_VERSION}"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      # Our own Mac brings these three, and no step changes anything outside of the home
+      # of its account. A service does not read the profile of a shell, hence the path.
+      - name: Look for Rust, Python and the Command Line Tools
+        if: runner.environment != 'github-hosted'
+        run: |
+          "$HOME/.cargo/bin/rustup" --version
+          python3.11 --version
+          xcode-select --print-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Bootstrap
+        env:
+          SYSTEM: ${{ runner.environment != 'github-hosted' && '--no-system-changes' || '' }}
         run: |
           cp "taintfox_mozconfig_ubuntu" ".mozconfig"
-          python3.11 ./mach --no-interactive bootstrap --application-choice=browser
+          python3.11 ./mach --no-interactive bootstrap $SYSTEM --application-choice=browser
           source .PLAYWRIGHT_VERSION
           echo "Installing ${RUST_VERSION} from .PLAYWRIGHT_VERSION"
           rustup install ${RUST_VERSION}

@@ -163,11 +163,22 @@ class TaintOperation {
 
   // Whether the operation only moves text, such as a join or a slice. Every
   // other one changes the characters or tests them.
-  bool movesText() const { return stepOperands_ >= 0; }
+  bool movesText() const;
+
+  // Whether a text can be the same as before when it went through steps of this
+  // kind alone, each JSON.stringify undone by a JSON.parse (quotes()).
+  bool canComeBack() const { return kind_ >= 0; }
+
+  // Whether code that gives a text back in each round of a loop ends a round
+  // with the step, such as the read of a store.
+  bool endsRound() const;
+
+  // How many more times a text is a string of JSON after the step.
+  int quotes() const;
 
   // Whether both are the same step: the same operation at the same place in the
-  // code, with the same function or the same separator. The other operands of a
-  // move are texts and positions, which change from round to round of a loop.
+  // code, with the same function or the same separator. The other operands are
+  // texts, positions and paths, which change from round to round of a loop.
   bool isSameStepAs(const TaintOperation& other) const;
 
   // Whether the flow before this step is that of the names of an object
@@ -177,7 +188,7 @@ class TaintOperation {
   static void dump(const TaintOperation& op);
 
  private:
-  static int8_t StepOperands(std::string_view name);
+  static int8_t KindOf(std::string_view name);
 
   // The operation name is owned by this instance. It will be copied from the
   // argument string during construction.
@@ -189,9 +200,8 @@ class TaintOperation {
   // Is this Operation a Source
   bool source_ = false;
 
-  // How many of its first operands make a move the same step as another one, or
-  // -1 for an operation that does not only move text.
-  int8_t stepOperands_ = StepOperands(name_);
+  // Its place among the operations that do not change the characters, or -1.
+  int8_t kind_ = KindOf(name_);
 
   bool isOfNames_ = name_ == kNamesOperation;
 
@@ -526,8 +536,39 @@ class TaintFlow {
   struct UntrackedEmptyTag {};
   constexpr explicit TaintFlow(UntrackedEmptyTag) noexcept : head_(nullptr) {}
 
+  // Adds the step of |node|, a node of another flow.
+  void addStepOf(const TaintNode& node);
+
+  // The step of the same place in the code a round before |operation|, when
+  // code gives a text back as it was in each round, and |rounds|, how many of
+  // the last rounds ran the same steps.
+  TaintNode* stepOfLastRound(const TaintOperation& operation,
+                             uint32_t* rounds) const;
+
   // Last (newest) node of this flow.
   TaintNode* head_;
+};
+
+/*
+ * Foxhound: the flows of a text that takes a step as a whole. Its ranges often
+ * share a few flows, such as the names in a text of JSON, and share them after
+ * the step too.
+ */
+class SharedSteps {
+ public:
+  const TaintFlow& extend(const TaintFlow& flow,
+                          const SharedTaintOperation& operation);
+
+ private:
+  struct Step {
+    TaintFlow before;
+    SharedTaintOperation operation;
+    TaintFlow after;
+    bool wasUsed = false;
+  };
+  Step known_[4];
+  // The next one to go, unless it was used since the last time.
+  uint32_t next_ = 0;
 };
 
 /*
@@ -796,8 +837,13 @@ class StringTaint {
     if (!ranges_) {
       return *this;
     }
+    if (ranges_->size() == 1) {
+      ranges_->front().flow().extend(opForRange(ranges_->front()));
+      return *this;
+    }
+    SharedSteps steps;
     for (auto& range : *ranges_) {
-      range.flow().extend(opForRange(range));
+      range.flow() = steps.extend(range.flow(), opForRange(range));
     }
     return *this;
   }

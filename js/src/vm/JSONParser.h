@@ -244,22 +244,17 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
       size_t depth;
       InputObjectMetadata mark;
     };
-    struct Flow {
-      TaintFlow before;
-      TaintFlow after;
-    };
-
-    // |flow| with the step of this parse.
-    const TaintFlow& withStep(const TaintFlow& flow);
+    // |flow| with the step of this parse. Each object of a list can have the
+    // same name.
+    const TaintFlow& withStep(const TaintFlow& flow) {
+      return steps.extend(flow, step);
+    }
 
     // The outermost first.
     Vector<Object, 1, SystemAllocPolicy> open;
     // All names share it.
     SharedTaintOperation step;
-    // The last ones that got the step, since each object of a list can have the
-    // same name.
-    Flow flows[4];
-    uint32_t oldestFlow = 0;
+    SharedSteps steps;
     // Of the last brace. Those with the same sources share it, such as the rows
     // of a list.
     uint32_t braceSources = 0;

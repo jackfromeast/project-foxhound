@@ -81,18 +81,52 @@ TaintOperation::TaintOperation(const char* name) : name_(name) {}
 TaintOperation::TaintOperation(const char* name, TaintLocation location)
     : name_(name), location_(std::move(location)) {}
 
-int8_t TaintOperation::StepOperands(std::string_view name) {
-  // A call has the name of the function, its script, the number of the argument
-  // and how many there are. A split and a join begin with their separator.
-  constexpr std::pair<std::string_view, int8_t> kMoves[] = {
-      {"Array.join", 1}, {"concat", 0}, {"function", 4}, {"slice", 0},
-      {"split", 1},      {"substr", 0}, {"substring", 0}};
-  for (const auto& [move, operands] : kMoves) {
-    if (move == name) {
-      return operands;
+struct UnchangedText {
+  std::string_view name;
+  // How many of its first operands make it the same step as another one. A call
+  // has the name of the function, its script, the number of the argument and
+  // how many there are. A split and a join begin with their separator, a store
+  // has the key of the item, and JSON.parse the path of the text.
+  uint32_t operands;
+  bool moves = false;
+  // Whether a round of a loop that gives a text back is looked for here.
+  bool endsRound = false;
+  int quotes = 0;
+};
+static constexpr UnchangedText kUnchangedTexts[] = {
+    {.name = "Array.join", .operands = 1, .moves = true},
+    {.name = "JSON.parse", .operands = 0, .quotes = -1},
+    {.name = "JSON.stringify", .operands = 0, .endsRound = true, .quotes = 1},
+    {.name = "Object.keys", .operands = 0},
+    {.name = "concat", .operands = 0, .moves = true},
+    {.name = "for...in", .operands = 0},
+    {.name = "function", .operands = 4, .moves = true},
+    {.name = "localStorage.getItem", .operands = 1, .endsRound = true},
+    {.name = "sessionStorage.getItem", .operands = 1, .endsRound = true},
+    {.name = "slice", .operands = 0, .moves = true},
+    {.name = "split", .operands = 1, .moves = true},
+    {.name = "substr", .operands = 0, .moves = true},
+    {.name = "substring", .operands = 0, .moves = true}};
+
+int8_t TaintOperation::KindOf(std::string_view name) {
+  for (size_t i = 0; i < std::size(kUnchangedTexts); i++) {
+    if (kUnchangedTexts[i].name == name) {
+      return int8_t(i);
     }
   }
   return -1;
+}
+
+bool TaintOperation::movesText() const {
+  return canComeBack() && kUnchangedTexts[kind_].moves;
+}
+
+bool TaintOperation::endsRound() const {
+  return canComeBack() && kUnchangedTexts[kind_].endsRound;
+}
+
+int TaintOperation::quotes() const {
+  return canComeBack() ? kUnchangedTexts[kind_].quotes : 0;
 }
 
 bool TaintOperation::isSameStepAs(const TaintOperation& other) const {
@@ -102,8 +136,10 @@ bool TaintOperation::isSameStepAs(const TaintOperation& other) const {
       location_.filename() != other.location_.filename()) {
     return false;
   }
-  const auto endOf = [this](const std::vector<std::u16string>& operands) {
-    return operands.begin() + std::min<size_t>(stepOperands_, operands.size());
+  const size_t most =
+      canComeBack() ? kUnchangedTexts[kind_].operands : SIZE_MAX;
+  const auto endOf = [most](const std::vector<std::u16string>& operands) {
+    return operands.begin() + std::min(most, operands.size());
   };
   return std::equal(arguments_.begin(), endOf(arguments_),
                     other.arguments_.begin(), endOf(other.arguments_));
@@ -433,30 +469,96 @@ const TaintOperation& TaintFlow::source() const {
   return source->operation();
 }
 
+// How many rounds of a loop a flow keeps, and how many steps a round can have.
+static constexpr uint32_t kRounds = 4;
+static constexpr uint32_t kSteps = 24;
+
 TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
-  if (!operation->movesText()) {
-    return addNode(std::move(operation), false);
-  }
-  // The last of kRounds same steps stands for all further ones. Only the steps
-  // since the newest one that is no move count, so that the order stays true:
-  // code that runs again after a decoder leaves its steps again. A loop with
-  // more than kSteps steps in a round is not found.
-  constexpr uint32_t kRounds = 4;
-  constexpr uint32_t kSteps = 24;
   uint32_t rounds = 1;
-  uint32_t left = (kRounds - 1) * kSteps;
-  for (TaintNode* node = head_;
-       node && left > 0 && rounds < kRounds && node->operation().movesText();
-       node = node->parent()) {
-    left--;
-    if (node->operation().isSameStepAs(*operation)) {
-      if (node->repeats()) {
-        return *this;
+  if (operation->movesText()) {
+    // The last of kRounds same steps stands for all further ones. Only the
+    // steps since the newest one that is no move count, so that the order stays
+    // true: code that runs again after a decoder leaves its steps again. A loop
+    // with more than kSteps steps in a round is not found.
+    uint32_t left = (kRounds - 1) * kSteps;
+    for (TaintNode* node = head_; node && left > 0 && rounds < kRounds &&
+                                  node->operation().movesText();
+         node = node->parent()) {
+      left--;
+      if (node->operation().isSameStepAs(*operation)) {
+        if (node->repeats()) {
+          return *this;
+        }
+        rounds++;
       }
-      rounds++;
+    }
+  } else if (operation->endsRound()) {
+    TaintNode* last = stepOfLastRound(*operation, &rounds);
+    if (rounds > kRounds) {
+      // The flow goes back to this step of the last round, so it still ends
+      // with the step that the text took last.
+      last->addref();
+      *this = TaintFlow(last);
+      return *this;
     }
   }
   return addNode(std::move(operation), rounds == kRounds);
+}
+
+TaintNode* TaintFlow::stepOfLastRound(const TaintOperation& operation,
+                                      uint32_t* rounds) const {
+  TaintNode* steps[kRounds * kSteps];
+  size_t length = 0;
+  for (TaintNode* node = head_;
+       node && length < std::size(steps) && node->operation().canComeBack();
+       node = node->parent()) {
+    steps[length++] = node;
+  }
+  int quotes = 0;
+  for (size_t round = 1; round <= std::min<size_t>(length, kSteps); round++) {
+    TaintNode* last = steps[round - 1];
+    quotes += last->operation().quotes();
+    if (quotes != 0 || !last->operation().isSameStepAs(operation)) {
+      continue;
+    }
+    size_t same = 0;
+    while (same + round < length && steps[same]->operation().isSameStepAs(
+                                        steps[same + round]->operation())) {
+      same++;
+    }
+    *rounds = std::max<uint32_t>(*rounds, same / round + 2);
+    if (*rounds >= kRounds) {
+      return last;
+    }
+  }
+  return nullptr;
+}
+
+const TaintFlow& SharedSteps::extend(const TaintFlow& flow,
+                                     const SharedTaintOperation& operation) {
+  TaintNode* head = flow.head();
+  for (Step& step : known_) {
+    TaintNode* before = step.before.head();
+    // Two nodes of one step on one flow are the same as well.
+    if (step.operation == operation &&
+        (before == head ||
+         (before && head && before->parent() == head->parent() &&
+          before->sharedOperation() == head->sharedOperation() &&
+          before->repeats() == head->repeats()))) {
+      step.wasUsed = true;
+      return step.after;
+    }
+  }
+  while (known_[next_].wasUsed) {
+    known_[next_].wasUsed = false;
+    next_ = (next_ + 1) % std::size(known_);
+  }
+  Step& step = known_[next_];
+  next_ = (next_ + 1) % std::size(known_);
+  step.before = flow;
+  step.operation = operation;
+  step.after = flow;
+  return step.after.extend(operation);
 }
 
 TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, bool repeats) {
@@ -466,6 +568,14 @@ TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, bool repeats) {
   }
   head_ = newhead;
   return *this;
+}
+
+void TaintFlow::addStepOf(const TaintNode& node) {
+  if (node.repeats()) {
+    addNode(node.sharedOperation(), true);
+  } else {
+    extend(node.sharedOperation());
+  }
 }
 
 TaintFlow& TaintFlow::extend(TaintOperation operation) {
@@ -506,7 +616,7 @@ TaintFlow TaintFlow::flowOfNames() const {
   node->parent()->addref();
   TaintFlow flow(node->parent());
   for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
-    flow.addNode((*it)->sharedOperation(), (*it)->repeats());
+    flow.addStepOf(**it);
   }
   return flow;
 }
@@ -521,7 +631,7 @@ TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
     nodes.push_back(node);
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
-    outFlow.addNode((*it)->sharedOperation(), (*it)->repeats());
+    outFlow.addStepOf(**it);
   }
   return outFlow;
 }
@@ -952,6 +1062,11 @@ StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
   auto* ranges = new std::vector<TaintRange>();
   ranges->reserve(ranges_->size() * 2 + 2);
 
+  // A source has one step, which ranges that share a flow share too.
+  SharedSteps steps;
+  TaintNode* added = flow.head();
+  const bool isOneStep = !added->parent() && !added->repeats();
+
   auto current = this->begin();
   auto next = this->begin();
 
@@ -977,9 +1092,10 @@ StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
       }
       // Overlap inside the range
       if ((current->begin() < end) && (current->end() > begin)) {
-        ranges->emplace_back(std::max(current->begin(), begin),
-                             std::min(current->end(), end),
-                             TaintFlow::append(current->flow(), flow));
+        ranges->emplace_back(
+            std::max(current->begin(), begin), std::min(current->end(), end),
+            isOneStep ? steps.extend(current->flow(), added->sharedOperation())
+                      : TaintFlow::append(current->flow(), flow));
       }
       // Non-overlap at the end of the range
       if (end < current->end()) {

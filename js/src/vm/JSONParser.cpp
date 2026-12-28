@@ -676,26 +676,6 @@ JSONFullParseHandlerAnyChar::~JSONFullParseHandlerAnyChar() {
   }
 }
 
-const TaintFlow& JSONFullParseHandlerAnyChar::InputNamesOfText::withStep(
-    const TaintFlow& flow) {
-  TaintNode* head = flow.head();
-  for (const Flow& known : flows) {
-    TaintNode* other = known.before.head();
-    // The ranges of a text have a node of their own for each step that the text
-    // took as a whole.
-    if (other == head ||
-        (other && other->parent() == head->parent() &&
-         other->sharedOperation() == head->sharedOperation())) {
-      return known.after;
-    }
-  }
-  Flow& oldest = flows[oldestFlow];
-  oldestFlow = (oldestFlow + 1) % std::size(flows);
-  oldest.before = flow;
-  oldest.after = flow;
-  return oldest.after.extend(step);
-}
-
 bool JSONFullParseHandlerAnyChar::prepareInputNames(uint32_t sources) {
   if (sources == 0u || parseType != ParseType::JSONParse ||
       !InputObjectsEnabled()) {

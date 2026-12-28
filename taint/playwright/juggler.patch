@@ -1,0 +1,80 @@
+Repairs Juggler, the part of Playwright that drives the browser. build.sh
+applies this patch after the files of Playwright, and stops when it no longer
+fits a new version.
+
+1. FrameTree.js: a document that belongs to no pending navigation gets its
+   execution contexts too: the page of a refused or dropped load, and the text
+   of a javascript: address. Without them evaluate() and close() never answer,
+   and init scripts and bindings are missing. A popup that opens with such an
+   address is told to Playwright.
+2. NetworkObserver.js: a request to an HTTP proxy with a password carries it
+   from the start, and the lists of request headers leave it out. Without it the
+   proxy first answers 407, which looks like an answer of the site. A request
+   that a script moves away from the proxy loses the password.
+
+diff --git a/juggler/NetworkObserver.js b/juggler/NetworkObserver.js
+index 85264a4..9b45db0 100644
+--- a/juggler/NetworkObserver.js
++++ b/juggler/NetworkObserver.js
+@@ -685,6 +685,7 @@ export class NetworkObserver {
+     if (!(channel instanceof Ci.nsIHttpChannel))
+       return;
+     const httpChannel = channel.QueryInterface(Ci.nsIHttpChannel);
++    this._authorizeForProxy(httpChannel);
+     const channelId = httpChannel.channelId + '';
+     const redirectedFrom = this._expectedRedirect.get(channelId);
+     if (redirectedFrom) {
+@@ -699,6 +700,27 @@ export class NetworkObserver {
+     }
+   }
+ 
++  // Without a password in the first request the proxy answers 407, which looks
++  // like an answer of the site.
++  _authorizeForProxy(httpChannel) {
++    const proxy = this._targetRegistry.getProxyInfo(httpChannel);
++    if (!proxy?.username || !(httpChannel instanceof Ci.nsIProxiedChannel) || !httpChannel.proxyInfo?.type.startsWith('http')) {
++      // A request that was moved here from a host of the proxy still has the password.
++      httpChannel.setRequestHeader('Proxy-Authorization', '', false /* merge */);
++      return;
++    }
++    let known = '';
++    try {
++      known = httpChannel.getRequestHeader('Proxy-Authorization');
++    } catch (e) {
++    }
++    // Firefox made the right one for a proxy that wants something else than Basic.
++    if (known && !known.startsWith('Basic '))
++      return;
++    const credentials = new TextEncoder().encode(`${proxy.username}:${proxy.password ?? ''}`);
++    httpChannel.setRequestHeader('Proxy-Authorization', 'Basic ' + btoa(String.fromCharCode(...credentials)), false /* merge */);
++  }
++
+   _onResponse(fromCache, httpChannel, topic) {
+     const request = this._channelToRequest.get(httpChannel);
+     if (request)
+@@ -790,7 +812,8 @@ function readRequestPostData(httpChannel) {
+ function requestHeaders(httpChannel) {
+   const headers = [];
+   httpChannel.visitRequestHeaders({
+-    visitHeader: (name, value) => headers.push({name, value}),
++    // The password of the proxy is nothing that the site gets.
++    visitHeader: (name, value) => name.toLowerCase() !== 'proxy-authorization' && headers.push({name, value}),
+   });
+   return headers;
+ }
+diff --git a/juggler/content/FrameTree.js b/juggler/content/FrameTree.js
+index edf89e5..612dcfe 100644
+--- a/juggler/content/FrameTree.js
++++ b/juggler/content/FrameTree.js
+@@ -251,6 +251,11 @@ export class FrameTree {
+     if (frame._pendingNavigationId) {
+       docShell.QueryInterface(Ci.nsIWebNavigation);
+       this._frameNavigationCommitted(frame, docShell.currentURI.spec);
++    } else {
++      // The page of a failed load, or the text of a javascript: address.
++      frame._initializeExecutionContexts();
++      if (frame === this._mainFrame)
++        this.forcePageReady();
+     }
+     if (frame === this._mainFrame) {
+       helper.removeListeners(this._dragEventListeners);

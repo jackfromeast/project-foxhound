@@ -202,6 +202,7 @@ _patch_foxhound() {
     # Playwright's only change to Navigator.cpp makes navigator.webdriver true
     # even when nothing drives the browser, so sites reject manual browsing.
     git apply --verbose --index --whitespace=nowarn --recount --exclude=dom/base/Navigator.cpp "${PLAYWRIGHT_DIR}/browser_patches/firefox/patches"/* || _die "Playwright patches failed to apply."
+    git apply --verbose --whitespace=nowarn taint/playwright/juggler.patch || _die "The repairs of Juggler do not fit this version of Playwright."
   fi
   if [ -n "$MAKE_GIT_COMMIT" ]; then
     _status "Creating Git commit"

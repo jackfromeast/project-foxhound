@@ -1,0 +1,78 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the address of an attribute that holds a single digit</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The parser keeps a single digit as an atom, whatever the attribute, and
+      // every other value of these attributes as a string.
+      const SOURCE = "location.hash";
+      const ADDRESSES = [
+        ["a", "href"], ["area", "href"], ["link", "href"],
+        ["img", "src"], ["img", "longdesc", "longDesc"], ["img", "lowsrc"],
+        ["input", "src"], ["input", "formaction", "formAction"], ["button", "formaction", "formAction"],
+        ["form", "action"], ["iframe", "src"], ["iframe", "longdesc", "longDesc"],
+        ["embed", "src"], ["object", "data"], ["object", "codebase", "codeBase"],
+        ["script", "src"], ["audio", "src"], ["video", "src"], ["video", "poster"],
+        ["source", "src"], ["track", "src"], ["blockquote", "cite"], ["ins", "cite"],
+      ];
+
+      const markup = (tag, attribute, value) => `<${tag} ${attribute}="` + value + `"></${tag}>`;
+
+      // Nothing is loaded in this document.
+      const inert = document.implementation.createHTMLDocument();
+      inert.head.appendChild(inert.createElement("base")).href = document.URL;
+
+      const WAYS = {
+        "innerHTML": (value, tag, attribute) => {
+          const box = inert.createElement("div");
+          box.innerHTML = markup(tag, attribute, value);
+          return box.firstChild;
+        },
+        "the parser": (value, tag, attribute) =>
+          new DOMParser().parseFromString("<body>" + markup(tag, attribute, value), "text/html").body.firstChild,
+        "a clone of what the parser made": (...args) => WAYS["the parser"](...args).cloneNode(),
+        "setAttribute": (value, tag, attribute) => {
+          const element = inert.createElement(tag);
+          element.setAttribute(attribute, value);
+          return element;
+        },
+        "the property": (value, tag, attribute, property) => {
+          const element = inert.createElement(tag);
+          element[property] = value;
+          return element;
+        },
+      };
+
+      // Reading an attribute is a source of its own, which does not count here.
+      const marked = text => Array.from(text.taint)
+        .filter(({flow}) => flow.some(({operation}) => operation == SOURCE))
+        .map(({begin, end}) => `${begin} to ${end}`).join();
+
+      for (const digits of ["1", "12"]) {
+        add_task(function test_addresses() {
+          location.hash = digits;
+          const input = location.hash.slice(1);
+          const expected = new URL(digits, document.baseURI).href;
+          const place = `${expected.length - digits.length} to ${expected.length}`;
+          for (const [way, make] of Object.entries(WAYS)) {
+            for (const [tag, attribute, property = attribute] of ADDRESSES) {
+              const name = `${tag} with ${attribute} of ${digits} by ${way}`;
+              const plain = make(digits, tag, attribute, property)[property];
+              ok(plain == expected, `${name}: the address`);
+              is(marked(plain), "", `${name}: a plain one has no marks`);
+              const element = make(input, tag, attribute, property);
+              is(marked(element.getAttribute(attribute)), `0 to ${digits.length}`, `${name}: marks of the attribute`);
+              ok(element[property] == expected, `${name}: the address of an input`);
+              is(marked(element[property]), place, `${name}: marks of the address`);
+            }
+          }
+        });
+      }
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -3940,6 +3940,9 @@ bool GeneralParser<ParseHandler, Unit>::maybeParseDirective(
   }
 
   directive = this->parserAtoms().internWithoutTaint(fc_, directive);
+  if (!directive) {
+    return false;
+  }
   if (IsUseStrictDirective(directivePos, directive)) {
     // Functions with non-simple parameter lists (destructuring,
     // default or rest parameters) must not contain a "use strict"
@@ -4963,12 +4966,27 @@ GeneralParser<ParseHandler, Unit>::lexicalDeclaration(
   return decl;
 }
 
+// Foxhound: for the texts of a module request, which are compared by identity.
+template <class ParseHandler, typename Unit>
+typename ParseHandler::NameNodeResult
+GeneralParser<ParseHandler, Unit>::stringLiteralWithoutTaint() {
+  TaggedParserAtomIndex text = this->parserAtoms().internWithoutTaint(
+      fc_, anyChars.currentToken().atom());
+  if (!text) {
+    return errorResult();
+  }
+  return handler_.newStringLiteral(text, pos());
+}
+
 template <class ParseHandler, typename Unit>
 typename ParseHandler::NameNodeResult
 GeneralParser<ParseHandler, Unit>::moduleExportName() {
   MOZ_ASSERT(anyChars.currentToken().type == TokenKind::String);
   TaggedParserAtomIndex name = this->parserAtoms().internWithoutTaint(
       fc_, anyChars.currentToken().atom());
+  if (!name) {
+    return errorResult();
+  }
   if (!this->parserAtoms().isModuleExportName(name)) {
     error(JSMSG_UNPAIRED_SURROGATE_EXPORT);
     return errorResult();
@@ -5021,6 +5039,9 @@ bool GeneralParser<ParseHandler, Unit>::withClause(ListNodeType attributesSet) {
     } else if (token == TokenKind::String) {
       keyName = this->parserAtoms().internWithoutTaint(
           fc_, anyChars.currentToken().atom());
+      if (!keyName) {
+        return false;
+      }
     } else {
       error(JSMSG_ATTRIBUTE_KEY_EXPECTED);
       return false;
@@ -5052,7 +5073,7 @@ bool GeneralParser<ParseHandler, Unit>::withClause(ListNodeType attributesSet) {
     }
 
     NameNodeType valueNode;
-    MOZ_TRY_VAR_OR_RETURN(valueNode, stringLiteral(), false);
+    MOZ_TRY_VAR_OR_RETURN(valueNode, stringLiteralWithoutTaint(), false);
 
     BinaryNodeType importAttributeNode;
     MOZ_TRY_VAR_OR_RETURN(importAttributeNode,
@@ -5385,7 +5406,7 @@ GeneralParser<ParseHandler, Unit>::importDeclaration() {
     }
   }
 
-  NameNodeType moduleSpec = MOZ_TRY(stringLiteral());
+  NameNodeType moduleSpec = MOZ_TRY(stringLiteralWithoutTaint());
 
   if (!tokenStream.peekToken(&tt, TokenStream::SlashIsRegExp)) {
     return errorResult();
@@ -5753,7 +5774,7 @@ GeneralParser<ParseHandler, Unit>::exportFrom(uint32_t begin, Node specList) {
     return errorResult();
   }
 
-  NameNodeType moduleSpec = MOZ_TRY(stringLiteral());
+  NameNodeType moduleSpec = MOZ_TRY(stringLiteralWithoutTaint());
 
   TokenKind tt;
   if (!tokenStream.peekToken(&tt, TokenStream::SlashIsRegExp)) {
@@ -9607,9 +9628,8 @@ GeneralParser<ParseHandler, Unit>::statementListItem(
     // function in a default, not split up this way.
     case TokenKind::String:
       if (!canHaveDirectives &&
-          this->parserAtoms().internWithoutTaint(
-              fc_, anyChars.currentToken().atom()) ==
-              TaggedParserAtomIndex::WellKnown::use_asm_()) {
+          this->parserAtoms().hasTextOf(anyChars.currentToken().atom(),
+                                        WellKnownAtomId::use_asm_)) {
         if (!warning(JSMSG_USE_ASM_DIRECTIVE_FAIL)) {
           return errorResult();
         }
@@ -11915,6 +11935,9 @@ GeneralParser<ParseHandler, Unit>::propertyName(
     case TokenKind::String: {
       auto str = this->parserAtoms().internWithoutTaint(
           fc_, anyChars.currentToken().atom());
+      if (!str) {
+        return errorResult();
+      }
       *propAtomOut = str;
       uint32_t index;
       if (this->parserAtoms().isIndex(str, &index)) {

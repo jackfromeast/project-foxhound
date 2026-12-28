@@ -258,6 +258,18 @@ uint32_t CollectAttackerSourceMask(const StringTaint& taint,
   return mask;
 }
 
+SafeStringTaint AttackerTaintOf(const StringTaint& taint) {
+  SafeStringTaint attacker;
+  for (const TaintRange& range : taint) {
+    const TaintNode* head = range.flow().head();
+    if (head && head->attackerSourceMask() != 0u &&
+        range.end() - range.begin() <= kMaxValueLengthInCode) {
+      attacker.append(range);
+    }
+  }
+  return attacker;
+}
+
 void TaintNode::addref() {
   // Relaxed is sufficient: taking a new reference implies the caller already
   // holds one, so no other thread can destroy the node concurrently.

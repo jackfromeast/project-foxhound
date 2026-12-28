@@ -1202,6 +1202,17 @@ inline bool IsSingleUnitLineTerminator(mozilla::Utf8Unit unit) {
   return unit == mozilla::Utf8Unit('\n') || unit == mozilla::Utf8Unit('\r');
 }
 
+// Foxhound: how many units of UTF-16 the character has that starts with |unit|,
+// and 0 when none starts there. A surrogate counts as a character.
+inline uint32_t Utf16LengthOfCharacterAt(char16_t unit) { return 1; }
+inline uint32_t Utf16LengthOfCharacterAt(mozilla::Utf8Unit unit) {
+  uint8_t value = unit.toUint8();
+  if (value >= 0x80 && value < 0xC0) {
+    return 0;
+  }
+  return value < 0xF0 ? 1 : 2;
+}
+
 // This is the low-level interface to the JS source code buffer.  It just gets
 // raw Unicode code units -- 16-bit char16_t units of source text that are not
 // (always) full code points, and 8-bit units of UTF-8 source text soon.
@@ -1289,7 +1300,34 @@ class SourceUnits {
   }
 
   const TaintFlow* previousTaintFlow() {
-    return atStart() ? taint_.at(offset()) :  taint_.at(offset() - 1);
+    return literalFlowAt(atStart() ? offset() : offset() - 1);
+  }
+
+  // Foxhound: the flow that a literal gets from the unit at |offset|.
+  const TaintFlow* literalFlowAt(size_t offset) const {
+    return taint_.at(offset);
+  }
+
+  // Foxhound: the taint of the text that
+  // FillCharBufferFromSourceNormalizingAsciiLineBreaks makes out of the units.
+  SafeStringTaint taintOfNormalized(const Unit* begin, const Unit* end) const {
+    SafeStringTaint taint;
+    if (!taint_.hasTaint()) {
+      return taint;
+    }
+    size_t offset = startOffset_ + mozilla::PointerRangeSize(base_, begin);
+    uint32_t index = 0;
+    for (const Unit* unit = begin; unit < end; unit++, offset++) {
+      bool endsLineBreak = unit > begin && *unit == Unit('\n') &&
+                           *(unit - 1) == Unit('\r');
+      uint32_t length = endsLineBreak ? 0 : Utf16LengthOfCharacterAt(*unit);
+      const TaintFlow* flow = length > 0 ? literalFlowAt(offset) : nullptr;
+      if (flow) {
+        taint.append(TaintRange(index, index + length, *flow));
+      }
+      index += length;
+    }
+    return taint;
   }
 
   Unit peekCodeUnit() const {
@@ -2208,7 +2246,8 @@ class GeneralTokenStreamChars : public SpecializedTokenStreamCharsBase<Unit> {
       return TaggedParserAtomIndex::null();
     }
 
-    return drainCharBufferIntoAtom();
+    return drainCharBufferIntoAtom(
+        this->sourceUnits.taintOfNormalized(cur, end));
   }
 };
 

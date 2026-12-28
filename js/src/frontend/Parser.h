@@ -1091,6 +1091,7 @@ class MOZ_STACK_CLASS GeneralParser : public PerHandlerParser<ParseHandler> {
   DeclarationListNodeResult lexicalDeclaration(YieldHandling yieldHandling,
                                                DeclarationKind kind);
 
+  NameNodeResult stringLiteralWithoutTaint();
   NameNodeResult moduleExportName();
 
   bool withClause(ListNodeType attributesSet);

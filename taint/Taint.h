@@ -867,6 +867,16 @@ const StringTaint& EmptyTaintRef();
 uint32_t CollectAttackerSourceMask(const StringTaint& taint,
                                    TaintFlow* outFlow = nullptr);
 
+// Foxhound: the ranges of a whole script that are a value of an attacker in it. A
+// range that is longer than this many units is code and no value, such as the
+// script that a page keeps in its storage. With taint on every literal the script
+// would be slow, and each constant that it writes into a sink would be reported.
+// This is for the literals that lose their taint in Firefox's own way: those of
+// functions that are compiled later, of joins that the parser does, and of
+// optimized code. A literal of code that is compiled at once has any taint.
+constexpr uint32_t kMaxValueLengthInCode = 10000;
+SafeStringTaint AttackerTaintOf(const StringTaint& taint);
+
 // Foxhound: kCompareOnlySourceMask when a range of |taint| carries a
 // compare-only source, else 0.
 uint32_t CollectCompareOnlySourceMask(const StringTaint& taint);

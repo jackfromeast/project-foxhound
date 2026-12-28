@@ -1525,8 +1525,7 @@ class MOZ_STACK_CLASS ModuleValidatorShared {
   const CodeMetadata* codeMeta() { return codeMeta_; }
 
   bool isIgnoredDirectiveName(TaggedParserAtomIndex atom) {
-    return parserAtoms_.internWithoutTaint(fc_, atom) !=
-           TaggedParserAtomIndex::WellKnown::use_strict_();
+    return !parserAtoms_.hasTextOf(atom, WellKnownAtomId::use_strict_);
   }
   bool isIgnoredDirective(ParseNode* pn) {
     return pn->isKind(ParseNodeKind::ExpressionStmt) &&

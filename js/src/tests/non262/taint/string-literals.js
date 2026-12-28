@@ -3,9 +3,9 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // Foxhound: string literals compiled from tainted script text keep the taint,
-// including non-ASCII characters and escapes. Two known gaps are pinned: a
-// literal that shares its parser atom with an identifier, and a literal
-// inside a lazily compiled function.
+// including non-ASCII characters and escapes, also when an identifier has the
+// same characters. A literal inside a lazily compiled function keeps it only
+// when an attacker can fill it (literals-of-later-functions.js).
 
 var fxLiteral;
 var fxRead;
@@ -35,7 +35,7 @@ function literalsKeepTaint() {
   }
 }
 
-function identifierSharesTheAtom() {
+function identifierWithTheSameText() {
   globalThis.fxid1x = d => {
     fxRead = d.q;
   };
@@ -45,12 +45,12 @@ function identifierSharesTheAtom() {
   fxRead = undefined;
   eval(taint('fxid1x({"q":"fxid1x"})'));
   assertEq(fxRead, "fxid1x");
-  assertNotTainted(fxRead);
+  assertFullTainted(fxRead);
 }
 
-// A known gap: delazification compiles without the script's taint. The pin
-// relies on lazy parsing, so a shell that parses everything eagerly taints
-// the literal and fails here.
+// The source keeps no other ranges, for its size. The test relies on lazy
+// parsing, so a shell that parses everything eagerly taints the literal and
+// fails here.
 function lazyFunctionLosesTaint() {
   eval(taint('function fxLazy() { return "inner"; } fxRead = fxLazy();'));
   assertEq(fxRead, "inner");
@@ -58,7 +58,7 @@ function lazyFunctionLosesTaint() {
 }
 
 runTaintTest(literalsKeepTaint);
-runTaintTest(identifierSharesTheAtom);
+runTaintTest(identifierWithTheSameText);
 runTaintTest(lazyFunctionLosesTaint);
 
 if (typeof reportCompare === "function")

@@ -3702,7 +3702,8 @@ bool ExtensibleCompilationStencil::cloneFromImpl(FrontendContext* fc,
       continue;
     }
 
-    auto index = parserAtoms.internExternalParserAtom(fc, entry);
+    auto index = parserAtoms.internExternalParserAtom(fc, entry,
+                                                      /* keepIndex = */ true);
     if (!index) {
       return false;
     }
@@ -3837,7 +3838,8 @@ bool ExtensibleCompilationStencil::steal(FrontendContext* fc,
       continue;
     }
 
-    auto index = parserAtoms.internExternalParserAtom(fc, entry);
+    auto index = parserAtoms.internExternalParserAtom(fc, entry,
+                                                      /* keepIndex = */ true);
     if (!index) {
       return false;
     }

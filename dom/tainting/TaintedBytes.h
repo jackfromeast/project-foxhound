@@ -25,7 +25,7 @@ class Encoding;
 // in taint/docs/TaintFlow.md.
 //
 // The bytes of a buffer have taint (js/friend/BufferTaint.h). Whoever writes a
-// buffer calls TaintNewBytes, and a decoder asks TaintOfDecodedText.
+// buffer calls TaintNewBytes, and whoever reads one asks TaintOfPageBytes.
 //
 // That does not help when code of the page writes the bytes, as in
 // Uint8Array.from(atob(text), c => c.charCodeAt(0)), since a number has no
@@ -40,11 +40,9 @@ class TaintedBytesRing {
  public:
   void Remember(Span<const uint8_t> aBytes, const StringTaint& aTaint,
                 bool aIsAnswer);
-  // The taint of the text that a decoder made of |aBytes|, when at least four
-  // of them are, or lie within, bytes that are remembered.
-  SafeStringTaint TaintOfDecodedText(Span<const uint8_t> aBytes,
-                                     const Encoding& aEncoding, bool aStream,
-                                     uint32_t aDecodedLength) const;
+  // The taint of |aBytes| as they stand in bytes that are remembered. None when
+  // they do not lie within any.
+  SafeStringTaint TaintOf(Span<const uint8_t> aBytes) const;
   bool HoldsAnyOf(size_t aLength) const;
 
  private:
@@ -72,11 +70,6 @@ void RememberTaintedAnswer(mozilla::Span<const uint8_t> aBytes,
                            const StringTaint& aTaint);
 void RememberTaintedBinaryString(const nsAString& aBinary);
 
-// The taint of |aUtf8|, which was made of a text with the taint |aText|. That
-// counts UTF-16 units, and the text can go on behind |aUtf8|.
-SafeStringTaint TaintOfUtf8Bytes(mozilla::Span<const uint8_t> aUtf8,
-                                 const StringTaint& aText);
-
 // Gives the buffer or view |aBytes|, which the browser just made, the taint
 // |aTaint|. Its ranges count bytes.
 void TaintNewBytes(JSObject* aBytes, const StringTaint& aTaint);
@@ -84,12 +77,21 @@ void TaintNewBytes(JSObject* aBytes, const StringTaint& aTaint);
 void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
                           bool aFlush);
 
-// The taint of the text that a decoder made of |aBytes|, which stand in the
-// buffer or view |aObject|. A character has the taint of its bytes.
-SafeStringTaint TaintOfDecodedText(JSObject* aObject,
-                                   mozilla::Span<const uint8_t> aBytes,
-                                   const mozilla::Encoding& aEncoding,
-                                   bool aStream, uint32_t aDecodedLength,
-                                   const JS::AutoRequireNoGC& aNoGC);
+// The taint of |aBytes|, which stand in the buffer or view |aObject|. When code
+// of the page can have written them, at least four are looked for in the bytes
+// that this thread remembers.
+SafeStringTaint TaintOfPageBytes(JSObject* aObject,
+                                 mozilla::Span<const uint8_t> aBytes,
+                                 const JS::AutoRequireNoGC& aNoGC);
+
+// The taint of the text of |aLength| units that a decoder made of |aBytes|,
+// whose taint is |aTaint|. A character has the taint of its bytes.
+SafeStringTaint TaintOfText(mozilla::Span<const uint8_t> aBytes,
+                            const StringTaint& aTaint,
+                            const mozilla::Encoding& aEncoding, bool aStream,
+                            uint32_t aLength);
+
+// The same for the base64 that begins at |aFrom| in |aText|.
+void TaintBase64(nsAString& aText, uint32_t aFrom, const StringTaint& aBytes);
 
 #endif  // mozilla_dom_TaintedBytes_h

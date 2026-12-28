@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "TaintUTF8.h"
 #include "js/friend/BufferTaint.h"
 #include "js/experimental/TypedData.h"
 #include "mozilla/CycleCollectedJSContext.h"
@@ -30,24 +31,6 @@ class Utf8Walk {
  public:
   explicit Utf8Walk(mozilla::Span<const uint8_t> aBytes) : mBytes(aBytes) {
     Look();
-  }
-
-  // The first byte of the character that has a unit.
-  uint32_t StartOf(uint32_t aUnit) {
-    SkipASCII(aUnit - std::min(aUnit, mUnit));
-    while (mLength && mUnit + mUnits <= aUnit) {
-      Next();
-    }
-    return mByte;
-  }
-
-  // The byte behind the character that has the unit before |aUnit|.
-  uint32_t EndOf(uint32_t aUnit) {
-    SkipASCII(aUnit - std::min(aUnit, mUnit));
-    while (mLength && mUnit < aUnit) {
-      Next();
-    }
-    return mByte;
   }
 
   // The units before the character that has a byte.
@@ -200,20 +183,12 @@ Maybe<size_t> FindBytes(mozilla::Span<const uint8_t> aKept,
   return Nothing();
 }
 
-// The input of a decoder, with taint whose ranges count its bytes, and the
-// length of the text that the decoder gave.
-struct Decoded {
-  mozilla::Span<const uint8_t> mBytes;
-  const StringTaint& mTaint;
-  bool mIsStream;
-  uint32_t mLength;
-};
-
-// Taints the characters that each range has a byte of.
+// Taints the characters that each range of |aTaint| has a byte of.
 template <typename Walk>
-SafeStringTaint TaintOfCharacters(const Decoded& aDecoded, Walk aWalk) {
+SafeStringTaint TaintOfCharacters(Walk aWalk, const StringTaint& aTaint,
+                                  bool aStream, uint32_t aLength) {
   nsTArray<TaintRange> ranges;
-  for (const TaintRange& range : aDecoded.mTaint) {
+  for (const TaintRange& range : aTaint) {
     const uint32_t begin = aWalk.UnitsBefore(range.begin());
     ranges.AppendElement(
         TaintRange(begin, aWalk.UnitsThrough(range.end()), range.flow()));
@@ -221,10 +196,9 @@ SafeStringTaint TaintOfCharacters(const Decoded& aDecoded, Walk aWalk) {
   // What a decoder gives for the first bytes depends on those of the piece
   // before, and it leaves out a byte order mark. So the units count from the
   // end.
-  const int64_t shift =
-      int64_t(aDecoded.mLength) - aWalk.Finish(aDecoded.mIsStream);
+  const int64_t shift = int64_t(aLength) - aWalk.Finish(aStream);
   const auto place = [&](uint32_t aUnit) {
-    return uint32_t(std::clamp<int64_t>(shift + aUnit, 0, aDecoded.mLength));
+    return uint32_t(std::clamp<int64_t>(shift + aUnit, 0, aLength));
   };
   SafeStringTaint taint;
   uint32_t last = 0;
@@ -239,17 +213,6 @@ SafeStringTaint TaintOfCharacters(const Decoded& aDecoded, Walk aWalk) {
     }
   }
   return taint;
-}
-
-SafeStringTaint TaintOfText(const Decoded& aDecoded,
-                            const Encoding& aEncoding) {
-  if (aEncoding.IsSingleByte()) {
-    return aDecoded.mTaint.safeCopy();
-  }
-  return &aEncoding == UTF_8_ENCODING
-             ? TaintOfCharacters(aDecoded, Utf8Walk(aDecoded.mBytes))
-             : TaintOfCharacters(aDecoded,
-                                 DecodingWalk(aDecoded.mBytes, aEncoding));
 }
 
 // Null when this thread has none.
@@ -295,9 +258,7 @@ bool TaintedBytesRing::HoldsAnyOf(size_t aLength) const {
       [&](const Entry& aEntry) { return aEntry.mBytes.Length() >= aLength; });
 }
 
-SafeStringTaint TaintedBytesRing::TaintOfDecodedText(
-    Span<const uint8_t> aBytes, const Encoding& aEncoding, bool aStream,
-    uint32_t aDecodedLength) const {
+SafeStringTaint TaintedBytesRing::TaintOf(Span<const uint8_t> aBytes) const {
   for (size_t i = mEntries.Length(); i-- > 0;) {
     const Span<const uint8_t> kept(mEntries[i].mBytes);
     const SafeStringTaint& taint = mEntries[i].mTaint;
@@ -309,9 +270,7 @@ SafeStringTaint TaintedBytesRing::TaintOfDecodedText(
           range.begin() - std::min<size_t>(range.begin(), aBytes.Length() - 1));
       if (const Maybe<size_t> start =
               FindBytes(kept, aBytes, from, range.end())) {
-        const SafeStringTaint part =
-            taint.safeSubTaint(*start, *start + aBytes.Length());
-        return TaintOfText({aBytes, part, aStream, aDecodedLength}, aEncoding);
+        return taint.safeSubTaint(*start, *start + aBytes.Length());
       }
       searched = range.end();
     }
@@ -358,23 +317,6 @@ void RememberTaintedBinaryString(const nsAString& aBinary) {
   RememberTaintedBytes(bytes, aBinary.Taint());
 }
 
-SafeStringTaint TaintOfUtf8Bytes(Span<const uint8_t> aUtf8,
-                                 const StringTaint& aText) {
-  // Two ranges can share a character of two units.
-  Utf8Walk walk(aUtf8);
-  SafeStringTaint taint;
-  uint32_t last = 0;
-  for (const TaintRange& range : aText) {
-    const uint32_t begin = std::max(last, walk.StartOf(range.begin()));
-    const uint32_t end = walk.EndOf(range.end());
-    if (begin < end) {
-      taint.append(TaintRange(begin, end, range.flow()));
-      last = end;
-    }
-  }
-  return taint;
-}
-
 void TaintNewBytes(JSObject* aBytes, const StringTaint& aTaint) {
   if (aTaint.hasTaint()) {
     JS::SetTaintOfBytes(aBytes, SIZE_MAX, aTaint);
@@ -402,29 +344,42 @@ void TaintNewStreamedUtf8(JSObject* aBytes, const nsAString& aText,
         int64_t(Utf8Walk(bytes).Finish(false)) - (aText.Length() - keepsLast);
     SafeStringTaint text(aText.Taint(), more < 0 ? -more : 0, aText.Length());
     text.shift(0, more > 0 ? more : 0);
-    taint = TaintOfUtf8Bytes(bytes, text);
+    taint = TaintOfBytes({AsChars(bytes).data(), bytes.Length()}, text, 0,
+                         bytes.Length());
   }
   TaintNewBytes(aBytes, taint);
 }
 
-SafeStringTaint TaintOfDecodedText(JSObject* aObject,
-                                   Span<const uint8_t> aBytes,
-                                   const Encoding& aEncoding, bool aStream,
-                                   uint32_t aDecodedLength,
-                                   const JS::AutoRequireNoGC& aNoGC) {
+SafeStringTaint TaintOfPageBytes(JSObject* aObject, Span<const uint8_t> aBytes,
+                                 const JS::AutoRequireNoGC& aNoGC) {
   bool changed;
-  const SafeStringTaint own = JS::GetTaintOfBytes(aObject, &changed, aNoGC);
+  SafeStringTaint own = JS::GetTaintOfBytes(aObject, &changed, aNoGC);
   const TaintedBytesRing* ring = CurrentRing();
   if ((!own.hasTaint() || changed) && ring && aBytes.Length() >= 4 &&
       ring->HoldsAnyOf(aBytes.Length()) && !JS::AreBytesKnown(aObject, aNoGC)) {
-    SafeStringTaint found =
-        ring->TaintOfDecodedText(aBytes, aEncoding, aStream, aDecodedLength);
+    SafeStringTaint found = ring->TaintOf(aBytes);
     if (found.hasTaint()) {
       return found;
     }
   }
-  if (!own.hasTaint()) {
-    return SafeStringTaint();
+  return own;
+}
+
+SafeStringTaint TaintOfText(Span<const uint8_t> aBytes,
+                            const StringTaint& aTaint,
+                            const Encoding& aEncoding, bool aStream,
+                            uint32_t aLength) {
+  if (!aTaint.hasTaint() || aEncoding.IsSingleByte()) {
+    return aTaint.safeSubTaint(0, aLength);
   }
-  return TaintOfText({aBytes, own, aStream, aDecodedLength}, aEncoding);
+  return &aEncoding == UTF_8_ENCODING
+             ? TaintOfCharacters(Utf8Walk(aBytes), aTaint, aStream, aLength)
+             : TaintOfCharacters(DecodingWalk(aBytes, aEncoding), aTaint,
+                                 aStream, aLength);
+}
+
+void TaintBase64(nsAString& aText, uint32_t aFrom, const StringTaint& aBytes) {
+  SafeStringTaint taint(aBytes);
+  taint.toBase64();
+  aText.Taint().insert(aFrom, taint.safeSubTaint(0, aText.Length() - aFrom));
 }

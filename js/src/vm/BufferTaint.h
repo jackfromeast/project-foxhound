@@ -7,7 +7,6 @@
 #ifndef vm_BufferTaint_h
 #define vm_BufferTaint_h
 
-#include "mozilla/Atomics.h"
 #include "mozilla/Likely.h"
 #include "mozilla/Span.h"
 
@@ -101,18 +100,25 @@ class BufferTaintTable : public WeakObjectTable<UniquePtr<BufferTaint>> {
 // To be called when the bytes of |from| become those of |to|.
 void MoveTaintOfBytes(JSObject* from, JSObject* to);
 
-// Whether the table of any zone ever had an entry. Most pages never set it.
-extern mozilla::Atomic<bool, mozilla::Relaxed> BytesEverHadTaint;
-
 void CopyTaintOfBytesSlow(JSObject* target, size_t targetOffset,
                           JSObject* source, size_t sourceOffset, size_t length);
 
+// Asks no table, since nearly every page has bytes with taint somewhere. An
+// array has its flag beside the one for shared memory, which a copy reads too.
+template <typename Target, typename Source>
+MOZ_ALWAYS_INLINE bool EitherHasTaintEntry(const Target& target,
+                                           const Source& source) {
+  return MOZ_UNLIKELY(target->hasTaintEntry() || source->hasTaintEntry());
+}
+
 // To be called behind each copy of |length| bytes, from an object into another
 // one or within one. The offsets count the bytes that the objects show.
-inline void CopyTaintOfBytes(JSObject* target, size_t targetOffset,
-                             JSObject* source, size_t sourceOffset,
-                             size_t length) {
-  if (MOZ_UNLIKELY(BytesEverHadTaint)) {
+template <typename Target, typename Source>
+MOZ_ALWAYS_INLINE void CopyTaintOfBytes(const Target& target,
+                                        size_t targetOffset,
+                                        const Source& source,
+                                        size_t sourceOffset, size_t length) {
+  if (EitherHasTaintEntry(target, source)) {
     CopyTaintOfBytesSlow(target, targetOffset, source, sourceOffset, length);
   }
 }

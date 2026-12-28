@@ -27,8 +27,6 @@ using namespace js;
 
 template class js::WeakObjectTable<UniquePtr<BufferTaint>>;
 
-mozilla::Atomic<bool, mozilla::Relaxed> js::BytesEverHadTaint(false);
-
 // Of a piece that was written over in part, a rest that is shorter than this
 // can be equal by chance.
 static constexpr uint32_t kShortestRest = 4;
@@ -198,44 +196,66 @@ static OwnedBytes FindOwnedBytes(JSObject* obj) {
   return found;
 }
 
-// Null for nearly every buffer, and then without a look into the table.
+// False for nearly every buffer and every view. Else the table can have dropped
+// the entry since.
+static bool HasTaintEntry(JSObject* obj) {
+  if (auto* buffer = obj->maybeUnwrapIf<ArrayBufferObject>()) {
+    return buffer->hasTaintEntry();
+  }
+  auto* view = obj->maybeUnwrapIf<ArrayBufferViewObject>();
+  return view && view->hasTaintEntry();
+}
+
 static BufferTaint* LookupTaint(JSObject* owner) {
-  if (!owner || !BytesEverHadTaint) {
+  if (!owner || !HasTaintEntry(owner)) {
     return nullptr;
   }
-  BufferTaintTable& table = owner->zone()->bufferTaint();
-  if (owner->is<ArrayBufferObject>()
-          ? !owner->as<ArrayBufferObject>().hasTaintEntry()
-          : table.empty()) {
-    return nullptr;
-  }
-  auto* entry = table.lookup(owner);
+  auto* entry = owner->zone()->bufferTaint().lookup(owner);
   return entry ? entry->get() : nullptr;
 }
 
-static void PutTaint(JSObject* owner, UniquePtr<BufferTaint> taint) {
-  BytesEverHadTaint = true;
-  if (taint && owner->zone()->bufferTaint().put(owner, std::move(taint)) &&
-      owner->is<ArrayBufferObject>()) {
+static void TellViews(JSObject* owner) {
+  if (owner->is<ArrayBufferObject>()) {
+    owner->as<ArrayBufferObject>().setHasTaintedBytes();
+  } else {
+    owner->as<ArrayBufferViewObject>().noteTaintedBytes();
+  }
+}
+
+// Gives the entry, or null when it is out of memory.
+static BufferTaint* PutTaint(JSObject* owner, UniquePtr<BufferTaint> taint) {
+  BufferTaint* entry = taint.get();
+  if (!entry || !owner->zone()->bufferTaint().put(owner, std::move(taint))) {
+    return nullptr;
+  }
+  // A view has an entry only for taint, and a buffer also for known bytes.
+  if (owner->is<ArrayBufferObject>()) {
     owner->as<ArrayBufferObject>().setHasTaintEntry();
   }
-}
-
-// Null when it is out of memory.
-static BufferTaint* EnsureTaint(JSObject* owner) {
-  if (!LookupTaint(owner)) {
-    PutTaint(owner, MakeUnique<BufferTaint>(owner->zone()));
+  if (entry->hasTaint() || !owner->is<ArrayBufferObject>()) {
+    TellViews(owner);
   }
-  return LookupTaint(owner);
+  return entry;
 }
 
-static void SetTaint(const OwnedBytes& bytes, size_t offset, size_t length,
-                     const StringTaint& taint) {
-  if (taint.hasTaint() || LookupTaint(bytes.owner)) {
-    if (BufferTaint* entry = EnsureTaint(bytes.owner)) {
-      entry->replace(bytes.bytes().Subspan(offset, length),
-                     bytes.offset + offset, taint);
-    }
+static BufferTaint* PutNewTaint(JSObject* owner) {
+  return PutTaint(owner, MakeUnique<BufferTaint>(owner->zone()));
+}
+
+// |entry| is that of the owner, or null when it has none.
+static void SetTaint(const OwnedBytes& bytes, BufferTaint* entry, size_t offset,
+                     size_t length, const StringTaint& taint) {
+  if (!entry && taint.hasTaint()) {
+    entry = PutNewTaint(bytes.owner);
+  }
+  if (!entry) {
+    return;
+  }
+  const bool hadTaint = entry->hasTaint();
+  entry->replace(bytes.bytes().Subspan(offset, length), bytes.offset + offset,
+                 taint);
+  if (!hadTaint && entry->hasTaint()) {
+    TellViews(bytes.owner);
   }
 }
 
@@ -251,31 +271,22 @@ void js::MoveTaintOfBytes(JSObject* from, JSObject* to) {
 void js::CopyTaintOfBytesSlow(JSObject* target, size_t targetOffset,
                               JSObject* source, size_t sourceOffset,
                               size_t length) {
-  if (source->zone()->bufferTaint().empty() &&
-      target->zone()->bufferTaint().empty()) {
-    return;
-  }
   const OwnedBytes from = FindOwnedBytes(source);
   const OwnedBytes to = FindOwnedBytes(target);
   const BufferTaint* taintFrom = LookupTaint(from.owner);
-  if (!to.owner || length == 0 || !(taintFrom || LookupTaint(to.owner))) {
+  BufferTaint* taintTo = LookupTaint(to.owner);
+  if (!to.owner || length == 0 || (!taintFrom && !taintTo)) {
     return;
   }
   // Both can be the same object, and then the copy can have written over the
   // bytes that it took. The target has them.
   const BufferTaint::Bytes copied = to.bytes().Subspan(targetOffset, length);
   SafeStringTaint taint;
-  bool isKnown = false;
   if (taintFrom) {
     bool changed;
     taint = taintFrom->taintOf(copied, from.offset + sourceOffset, &changed);
-    isKnown = from.owner != to.owner && length == to.all.size() &&
-              taintFrom->isKnown(from.all, from.offset + sourceOffset, length);
   }
-  SetTaint(to, targetOffset, length, taint);
-  if (isKnown) {
-    JS::NoteKnownBytes(to.owner);
-  }
+  SetTaint(to, taintTo, targetOffset, length, taint);
 }
 
 bool js::HasTaintOfBytes(JSObject* obj) {
@@ -288,7 +299,8 @@ JS_PUBLIC_API void JS::SetTaintOfBytes(JSObject* obj, size_t length,
                                        const StringTaint& taint) {
   const OwnedBytes found = FindOwnedBytes(obj);
   if (found.owner) {
-    SetTaint(found, 0, std::min(length, found.length), taint);
+    SetTaint(found, LookupTaint(found.owner), 0, std::min(length, found.length),
+             taint);
   }
 }
 
@@ -308,16 +320,55 @@ void BufferTaintTable::makeRoomForOneWithoutTaint() {
   }
 }
 
+// Of the few bytes of an array that has no buffer. A short text is encoded in
+// some 60 ns, and mozilla::HashBytes() takes a good part of that.
+static uint32_t HashOfShortBytes(BufferTaint::Bytes bytes) {
+  constexpr size_t kWord = sizeof(uint64_t);
+  uint64_t hash = bytes.size();
+  const auto add = [&](const uint8_t* from, size_t length) {
+    uint64_t word = 0;
+    memcpy(&word, from, length);
+    hash = (hash ^ word) * 0x9E3779B97F4A7C15;
+    hash ^= hash >> 32;
+  };
+  size_t at = 0;
+  for (; at + kWord <= bytes.size(); at += kWord) {
+    add(bytes.data() + at, kWord);
+  }
+  if (at < bytes.size()) {
+    // The rest with some bytes in front of it, so that it is a whole word too.
+    if (bytes.size() >= kWord) {
+      add(bytes.data() + bytes.size() - kWord, kWord);
+    } else {
+      add(bytes.data(), bytes.size());
+    }
+  }
+  return uint32_t(hash);
+}
+
 JS_PUBLIC_API void JS::NoteKnownBytes(JSObject* obj) {
+  // First what an encoder gives for a short text.
+  if (obj->is<FixedLengthTypedArrayObject>()) {
+    auto& array = obj->as<FixedLengthTypedArrayObject>();
+    if (!array.hasBuffer()) {
+      array.setKnownBytes(
+          HashOfShortBytes({static_cast<uint8_t*>(array.dataPointerUnshared()),
+                            array.byteLength()}));
+      return;
+    }
+  }
   const OwnedBytes found = FindOwnedBytes(obj);
   if (!found.owner || found.length != found.all.size() ||
-      found.length > kMaxKnownBytes) {
+      found.length > kMaxKnownBytes ||
+      found.owner->is<ArrayBufferViewObject>()) {
     return;
   }
-  if (!LookupTaint(found.owner)) {
+  BufferTaint* entry = LookupTaint(found.owner);
+  if (!entry) {
     found.owner->zone()->bufferTaint().makeRoomForOneWithoutTaint();
+    entry = PutNewTaint(found.owner);
   }
-  if (BufferTaint* entry = EnsureTaint(found.owner)) {
+  if (entry) {
     entry->setKnown(found.all);
   }
 }
@@ -325,6 +376,11 @@ JS_PUBLIC_API void JS::NoteKnownBytes(JSObject* obj) {
 JS_PUBLIC_API bool JS::AreBytesKnown(JSObject* obj,
                                      const AutoRequireNoGC& nogc) {
   const OwnedBytes found = FindOwnedBytes(obj);
+  if (found.owner && found.owner->is<ArrayBufferViewObject>()) {
+    auto& view = found.owner->as<ArrayBufferViewObject>();
+    return view.hasKnownBytes() &&
+           view.hasKnownBytes(HashOfShortBytes(found.all));
+  }
   const BufferTaint* entry = LookupTaint(found.owner);
   return entry && entry->isKnown(found.all, found.offset, found.length);
 }

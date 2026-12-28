@@ -442,6 +442,21 @@ TEST(StringTaint, Base64MarksTheCharactersThatHoldABitOfTheRange)
   }
 }
 
+TEST(StringTaint, Base64OfNeighborsWithAFlowEach)
+{
+  SafeStringTaint taint;
+  for (uint32_t i = 0; i < 3; i++) {
+    taint.append(TaintRange(i, i + 1, TaintFlow(Source("source"))));
+  }
+  taint.toBase64();
+  ExpectWellFormed(taint);
+  // The first of two bytes keeps the character that both have a part of.
+  Ranges ranges = RangesOf(taint);
+  ASSERT_EQ(3u, ranges.size());
+  EXPECT_EQ(Ranges({{0, 2}, {2, 3}}), Ranges(ranges.begin(), ranges.end() - 1));
+  EXPECT_EQ(3u, ranges.back().first);
+}
+
 TEST(StringTaint, ExtendAddsAnOperationToEveryRange)
 {
   SafeStringTaint taint = MultiRange(2, 4);

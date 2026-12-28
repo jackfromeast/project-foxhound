@@ -4,6 +4,7 @@
 
 #include "BodyConsumer.h"
 
+#include "js/friend/BufferTaint.h"
 #include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/ReflectionData.h"
 
@@ -654,6 +655,35 @@ Maybe<SafeStringTaint> BodyConsumer::SearchAnswer(Span<const uint8_t> aBytes) {
   return Some(std::move(taint));
 }
 
+// Foxhound: a text of a Blob is an input where the page put one, and not only
+// an answer. Both are walked once, since a Blob can have a range for each text
+// of a large JSON.
+static SafeStringTaint TaintWithOwn(const StringTaint& aTaint,
+                                    const StringTaint& aOwn) {
+  SafeStringTaint merged;
+  auto below = aTaint.begin();
+  uint32_t at = 0;
+  const auto appendUpTo = [&](uint32_t aEnd) {
+    for (; below != aTaint.end() && below->begin() < aEnd; below++) {
+      const uint32_t begin = std::max(at, below->begin());
+      const uint32_t end = std::min(aEnd, below->end());
+      if (begin < end) {
+        merged.append(TaintRange(begin, end, below->flow()));
+      }
+      if (below->end() > aEnd) {
+        break;
+      }
+    }
+  };
+  for (const TaintRange& range : aOwn) {
+    appendUpTo(range.begin());
+    merged.append(range);
+    at = range.end();
+  }
+  appendUpTo(UINT32_MAX);
+  return merged;
+}
+
 /*
  * ContinueConsumeBody() is to be called on the target thread whenever the
  * final result of the fetch is known. The fetch promise is resolved or
@@ -715,6 +745,13 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
 
   JS_SetFallbackTaintLocation(cx, mTaintLocation);
 
+  // Foxhound: by bytes, when all of the body is that Blob.
+  SafeStringTaint blobTaint;
+  if (mBodyBlobImpl &&
+      mBodyBlobImpl->GetSize(IgnoreErrors()) == aResultLength) {
+    blobTaint = mBodyBlobImpl->Taint();
+  }
+
   switch (mConsumeType) {
     case ConsumeType::ArrayBuffer: {
       const Maybe<SafeStringTaint> taint =
@@ -725,6 +762,9 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
       if (!error.Failed()) {
         if (taint) {
           TaintNewBytes(arrayBuffer, *taint);
+        }
+        if (blobTaint.hasTaint()) {
+          JS::SetTaintOfBytes(arrayBuffer, SIZE_MAX, blobTaint);
         }
         JS::Rooted<JS::Value> val(cx, JS::ObjectValue(*arrayBuffer));
         localPromise->MaybeResolve(val);
@@ -744,6 +784,9 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
       if (!error.Failed()) {
         if (taint) {
           TaintNewBytes(bytes, *taint);
+        }
+        if (blobTaint.hasTaint()) {
+          JS::SetTaintOfBytes(bytes, SIZE_MAX, blobTaint);
         }
         JS::Rooted<JS::Value> val(cx, JS::ObjectValue(*bytes));
         localPromise->MaybeResolve(val);
@@ -767,11 +810,17 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
       nsString decoded;
       if (NS_SUCCEEDED(
               BodyUtil::ConsumeText(aResultLength, resultPtr.get(), decoded))) {
+        const SafeStringTaint own =
+            TaintOfText(Span(resultPtr.get(), aResultLength), blobTaint,
+                        *UTF_8_ENCODING, false, decoded.Length());
         if (mConsumeType == ConsumeType::Text) {
           MarkTaintSource(decoded, "fetch.text()",
                           NS_ConvertUTF8toUTF16(mInitialURL));
           if (MOZ_UNLIKELY(mReflectionData)) {
             ScanReflections(Span<const char16_t>(decoded), decoded.Taint());
+          }
+          if (own.hasTaint()) {
+            decoded.AssignTaint(TaintWithOwn(decoded.Taint(), own));
           }
           localPromise->MaybeResolve(decoded);
         } else {
@@ -779,6 +828,9 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
                           NS_ConvertUTF8toUTF16(mInitialURL));
           if (MOZ_UNLIKELY(mReflectionData)) {
             ScanReflections(Span<const char16_t>(decoded), decoded.Taint());
+          }
+          if (own.hasTaint()) {
+            decoded.AssignTaint(TaintWithOwn(decoded.Taint(), own));
           }
           JS::Rooted<JS::Value> json(cx);
           BodyUtil::ConsumeJson(cx, &json, decoded, error);

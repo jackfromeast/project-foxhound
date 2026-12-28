@@ -39,6 +39,7 @@
 #include "jit/TrampolineNatives.h"
 #include "js/Conversions.h"
 #include "js/experimental/TypedData.h"  // JS_GetArrayBufferViewType, JS_GetTypedArray{Length,ByteOffset,ByteLength}, JS_IsTypedArrayObject
+#include "js/friend/BufferTaint.h"
 #include "js/friend/ErrorMessages.h"    // js::GetErrorMessage, JSMSG_*
 #include "js/PropertySpec.h"
 #include "js/ScalarType.h"  // JS::Scalar::Type
@@ -133,7 +134,7 @@ static bool IsUint8ArrayObject(HandleValue v) {
 static inline void CopyTaintOfElements(TypedArrayObject* target, size_t offset,
                                        TypedArrayObject* source,
                                        size_t sourceOffset, size_t length) {
-  if (MOZ_UNLIKELY(BytesEverHadTaint) &&
+  if (EitherHasTaintEntry(target, source) &&
       CanUseBitwiseCopy(target->type(), source->type())) {
     const size_t size = target->bytesPerElement();
     CopyTaintOfBytesSlow(target, offset * size, source, sourceOffset * size,
@@ -198,9 +199,18 @@ bool TypedArrayObject::ensureHasBuffer(JSContext* cx,
   // Attaching the first view to an array buffer is infallible.
   MOZ_ALWAYS_TRUE(buffer->addView(cx, tarray));
 
+  bool isKnown = false;
+  if (MOZ_UNLIKELY(tarray->hasKnownBytes())) {
+    JS::AutoCheckCannotGC nogc;
+    isKnown = JS::AreBytesKnown(tarray, nogc);
+  }
+
   tarray->setFixedSlot(TypedArrayObject::BUFFER_SLOT, ObjectValue(*buffer));
 
   MoveTaintOfBytes(tarray, buffer);
+  if (isKnown) {
+    JS::NoteKnownBytes(buffer);
+  }
 
   return true;
 }
@@ -1891,7 +1901,7 @@ static inline bool SetFromTypedArray(TypedArrayObject* target,
         target, targetLength, source, sourceLength, offset, sourceOffset);
   }
   // Asked before the copy, so that one without taint keeps no value for later.
-  if (MOZ_UNLIKELY(BytesEverHadTaint)) {
+  if (EitherHasTaintEntry(target, source)) {
     return SetFromTypedArrayWithTaint<T>(target, targetLength, source,
                                          sourceLength, offset, sourceOffset);
   }

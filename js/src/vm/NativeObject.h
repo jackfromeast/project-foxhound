@@ -207,6 +207,10 @@ class ObjectElements {
     // non-writable length; never present for non-arrays.
     NONWRITABLE_ARRAY_LENGTH = 0x2,
 
+    // Foxhound, for TypedArrays only: the zone can have taint for the bytes of
+    // this TypedArray (vm/BufferTaint.h). Never set beside SHARED_MEMORY.
+    TAINTED_BYTES = 0x4,
+
     // For TypedArrays only: this TypedArray's storage is mapping shared
     // memory.  This is a static property of the TypedArray, set when it
     // is created and never changed.
@@ -354,6 +358,14 @@ class ObjectElements {
         capacity(capacity),
         length(length) {}
 
+  enum class TaintedBytes { HasTaint };
+
+  constexpr ObjectElements(uint32_t capacity, uint32_t length, TaintedBytes)
+      : flags(TAINTED_BYTES),
+        initializedLength(0),
+        capacity(capacity),
+        length(length) {}
+
   HeapSlot* elements() {
     return reinterpret_cast<HeapSlot*>(uintptr_t(this) +
                                        sizeof(ObjectElements));
@@ -368,6 +380,7 @@ class ObjectElements {
   }
 
   bool isSharedMemory() const { return flags & SHARED_MEMORY; }
+  bool hasTaintedBytes() const { return flags & TAINTED_BYTES; }
 
   uint32_t getInitializedLength() const { return initializedLength; }
 
@@ -537,9 +550,12 @@ class alignas(HeapSlot) ObjectSlots {
  * Shared singletons for objects with no elements.
  * emptyObjectElementsShared is used only for TypedArrays, when the TA
  * maps shared memory.
+ * Foxhound: emptyObjectElementsTainted is used only for TypedArrays whose bytes
+ * have taint.
  */
 extern HeapSlot* const emptyObjectElements;
 extern HeapSlot* const emptyObjectElementsShared;
+extern HeapSlot* const emptyObjectElementsTainted;
 
 /*
  * Shared singletons for objects with no dynamic slots.
@@ -623,7 +639,8 @@ inline bool IsNativeObjectDynamicSlots(HeapSlot* slots) {
 
 inline bool IsNativeObjectEmptyElements(HeapSlot* elements) {
   return elements == emptyObjectElements ||
-         elements == emptyObjectElementsShared;
+         elements == emptyObjectElementsShared ||
+         elements == emptyObjectElementsTainted;
 }
 
 inline bool IsNativeObjectFixedElements(HeapSlot* elements) {
@@ -792,6 +809,16 @@ class NativeObject : public JSObject {
   void setIsSharedMemory() {
     MOZ_ASSERT(elements_ == emptyObjectElements);
     elements_ = emptyObjectElementsShared;
+  }
+
+  // Foxhound: the same for TypedArrays whose bytes got taint, so that a copy of
+  // plain bytes learns it from what it reads anyway. Not for a DataView, which
+  // can have elements of its own.
+  void setHasTaintedBytes() {
+    MOZ_ASSERT(!canHaveNonEmptyElements());
+    MOZ_ASSERT(elements_ == emptyObjectElements ||
+               elements_ == emptyObjectElementsTainted);
+    elements_ = emptyObjectElementsTainted;
   }
 
   static inline NativeObject* create(JSContext* cx, gc::AllocKind kind,

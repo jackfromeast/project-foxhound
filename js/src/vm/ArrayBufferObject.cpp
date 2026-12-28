@@ -3320,6 +3320,20 @@ size_t ArrayBufferObject::objectMoved(JSObject* obj, JSObject* old) {
   return 0;
 }
 
+void ArrayBufferObject::setHasTaintedBytes() {
+  if (JSObject* view = firstView()) {
+    view->as<ArrayBufferViewObject>().noteTaintedBytes();
+  }
+  auto& innerViews = ObjectRealm::get(this).innerViews.get();
+  if (InnerViewTable::ViewVector* views =
+          innerViews.maybeViewsUnbarriered(this)) {
+    AutoTouchingGrayThings tgt;
+    for (auto& view : *views) {
+      view->noteTaintedBytes();
+    }
+  }
+}
+
 JSObject* ArrayBufferObject::firstView() {
   return getFixedSlot(FIRST_VIEW_SLOT).isObject()
              ? &getFixedSlot(FIRST_VIEW_SLOT).toObject()

@@ -15,6 +15,9 @@
 #include "js/StructuredClone.h"
 #include "jsapi-tests/tests.h"
 
+#include "vm/ArrayBufferObject.h"
+#include "vm/ArrayBufferViewObject.h"
+
 #include "vm/JSContext-inl.h"
 
 // Foxhound: the taint of the bytes of a buffer, see js/friend/BufferTaint.h.
@@ -92,6 +95,24 @@ class BufferTaintTest : public jsapitest::RuntimeTest {
     }
     JS::AutoCheckCannotGC nogc;
     return JS::AreBytesKnown(&value.toObject(), nogc);
+  }
+
+  bool hasEntry(const char* code) {
+    JS::RootedValue value(cx);
+    if (!evaluate(code, __FILE__, __LINE__, &value) || !value.isObject()) {
+      return false;
+    }
+    JSObject& obj = value.toObject();
+    return obj.is<js::ArrayBufferObject>()
+               ? obj.as<js::ArrayBufferObject>().hasTaintEntry()
+               : obj.as<js::ArrayBufferViewObject>().hasTaintEntry();
+  }
+
+  js::ArrayBufferViewObject* view(const char* code) {
+    JS::RootedValue value(cx);
+    return evaluate(code, __FILE__, __LINE__, &value)
+               ? &value.toObject().as<js::ArrayBufferViewObject>()
+               : nullptr;
   }
 
   bool noteKnown(const char* name) {
@@ -191,10 +212,11 @@ BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_ManyKnownBuffers) {
   constexpr uint32_t kMost = js::BufferTaintTable::kMaxAddedWithoutTaint;
   CHECK(makeArray("a", 24, {{4, 12, "one"}}));
 
-  // All of them live.
+  // All of them live, and long enough to have a buffer, which notes nothing in
+  // itself.
   JS::RootedVector<JSObject*> arrays(cx);
   for (uint32_t i = 0; i <= kMost; i++) {
-    JSObject* array = JS_NewUint8Array(cx, 24);
+    JSObject* array = JS_NewUint8Array(cx, 200);
     CHECK(array && arrays.append(array));
     if (i == kMost) {
       CHECK_EQUAL(table.count(), kMost + 1);
@@ -320,14 +342,16 @@ BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_Copies) {
                     "4-12 one, 12-16 two"));
   }
 
-  // A copy of all bytes that are known is known too.
-  EXEC("var clean = new Uint8Array(50).fill(97);");
-  CHECK(noteKnown("clean"));
-  CHECK(isKnown("clean.slice()"));
-  CHECK(isKnown("clean.slice(3, 9)"));
-  CHECK(!isKnown("changed(new Uint8Array(60), to => to.set(clean))"));
-  EXEC("clean[1] = 0;");
-  CHECK(!isKnown("clean.slice()"));
+  // A copy of known bytes is not known, so that a plain one asks for nothing.
+  // At worst its bytes are looked for among those of the inputs.
+  for (const uint32_t length : {50u, 500u}) {
+    CHECK(makeArray("clean", length, {}));
+    CHECK(noteKnown("clean"));
+    CHECK(isKnown("clean"));
+    CHECK(!isKnown("clean.slice()"));
+    CHECK(!hasEntry("clean"));
+    CHECK(!hasEntry("clean.slice()"));
+  }
   return true;
 }
 END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_Copies)
@@ -431,3 +455,232 @@ bool clone(const char* code) {
   return JS_SetProperty(cx, global, "cloned", cloned);
 }
 END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_Clones)
+
+// A plain copy asks the flags of both objects and not the table of the zone,
+// since nearly every page has marked bytes somewhere.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_FlagOfPlainBytes) {
+  for (const uint32_t length : {24u, 4000u}) {
+    CHECK(makeArray("marked", length, {{4, 12, "one"}}));
+    CHECK(makeArray("plain", length, {}));
+    CHECK(hasEntry("marked"));
+    CHECK(!hasEntry("plain"));
+    EXEC(
+        "var others = [plain.slice(), new Uint8Array(plain), plain.map(x => x),"
+        "              Uint8Array.from(plain)];"
+        "plain.set(others[0]); plain.copyWithin(2, 4, 8);"
+        "others[0].set(marked.subarray(20));"
+        "plain.set(others[1].subarray(0, 8), 8);");
+    CHECK(!hasEntry("plain"));
+    for (const char* other :
+         {"others[1]", "others[2]", "others[3]", "plain.buffer"}) {
+      CHECK(!hasEntry(other));
+    }
+    EXEC("plain.set(marked.subarray(4, 8), 1);");
+    CHECK(hasEntry("plain"));
+    CHECK(checkRanges("plain", "1-5 one"));
+  }
+  return true;
+}
+
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_FlagOfPlainBytes)
+
+// Each view of a buffer has the flag, also one that was there before the taint
+// or comes behind it. It stands in the place of the empty elements, so the
+// engine must still know these as such when it moves the object.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_FlagOfEachView) {
+  CHECK(makeArray("plain", 100, {}));
+  CHECK(makeArray("marked", 24, {{4, 12, "one"}}));
+  EXEC(
+      "var views = [new Uint8Array(plain.buffer, 8),"
+      "             new Uint16Array(plain.buffer, 0, 4)];");
+  CHECK(!hasEntry("plain") && !hasEntry("views[0]"));
+  EXEC("views[0].set(marked); views.push(plain.subarray(50));");
+  for (const char* view : {"plain", "views[0]", "views[1]", "views[2]"}) {
+    CHECK(hasEntry(view));
+  }
+  CHECK(checkRanges("plain", "12-20 one"));
+
+  // An array without a buffer object, which then gets one.
+  CHECK(!view("marked")->hasBuffer());
+  EXEC("var later = new Uint8Array(marked.buffer, 4, 8);");
+  CHECK(view("marked")->hasBuffer());
+  CHECK(hasEntry("marked") && hasEntry("later"));
+  CHECK(checkRanges("later", "0-8 one"));
+
+  for (const JS::GCOptions options :
+       {JS::GCOptions::Normal, JS::GCOptions::Shrink}) {
+    cx->runtime()->gc.minorGC(JS::GCReason::API);
+    JS::PrepareForFullGC(cx);
+    JS::NonIncrementalGC(cx, options, JS::GCReason::API);
+    for (const char* name : {"plain", "marked", "later", "views[2]"}) {
+      CHECK(hasEntry(name));
+      CHECK(!view(name)->hasDynamicElements());
+      CHECK(view(name)->hasEmptyElements());
+    }
+    CHECK(checkRanges("plain", "12-20 one"));
+    CHECK(checkRanges("later", "0-8 one"));
+  }
+  EXEC(
+      "if (marked.map(x => x).length !== 24 || marked.indexOf(98) !== 1 ||"
+      "    Object.keys(marked).length !== 24 || Object.isFrozen(marked))"
+      "  throw 'wrong';");
+  return true;
+}
+
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_FlagOfEachView)
+
+// Views that compiled code makes behind the taint, and what becomes of the flag
+// when a buffer goes away or gets another place.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_FlagOfViewsInLoops) {
+  CHECK(makeArray("marked", 100, {{0, 100, "one"}}));
+  EXEC(
+      "function make(whole, i) {"
+      "  switch (i & 3) {"
+      "    case 0: return new Uint8Array(whole.buffer, i & 31, 16);"
+      "    case 1: return whole.subarray(i & 31, 50);"
+      "    case 2: return new Uint8Array(whole.buffer.slice(i & 31));"
+      "    default: return new Uint8Array(whole);"
+      "  }"
+      "}"
+      "function copies(whole, rounds) {"
+      "  const last = [];"
+      "  for (let i = 0; i < rounds; i++) {"
+      "    const view = make(whole, i), copy = new Uint8Array(100);"
+      "    copy.set(view, 0);"
+      "    last[i & 7] = {view, copy};"
+      "  }"
+      "  return last;"
+      "}"
+      "var plain = Uint8Array.from(marked);"
+      "var ofPlain = copies(plain, 20000), ofMarked = copies(marked, 20000);");
+  for (int i = 0; i < 8; i++) {
+    const std::string at = "[" + std::to_string(i) + "]";
+    CHECK(hasEntry(("ofMarked" + at + ".view").c_str()));
+    CHECK(hasEntry(("ofMarked" + at + ".copy").c_str()));
+    CHECK(checkRanges(("ofMarked" + at + ".copy.subarray(0, 16)").c_str(),
+                      "0-16 one"));
+    CHECK(!hasEntry(("ofPlain" + at + ".view").c_str()));
+    CHECK(!hasEntry(("ofPlain" + at + ".copy").c_str()));
+  }
+
+  EXEC("var old = marked, moved = marked.buffer.transfer(200);");
+  CHECK(hasEntry("moved") && hasEntry("new Uint8Array(moved, 50)"));
+  CHECK(checkRanges("moved", "0-100 one"));
+  EXEC("if (old.length !== 0) throw 'not detached';");
+  EXEC("var wrong; try { plain.set(old); } catch (e) { wrong = e; }");
+  CHECK(!hasEntry("plain"));
+
+  EXEC(
+      "var resizable = new ArrayBuffer(10, {maxByteLength: 200});"
+      "var tracking = new Uint8Array(resizable);"
+      "tracking.set(new Uint8Array(moved, 0, 10)); resizable.resize(150);");
+  CHECK(hasEntry("tracking"));
+  CHECK(checkRanges("tracking", "0-10 one"));
+  return true;
+}
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_FlagOfViewsInLoops)
+
+// A short array has no buffer yet and keeps the hash of its known bytes itself,
+// in the place that tells whether its length is pinned.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_KnownBytesOfShortArrays) {
+  CHECK(makeArray("a", 24, {}));
+  const uint32_t entries = cx->zone()->bufferTaint().count();
+  CHECK(!isKnown("a"));
+  CHECK(noteKnown("a"));
+  CHECK(isKnown("a"));
+  CHECK(!view("a")->hasBuffer());
+  CHECK(!hasEntry("a"));
+  CHECK_EQUAL(cx->zone()->bufferTaint().count(), entries);
+
+  JS::RootedObject a(cx, view("a"));
+  for (const bool pin : {true, false, true}) {
+    CHECK(JS::PinArrayBufferOrViewLength(a, pin));
+    CHECK(!JS::PinArrayBufferOrViewLength(a, pin));
+    CHECK_EQUAL(view("a")->isLengthPinned(), pin);
+    CHECK(isKnown("a"));
+  }
+  // The engine's own code looks at that place too.
+  EXEC(
+      "if (a.map(x => x).length !== 24 || a.indexOf(98) !== 1 ||"
+      "    a.toSorted().length !== 24 || a.byteOffset !== 0) throw 'wrong';");
+  EXEC("var before = a[3]; a[3] = 0;");
+  CHECK(!isKnown("a"));
+  EXEC("a[3] = before;");
+  CHECK(isKnown("a"));
+
+  // Taint beside it, and then a buffer, which knows both.
+  CHECK(taint(a, 24, {{4, 12, "one"}}));
+  CHECK(isKnown("a"));
+  EXEC("a.buffer;");
+  CHECK(view("a")->hasBuffer());
+  CHECK(view("a")->isLengthPinned());
+  CHECK(isKnown("a"));
+  CHECK(checkRanges("a", "4-12 one"));
+  CHECK(JS::PinArrayBufferOrViewLength(a, false));
+
+  // Bytes that the page changed before are not known behind it.
+  CHECK(makeArray("changed", 24, {}));
+  CHECK(noteKnown("changed"));
+  EXEC("changed[0] = 0; changed.buffer;");
+  CHECK(!isKnown("changed"));
+  return true;
+}
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_KnownBytesOfShortArrays)
+
+// A DataView is a plain object beside its bytes, so it can have elements of its
+// own, which must outlive a mark on the buffer. A typed array never has any.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_ElementsOfADataView) {
+  EXEC(
+      "function own(object) {"
+      "  for (let i = 0; i < 20; i++) object[i] = 'text ' + i;"
+      "  object.name = 'a name';"
+      "  return object;"
+      "}"
+      "function check(object) {"
+      "  for (let i = 0; i < 20; i++)"
+      "    if (object[i] !== 'text ' + i) throw 'lost ' + i;"
+      "  if (object.name !== 'a name' || Object.keys(object).length !== 21)"
+      "    throw 'lost a name';"
+      "}"
+      "class View extends DataView {}");
+  for (const uint32_t length : {24u, 4000u}) {
+    CHECK(makeArray("a", length, {}));
+    CHECK(makeArray("marked", 24, {{4, 12, "one"}}));
+    EXEC(
+        "var before = [own(new DataView(a.buffer)), own(new View(a.buffer, 4)),"
+        "              Object.freeze(own(new DataView(a.buffer)))];"
+        "a.set(marked);"
+        "var after = [own(new DataView(a.buffer)), own(new View(a.buffer, 4))];"
+        "a.set(marked, 0);");
+    for (const JS::GCOptions options :
+         {JS::GCOptions::Normal, JS::GCOptions::Shrink}) {
+      EXEC("[...before, ...after].forEach(check);");
+      CHECK(checkRanges("before[0]", "4-12 one"));
+      CHECK(checkRanges("after[1]", "0-8 one"));
+      cx->runtime()->gc.minorGC(JS::GCReason::API);
+      JS::PrepareForFullGC(cx);
+      JS::NonIncrementalGC(cx, options, JS::GCReason::API);
+    }
+    EXEC(
+        "[...before, ...after].forEach(check);"
+        "after[0][20] = 'one more';"
+        "if (after[0][20] !== 'one more' || !Object.isFrozen(before[2]))"
+        "  throw 'wrong';");
+  }
+
+  // What the page gives a typed array under a number is a byte or nothing, and
+  // other names are no elements.
+  EXEC(
+      "class Bytes extends Uint8Array {}"
+      "var mine = new Bytes(24); mine.name = 'a name'; mine[30] = 1;"
+      "mine['-0'] = 1; mine['1.5'] = 1; mine.set(marked);"
+      "Object.preventExtensions(mine); mine.set(marked);"
+      "var none = Object.freeze(new Uint8Array(marked.buffer, 0, 0));"
+      "if (mine.name !== 'a name' || Object.keys(mine).length !== 25 ||"
+      "    Object.isExtensible(mine) || !Object.isFrozen(none))"
+      "  throw 'wrong';");
+  CHECK(hasEntry("mine") && hasEntry("none"));
+  CHECK(checkRanges("mine", "4-12 one"));
+  return true;
+}
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_ElementsOfADataView)

@@ -4,6 +4,7 @@
 
 #include "mozilla/dom/TextEncoder.h"
 
+#include "TaintUTF8.h"
 #include "js/friend/BufferTaint.h"
 #include "mozilla/ErrorResult.h"
 #include "mozilla/dom/TaintedBytes.h"
@@ -17,7 +18,8 @@ void TextEncoder::Encode(JSContext* aCx, JS::Handle<JSObject*> aObj,
                          ErrorResult& aRv) {
   JSAutoRealm ar(aCx, aObj);
   const auto bytes = AsBytes(Span(aUtf8String));
-  const SafeStringTaint taint = TaintOfUtf8Bytes(bytes, aUtf8String.Taint());
+  const SafeStringTaint taint =
+      TaintOfBytes(aUtf8String, aUtf8String.Taint(), 0, aUtf8String.Length());
   RememberTaintedBytes(bytes, taint);
   JSObject* outView = Uint8Array::Create(aCx, aUtf8String, aRv);
   if (aRv.Failed()) {
@@ -40,8 +42,9 @@ void TextEncoder::EncodeInto(JSContext* aCx, JS::Handle<JSString*> aSrc,
         auto partial = JS_EncodeStringToUTF8BufferPartial(
             aCx, aSrc, AsWritableChars(aData));
         if (partial) {
-          taint = TaintOfUtf8Bytes(aData.To(std::get<1>(*partial)),
-                                   JS_GetStringTaint(aSrc));
+          const size_t written = std::get<1>(*partial);
+          taint = TaintOfBytes({AsChars(aData).data(), written},
+                               JS_GetStringTaint(aSrc), 0, written);
         }
         return partial;
       });

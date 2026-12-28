@@ -29,10 +29,11 @@ nsresult BlobSet::AppendVoidPtr(const void* aData, uint32_t aLength) {
   return AppendBlobImpl(blobImpl);
 }
 
-nsresult BlobSet::AppendVector(Vector<uint8_t>&& aData) {
+nsresult BlobSet::AppendVector(Vector<uint8_t>&& aData,
+                               const StringTaint& aTaint) {
   size_t length = aData.length();
-  RefPtr<BlobImpl> blobImpl =
-      new MemoryBlobImpl(aData.extractOrCopyRawBuffer(), length, u""_ns);
+  RefPtr<BlobImpl> blobImpl = new MemoryBlobImpl(aData.extractOrCopyRawBuffer(),
+                                                 length, u""_ns, aTaint);
   return AppendBlobImpl(blobImpl);
 }
 

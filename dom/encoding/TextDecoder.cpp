@@ -106,9 +106,9 @@ void TextDecoderCommon::DecodeWithTaint(JSObject* aObject,
                                         const JS::AutoRequireNoGC& aNoGC) {
   DecodeNative(aInput, aStream, aOutDecodedString, aRv);
   if (!aRv.Failed()) {
-    aOutDecodedString.AssignTaint(
-        TaintOfDecodedText(aObject, aInput, *mDecoder->Encoding(), aStream,
-                           aOutDecodedString.Length(), aNoGC));
+    aOutDecodedString.AssignTaint(TaintOfText(
+        aInput, TaintOfPageBytes(aObject, aInput, aNoGC), *mDecoder->Encoding(),
+        aStream, aOutDecodedString.Length()));
     MarkTaintOperation(aOutDecodedString, aName);
   }
 }

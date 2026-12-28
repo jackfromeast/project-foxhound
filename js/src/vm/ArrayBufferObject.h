@@ -624,6 +624,9 @@ class ArrayBufferObject : public ArrayBufferObjectMaybeShared {
   bool hasTaintEntry() const { return flags() & HAS_TAINT_ENTRY; }
   void setHasTaintEntry() { setFlags(flags() | HAS_TAINT_ENTRY); }
 
+  // Foxhound: tells the views that the entry has taint.
+  void setHasTaintedBytes();
+
   // Only WASM and asm.js buffers have a non-undefined [[ArrayBufferDetachKey]].
   //
   // https://tc39.es/ecma262/#sec-properties-of-the-arraybuffer-instances

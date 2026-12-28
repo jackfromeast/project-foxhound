@@ -2518,7 +2518,21 @@ static bool str_toWellFormed(JSContext* cx, unsigned argc, Value* vp) {
   if (!IsStringWellFormedUnicode(cx, str, &isWellFormedUpTo)) {
     return false;
   }
+  // Foxhound: a replacement stands at the place of its character, so the ranges
+  // stay as they are.
+  SafeStringTaint taint(str->taint());
+  if (taint.hasTaint()) {
+    taint.extend(TaintOperationFromContext(cx, "toWellFormed", str));
+  }
   if (isWellFormedUpTo == len) {
+    if (taint.hasTaint()) {
+      // Foxhound: a copy, since the text is the page's own.
+      str = NewDependentString(cx, str, 0, len);
+      if (!str) {
+        return false;
+      }
+      str->setTaint(cx, taint);
+    }
     args.rval().setString(str);
     return true;
   }
@@ -2553,6 +2567,9 @@ static bool str_toWellFormed(JSContext* cx, unsigned argc, Value* vp) {
   JSString* result = newChars.toStringDontDeflateNonStatic<CanGC>(cx, len);
   if (!result) {
     return false;
+  }
+  if (taint.hasTaint()) {
+    result->setTaint(cx, taint);
   }
 
   // Step 7. Return result.

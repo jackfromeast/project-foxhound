@@ -14,6 +14,7 @@
 #include <algorithm>
 
 #include "jsapi.h"
+#include "jstaint.h"
 
 #include "builtin/SelfHostingDefines.h"
 #include "frontend/FrontendContext.h"  // AutoReportFrontendContext
@@ -1383,6 +1384,17 @@ template <typename CharT>
   return EncodeForRegExpEscape(cx, chars, sb);
 }
 
+// Foxhound: how many characters of |escaped| stand for one of the text, from
+// |place| on. A backslash of the text itself is escaped too.
+static uint32_t LengthOfRegExpEscape(const JSLinearString* escaped,
+                                     uint32_t place) {
+  if (escaped->latin1OrTwoByteChar(place) != '\\') {
+    return 1;
+  }
+  const char16_t kind = escaped->latin1OrTwoByteChar(place + 1);
+  return kind == 'x' ? 4 : kind == 'u' ? 6 : 2;
+}
+
 /**
  * RegExp.escape ( S )
  *
@@ -1409,14 +1421,23 @@ static bool regexp_escape(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   // Return the input string if no escape sequences were added.
-  if (sb.empty()) {
-    args.rval().setString(string);
-    return true;
+  Rooted<JSLinearString*> result(cx, string);
+  if (!sb.empty()) {
+    result = sb.finishString();
+  } else if (string->isTainted()) {
+    // Foxhound: a copy has the step, since the text is the page's own.
+    result = NewDependentString(cx, string, 0, string->length());
   }
-
-  auto* result = sb.finishString();
   if (!result) {
     return false;
+  }
+  if (string->isTainted()) {
+    SafeStringTaint taint = TaintOfEscapedText(
+        string->taint(), string->length(), [&](uint32_t place) {
+          return LengthOfRegExpEscape(result, place);
+        });
+    taint.extend(TaintOperationFromContext(cx, "RegExp.escape", string));
+    result->setTaint(cx, taint);
   }
 
   args.rval().setString(result);

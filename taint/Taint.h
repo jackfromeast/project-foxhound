@@ -1082,6 +1082,31 @@ class SafeStringTaint : public StringTaint {
   }
 };
 
+// The taint of a text of |length| characters behind an escaper, which writes one
+// or more characters for each of them. |lengthAt| gives how many these are, by
+// their place in the new text.
+template <typename LengthAt>
+SafeStringTaint TaintOfEscapedText(const StringTaint& taint, uint32_t length,
+                                   LengthAt&& lengthAt) {
+  SafeStringTaint result;
+  uint32_t index = 0;
+  uint32_t place = 0;
+  const auto placeOf = [&](uint32_t character) {
+    for (; index < std::min(character, length); index++) {
+      place += lengthAt(place);
+    }
+    return place;
+  };
+  for (const TaintRange& range : taint) {
+    const uint32_t begin = placeOf(range.begin());
+    const uint32_t end = placeOf(range.end());
+    if (begin < end) {
+      result.append(TaintRange(begin, end, range.flow()));
+    }
+  }
+  return result;
+}
+
 inline SafeStringTaint StringTaint::safeCopy() const {
   return SafeStringTaint(*this);
 }

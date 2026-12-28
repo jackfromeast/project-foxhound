@@ -1,0 +1,109 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that CSS.escape keeps the marks of its text</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const input = (text, source = "location.hash") => String.tainted(text, source);
+      const stepsOf = ({flow}) => flow.map(({operation}) => operation).filter((step) => step !== "function");
+
+      // What is marked, by its source. The newest step has to be the call.
+      function marksOf(text) {
+        return Array.from(text.taint, (range) => {
+          const steps = stepsOf(range);
+          is(steps.filter((step) => step === "CSS.escape").length, 1, "the call is one step");
+          is(steps[0], "CSS.escape", "and the newest one");
+          return `${range.begin}-${range.end} ${steps.at(-1)}`;
+        }).join();
+      }
+
+      // The text, what comes out, and its marks.
+      const CASES = [
+        () => [input("value"), "value", "0-5 location.hash"],
+        () => [input("1a"), "\\31 a", "0-5 location.hash"],
+        () => ["a" + input("1 b") + "c", "a1\\ bc", "1-5 location.hash"],
+        () => [input("-"), "\\-", "0-2 location.hash"],
+        () => ["-" + input("1"), "-\\31 ", "1-5 location.hash"],
+        () => [input("-") + input("-", "window.name"), "--", "0-1 location.hash,1-2 window.name"],
+        () => [input("a") + "." + input("#", "window.name"), "a\\.\\#", "0-1 location.hash,3-5 window.name"],
+        () => [input("\\") + input("3", "window.name"), "\\\\3", "0-2 location.hash,2-3 window.name"],
+        () => [input("\0") + "x", "\uFFFDx", "0-1 location.hash"],
+        () => ["x" + input("\x01") + input("f", "window.name"), "x\\1 f", "1-4 location.hash,4-5 window.name"],
+        () => ["x" + input("\x7f"), "x\\7f ", "1-5 location.hash"],
+        () => [input("\u4e2d\"") + "\"", "\u4e2d\\\"\\\"", "0-3 location.hash"],
+        () => ["." + input("\u{1F600}") + ".", "\\.\u{1F600}\\.", "2-4 location.hash"],
+        () => ["." + input("a".repeat(3000)) + ".", `\\.${"a".repeat(3000)}\\.`, "2-3002 location.hash"],
+      ];
+      add_task(async function test_the_marks() {
+        for (const make of CASES) {
+          const [text, wanted, marks] = make();
+          const before = JSON.stringify(text.taint);
+          const escaped = CSS.escape(text);
+          is(escaped, wanted, "the text");
+          is(marksOf(escaped), marks, `the marks of ${JSON.stringify(wanted).slice(0, 40)}`);
+          is(JSON.stringify(text.taint), before, "the text of the page is left alone");
+        }
+        for (const text of ["", "value", "1.", "\u4e2d."]) {
+          is(CSS.escape(text).taint.length, 0, "a text without a mark");
+        }
+      });
+
+      // Each character with a mark of its own: what stands for them follows one
+      // behind the other, and there is nothing else.
+      add_task(async function test_each_character() {
+        const SIGNS = [..."af19-_.#: \"\\\t\n\0\x01\x1f\x7f\xa0\xe9", "\u4e2d", "\ud83d", "\ude00"];
+        let seed = 1;
+        const next = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+        const wrong = [];
+        for (let round = 0; round < 300; round++) {
+          const text = Array.from({length: 1 + next(10)}, () => SIGNS[next(SIGNS.length)]).join("");
+          const {length} = CSS.escape(text);
+          let end = 0;
+          for (let i = 0; i < text.length; i++) {
+            const {taint} = CSS.escape(text.slice(0, i) + input(text[i]) + text.slice(i + 1));
+            if (taint.length !== 1 || taint[0].begin !== end) {
+              wrong.push(`${JSON.stringify(text)} at ${i}`);
+              break;
+            }
+            end = taint[0].end;
+          }
+          if (end !== length) {
+            wrong.push(`${JSON.stringify(text)}, the end`);
+          }
+        }
+        is(wrong.join(), "", "no gap and no overlap");
+      });
+
+      // How pages build a selector out of their address.
+      add_task(async function test_a_selector_from_the_address() {
+        const originalURL = location.href;
+        history.replaceState(null, "", "#1a.b");
+        const element = document.createElement("i");
+        element.id = "1a.b";
+        element.title = "a title";
+        document.body.append(element);
+
+        const selector = "#" + CSS.escape(location.hash.slice(1));
+        is(selector, "#\\31 a\\.b", "the selector");
+        is(document.querySelector(selector), element, "finds the element");
+        const steps = stepsOf(document.querySelector(selector).title.taint[0]);
+        ok(steps.includes("document.querySelector"), `the title tells of the lookup: ${steps}`);
+        is(steps.at(-1), "location.hash", "and of the address");
+
+        const reports = [];
+        const listener = ({detail}) => reports.push(detail);
+        addEventListener("__taintreport", listener);
+        document.createElement("p").innerHTML = `<a href="${selector}">x</a>`;
+        removeEventListener("__taintreport", listener);
+        is(reports.map(({sink}) => sink).join(), "innerHTML", "one report");
+        const [{begin, end}] = reports[0].str.taint;
+        is(reports[0].str.slice(begin, end), "\\31 a\\.b", "with the escaped input");
+        element.remove();
+        history.replaceState(null, "", originalURL);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

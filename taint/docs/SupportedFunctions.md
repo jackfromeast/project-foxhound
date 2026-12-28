@@ -10,6 +10,8 @@ JSON.parse
 Array.join
 escape
 unescape
+CSS.escape
+RegExp.escape
 ```
 
 and [String functions](https://developer.mozilla.org/en/docs/Web/JavaScript/Reference/Global_Objects/String)

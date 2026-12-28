@@ -693,6 +693,7 @@ struct JSStructuredCloneWriter {
                : writeTaintRecord(str->taint(), str->length());
   }
   bool writeSinkText(JSString* str);
+  bool writeSourceTaint(HandleObject obj);
   bool writeTaintRecord(const StringTaint& taint, uint32_t length);
   bool writeTaintNode(const TaintNode& node);
   bool writeTaintString(const std::u16string& string);
@@ -1506,6 +1507,17 @@ bool JSStructuredCloneWriter::writeSinkText(JSString* str) {
     range.flow() = texts->withStep(range.flow());
   }
   return writeTaintRecord(taint, text->length());
+}
+
+// Foxhound: writes the taint of the source of a pattern ahead of the source.
+bool JSStructuredCloneWriter::writeSourceTaint(HandleObject obj) {
+  RegExpObject* regexp = obj->maybeUnwrapIf<RegExpObject>();
+  if (MOZ_LIKELY(!regexp || !regexp->sourceText()->isTainted())) {
+    return true;
+  }
+  RootedString source(context(), regexp->sourceText());
+  return context()->compartment()->wrap(context(), &source) &&
+         writeStringTaint(source);
 }
 
 // Foxhound: the taint record of a string is
@@ -2551,6 +2563,7 @@ bool JSStructuredCloneWriter::startWrite(HandleValue v) {
         return false;
       }
       return out.writePair(SCTAG_REGEXP_OBJECT, re->getFlags().value()) &&
+             writeSourceTaint(obj) &&
              writeString(SCTAG_STRING, re->getSource());
     }
     case ESClass::ArrayBuffer: {
@@ -3884,6 +3897,13 @@ bool JSStructuredCloneReader::startReadUnchecked(
       if (!in.readPair(&tag2, &stringData)) {
         return false;
       }
+      SafeStringTaint taint;
+      uint32_t taintEnd = 0;
+      if (tag2 == SCTAG_STRING_TAINT &&
+          (!readStringTaint(stringData, taint, &taintEnd) ||
+           !in.readPair(&tag2, &stringData))) {
+        return false;
+      }
       if (tag2 != SCTAG_STRING) {
         JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
                                   JSMSG_SC_BAD_SERIALIZED_DATA, "regexp");
@@ -3894,13 +3914,17 @@ bool JSStructuredCloneReader::startReadUnchecked(
       if (!str) {
         return false;
       }
+      if (taintEnd > str->length()) {
+        return reportBadTaint();
+      }
 
       Rooted<JSAtom*> atom(context(), &str->asAtom());
 
       NewObjectKind kind =
           gcHeap == gc::Heap::Tenured ? TenuredObject : GenericObject;
-      RegExpObject* reobj = RegExpObject::create(context(), atom, flags, kind);
-      if (!reobj) {
+      Rooted<RegExpObject*> reobj(
+          context(), RegExpObject::create(context(), atom, flags, kind));
+      if (!reobj || !RegExpObject::setSourceTaint(context(), reobj, taint)) {
         return false;
       }
       vp.setObject(*reobj);

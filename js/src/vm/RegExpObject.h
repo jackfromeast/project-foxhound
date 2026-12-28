@@ -126,9 +126,18 @@ class RegExpObject : public NativeObject {
 
   static JSLinearString* toString(JSContext* cx, Handle<RegExpObject*> obj);
 
-  JSAtom* getSource() const {
-    return &getReservedSlot(SOURCE_SLOT).toString()->asAtom();
+  // Foxhound: the source is an atom, or a string of its own when the text that
+  // the pattern was made of has taint.
+  JSLinearString* sourceText() const {
+    return &getReservedSlot(SOURCE_SLOT).toString()->asLinear();
   }
+
+  static JSAtom* getSource(JSContext* cx, Handle<RegExpObject*> obj);
+
+  // Foxhound: gives the source of |obj| the taint of the text it was made of.
+  [[nodiscard]] static bool setSourceTaint(JSContext* cx,
+                                           Handle<RegExpObject*> obj,
+                                           const StringTaint& taint);
 
   void setSource(JSAtom* source) {
     setReservedSlot(SOURCE_SLOT, StringValue(source));
@@ -258,7 +267,8 @@ inline RegExpShared* RegExpToShared(JSContext* cx, HandleObject obj) {
 }
 
 /* Escape all slashes and newlines in the given string. */
-extern JSLinearString* EscapeRegExpPattern(JSContext* cx, Handle<JSAtom*> src);
+extern JSLinearString* EscapeRegExpPattern(JSContext* cx,
+                                           Handle<JSLinearString*> src);
 
 template <typename CharT>
 extern bool HasRegExpMetaChars(const CharT* chars, size_t length);

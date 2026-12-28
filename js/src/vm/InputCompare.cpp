@@ -781,7 +781,7 @@ void js::RecordInputCompareRegExp(JSContext* cx, HandleString input,
     return;
   }
   uint32_t mask = DirectedInputMask(input, nullptr);
-  // A RegExp's source carries no taint and can be built from a cookie value,
+  // A pattern can hold a piece of a cookie that has no taint, such as a number,
   // so a cookie input makes no RegExp record.
   if ((mask & kInputSourceMask) == 0u) {
     return;
@@ -796,8 +796,8 @@ void js::RecordInputCompareRegExp(JSContext* cx, HandleString input,
        (op->trailing == TrailingMiss::DroppedIfGlobal && flags.global()))) {
     return;
   }
-  Rooted<JSAtom*> source(cx, regexp->getSource());
-  if (!source || source->empty()) {
+  Rooted<JSLinearString*> source(cx, regexp->sourceText());
+  if (source->empty()) {
     return;
   }
   Rooted<JSLinearString*> key(cx, EscapeRegExpPattern(cx, source));

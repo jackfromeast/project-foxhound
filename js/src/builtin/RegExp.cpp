@@ -134,7 +134,7 @@ bool js::CreateRegExpMatchResult(JSContext* cx, HandleRegExpShared re,
     return false;
   }
 
-  Rooted<JSAtom*> src(cx, re->getSource());
+  Rooted<JSLinearString*> src(cx, re->getSource());
   RootedString srcStr(cx, EscapeRegExpPattern(cx, src));
 
   // Steps 28-29 and 33 a-d: Initialize the elements of the match result.
@@ -478,12 +478,18 @@ static bool RegExpInitializeIgnoringLastIndex(JSContext* cx,
                                               HandleValue patternValue,
                                               HandleValue flagsValue) {
   Rooted<JSAtom*> pattern(cx);
+  // Foxhound: the atom has no taint, the text that it was made of has.
+  RootedString text(cx);
   if (patternValue.isUndefined()) {
     /* Step 1. */
     pattern = cx->names().empty_;
   } else {
     /* Step 2. */
-    pattern = ToAtom<CanGC>(cx, patternValue);
+    text = ToString<CanGC>(cx, patternValue);
+    if (!text) {
+      return false;
+    }
+    pattern = AtomizeString(cx, text);
     if (!pattern) {
       return false;
     }
@@ -507,9 +513,7 @@ static bool RegExpInitializeIgnoringLastIndex(JSContext* cx,
   /* Steps 7-8. */
   RegExpShared* shared = CheckPatternSyntax(cx, pattern, flags);
   if (!shared) {
-    // Foxhound: the atom carries no taint, the value it was made from does.
     if (patternValue.isString()) {
-      RootedString text(cx, patternValue.toString());
       RecordTextError(cx, text, "RegExp");
     }
     return false;
@@ -520,7 +524,7 @@ static bool RegExpInitializeIgnoringLastIndex(JSContext* cx,
 
   obj->setShared(shared);
 
-  return true;
+  return !text || RegExpObject::setSourceTaint(cx, obj, text->taint());
 }
 
 /* ES 2016 draft Mar 25, 2016 21.2.3.2.3. */
@@ -598,6 +602,14 @@ static bool SetLastIndex(JSContext* cx, Handle<RegExpObject*> regexp,
   return SetProperty(cx, regexp, cx->names().lastIndex, val);
 }
 
+// Foxhound: a pattern that is made of another one, which can be a wrapper of an
+// object elsewhere, has the taint of its source.
+static SafeStringTaint TaintOfSource(HandleObject patternObj) {
+  RegExpObject* pattern = patternObj->maybeUnwrapIf<RegExpObject>();
+  return pattern ? pattern->sourceText()->taint().safeCopy()
+                 : SafeStringTaint();
+}
+
 /*
  * RegExp.prototype.compile ( pattern, flags )
  * https://github.com/tc39/proposal-regexp-legacy-features?tab=readme-ov-file#regexpprototypecompile--pattern-flags-
@@ -643,8 +655,14 @@ MOZ_ALWAYS_INLINE bool regexp_compile_impl(JSContext* cx,
       flags = shared->getFlags();
     }
 
+    // Foxhound: |patternObj| can be |regexp|, which loses its source now.
+    const SafeStringTaint taint = TaintOfSource(patternObj);
+
     // Step 9, minus lastIndex zeroing.
     regexp->initIgnoringLastIndex(sourceAtom, flags);
+    if (!RegExpObject::setSourceTaint(cx, regexp, taint)) {
+      return false;
+    }
   } else {
     // Step 8.
     RootedValue P(cx, patternValue);
@@ -827,6 +845,10 @@ bool js::regexp_construct(JSContext* cx, unsigned argc, Value* vp) {
       regexp->setShared(shared);
     }
 
+    if (!RegExpObject::setSourceTaint(cx, regexp, TaintOfSource(patternObj))) {
+      return false;
+    }
+
     args.rval().setObject(*regexp);
     return true;
   }
@@ -1007,11 +1029,15 @@ static bool regexp_source(JSContext* cx, unsigned argc, JS::Value* vp) {
   return RegExpGetter(
       cx, args, "source",
       [cx, args](RegExpObject* unwrapped) {
-        Rooted<JSAtom*> src(cx, unwrapped->getSource());
-        MOZ_ASSERT(src);
-        // Mark potentially cross-zone JSAtom.
-        if (cx->zone() != unwrapped->zone()) {
-          cx->markAtom(src);
+        RootedString source(cx, unwrapped->sourceText());
+        // Marks a potentially cross-zone JSAtom, and copies a text with taint.
+        if (cx->zone() != unwrapped->zone() &&
+            !cx->compartment()->wrap(cx, &source)) {
+          return false;
+        }
+        Rooted<JSLinearString*> src(cx, source->ensureLinear(cx));
+        if (!src) {
+          return false;
         }
 
         // Step 7.

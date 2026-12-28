@@ -1,0 +1,150 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that marks stay on their characters when the text before them gets longer or shorter</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Each part between { and } is an input of its own.
+      const inputs = (text) => text.split(/\{([^}]*)\}/)
+        .map((part, i) => i % 2 ? String.tainted(part, "location.hash") : part)
+        .reduce((all, part) => all + part);
+
+      // Some of these texts have a source of their own, which does not count here.
+      function checkText(text, expected, name) {
+        const ranges = text.taint.filter(({flow}) => flow.some(({operation}) => operation === "location.hash"));
+        let last = 0, told = "";
+        for (const {begin, end} of ranges) {
+          ok(begin >= last && begin < end && end <= text.length, `${name}: ${begin} to ${end} lies behind ${last} in ${text.length}`);
+          told += `${text.slice(last, begin)}{${text.slice(begin, end)}}`;
+          last = end;
+        }
+        is(told + text.slice(last), expected, name);
+      }
+
+      const COMPRESSED = [
+        ["own text on both sides", "  a \n\n b{in} c  ", "a b{in} c"],
+        ["white space in the input", "  a{  i \t n  } b ", "a{ i n }b"],
+        ["a run that begins with own text", "a {  }b", "a b"],
+        ["a run that begins with the input", "a{ }  b{x}", "a{ }b{x}"],
+        ["the input at the end", "a  \t\n  b  {in \n }", "a b {in}"],
+        ["many inputs", " {a}  {b} \n{c}  d", "{a} {b} {c} d"],
+        ["only white space", "  { \n }  ", ""],
+        ["nothing to remove", "a {in} b", "a {in} b"],
+        ["no input", "  a \n b  ", "a b"],
+      ];
+
+      add_task(function test_options() {
+        for (const [name, text, expected] of COMPRESSED) {
+          const select = document.createElement("select");
+          const option = select.appendChild(new Option(inputs(text)));
+          checkText(option.text, expected, `option.text, ${name}`);
+          checkText(option.value, expected, `option.value, ${name}`);
+          checkText(option.label, expected, `option.label, ${name}`);
+          checkText(select.value, expected, `select.value, ${name}`);
+        }
+      });
+
+      add_task(function test_title() {
+        const title = document.title;
+        for (const [name, text, expected] of COMPRESSED) {
+          document.title = inputs(text);
+          checkText(document.title, expected, `document.title, ${name}`);
+        }
+        document.title = title;
+      });
+
+      // Checks |read| of an element that holds the text.
+      function checkRendered(style, cases) {
+        const element = document.body.appendChild(document.createElement("div"));
+        element.style.cssText = style;
+        for (const [name, text, expected] of cases) {
+          element.textContent = "";
+          for (const part of text.split("|")) {
+            element.appendChild(document.createElement("span")).append(inputs(part));
+          }
+          checkText(element.innerText, expected, `innerText, ${style}: ${name}`);
+          checkText(element.outerText, expected, `outerText, ${style}: ${name}`);
+        }
+        element.remove();
+      }
+
+      add_task(function test_rendered_text() {
+        checkRendered("", [
+          ...COMPRESSED.filter(([name]) => name !== "only white space"),
+          ["a run with a line end, which is what stays of it", "a{ } \n b{ \n} c", "a b{ }c"],
+          ["several texts", "  a  {in}|b  \n {in} c| {d}", "a {in}b {in} c {d}"],
+          ["soft hyphens", "a\u00ad  b{i\u00adn}c", "a\u00ad b{i\u00adn}c"],
+        ]);
+        checkRendered("white-space: pre-line", [["line ends", "  a  \n  b{i  \n  n}\n", "a\nb{i\nn}\n"]]);
+        checkRendered("white-space: pre", [["all stays", "  a  \n{i  \t n} ", "  a  \n{i  \t n} "]]);
+        checkRendered("width: 1px", [["many lines", "a  b  {in  in}  c", "a b {in in} c"]]);
+      });
+
+      // Each line is a part of its own. With a copy of all marks for each of them
+      // this takes longer than ten seconds, without one some milliseconds.
+      add_task(function test_many_lines() {
+        const LINES = 32000;
+        const element = document.body.appendChild(document.createElement("div"));
+        element.style.whiteSpace = "pre";
+        element.textContent = Array.from({length: LINES}, () => inputs("a{in}b\n")).join("");
+        element.offsetHeight;
+        const start = performance.now();
+        const text = element.innerText;
+        const time = performance.now() - start;
+        ok(time < 2000, `${LINES} marked lines are read in ${time} ms`);
+        is(text.taint.length, LINES, "each line has its mark");
+        const {begin, end} = text.taint.at(-1);
+        is([begin, end].join(), [text.length - 4, text.length - 2].join(), "the last one is in its place");
+        element.remove();
+      });
+
+      add_task(function test_written_text() {
+        const CASES = [
+          ["one line", "a{in}b", ["a{in}b"]],
+          ["lines", "a{in}\nb{in}c\n{d}", ["a{in}", "", "b{in}c", "", "{d}"]],
+          ["empty lines", "a\n\n\nb{in}c", ["a", "", "", "", "b{in}c"]],
+          ["line ends of two characters", "a\r\n\r\nb{in}c\r\n{d}e", ["a", "", "", "b{in}c", "", "{d}e"]],
+          ["line ends in the input", "a{b\r\nc\r\rd}e", ["a{b}", "", "{c}", "", "", "{d}e"]],
+        ];
+        for (const [name, text, expected] of CASES) {
+          for (const property of ["innerText", "outerText"]) {
+            const parent = document.createElement("div");
+            const element = property === "innerText" ? parent : parent.appendChild(document.createElement("p"));
+            element[property] = inputs(text);
+            is(parent.childNodes.length, expected.length, `${property}, ${name}: the nodes`);
+            parent.childNodes.forEach((node, i) => checkText(node.data ?? "", expected[i], `${property}, ${name}: node ${i}`));
+          }
+        }
+      });
+
+      add_task(function test_changed_data() {
+        for (const [name, text, change, expected] of [
+          ["insertData", "a{b}c", (node) => node.insertData(1, inputs("x{y}z")), "ax{y}z{b}c"],
+          ["replaceData, longer", "ab{cd}e", (node) => node.replaceData(0, 1, inputs("1{2}3")), "1{2}3b{cd}e"],
+          ["replaceData, shorter", "abc{de}f{g}", (node) => node.replaceData(0, 3, "x"), "x{de}f{g}"],
+          ["replaceData in the input", "a{bcd}e", (node) => node.replaceData(2, 1, "xyz"), "a{b}xyz{d}e"],
+          ["deleteData", "abc{de}f", (node) => node.deleteData(1, 1), "ac{de}f"],
+          ["no input", "abc", (node) => node.replaceData(0, 1, "xyz"), "xyzbc"],
+        ]) {
+          const node = document.createTextNode(inputs(text));
+          change(node);
+          checkText(node.data, expected, name);
+        }
+      });
+
+      add_task(function test_transformed_text() {
+        checkRendered("text-transform: uppercase", [
+          ["as long", "  a  b{in}c", "A B{IN}C"],
+          ["longer", "\u00df \u00df{in}\u00df{\ufb03}x", "SS SS{IN}SS{FFI}X"],
+          ["beyond 16 bits", "\ud801\udc28{\ud801\udc28x}y", "\ud801\udc00{\ud801\udc00X}Y"],
+        ]);
+        checkRendered("text-transform: lowercase", [["longer", "\u0130{IN}\u0130{\u0130}X", "i\u0307{in}i\u0307{i\u0307}x"]]);
+        checkRendered("text-transform: capitalize", [["words", "ab  c{d ef} g", "Ab C{d Ef} G"]]);
+        checkRendered("-webkit-text-security: disc", [["a mask", "a{in}b", "\u2022{\u2022\u2022}\u2022"]]);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

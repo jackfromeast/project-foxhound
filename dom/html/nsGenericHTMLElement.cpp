@@ -3430,7 +3430,8 @@ static already_AddRefed<nsINode> TextToNode(const nsAString& aString,
   nsString str;
   const char16_t* s = aString.BeginReading();
   const char16_t* end = aString.EndReading();
-  uint32_t startTaintIndex = 0, curTaintIndex = 0;
+  // Foxhound: where the characters of str begin.
+  uint32_t begin = 0;
   RefPtr<DocumentFragment> fragment;
 
   while (true) {
@@ -3440,10 +3441,8 @@ static already_AddRefed<nsINode> TextToNode(const nsAString& aString,
     }
     if (s == end || *s == '\r' || *s == '\n') {
       if (!str.IsEmpty()) {
-        // Foxhound: extract input taint for innerText.
-        str.AssignTaint(aString.Taint().safeSubTaint(startTaintIndex, curTaintIndex));
-        curTaintIndex = s - aString.BeginReading();
-        startTaintIndex = curTaintIndex + 1;
+        str.AssignTaint(
+            aString.Taint().safeSubTaint(begin, begin + str.Length()));
 
         RefPtr<nsTextNode> textContent = new (aNim) nsTextNode(aNim);
         textContent->SetText(str, true);
@@ -3471,10 +3470,12 @@ static already_AddRefed<nsINode> TextToNode(const nsAString& aString,
       }
       fragment->AppendChildTo(br, true, IgnoreErrors());
     } else {
+      if (str.IsEmpty()) {
+        begin = s - aString.BeginReading();
+      }
       str.Append(*s);
     }
     ++s;
-    ++curTaintIndex;
   }
   return fragment.forget();
 }

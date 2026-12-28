@@ -1,3 +1,4 @@
+// |reftest| skip-if(!xulRuntime.shell) -- needs serialize
 // Structured clone keeps the taint of strings and String objects, the clone
 // shares the taint nodes that the original flows share, and a malformed taint
 // record makes the read fail without crashing.

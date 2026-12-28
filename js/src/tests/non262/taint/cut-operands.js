@@ -70,7 +70,9 @@ runTaintTest(atTheLimitTest);
 runTaintTest(aboveTheLimitTest);
 runTaintTest(otherCharactersTest);
 runTaintTest(wholeOperandTest);
-runTaintTest(cloneTest);
+if (typeof serialize === "function") {
+  runTaintTest(cloneTest);
+}
 runTaintTest(functionNameTest);
 
 if (typeof reportCompare === "function") {

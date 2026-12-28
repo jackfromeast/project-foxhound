@@ -227,10 +227,11 @@ if (typeof assertLastTaintOperationEquals === 'undefined') {
             var range = str.taint[i];
 
             // Quirk: ignore "function call arguments" nodes for now...
+            // The assertEq of the browser is a function too, and calls SameValue.
             var index = 0;
             while (index < range.flow.length &&
 		        range.flow[index].operation == "function" &&
-		        range.flow[index].arguments[0].startsWith("assert")) {
+		        /^(assert|SameValue$)/.test(range.flow[index].arguments[0])) {
                 index++;
             }
 

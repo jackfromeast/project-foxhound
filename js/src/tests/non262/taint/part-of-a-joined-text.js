@@ -78,7 +78,7 @@ for (const [place, half] of getBuildConfiguration('debug') ? [] : misplacedTaint
     'three parts': () => (half + right).concat(half),
     'the whole': () => {
       const whole = LETTERS + DIGITS;
-      whole.taint = half.taint;
+      setTaintRanges(whole, half.taint.map(({begin, end}) => [begin, end]), half);
       return whole;
     },
   };

@@ -10325,6 +10325,51 @@ static bool GetLastOOMStackTrace(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+// Foxhound: see the help of setTaintRanges.
+static bool SetTaintRanges(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  if (!args.get(0).isString() || args[0].toString()->empty() ||
+      args[0].toString()->isAtom() || !args.get(1).isObject() ||
+      !args.get(2).isString() || !args[2].toString()->isTainted()) {
+    JS_ReportErrorASCII(cx,
+                        "setTaintRanges takes a text that is no atom, a list of "
+                        "places and a text with taint");
+    return false;
+  }
+
+  RootedString text(cx, args[0].toString());
+  TaintFlow flow = args[2].toString()->taint().begin()->flow();
+  RootedObject places(cx, &args[1].toObject());
+  uint32_t length;
+  if (!JS::GetArrayLength(cx, places, &length)) {
+    return false;
+  }
+
+  SafeStringTaint taint;
+  RootedValue value(cx);
+  RootedObject place(cx);
+  for (uint32_t i = 0; i < length; i++) {
+    uint32_t ends[2];
+    if (!JS_GetElement(cx, places, i, &value) ||
+        !JS_ValueToObject(cx, value, &place) || !place) {
+      return false;
+    }
+    for (uint32_t j = 0; j < 2; j++) {
+      if (!JS_GetElement(cx, place, j, &value) ||
+          !ToUint32(cx, value, &ends[j])) {
+        return false;
+      }
+    }
+    // Neighbours with one and the same flow would become one range.
+    taint.append(TaintRange(ends[0], ends[1],
+                            TaintFlow::append(TaintFlow(), flow)));
+  }
+  text->taint() = taint;
+
+  args.rval().setUndefined();
+  return true;
+}
+
 // clang-format off
 static const JSFunctionSpecWithHelp TestingFunctions[] = {
     JS_FN_HELP("gc", ::GC, 0, 0,
@@ -11511,6 +11556,12 @@ JS_FN_HELP("supportDifferentialTesting", TestingFunc_SupportDifferentialTesting,
 
 // clang-format off
 static const JSFunctionSpecWithHelp FuzzingUnsafeTestingFunctions[] = {
+JS_FN_HELP("setTaintRanges", SetTaintRanges, 3, 0,
+"setTaintRanges(text, places, marked)",
+"  Gives the text ranges at the places, each a pair of a begin and an end, with\n"
+"  a copy of the first flow of the text |marked|. Nothing looks whether they fit the text,\n"
+"  as if some operation had left them, which a page cannot ask for."),
+
 JS_FN_HELP("getErrorNotes", GetErrorNotes, 1, 0,
 "getErrorNotes(error)",
 "  Returns an array of error notes."),

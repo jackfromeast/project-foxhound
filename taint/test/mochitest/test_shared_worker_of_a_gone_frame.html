@@ -1,0 +1,34 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the browser ends after a shared worker of a frame that is gone</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The parent process drops the port of a worker whose page is gone before
+      // the worker is made. That left an actor behind for which the browser
+      // waited when it was closed, so a failure of this test is a browser that
+      // is killed at its end.
+      add_task(async function test_frames_that_are_gone() {
+        for (let i = 0; i < 20; i++) {
+          const frame = document.createElement("iframe");
+          document.body.append(frame);
+          const worker = new frame.contentWindow.SharedWorker("worker.js", `own-${i}`);
+          ok(worker.port, "the call gives a port");
+          frame.remove();
+        }
+      });
+
+      add_task(async function test_a_worker_after_them() {
+        const source = "onconnect = ({ports: [port]}) => port.postMessage('connected')";
+        const {port} = new SharedWorker(URL.createObjectURL(new Blob([source])));
+        const {data} = await new Promise(resolve => { port.onmessage = resolve; });
+        is(data, "connected", "shared workers still answer");
+        port.close();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

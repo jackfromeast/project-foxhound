@@ -14,6 +14,7 @@
 #include "mozilla/dom/MessageEventBinding.h"
 #include "mozilla/dom/MessagePortBinding.h"
 #include "mozilla/dom/MessagePortChild.h"
+#include "mozilla/dom/MessagePortParent.h"
 #include "mozilla/dom/PMessagePort.h"
 #include "mozilla/dom/RefMessageBodyService.h"
 #include "mozilla/dom/RootedDictionary.h"
@@ -24,6 +25,7 @@
 #include "mozilla/dom/WorkerRef.h"
 #include "mozilla/dom/WorkerScope.h"
 #include "mozilla/ipc/BackgroundChild.h"
+#include "mozilla/ipc/BackgroundParent.h"
 #include "mozilla/ipc/PBackgroundChild.h"
 #include "nsContentUtils.h"
 #include "nsGlobalWindowInner.h"
@@ -780,6 +782,15 @@ void MessagePort::RemoveDocFromBFCache() {
 
 /* static */
 void MessagePort::ForceClose(const MessagePortIdentifier& aIdentifier) {
+  // An actor made on the background thread lives as long as the thread, whose
+  // shutdown waits for every actor.
+  if (mozilla::ipc::IsOnBackgroundThread()) {
+    (void)MessagePortParent::ForceClose(aIdentifier.uuid(),
+                                        aIdentifier.destinationUuid(),
+                                        aIdentifier.sequenceId());
+    return;
+  }
+
   mozilla::ipc::PBackgroundChild* actorChild =
       mozilla::ipc::BackgroundChild::GetOrCreateForCurrentThread();
   if (NS_WARN_IF(!actorChild)) {

@@ -43,6 +43,8 @@ step.arguments_cut;  // [0]
 
 ## Lookups of elements
 
+**Only the inputs that an attacker controls are followed through a list of classes** (`classList` and the other lists of an attribute). The text of each answer of a server has marks, and so have the classes of nearly every element that a page builds from it. The attribute itself keeps all its marks until its list is changed.
+
 An element keeps the flow of one lookup that found it: `getElementById`, `querySelector`, `querySelectorAll`, `getElementsByTagName`, `getElementsByTagNameNS`, `getElementsByClassName`, `closest`, `elementFromPoint` or `elementsFromPoint`. It stands under the flow of each attribute that is read from the element. The first lookup by an attacker's input counts, or else the first one at all. Names of tags and classes become atoms, so a list by them marks the elements that it has when it is asked for with an input. An element that comes into it later shows no input.
 
 Inputs have two ranks. What an attacker sends directly, such as `location.hash` or a message, counts more than a text out of the storage, which the page wrote itself. So a lookup by `location.hash` takes the place of one by a stored text, and one by a stored text that of the page's own. A lookup of the same rank or a lower one changes nothing. A lookup by a cookie alone counts as one of the page's own and shows no cookie. Input records leave out what a cookie names, so without this a record whose key is an attribute of the element would be missing.

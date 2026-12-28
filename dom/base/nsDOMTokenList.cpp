@@ -58,6 +58,59 @@ static void RemoveDuplicates(const nsAttrValue* aAttr) {
   const_cast<nsAttrValue*>(aAttr)->RemoveDuplicatesFromAtomArray();
 }
 
+// Foxhound: only the inputs of an attacker are followed through a list. The
+// text of each answer of a server has marks, and so have the classes of nearly
+// every element that a page builds from it, which it reads and changes all the
+// time.
+static bool HasInput(const nsAttrValue& aAttr) {
+  const StringTaint& taint = aAttr.GetAtomTaint();
+  return taint.hasTaint() && CollectAttackerSourceMask(taint) != 0;
+}
+
+// Foxhound: appends tokens of a list with the marks that they have in the text of
+// the attribute, since the atoms of the list have none. A loop that goes through
+// the list goes through the text once.
+class MOZ_STACK_CLASS TokenAppender {
+ public:
+  explicit TokenAppender(const nsAttrValue& aAttr) : mAttr(aAttr) {
+    if (HasInput(aAttr)) {
+      aAttr.ToString(mText);
+      mText.AssignTaint(AttackerTaintOf(aAttr.GetAtomTaint()));
+    }
+  }
+
+  // Not for an index before that of the last call.
+  void Append(uint32_t aIndex, nsAString& aResult) {
+    const nsDependentAtomString token(mAttr.AtomAt(aIndex));
+    if (mText.isTainted()) {
+      while (mNext < mText.Length()) {
+        const uint32_t begin = SkipWhile(true);
+        const uint32_t end = SkipWhile(false);
+        const auto found = Substring(mText, begin, end - begin);
+        if (found.Equals(token)) {
+          aResult.Append(found);
+          return;
+        }
+      }
+    }
+    aResult.Append(token);
+  }
+
+ private:
+  uint32_t SkipWhile(bool aIsWhitespace) {
+    while (mNext < mText.Length() &&
+           nsContentUtils::IsHTMLWhitespace(mText.CharAt(mNext)) ==
+               aIsWhitespace) {
+      mNext++;
+    }
+    return mNext;
+  }
+
+  const nsAttrValue& mAttr;
+  nsAutoString mText;
+  uint32_t mNext = 0;
+};
+
 uint32_t nsDOMTokenList::Length() {
   const nsAttrValue* attr = GetParsedAttr();
   if (!attr) {
@@ -81,7 +134,12 @@ void nsDOMTokenList::IndexedGetter(uint32_t aIndex, bool& aFound,
 
   if (attr && aIndex < static_cast<uint32_t>(attr->GetAtomCount())) {
     aFound = true;
-    attr->AtomAt(aIndex)->ToString(aResult);
+    if (HasInput(*attr)) {
+      aResult.Truncate();
+      TokenAppender(*attr).Append(aIndex, aResult);
+    } else {
+      attr->AtomAt(aIndex)->ToString(aResult);
+    }
   } else {
     aFound = false;
   }
@@ -147,11 +205,12 @@ void nsDOMTokenList::AddInternal(const nsAttrValue* aAttr,
 
   if (aAttr) {
     RemoveDuplicates(aAttr);
+    TokenAppender tokens(*aAttr);
     for (uint32_t i = 0; i < aAttr->GetAtomCount(); i++) {
       if (i != 0) {
         resultStr.AppendLiteral(" ");
       }
-      resultStr.Append(nsDependentAtomString(aAttr->AtomAt(i)));
+      tokens.Append(i, resultStr);
     }
   }
 
@@ -199,6 +258,7 @@ void nsDOMTokenList::RemoveInternal(const nsAttrValue* aAttr,
   RemoveDuplicates(aAttr);
 
   nsAutoString resultStr;
+  TokenAppender tokens(*aAttr);
   for (uint32_t i = 0; i < aAttr->GetAtomCount(); i++) {
     if (aTokens.Contains(nsDependentAtomString(aAttr->AtomAt(i)))) {
       continue;
@@ -206,7 +266,7 @@ void nsDOMTokenList::RemoveInternal(const nsAttrValue* aAttr,
     if (!resultStr.IsEmpty()) {
       resultStr.AppendLiteral(" ");
     }
-    resultStr.Append(nsDependentAtomString(aAttr->AtomAt(i)));
+    tokens.Append(i, resultStr);
   }
 
   mElement->SetAttr(kNameSpaceID_None, mAttrAtom, resultStr, true);
@@ -247,6 +307,7 @@ bool nsDOMTokenList::Toggle(const nsAString& aToken,
   bool isPresent = attr && attr->Contains(aToken);
   AutoTArray<nsString, 1> tokens;
   (*tokens.AppendElement()).Rebind(aToken.Data(), aToken.Length());
+  tokens[0].AssignTaint(aToken.Taint());
 
   if (isPresent) {
     if (!forceOn) {
@@ -312,6 +373,7 @@ bool nsDOMTokenList::ReplaceInternal(const nsAttrValue* aAttr,
 
   bool sawIt = false;
   nsAutoString resultStr;
+  TokenAppender tokens(*aAttr);
   for (uint32_t i = 0; i < aAttr->GetAtomCount(); i++) {
     if (aAttr->AtomAt(i)->Equals(aToken) ||
         aAttr->AtomAt(i)->Equals(aNewToken)) {
@@ -329,7 +391,7 @@ bool nsDOMTokenList::ReplaceInternal(const nsAttrValue* aAttr,
     if (!resultStr.IsEmpty()) {
       resultStr.AppendLiteral(" ");
     }
-    resultStr.Append(nsDependentAtomString(aAttr->AtomAt(i)));
+    tokens.Append(i, resultStr);
   }
 
   MOZ_ASSERT(sawIt, "How could we not have found our token this time?");

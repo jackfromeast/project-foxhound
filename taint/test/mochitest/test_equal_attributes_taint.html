@@ -159,36 +159,52 @@
         frame.remove();
       });
 
-      // Elements that act on a write: the attribute that is written, those that the
-      // element has before, its parent, and what is around the address.
+      // Until all that a write brings has come, and then a while for what must not.
+      async function waitFor(what, condition) {
+        for (let i = 0; i < 1200 && !condition(); i++) {
+          await new Promise(resolve => { setTimeout(resolve, 50); });
+        }
+        ok(condition(), `${what} has come`);
+        await new Promise(resolve => { setTimeout(resolve, 400); });
+      }
+
+      // How many loads and requests there are after each of three writes of the same
+      // text. A frame has one load before them, and an object fails once before.
+      const [NONE, ONE, EACH, ONE_AND_EACH] = [[0, 0, 0], [1, 1, 1], [1, 2, 3], [2, 3, 4]];
+
+      // Elements that act on a write: the loads and the requests, the attribute that
+      // is written, those that the element has before, its parent, and what is
+      // around the address.
       const ACTING = {
-        "a stylesheet": ["link", "href", {rel: "stylesheet"}],
-        "a preload": ["link", "href", {rel: "preload", as: "fetch"}],
-        "a script": ["script", "src", {}, "p", ["missing.js?", ""]],
-        "a frame": ["iframe", "src", {}],
-        "a frame with its text": ["iframe", "srcdoc", {}],
-        "an embed": ["embed", "src", {type: "text/html"}],
-        "an object": ["object", "data", {type: "text/html"}],
-        "an image": ["img", "src", {}],
-        "an image with sizes": ["img", "srcset", {}],
-        "an image button": ["input", "src", {type: "image"}],
-        "a video": ["video", "src", {}],
-        "a poster": ["video", "poster", {}],
-        "a track": ["track", "src", {default: ""}],
-        "a source": ["source", "src", {}, "video"],
-        "a refresh": ["meta", "content", {"http-equiv": "refresh"}, "p", ["99999;url=", ""]],
-        "a field": ["input", "value", {}],
-        "a link": ["a", "href", {}],
-        "a handler": ["p", "onclick", {}],
-        "a style": ["p", "style", {}, "p", ["background: url(", ")"]],
-        "a custom element": ["equal-attributes", "title", {}],
+        "a stylesheet": [ONE, ONE, "link", "href", {rel: "stylesheet"}],
+        "a preload": [ONE, ONE, "link", "href", {rel: "preload", as: "fetch"}],
+        "a script": [ONE, ONE, "script", "src", {}, "p", ["missing.js?", ""]],
+        "a frame": [ONE_AND_EACH, EACH, "iframe", "src", {}],
+        "a frame with its text": [ONE_AND_EACH, NONE, "iframe", "srcdoc", {}],
+        "an embed": [EACH, EACH, "embed", "src", {type: "text/html"}],
+        "an object": [ONE_AND_EACH, EACH, "object", "data", {type: "text/html"}],
+        "an image": [EACH, EACH, "img", "src", {}],
+        "an image with sizes": [ONE, ONE, "img", "srcset", {}],
+        "an image button": [ONE, ONE, "input", "src", {type: "image"}],
+        "a video": [EACH, EACH, "video", "src", {}],
+        "a poster": [NONE, ONE, "video", "poster", {}],
+        "a track": [NONE, NONE, "track", "src", {default: ""}],
+        "a source": [ONE, ONE, "source", "src", {}, "video"],
+        "a refresh": [NONE, NONE, "meta", "content", {"http-equiv": "refresh"}, "p", ["99999;url=", ""]],
+        "a field": [NONE, NONE, "input", "value", {}],
+        "a link": [NONE, NONE, "a", "href", {}],
+        "a handler": [NONE, NONE, "p", "onclick", {}],
+        "a style": [NONE, ONE, "p", "style", {}, "p", ["background: url(", ")"]],
+        "a custom element": [NONE, NONE, "equal-attributes", "title", {}],
       };
       const EVENTS = ["load", "error", "loadstart", "emptied", "abort", "input", "change", "beforeunload", "securitypolicyviolation"];
 
       // What the page sees of an element whose attribute gets the texts one after
       // the other: events, records of an observer, calls of a custom element, and
       // requests.
-      async function whatIsSeen([tag, attribute, attributes, parent, [before, after] = ["", ""]], address, texts) {
+      async function whatIsSeen([loads, requests, tag, attribute, attributes, parent, [before, after] = ["", ""]], address, texts) {
+        const loadsOf = () => seen.filter(what => what == "load" || what == "error").length;
+        const requestsOf = () => performance.getEntriesByType("resource").filter(({name}) => name.includes(address)).length;
         const seen = [];
         const element = document.createElement(tag);
         element.onSeen = change => seen.push(`call ${change}`);
@@ -205,14 +221,14 @@
         }).observe(element, {attributes: true, attributeOldValue: true});
         const host = parent ? document.body.appendChild(document.createElement(parent)) : document.body;
         host.append(element);
-        for (const text of texts) {
+        for (const [i, text] of texts.entries()) {
           element.setAttribute(attribute, before + text + after);
-          await new Promise(resolve => { setTimeout(resolve, 400); });
+          await waitFor(`<${tag} ${attribute}>, what write ${i + 1} brings`,
+                        () => loadsOf() >= loads[i] && requestsOf() >= requests[i]);
         }
-        const requests = performance.getEntriesByType("resource").filter(({name}) => name.includes(address)).length;
         const inputsAtTheEnd = inputs(element.getAttribute(attribute));
         (parent ? host : element).remove();
-        return [`${requests} requests, ${seen.join(", ")}`.replaceAll(address, "ADDRESS"), inputsAtTheEnd];
+        return [`${requestsOf()} requests, ${seen.join(", ")}`.replaceAll(address, "ADDRESS"), inputsAtTheEnd];
       }
 
       add_task(async function test_what_the_page_sees() {
@@ -225,7 +241,7 @@
         });
         performance.setResourceTimingBufferSize(1000);
         await Promise.all(Object.entries(ACTING).map(async ([what, acting], i) => {
-          const [plain, other] = ["plain", "other"].map(name => `frame.html?${name}${i}`);
+          const [plain, other] = ["plain", "other"].map(name => `frame.html?${name}-${i}-`);
           const [[control], [seen, last]] = await Promise.all([
             whatIsSeen(acting, plain, [plain, plain, plain]),
             whatIsSeen(acting, other, [other, T(other), other]),
@@ -250,7 +266,7 @@
         base.setAttribute("href", "https://a.test/dir/");
         doc.head.append(base);
         base.setAttribute("href", "https://a.test/" + T("dir") + "/");
-        await new Promise(resolve => { setTimeout(resolve, 400); });
+        await waitFor("the report of a base", () => reports);
         is(reports, 1, "the reports of a base that is forbidden");
         is(inputs(doc.baseURI), "", "a base that is forbidden");
         frame.remove();

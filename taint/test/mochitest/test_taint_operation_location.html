@@ -39,7 +39,7 @@
       });
 
       add_task(async function test_WebSocket_MessageEvent_data() {
-        const ws = new WebSocket(
+        const ws = await connectWebSocket(
           "ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket"
         );
         const messageEvent = await new Promise((resolve) => {

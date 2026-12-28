@@ -19,6 +19,8 @@ jobs:
   # This workflow contains a single job called "build"
   build:
     strategy:
+      # Make sure all versions run to end
+      fail-fast: false
       matrix:
         taintspew: [ 'false', 'true' ]
         jitspew:   [ 'false', 'true' ]
@@ -27,9 +29,6 @@ jobs:
 
     # The type of runner that the job will run on
     runs-on: ubuntu-latest
-
-    # Make sure all versions run to end
-    continue-on-error: true
 
     # Steps represent a sequence of tasks that will be executed as part of the job
     steps:

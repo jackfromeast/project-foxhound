@@ -10822,7 +10822,8 @@ nsresult Document::GetDocumentURI(nsString& aDocumentURI) const {
     CopyUTF8toUTF16(uri, aDocumentURI);
 
     // Foxhound: document.documentURI taint source.
-    MarkTaintSource(aDocumentURI, "document.documentURI");
+    MarkTaintSourceAddress(aDocumentURI, "document.documentURI", mDocumentURI,
+                           NodePrincipal());
   } else {
     aDocumentURI.Truncate();
   }

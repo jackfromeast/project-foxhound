@@ -371,7 +371,9 @@ nsresult Location::GetHref(nsACString& aHref) {
   }
 
   // Foxhound: location.href source.
-  MarkTaintSource(aHref, "location.href");
+  Document* doc = mInnerWindow ? mInnerWindow->GetExtantDoc() : nullptr;
+  MarkTaintSourceAddress(aHref, "location.href", uri,
+                         doc ? doc->NodePrincipal() : nullptr);
 
   return NS_OK;
 }

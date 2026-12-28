@@ -35,6 +35,7 @@
 #include "mozilla/StaticMutex.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIObserverService.h"
+#include "nsNetUtil.h"
 #include "nsThreadUtils.h"
 #include "xpcpublic.h"
 #include <string>
@@ -607,6 +608,67 @@ nsresult MarkTaintSource(nsACString &str, const char* name)
 {
   if (isSourceActive(name)) {
     return MarkTaintSource(str, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name));
+  }
+  return NS_OK;
+}
+
+// The length of the origin that the text of uri begins with, when it is the
+// one of page, else 0. A page in a sandbox has the origin that it had without.
+static uint32_t OwnOriginLength(nsIURI* uri, nsIPrincipal* page) {
+  nsCOMPtr<nsIPrincipal> precursor = page ? page->GetPrecursorPrincipal() : nullptr;
+  if (precursor) {
+    page = precursor;
+  }
+  bool hasUserPass = false;
+  bool isOwn = false;
+  nsAutoCString origin;
+  if (!uri || !page || !net::SchemeIsHttpOrHttps(uri) ||
+      NS_FAILED(uri->GetHasUserPass(&hasUserPass)) || hasUserPass ||
+      NS_FAILED(page->IsSameOrigin(uri, &isOwn)) || !isOwn ||
+      NS_FAILED(uri->GetPrePath(origin))) {
+    return 0;
+  }
+  return origin.Length();
+}
+
+template <typename CharT>
+static nsresult MarkTaintSourceAddress(nsTSubstring<CharT>& str, const char* name, uint32_t originLength) {
+  constexpr const char* kOrigin = "location.origin";
+  TaintOperation operation = GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name);
+  if (originLength > str.Length() ||
+      CollectAttackerSourceMask(str.Taint().safeSubTaint(0, originLength)) != 0u) {
+    originLength = 0;
+  }
+  if (originLength > 0 && isSourceActive(kOrigin)) {
+    TaintOperation origin(kOrigin, operation.location());
+    origin.setSource();
+    str.Taint().overlay(0, originLength, origin);
+  }
+  operation.setSource();
+  str.Taint().overlay(originLength, str.Length(), operation);
+  return NS_OK;
+}
+
+nsresult MarkTaintSourceAddress(nsAString &str, const char* name, uint32_t originLength)
+{
+  if (isSourceActive(name)) {
+    return MarkTaintSourceAddress<char16_t>(str, name, originLength);
+  }
+  return NS_OK;
+}
+
+nsresult MarkTaintSourceAddress(nsAString &str, const char* name, nsIURI* uri, nsIPrincipal* page)
+{
+  if (isSourceActive(name)) {
+    return MarkTaintSourceAddress<char16_t>(str, name, OwnOriginLength(uri, page));
+  }
+  return NS_OK;
+}
+
+nsresult MarkTaintSourceAddress(nsACString &str, const char* name, nsIURI* uri, nsIPrincipal* page)
+{
+  if (isSourceActive(name)) {
+    return MarkTaintSourceAddress<char>(str, name, OwnOriginLength(uri, page));
   }
   return NS_OK;
 }

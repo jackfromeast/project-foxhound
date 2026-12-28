@@ -7,6 +7,7 @@
 
 #include "WorkerCommon.h"
 #include "WorkerPrivate.h"
+#include "nsReadableUtils.h"
 #include "nsWrapperCache.h"
 
 namespace mozilla::dom {
@@ -54,8 +55,10 @@ class WorkerLocation final : public nsWrapperCache {
   nsISupports* GetParentObject() const { return nullptr; }
 
   // Foxhound: each getter is a source and an input.
-  void Stringify(nsString& aHref) const { Read(mHref, aHref, "WorkerLocation.href"); }
-  void GetHref(nsString& aHref) const { Read(mHref, aHref, "WorkerLocation.href"); }
+  void Stringify(nsString& aHref) const { GetHref(aHref); }
+  void GetHref(nsString& aHref) const {
+    Read(mHref, aHref, "WorkerLocation.href", OriginLength());
+  }
   void GetProtocol(nsString& aProtocol) const {
     Read(mProtocol, aProtocol, "WorkerLocation.protocol");
   }
@@ -76,8 +79,19 @@ class WorkerLocation final : public nsWrapperCache {
   }
 
  private:
+  // Only an http(s) address begins with its origin, unless a user name stands
+  // in front of the host.
+  uint32_t OriginLength() const {
+    uint32_t length = mOrigin.Length();
+    return StringBeginsWith(mOrigin, u"http"_ns) &&
+                   StringBeginsWith(mHref, mOrigin) &&
+                   mHref.Length() > length && mHref.CharAt(length) == '/'
+               ? length
+               : 0;
+  }
+
   static void Read(const nsString& aStored, nsString& aValue,
-                   const char* aSource);
+                   const char* aSource, uint32_t aOriginLength = 0);
 };
 
 }  // namespace mozilla::dom

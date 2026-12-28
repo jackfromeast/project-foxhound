@@ -114,6 +114,16 @@ nsresult ReportTaintSink(const nsAString &str, const char* name);
 // if no other attribute of it carries run-or-load taint.
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node);
 
+// Foxhound: ReportTaintSink for the text of a style sheet, of which only inputs
+// of an attacker and canary tokens are reported. Libraries write their rules by
+// the thousand, and a text of a server is what most of them are made of.
+void ReportStyleSheetSink(const nsACString& aText, const char* aName);
+
+// Foxhound: the same for a text that was written into aNode, a style element or
+// a text in one, which has to be in a document. Into others it goes without a
+// report, since the insertion of the element reports its text.
+void ReportStyleTextSink(nsINode& aNode, const nsAString& aText);
+
 // Foxhound: ReportTaintSink for the value of the attribute attr of element.
 // The sink operation's arguments are the element's description and attr.
 // *aReported, if given, tells whether a report went out.
@@ -263,6 +273,10 @@ bool HoldsUnreportedTaint(nsINode& aRoot);
 // of aRoot does not contain.
 bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
                                   nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots);
+
+// Foxhound: FindUnreportedRunOrLoadTaint for the shadow trees only.
+void FindUnreportedTaintInShadowRoots(
+    nsINode& aRoot, nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots);
 
 // Foxhound: Marks every node in aRoot's tree, shadow trees included, that
 // holds run-or-load taint.

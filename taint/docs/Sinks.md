@@ -71,9 +71,18 @@ turns the fallback on without the prefs, for jstests.
 
 Every token without an attacker source in the string a sink receives is
 reported. For `element.append`, `prepend`, `before` and `after` with node
-arguments, that string is the markup of the moved nodes, so a token anywhere
-in a moved subtree reports on every such move. URL-carrying requests and storage
+arguments, that string is the markup of the moved nodes, and of what runs or
+loads something in their shadow roots. It is told once where a token runs or
+loads something, also by the sink of an attribute such as `a.href`, and on every
+such move elsewhere, as in a `class`. URL-carrying requests and storage
 writes report whenever their copy of a token lost its taint.
+
+The ways of insertion differ in what they tell. `append()`, `prepend()`,
+`before()` and `after()` report the whole markup, so also a `title` or a text.
+`appendChild()`, `insertBefore()`, `replaceChild()`, `replaceChildren()` and
+`replaceWith()` report a node only when something in it runs, loads something or
+names an element, since an input that is inserted as text, or as a `title`, can
+do nothing.
 
 ## Cost
 
@@ -81,9 +90,10 @@ With the pref off, a DOM sink pays up to two relaxed loads and a thread check
 for a string of 32 or more units, and a SpiderMonkey sink one relaxed load.
 With it on, an untainted
 sink string of 32 or more units gets one SIMD search for `fx`. Event handler
-attributes are scanned only after their name matched, and the insertion sinks
-scan run-or-load attribute values and script and style text of the inserted
-nodes, after the attribute name matched.
+attributes are scanned only after their name matched. The insertion sinks scan
+every attribute value of 32 or more units and script and style text of the
+inserted nodes, and look at the name of the attribute only when they find
+something.
 
 With the attribute-write prefs on, each `setAttribute`, `setAttributeNS` and
 `Attr` write tests its value and its name for an attacker source, and gives
@@ -223,6 +233,20 @@ out.
 Whoever listens in the worker and in the window gets each flow twice, and leaves
 out those with `worker` in the window.
 
+## Style sheets
+
+| Sink | Reported string |
+|---|---|
+| `CSSStyleSheet.insertRule` | the rule, also that of `insertRule()` of a group and of `appendRule()` of keyframes, and the selector with the block of `addRule()` |
+| `CSSStyleSheet.replace` | the text of `replace()` and `replaceSync()` |
+| `style.textContent` | what is written by `textContent` or `innerText` into a `<style>` that stands in a document, or by `data`, `nodeValue`, `appendData()`, `insertData()` and `replaceData()` into a text in it |
+
+**These report only an input that an attacker controls, or a token.** Libraries write rules by the thousand, and a text of a server says little about them. On 118 recorded pages there were 2,646 calls of `insertRule()` and 24 of `replace()` and `replaceSync()`. Three of these texts had marks, all of answers of the server.
+
+Most other ways into a `<style>` have a sink: `innerHTML`, and the insertion of the element or of its text by `appendChild()`, `append()` and the like. `range.insertNode()` and `insertAdjacentElement()` have none. These report marks of all sources. On the same pages this was so for 275 of the 278 marked texts. So a `<style>` outside of a document reports nothing until it is inserted, and no text is reported twice.
+
+An `@import` has no sink of its own. Its address stands in one of these texts. `selectorText`, `media.mediaText`, `appendMedium()`, the name of keyframes and the source of a `FontFace` have no sink.
+
 ## Addresses that navigate or load
 
 | Sink | Reported string |
@@ -230,3 +254,4 @@ out those with `worker` in the window.
 | `navigation.navigate` | the address, when the call was not refused. A page can still cancel the navigation in a `navigate` event |
 | `button.formAction` | the `formaction` of a `button` or an `input`, set as a property or as an attribute. The element is the argument |
 | `importScripts` | each address |
+| `link.href` | the address of a `<link rel=stylesheet>` that stands in a document, when `href` or `rel` completes it. Outside of a document the insertion reports it. The element is the argument |

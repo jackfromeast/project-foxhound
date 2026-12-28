@@ -11,6 +11,7 @@
 
 #include "mozilla/dom/CSSRuleList.h"
 #include "nsPrintfCString.h"
+#include "nsTaintingUtils.h"
 
 using namespace mozilla::dom;
 
@@ -85,6 +86,9 @@ uint32_t GroupRule::InsertRule(const nsACString& aRule, uint32_t aIndex,
   if (IsReadOnly()) {
     return 0;
   }
+
+  // Foxhound: a report runs code of the page, which can take the rule out.
+  ReportStyleSheetSink(aRule, "CSSStyleSheet.insertRule");
 
   StyleSheet* sheet = GetStyleSheet();
   if (NS_WARN_IF(!sheet)) {

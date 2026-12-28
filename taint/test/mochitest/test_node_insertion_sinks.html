@@ -429,6 +429,53 @@
         }
       });
 
+      add_task(async function test_an_attribute_set_twice() {
+        // setAttribute() tells any value beside the sink of the attribute.
+        const sinks = f => sinksOf(reportsOf(f).filter(({sink}) => sink !== "element.setAttribute"));
+        for (const [tag, attribute, sink] of [
+          ["a", "href", "a.href"],
+          ["img", "src", "img.src"],
+          ["iframe", "srcdoc", "iframe.srcdoc"],
+          ["button", "formAction", "button.formAction"],
+          ["b", "style", "element.style"],
+          ["b", "onclick", "eventHandler"],
+        ]) {
+          const write = (element, value) => element.setAttribute(attribute, String.tainted(value, "location.hash"));
+          const made = () => {
+            const element = document.createElement(tag);
+            write(element, "/own?1");
+            write(element, "/own?2");
+            return element;
+          };
+          is(sinks(() => newParent().append(made())), `${sink},${sink}`, `${tag}.${attribute}: append()`);
+          is(sinks(() => newParent().appendChild(made())), `${sink},${sink}`, `${tag}.${attribute}: appendChild()`);
+          is(sinks(() => {
+            const element = made();
+            element.id = String.tainted("own", "location.hash");
+            write(element, "/own?3");
+            newParent().append(element);
+          }), `${sink},${sink},${sink},element.append`, `${tag}.${attribute}: with an id that nothing told`);
+        }
+      });
+
+      // A token without a mark in a value that is kept as a list. Only
+      // setAttribute() has a sink for it.
+      add_task(async function test_a_token_in_a_list() {
+        const TOKEN = "fx0123456789abcdefghijklmnopqrst";
+        for (const [tag, attribute, property] of [["p", "class", "className"], ["a", "rel", "rel"], ["iframe", "sandbox", "sandbox"], ["p", "part", "part"]]) {
+          const markup = `<${tag} ${attribute}="own ${TOKEN}"></${tag}>`;
+          const ways = {
+            "a property": () => { const element = document.createElement(tag); element[property] = `own ${TOKEN}`; return element; },
+            "a template": () => { const template = document.createElement("template"); template.innerHTML = markup; return template.content.firstChild; },
+            "DOMParser": () => new DOMParser().parseFromString(markup, "text/html").body.firstChild,
+          };
+          for (const [way, make] of Object.entries(ways)) {
+            const element = make();
+            is(sinksOf(reportsOf(() => newParent().append(element))), "element.append", `${attribute} by ${way}`);
+          }
+        }
+      });
+
       add_task(async function test_changed_data_reports_again() {
         let anchor = document.createElement("a");
         let reports = reportsOf(() => {
@@ -523,6 +570,80 @@
         is(reports.length, 1, "nested shadow roots: one report");
         is(reports[0]?.str, "<div></div>" + FORM.replace("<span></span>", "<div></div>") + INNER,
            "nested shadow roots: the host, then each outermost tainted node once");
+      });
+
+      // append(), prepend(), before() and after() report wherever a node goes. An
+      // input in a shadow root is not in the markup of its host, so they add it, and
+      // only what a report held counts as told.
+      add_task(async function test_markup_sinks_tell_the_shadow_roots() {
+        const input = text => String.tainted(text, "location.hash");
+        const LINK = '<a id="inside"></a>';
+        // A host with an input in its shadow root that no sink told, or in a shadow
+        // root in there.
+        function hostOf(mode, isNested, title) {
+          const link = document.createElement("a");
+          link.id = input("inside");
+          let host = document.createElement("div");
+          host.attachShadow({mode}).appendChild(link);
+          if (isNested) {
+            const outer = document.createElement("div");
+            outer.attachShadow({mode}).appendChild(host);
+            host = outer;
+          }
+          if (title) {
+            host.title = input(title);
+          }
+          return host;
+        }
+        const page = () => {
+          const parent = newParent();
+          parent.innerHTML = "<i></i>";
+          return parent;
+        };
+        const inserts = {
+          "element.append": (parent, node) => parent.append(node),
+          "element.prepend": (parent, node) => parent.prepend(node),
+          "element.before": (parent, node) => parent.firstChild.before(node),
+          "element.after": (parent, node) => parent.firstChild.after(node),
+        };
+        const told = reports => reports.map(({sink, str}) => `${sink} ${str}`).join(", ");
+        for (const mode of ["open", "closed"]) {
+          for (const isNested of [false, true]) {
+            const name = `${mode}${isNested ? ", nested" : ""}`;
+            for (const [sink, insert] of Object.entries(inserts)) {
+              let host = hostOf(mode, isNested);
+              is(told(reportsOf(() => insert(page(), host))), `${sink} <div></div>${LINK}`, `${name}, ${sink}: into the page`);
+              is(told(reportsOf(() => { host.remove(); insert(page(), host); })), "", `${name}, ${sink}: told once`);
+
+              host = hostOf(mode, isNested, "light");
+              const wrapper = document.createElement("div");
+              wrapper.innerHTML = "<i></i>";
+              is(told(reportsOf(() => insert(wrapper, host))), `${sink} <div title="light"></div>${LINK}`,
+                 `${name}, ${sink}: into a wrapper, with an input in the title`);
+              is(told(reportsOf(() => newParent().appendChild(wrapper))), "", `${name}, ${sink}: and the wrapper into the page`);
+            }
+            is(told(reportsOf(() => newParent().appendChild(hostOf(mode, isNested, "light")))),
+               `element.appendChild <div title="light"></div>${LINK}`, `${name}: as appendChild() does`);
+          }
+        }
+
+        // What a sink told of the host is not told again with the shadow root.
+        const host = document.createElement("a");
+        const inner = hostOf("open", false);
+        host.href = input("#told");
+        host.appendChild(inner);
+        is(told(reportsOf(() => newParent().append(host))), `element.append ${LINK}`, "only what no sink told");
+
+        const plain = document.createElement("div");
+        plain.attachShadow({mode: "open"}).innerHTML = "<a id=own></a>";
+        is(told(reportsOf(() => newParent().append(plain))), "", "a shadow root of the page");
+        const data = new DOMParser().parseFromString("<p></p>", "text/html");
+        is(told(reportsOf(() => data.body.append(hostOf("open", false)))), "", "in a document that runs nothing");
+        const late = hostOf("open", false);
+        data.body.append(late);
+        is(told(reportsOf(() => newParent().append(late))), `element.append <div></div>${LINK}`, "and from there into the page");
+        const several = reportsOf(() => newParent().append(hostOf("open", false), "text", hostOf("closed", true)));
+        is(told(several), `element.append <div></div>text<div></div>${LINK}${LINK}`, "several nodes: one report");
       });
 
       add_task(async function test_other_sinks_report_once() {

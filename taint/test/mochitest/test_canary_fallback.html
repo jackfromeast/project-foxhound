@@ -72,6 +72,8 @@
         channel.postMessage(VALUE);
         channel.close();
       },
+      "CSSStyleSheet.insertRule": () => new CSSStyleSheet().insertRule(`b { --own: ${TOKEN} }`),
+      "CSSStyleSheet.replace": () => new CSSStyleSheet().replaceSync(`b { --own: ${TOKEN} }`),
       "EventSource": () => new EventSource("x?" + TOKEN).close(),
       "Function.ctor": () => new Function(`/*${VALUE}*/`),
       "MessagePort.postMessage": () => new MessageChannel().port1.postMessage(VALUE),
@@ -156,6 +158,11 @@
       "innerHTML": () => { document.createElement("div").innerHTML = VALUE; },
       "insertAdjacentHTML": () => host().insertAdjacentHTML("beforeend", VALUE),
       "insertAdjacentText": () => host().insertAdjacentText("beforeend", VALUE),
+      "link.href": () => {
+        const link = document.createElement("link");
+        link.rel = "alternate stylesheet";
+        host().appendChild(link).href = "x?" + TOKEN;
+      },
       "localStorage.setItem": () => {
         localStorage.setItem("fxk", VALUE);
         localStorage.removeItem("fxk");
@@ -198,6 +205,9 @@
       "setTimeout": () => clearTimeout(setTimeout(`/*${VALUE}*/`, 0)),
       "source.src": () => { document.createElement("source").src = "x?" + TOKEN; },
       "source.srcset": () => { document.createElement("source").srcset = "x?" + TOKEN + " 1x"; },
+      "style.textContent": () => {
+        host().appendChild(document.createElement("style")).textContent = `b { --own: ${TOKEN} }`;
+      },
       "track.src": () => { document.createElement("track").src = "x?" + TOKEN; },
       "window.open": () => {
         const w = window.open("about:blank#" + TOKEN);

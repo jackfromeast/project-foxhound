@@ -28,6 +28,7 @@
 #include "mozilla/dom/ReferrerInfo.h"
 #include "mozilla/dom/ShadowRoot.h"
 #include "mozilla/dom/ShadowRootBinding.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla {
 
@@ -540,6 +541,9 @@ uint32_t StyleSheet::InsertRule(const nsACString& aRule, uint32_t aIndex,
     return 0;
   }
 
+  // Foxhound: a report runs code of the page, which can change the sheet.
+  ReportStyleSheetSink(aRule, "CSSStyleSheet.insertRule");
+
   if (ModificationDisallowed()) {
     aRv.ThrowNotAllowedError(
         "This method can only be called on "
@@ -583,6 +587,7 @@ int32_t StyleSheet::AddRule(const nsACString& aSelector,
     rule.Append(' ');
   }
   rule.Append('}');
+  ReportStyleSheetSink(rule, "CSSStyleSheet.insertRule");
 
   auto index =
       aIndex.WasPassed() ? aIndex.Value() : GetCssRulesInternal()->Length();
@@ -627,6 +632,8 @@ already_AddRefed<dom::Promise> StyleSheet::Replace(const nsACString& aText,
         "constructed style sheets");
     return nullptr;
   }
+
+  ReportStyleSheetSink(aText, "CSSStyleSheet.replace");
 
   // 2.2 Check if sheet is modifiable, else throw.
   if (ModificationDisallowed()) {
@@ -683,6 +690,8 @@ void StyleSheet::ReplaceSync(const nsACString& aText, ErrorResult& aRv) {
     return aRv.ThrowNotAllowedError(
         "Can only be called on constructed style sheets");
   }
+
+  ReportStyleSheetSink(aText, "CSSStyleSheet.replace");
 
   // 2.2 Check if sheet is modifiable, else throw.
   if (ModificationDisallowed()) {

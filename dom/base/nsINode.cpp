@@ -2457,6 +2457,16 @@ void AppendInsertedNodes(nsINode& aNode, nsTArray<nsCOMPtr<nsINode>>& aNodes) {
   }
 }
 
+void AppendMarkup(nsINode& aNode, nsAString& aMarkup) {
+  nsAutoString markup;
+  if (aNode.OwnerDoc()->IsHTMLDocument()) {
+    nsContentUtils::SerializeNodeToMarkup(&aNode, false, markup, false, {});
+  } else if (aNode.IsContent()) {
+    aNode.AsContent()->GetTextForTaintCheck(markup);
+  }
+  aMarkup.Append(markup);
+}
+
 // Foxhound: the sink of a script call that inserts aNode into aParent. It
 // applies when the insertion makes aNode live: when it connects aNode to a
 // document, adopts aNode from another document, or puts it into a connected
@@ -2523,23 +2533,14 @@ class MOZ_STACK_CLASS InsertionSink final {
            StaticPrefs::tainting_active() && aIsSinkEnabled();
   }
 
-  static void AppendMarkup(nsINode& aNode, nsAString& aMarkup) {
-    nsAutoString markup;
-    if (aNode.OwnerDoc()->IsHTMLDocument()) {
-      nsContentUtils::SerializeNodeToMarkup(&aNode, false, markup, false, {});
-    } else if (aNode.IsContent()) {
-      aNode.AsContent()->GetTextForTaintCheck(markup);
-    }
-    aMarkup.Append(markup);
-  }
-
   const char* mName;
   AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
 };
 
 // Foxhound: the sink of append, prepend, before and after, which reports the
-// markup of the inserted nodes with all of its taint, wherever they go. It is
-// silent when sinks have reported all of that taint already.
+// markup of the inserted nodes with all of its taint, wherever they go, and
+// each node in their shadow roots with run-or-load taint that no sink reported
+// yet. The markup is left out when sinks have reported all of its taint.
 class MOZ_STACK_CLASS MarkupSink final {
  public:
   // Construct it before the insertion, as InsertionSink.
@@ -2548,12 +2549,25 @@ class MOZ_STACK_CLASS MarkupSink final {
     if (aNode.IsContent()) {
       aNode.AsContent()->GetTextForTaintCheck(mMarkup);
     }
-    mIsReported = NeedsTaintSinkCheck(mMarkup) && !HoldsUnreportedTaint(aNode);
+    if (NeedsTaintSinkCheck(mMarkup) && !HoldsUnreportedTaint(aNode)) {
+      mMarkup.Truncate();
+    }
   }
 
   void Report() {
-    if (mIsReported ||
-        !ReportedTaintSink(mMarkup, mName, mInserted.SafeElementAt(0))) {
+    if (!IsTaintSinkActive(mName)) {
+      return;
+    }
+    nsTArray<nsCOMPtr<nsINode>> inShadowRoots;
+    for (nsINode* node : mInserted) {
+      if (!node->OwnerDoc()->IsLoadedAsData()) {
+        FindUnreportedTaintInShadowRoots(*node, inShadowRoots);
+      }
+    }
+    for (nsINode* node : inShadowRoots) {
+      AppendMarkup(*node, mMarkup);
+    }
+    if (!ReportedTaintSink(mMarkup, mName, mInserted.SafeElementAt(0))) {
       return;
     }
     for (nsINode* node : mInserted) {
@@ -2565,7 +2579,6 @@ class MOZ_STACK_CLASS MarkupSink final {
   const char* mName;
   AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
   nsAutoString mMarkup;
-  bool mIsReported;
 };
 
 }  // namespace

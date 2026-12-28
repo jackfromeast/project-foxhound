@@ -37,6 +37,7 @@
 #include "nsPIDOMWindow.h"
 #include "nsReadableUtils.h"
 #include "nsStyleConsts.h"
+#include "nsTaintingUtils.h"
 #include "nsUnicharUtils.h"
 #include "nsWindowSizes.h"
 
@@ -197,6 +198,25 @@ void HTMLLinkElement::CreateAndDispatchEvent(const nsAString& aEventName) {
   // Always run async in order to avoid running script when the content
   // sink isn't expecting it.
   asyncDispatcher->PostDOMEvent();
+}
+
+// Foxhound: the address of a style sheet of a document, which loads as soon as
+// both attributes are there. Elsewhere the insertion of the element reports it.
+nsresult HTMLLinkElement::CheckTaintSinkSetAttr(int32_t aNamespaceID,
+                                                nsAtom* aName,
+                                                const nsAString& aValue) {
+  const bool isHref = aName == nsGkAtoms::href;
+  if (aNamespaceID == kNameSpaceID_None && IsInComposedDoc() &&
+      (isHref || (aName == nsGkAtoms::rel && !IsTaintReported(*this)))) {
+    nsAutoString other;
+    GetAttr(isHref ? nsGkAtoms::rel : nsGkAtoms::href, other,
+            /* doTainting = */ false);
+    if (ParseLinkTypes(isHref ? other : aValue) & eSTYLESHEET) {
+      ReportTaintSink(isHref ? aValue : other, "link.href", this);
+    }
+  }
+  return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName,
+                                                     aValue);
 }
 
 void HTMLLinkElement::BeforeSetAttr(int32_t aNameSpaceID, nsAtom* aName,

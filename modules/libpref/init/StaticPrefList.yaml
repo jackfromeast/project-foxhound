@@ -19466,6 +19466,16 @@
   value: true
   mirror: always
 
+- name: tainting.sink.CSSStyleSheet.insertRule
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.CSSStyleSheet.replace
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.EventSource
   type: RelaxedAtomicBool
   value: true
@@ -19644,6 +19654,11 @@
   value: true
   mirror: always
 
+- name: tainting.sink.link.href
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.localStorage.setItem
   type: RelaxedAtomicBool
   value: true
@@ -19775,6 +19790,11 @@
   mirror: always
 
 - name: tainting.sink.source.srcset
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.style.textContent
   type: RelaxedAtomicBool
   value: true
   mirror: always

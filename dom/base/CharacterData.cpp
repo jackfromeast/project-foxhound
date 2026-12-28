@@ -112,6 +112,7 @@ void CharacterData::SetNodeValueInternal(
   aError = SetTextInternal(0, mBuffer.GetLength(), aNodeValue.BeginReading(),
                            aNodeValue.Length(), true, aNodeValue.Taint(),
                            aMutationEffectOnScript);
+  ReportStyleTextSink(*this, aNodeValue);
 }
 
 //----------------------------------------------------------------------
@@ -150,8 +151,9 @@ void CharacterData::SetDataInternal(
                                 aData.Length(), true, aData.Taint(),
                                 aMutationEffectOnScript);
   if (NS_FAILED(rv)) {
-    aRv.Throw(rv);
+    return aRv.Throw(rv);
   }
+  ReportStyleTextSink(*this, aData);
 }
 
 void CharacterData::SubstringData(uint32_t aStart, uint32_t aCount,
@@ -198,8 +200,9 @@ void CharacterData::InsertDataInternal(
                                 aData.Length(), true, aData.Taint(),
                                 aMutationEffectOnScript);
   if (NS_FAILED(rv)) {
-    aRv.Throw(rv);
+    return aRv.Throw(rv);
   }
+  ReportStyleTextSink(*this, aData);
 }
 
 void CharacterData::DeleteDataInternal(
@@ -219,8 +222,9 @@ void CharacterData::ReplaceDataInternal(
                                 aData.Length(), true, aData.Taint(),
                                 aMutationEffectOnScript);
   if (NS_FAILED(rv)) {
-    aRv.Throw(rv);
+    return aRv.Throw(rv);
   }
+  ReportStyleTextSink(*this, aData);
 }
 
 nsresult CharacterData::SetTextInternal(

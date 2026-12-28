@@ -39,6 +39,9 @@ class HTMLStyleElement final : public nsGenericHTMLElement,
       mozilla::ErrorResult& aError,
       MutationEffectOnScript aMutationEffectOnScript =
           MutationEffectOnScript::DropTrustWorthiness) override;
+  // Foxhound: without a report, for SetInnerHTML, which has a sink of its own.
+  void SetText(const nsAString& aText, nsIPrincipal* aScriptedPrincipal,
+               mozilla::ErrorResult& aError);
   /**
    * Mark this style element with a devtools-specific principal that
    * skips Content Security Policy unsafe-inline checks. This triggering

@@ -37,6 +37,9 @@ int32_t HTMLAreaElement::TabIndexDefault() { return 0; }
 void HTMLAreaElement::GetTarget(DOMString& aValue) {
   if (!GetAttr(nsGkAtoms::target, aValue)) {
     GetBaseTarget(aValue);
+    if (!aValue.IsEmpty()) {
+      SetTaintSourceGetAttr(nsGkAtoms::target, aValue);
+    }
   }
 }
 
@@ -49,7 +52,7 @@ nsresult HTMLAreaElement::PostHandleEvent(EventChainPostVisitor& aVisitor) {
 }
 
 void HTMLAreaElement::GetLinkTargetImpl(nsAString& aTarget) {
-  GetAttr(nsGkAtoms::target, aTarget);
+  GetAttr(nsGkAtoms::target, aTarget, /* doTainting = */ false);
   if (aTarget.IsEmpty()) {
     GetBaseTarget(aTarget);
   }

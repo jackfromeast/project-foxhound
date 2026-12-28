@@ -10,6 +10,8 @@
       // page. The source is what the page has read, once. An input that is in the text
       // already stays.
 
+      SimpleTest.requestFlakyTimeout("a window that a link opens tells nothing when it is there");
+
       const input = text => String.tainted(text, "location.hash");
       const make = (tag, attributes = {}, ...children) => {
         const element = document.createElement(tag);
@@ -74,6 +76,11 @@
         is(flowsOf(make("iframe", {name: "fxpage"}).name), "fxpage: element.attribute", "the name of a frame");
         is(flowsOf(make("input", {name: "fxpage"}).name), "fxpage: element.attribute", "the name of a field");
         is(flowsOf(make("input", {value: "fxpage"}).defaultValue).includes("element.attribute"), true, "defaultValue");
+        const base = document.head.appendChild(make("base", {target: "fxbase"}));
+        for (const tag of ["a", "area"]) {
+          is(flowsOf(document.body.appendChild(make(tag)).target), "fxbase: element.attribute", `${tag}.target of <base>`);
+        }
+        base.remove();
       });
 
       // The page has found the element by an input.
@@ -128,6 +135,63 @@
           win.name = value;
           is(flowsOf(win.name), expected, `${what}: after a write by a script`);
           win.frameElement.remove();
+        }
+      });
+
+      // A window that is opened has the marks of its name. Another process does not
+      // get them.
+      add_task(async function test_name_of_an_opened_window() {
+        const opened = {
+          "window.open()": name => { window.open("frame.html", name); },
+          "a link": target => {
+            const link = document.body.appendChild(make("a", {href: "frame.html"}, "own"));
+            link.setAttribute("target", target);
+            link.click();
+            link.remove();
+          },
+          "a form": target => {
+            const form = document.body.appendChild(make("form", {action: "frame.html"}));
+            form.setAttribute("target", target);
+            form.submit();
+            form.remove();
+          },
+          "a button of a form": target => {
+            const button = make("button", {}, "own");
+            button.setAttribute("formtarget", target);
+            const form = document.body.appendChild(make("form", {action: "frame.html"}, button));
+            button.click();
+            form.remove();
+          },
+          "a link in SVG": target => {
+            const svg = document.body.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "svg"));
+            const link = svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "a"));
+            link.setAttribute("href", "frame.html");
+            link.setAttribute("target", target);
+            link.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+            svg.remove();
+          },
+          "a link with the target of <base>": target => {
+            const base = document.head.appendChild(make("base"));
+            base.setAttribute("target", target);
+            const link = document.body.appendChild(make("a", {href: "frame.html"}, "own"));
+            link.click();
+            link.remove();
+            base.remove();
+          },
+        };
+        let count = 0;
+        for (const [way, open] of Object.entries(opened)) {
+          for (const [what, mark, expected] of [["an input", input, "location.hash > window.name"], ["a text of the page", text => text, "window.name"]]) {
+            const name = `fxwindow${count++}`;
+            open(mark(name));
+            let win;
+            for (let i = 0; i < 50 && win?.location.pathname.endsWith("frame.html") !== true; i++) {
+              await new Promise(resolve => setTimeout(resolve, 100));
+              win = window.open("", name);
+            }
+            is(flowsOf(win.name), `${name}: ${expected}`, `${way}: ${what}`);
+            win.close();
+          }
         }
       });
 

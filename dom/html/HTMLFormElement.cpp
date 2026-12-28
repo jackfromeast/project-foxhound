@@ -1588,8 +1588,9 @@ void HTMLFormElement::GetSubmissionTarget(nsGenericHTMLElement* aSubmitter,
   // submitter's form owner and formTarget.
   //
   // Note: Falling back to the base target is part of "get an element's target".
-  if (!(aSubmitter && aSubmitter->GetAttr(nsGkAtoms::formtarget, aTarget)) &&
-      !GetAttr(nsGkAtoms::target, aTarget)) {
+  if (!(aSubmitter &&
+        aSubmitter->GetAttr(nsGkAtoms::formtarget, aTarget, false)) &&
+      !GetAttr(nsGkAtoms::target, aTarget, /* doTainting = */ false)) {
     GetBaseTarget(aTarget);
   }
   SanitizeLinkOrFormTarget(aTarget);

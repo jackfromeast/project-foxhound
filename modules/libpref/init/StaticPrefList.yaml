@@ -19551,6 +19551,16 @@
   value: true
   mirror: always
 
+- name: tainting.sink.client.navigate
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.clients.openWindow
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.document.cookie
   type: RelaxedAtomicBool
   value: true

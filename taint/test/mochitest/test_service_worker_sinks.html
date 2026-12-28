@@ -1,0 +1,60 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the sinks of a service worker that open an address in a window</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="/tests/dom/notification/test/mochitest/MockAlertsService.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      /* global MockAlertsService */
+
+      let registration;
+      const ask = (...message) => new Promise((resolve) => {
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = ({data}) => resolve(data);
+        registration.active.postMessage(message, [port2]);
+      });
+
+      add_setup(async function () {
+        await SpecialPowers.pushPrefEnv({set: [["dom.serviceWorkers.enabled", true]]});
+        await SpecialPowers.pushPermissions([{type: "desktop-notification", allow: true, context: document}]);
+        await MockAlertsService.register();
+        await MockAlertsService.enableAutoClick();
+        registration = await navigator.serviceWorker.register("service_worker_with_clients.js", {scope: "./nowhere/"});
+        SimpleTest.registerCleanupFunction(() => registration.unregister());
+        const worker = registration.installing ?? registration.waiting ?? registration.active;
+        while (worker.state !== "activated") {
+          await new Promise((resolve) => worker.addEventListener("statechange", resolve, {once: true}));
+        }
+      });
+
+      add_task(async function test_open_window() {
+        SimpleTest.isDeeply(await ask("open"), {told: [], isRefused: true}, "a call without a click tells nothing");
+        const click = ask("click");
+        await registration.showNotification("fxnotification");
+        SimpleTest.isDeeply((await click).told, ["clients.openWindow http://a b/fxsink"], "a call with a click");
+      });
+
+      add_task(async function test_navigate() {
+        const frame = document.createElement("iframe");
+        const loaded = () => new Promise((resolve) => frame.addEventListener("load", resolve, {once: true}));
+        const first = loaded();
+        frame.src = "nowhere/a";
+        document.body.append(frame);
+        await first;
+        for (const [name, address, told] of [
+          ["an input", `nowhere/b?${String.tainted("fxsink", "location.search")}`, ["client.navigate nowhere/b?fxsink"]],
+          ["no input", "nowhere/c?fxsink", []],
+        ]) {
+          const next = loaded();
+          SimpleTest.isDeeply(await ask("navigate", address), {told, isRefused: false}, name);
+          await next;
+          is(frame.contentWindow.location.search, "?fxsink", `${name}: the window has the address`);
+        }
+        frame.remove();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

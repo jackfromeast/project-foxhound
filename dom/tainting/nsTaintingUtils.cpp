@@ -154,6 +154,8 @@ constexpr TaintPref kSinkPrefs[] = {
     {"a.href", StaticPrefs::tainting_sink_a_href},
     {"area.href", StaticPrefs::tainting_sink_area_href},
     {"button.formAction", StaticPrefs::tainting_sink_button_formAction},
+    {"client.navigate", StaticPrefs::tainting_sink_client_navigate},
+    {"clients.openWindow", StaticPrefs::tainting_sink_clients_openWindow},
     {"document.cookie", StaticPrefs::tainting_sink_document_cookie},
     {"document.write", StaticPrefs::tainting_sink_document_write},
     {"document.writeln", StaticPrefs::tainting_sink_document_writeln},

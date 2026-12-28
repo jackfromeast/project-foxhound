@@ -15,6 +15,7 @@
 #include "mozilla/dom/WorkerScope.h"
 #include "nsIDUtils.h"
 #include "nsIGlobalObject.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -175,6 +176,9 @@ already_AddRefed<Promise> Client::Navigate(const nsAString& aURL,
   if (aRv.Failed()) {
     return outerPromise.forget();
   }
+
+  // Foxhound: client.navigate sink
+  ReportTaintSink(aURL, "client.navigate");
 
   ClientNavigateArgs args(mData->info(), NS_ConvertUTF16toUTF8(aURL),
                           workerPrivate->GetLocationInfo().mHref,

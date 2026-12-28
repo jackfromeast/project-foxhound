@@ -220,6 +220,8 @@
 
     // The last three navigate the frame away from the test server.
     const NOT_DRIVEN = {
+      "client.navigate": "the fallback leaves workers out",
+      "clients.openWindow": "the fallback leaves workers out",
       "importScripts": "the fallback leaves workers out",
       "location.host": "a new host leaves the test server",
       "location.port": "a new port leaves the test server",

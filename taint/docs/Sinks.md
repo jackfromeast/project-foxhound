@@ -251,9 +251,15 @@ A worker has no document, `location` to write, `window.open`, `localStorage`,
 `sessionStorage`, `document.cookie` or `navigator.sendBeacon`. `postMessage()` of a
 `Worker` and that of the dedicated worker itself have none on purpose, as said
 above, neither in a page nor in a worker. These have no sink
-in a page and none in a worker: `WebTransport`, IndexedDB, `cache.put()`, the
-cookie store and notifications. `clients.openWindow()` and `client.navigate()`,
-which only a service worker has, open an address and have none either.
+in a page and none in a worker, since they run and load nothing with the text:
+`WebTransport`, IndexedDB, `cache.put()`, the cookie store and notifications.
+
+A service worker opens and navigates windows, which no other code does this way:
+
+| Sink | Reported string |
+|---|---|
+| `clients.openWindow` | the address, as the worker gave it. A call without a click on a notification is refused and tells nothing |
+| `client.navigate` | the address, as the worker gave it. The window can still refuse it |
 
 The request of a worker is made in the main thread, where no script runs. So its
 sinks are asked in the worker: those of `open()` and `setRequestHeader()` once the

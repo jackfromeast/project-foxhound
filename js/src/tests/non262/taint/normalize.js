@@ -13,7 +13,7 @@ function testNormalizeUnicode1() {
     var norm = str.normalize('NFD');
     // this new char should be included in the taint
     assertFullTainted(str);
-    // assertFullTainted(norm); // TODO fails
+    assertFullTainted(norm);
 }
 
 function testNormalizeUnicode2() {
@@ -23,7 +23,7 @@ function testNormalizeUnicode2() {
     var norm = str.normalize('NFD');
     // this new char should be included in the taint
     assertEq(str.length + 2, norm.length);
-    // assertRangesTainted(norm, [0,2], [5,7]); // TODO fails
+    assertRangesTainted(norm, [0,2], [5,7]);
 }
 
 function runNormalizeTests() {

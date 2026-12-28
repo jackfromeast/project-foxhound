@@ -1915,7 +1915,7 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
 
   TaintFlow inputKeyFlow;
   if constexpr (kind == EnumerableOwnPropertiesKind::KeysAndValues) {
-    LookupInputObjectFlow(obj, &inputKeyFlow);
+    LookupInputKeyFlow(obj, &inputKeyFlow);
   }
 
   RootedId id(cx);
@@ -2119,8 +2119,7 @@ bool js::GetOwnPropertyKeys(JSContext* cx, HandleObject obj, unsigned flags,
 
   TaintFlow inputKeyFlow;
   const char* inputKeyOp = nullptr;
-  if (!(flags & JSITER_SYMBOLSONLY) &&
-      LookupInputObjectFlow(obj, &inputKeyFlow)) {
+  if (!(flags & JSITER_SYMBOLSONLY) && LookupInputKeyFlow(obj, &inputKeyFlow)) {
     inputKeyOp = (flags & JSITER_SYMBOLS)  ? "Reflect.ownKeys"
                  : (flags & JSITER_HIDDEN) ? "Object.getOwnPropertyNames"
                                            : "Object.keys";

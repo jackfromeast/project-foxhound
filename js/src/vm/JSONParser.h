@@ -236,6 +236,9 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
 
   uint32_t jsonAttackerMask = 0;
   TaintFlow jsonRepresentativeFlow;
+  // Of the braces of objects and the names of members so far.
+  uint32_t jsonKeyMask = 0;
+  TaintFlow jsonKeyFlow;
 
   AutoSelectGCHeap gcHeap;
 

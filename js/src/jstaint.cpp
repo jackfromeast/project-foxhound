@@ -825,8 +825,18 @@ const char* InputValueTag(const Value& value) {
   return nullptr;
 }
 
-void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
-                             uint64_t markId, const char* via,
+// A property record with what the mark of its object says.
+JS::InputRecord RecordOfMark(const InputObjectMetadata& meta) {
+  JS::InputRecord record;
+  record.kind = "property";
+  record.taintSourceMask = meta.taintSourceMask;
+  record.markId = meta.markId;
+  record.via = InputMarkViaName(meta.via);
+  record.inputNames = meta.hasInputKey;
+  return record;
+}
+
+void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
                              const char* source, const char* operation,
                              Handle<JSLinearString*> key, bool present,
                              HandleValue value, bool hasValue) {
@@ -841,7 +851,9 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
   size_t valueLength = 0;
   uint32_t valueHash = 0;
   const char* valueTag = nullptr;
-  if (present && hasValue) {
+  // A getter or a prototype can give a text of a cookie that the object that
+  // was read knows nothing of.
+  if (present && hasValue && !IsCookieText(value)) {
     if (value.isString()) {
       Rooted<JSLinearString*> linear(cx, value.toString()->ensureLinear(cx));
       if (!linear) {
@@ -857,21 +869,16 @@ void EmitInputPropertyRecord(JSContext* cx, uint32_t sourceMask,
     }
   }
 
-  JS::InputRecord record;
-  record.kind = "property";
   record.source = source;
   record.operation = operation;
   record.key = keyChars.get();
   record.keyLength = keyLength;
   record.hasKey = true;
   record.present = present;
-  record.taintSourceMask = sourceMask;
   record.value = valueChars.get();
   record.valueLength = valueLength;
   record.valueHash = valueHash;
   record.valueTag = valueTag;
-  record.markId = markId;
-  record.via = via;
   JS::ReportInputRecord(cx, record);
 }
 
@@ -936,9 +943,7 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
   if (!meta || meta->taintSourceMask == 0u) {
     return;
   }
-  uint32_t sourceMask = meta->taintSourceMask;
-  uint64_t markId = meta->markId;
-  const char* via = InputMarkViaName(meta->via);
+  JS::InputRecord record = RecordOfMark(*meta);
   const char* actualOperation = operation ? operation : InputGetOperation(cx);
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
@@ -948,8 +953,8 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
     JS_ClearPendingException(cx);
     return;
   }
-  EmitInputPropertyRecord(cx, sourceMask, markId, via, "object",
-                          actualOperation, key, present, valueRoot, hasValue);
+  EmitInputPropertyRecord(cx, record, "object", actualOperation, key, present,
+                          valueRoot, hasValue);
 }
 
 void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
@@ -959,7 +964,7 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   if (!InputObjectsEnabled() || !marked ||
       !marked->hasFlag(ObjectFlag::IsInputObject) ||
       !cx->inputReportCallbacks || cx->suppressInputObjectRecordDepth_ > 0 ||
-      cx->taintReportDispatchDepth > 0) {
+      cx->taintReportDispatchDepth > 0 || IsCookieText(key)) {
     return;
   }
   int32_t intKey = 0;
@@ -977,9 +982,7 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
   if (!meta || meta->taintSourceMask == 0u) {
     return;
   }
-  uint32_t sourceMask = meta->taintSourceMask;
-  uint64_t markId = meta->markId;
-  const char* via = InputMarkViaName(meta->via);
+  JS::InputRecord record = RecordOfMark(*meta);
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
 
@@ -990,8 +993,8 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
     JS_ClearPendingException(cx);
     return;
   }
-  EmitInputPropertyRecord(cx, sourceMask, markId, via, source, operation,
-                          keyStr, present, valueRoot, hasValue);
+  EmitInputPropertyRecord(cx, record, source, operation, keyStr, present,
+                          valueRoot, hasValue);
 }
 
 uint32_t js::HashInputString(const JSLinearString* str) {

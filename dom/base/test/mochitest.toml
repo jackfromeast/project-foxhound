@@ -491,6 +491,8 @@ skip-if = [
 
 ["test_input_lookup_records.html"]
 
+["test_input_names_of_the_page.html"]
+
 ["test_input_objects_budgets.html"]
 
 ["test_input_objects_collections.html"]

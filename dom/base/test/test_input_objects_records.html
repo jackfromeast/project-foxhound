@@ -99,6 +99,56 @@ add_task(async function test_property_records_and_pref_toggle() {
   }
 });
 
+add_task(async function test_input_names() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+  const originalURL = location.href;
+  const records = [];
+  const onReport = event => records.push(...event.detail.records);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?view=grid#{}");
+    const view = new URLSearchParams(location.search).get("view");
+    const ofThePage = {view};
+    const ofAnAttacker = {
+      query: Object.fromEntries(new URLSearchParams(location.search)),
+      emptyJson: JSON.parse(location.hash.slice(1)),
+    };
+    const objects = {
+      ofThePage,
+      clone: structuredClone(ofThePage),
+      copy: JSON.parse(JSON.stringify(ofThePage)),
+      ...ofAnAttacker,
+      attackerClone: structuredClone(ofAnAttacker.query),
+      attackerCopy: JSON.parse(JSON.stringify(ofAnAttacker.query)),
+    };
+    // One place reads all objects, those of the page first.
+    for (const [name, object] of Object.entries(objects)) {
+      const key = "foxhoundMiss" + name;
+      is(object[key], undefined, name + " lacks the key");
+      is(object.foxhoundShared, undefined, name + " lacks the shared key");
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const ofKey = key => records.filter(record =>
+      record.kind === "property" && record.key === key);
+    for (const name of Object.keys(objects)) {
+      const [record] = ofKey("foxhoundMiss" + name);
+      const expected = !["ofThePage", "clone", "copy"].includes(name);
+      is(record?.input_names, expected, name + " says whose its names are");
+    }
+    is(ofKey("foxhoundShared").map(record => record.input_names).join(),
+       "false,true", "a place has a record for each kind of object");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_url_pathname_preserves_query_taint() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

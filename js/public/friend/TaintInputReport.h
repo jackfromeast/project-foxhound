@@ -119,6 +119,9 @@ struct InputRecord {
   const char* valueTag = nullptr;
   uint64_t markId = 0;
   const char* via = nullptr;
+  // Of a property record: whether an attacker can have chosen a name of the
+  // object.
+  bool inputNames = false;
   // The flags of a RegExp needle, as RegExp.prototype.flags gives them.
   const char* flags = nullptr;
   // "number" for a compare record whose needle is a number.

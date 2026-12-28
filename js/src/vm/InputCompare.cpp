@@ -14,6 +14,7 @@
 #include "js/friend/TaintInputReport.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/FrameIter.h"
+#include "vm/InputObject.h"
 #include "vm/InputTable.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
@@ -487,9 +488,15 @@ bool IsLookupOfPage(JSContext* cx, InputLookupOp op, JS::InputReadSite* site) {
 uint32_t LookupMask(JSObject* table, JSLinearString* key,
                     InputTableNames names) {
   uint32_t index;
-  // An object that holds attacker text makes property records.
-  if (table->hasFlag(ObjectFlag::IsInputObject) || key->empty() ||
+  if (key->empty() ||
       (names == InputTableNames::Properties && key->isIndex(&index))) {
+    return 0u;
+  }
+  // The names of an attacker are none that the page accepts. Such an object
+  // makes property records alone.
+  JSObject* source = UnwrapInputObjectSource(table);
+  JSObject* marked = source ? FindInputObjectOnProtoChain(source) : nullptr;
+  if (marked && HasInputKey(marked)) {
     return 0u;
   }
   return DirectedInputMask(key, nullptr);

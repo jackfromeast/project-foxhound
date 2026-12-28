@@ -68,6 +68,26 @@ function testMarkedPrototype() {
   assertEq(hasRecord(records, "In", "missing", false), true);
 }
 
+// A read is one of the first object of the chain that it passes whose names an
+// attacker can have chosen, or else of the first one that holds an input.
+function testMarkedPrototypeOfAnInput() {
+  let query = Object.fromEntries([[String.tainted("view", "location.search"), 1]]);
+  let page = {href: String.tainted("/x", "location.hash"), __proto__: query};
+  setInputRecording(true);
+  page.href;
+  page.view;
+  page.debug;
+  "href" in page;
+  "view" in page;
+  "debug" in page;
+  let records = propertyRecords();
+  setInputRecording(false);
+  assertEq(records.map(r => `${r.operation} ${r.key} ${r.taintSources}`).join(),
+           "GetProp href location.hash,GetProp view location.search," +
+           "GetProp debug location.search,In href location.hash," +
+           "In view location.search,In debug location.search");
+}
+
 function testGetterTransparency() {
   let target = {secret: String.tainted("secret", "location.search")};
   let source = {get passthrough() { return target.secret; }};
@@ -106,6 +126,7 @@ if (typeof setInputObjectsEnabled === "function") {
   try {
     testReads();
     testMarkedPrototype();
+    testMarkedPrototypeOfAnInput();
     testGetterTransparency();
     testDynamicPrefToggle();
   } finally {

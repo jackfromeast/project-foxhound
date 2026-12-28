@@ -2338,10 +2338,11 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
         ReservedRooted<JSObject*> obj(&rootObject0, &rref.toObject());
         ReservedRooted<jsid> id(&rootId0);
         FETCH_ELEMENT_ID(-2, id);
+        HandleValue key = REGS.stackHandleAt(-2);
+        AutoSuppressCookieKeyRecord suppress(cx, key);
         if (!HasProperty(cx, obj, id, &found)) {
           goto error;
         }
-        HandleValue key = REGS.stackHandleAt(-2);
         if (MayRecordInputLookup(key)) {
           RecordInputLookup(cx, obj, key, mozilla::Some(found),
                             InputLookupOp::In);

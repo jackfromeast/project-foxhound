@@ -26,6 +26,8 @@
 #include "js/RootingAPI.h"
 #include "js/TypeDecls.h"
 #include "js/Value.h"
+#include "vm/InputObject.h"
+#include "vm/JSContext.h"
 #include "vm/Opcodes.h"
 #include "vm/StringType.h"
 
@@ -126,6 +128,19 @@ void RecordInputCompareArraySearch(JSContext* cx, JS::HandleObject array,
                                    JS::HandleValue searchElement,
                                    uint32_t start, uint32_t end,
                                    InputCompareOp op);
+
+// Around a lookup by |key| in an object: a property record would show the key,
+// so there is none for a key that came out of a cookie.
+class MOZ_RAII AutoSuppressCookieKeyRecord {
+  mozilla::Maybe<AutoSuppressInputObjectRecord> suppress_;
+
+ public:
+  AutoSuppressCookieKeyRecord(JSContext* cx, const JS::Value& key) {
+    if (IsCookieText(key)) {
+      suppress_.emplace(cx);
+    }
+  }
+};
 
 // The operation of a lookup record.
 enum class InputLookupOp : uint8_t {

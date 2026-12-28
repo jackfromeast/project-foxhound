@@ -184,6 +184,8 @@ inline bool HasOwnProperty(JSContext* cx, HandleValue val, HandleValue idValue,
     }
   }
 
+  AutoSuppressCookieKeyRecord suppress(cx, idValue);
+
   // Step 1.
   RootedId key(cx);
   if (!ToPropertyKey(cx, idValue, &key)) {
@@ -390,6 +392,7 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
   MOZ_ASSERT(op == JSOp::GetElem || op == JSOp::GetElemSuper);
   MOZ_ASSERT_IF(op == JSOp::GetElem, obj == &receiver.toObject());
 
+  AutoSuppressCookieKeyRecord suppress(cx, key);
   do {
     if (IsTaintedKeyOfTrap(obj, key)) {
       if (!ProxyGetPropertyByTaintedKey(cx, obj, receiver, key, res)) {

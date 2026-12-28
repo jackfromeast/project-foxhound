@@ -60,6 +60,7 @@ struct InputRead {
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
+  bool mInputNames = false;
   // The flags of a RegExp needle of a compare record.
   const char* mFlags = nullptr;
   // "number" for a compare record whose needle is a number. Static.

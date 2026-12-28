@@ -280,6 +280,12 @@ class StringifyContext {
   const RootedIdVector& propertyList;
   uint32_t depth;
   bool maybeSafely;
+  // Foxhound: the flow of a cookie that the object being written, or one around
+  // it, got. Its numbers and booleans carry it into the text.
+  TaintFlow cookieFlow;
+  // Where the last of these ended, as long as only separators of a list follow.
+  // A list of numbers then has one range and not one for each of them.
+  size_t cookieEnd = 0;
 };
 
 } /* anonymous namespace */
@@ -509,18 +515,20 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
     return false;
   }
 
-  if (InputObjectsEnabled() && obj->hasFlag(ObjectFlag::IsInputObject)) {
-    const InputObjectMetadata* metadata =
-        obj->zone()->inputObjectMetadata().lookup(obj);
-    if (metadata) {
-      TaintFlow flow = metadata->representativeFlow;
-      if (!scx->sb.append(u'{', flow)) {
-        return false;
-      }
-    } else if (!scx->sb.append('{')) {
-      return false;
-    }
-  } else if (!scx->sb.append('{')) {
+  const TaintFlow outerCookieFlow = scx->cookieFlow;
+  auto leave = mozilla::MakeScopeExit([&] {
+    scx->cookieFlow = outerCookieFlow;
+    scx->cookieEnd = 0;
+  });
+  LookupCookieFlow(obj, &scx->cookieFlow);
+  scx->cookieEnd = 0;
+
+  // The brace carries the taint of an attacker's keys, which JSON.parse marks
+  // the object by.
+  TaintFlow inputKeyFlow;
+  if (LookupInputKeyFlow(obj, &inputKeyFlow)
+          ? !scx->sb.append(u'{', inputKeyFlow)
+          : !scx->sb.append('{')) {
     return false;
   }
 
@@ -606,6 +614,7 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
       return false;
     }
 
+    scx->cookieEnd = 0;
     if (!QuoteJSONString(cx, scx->sb, s) || !scx->sb.append(':') ||
         !(scx->gap.empty() || scx->sb.append(' ')) ||
         !SerializeJSONProperty(cx, outputValue, scx)) {
@@ -759,6 +768,24 @@ static bool SerializeJSONArray(JSContext* cx, HandleObject obj,
   return scx->sb.append(']');
 }
 
+// Foxhound: writes a value that carries no taint itself, with that of
+// |scx->cookieFlow|.
+template <typename Append>
+static bool AppendWithCookieFlow(StringifyContext* scx, Append append) {
+  const size_t start = scx->sb.length();
+  if (!append()) {
+    return false;
+  }
+  if (MOZ_UNLIKELY(scx->cookieFlow.head() != nullptr)) {
+    // Joins the last range when it begins at its end.
+    const size_t end = scx->sb.length();
+    scx->sb.taint().append(TaintRange(scx->cookieEnd ? scx->cookieEnd : start,
+                                      end, scx->cookieFlow));
+    scx->cookieEnd = end;
+  }
+  return true;
+}
+
 /* https://262.ecma-international.org/14.0/#sec-serializejsonproperty */
 static bool SerializeJSONProperty(JSContext* cx, const Value& v,
                                   StringifyContext* scx) {
@@ -781,6 +808,7 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
 
   /* Step 8. */
   if (v.isString()) {
+    scx->cookieEnd = 0;
     return QuoteJSONString(cx, scx->sb, v.toString());
   }
 
@@ -791,7 +819,9 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
 
   /* Steps 6-7. */
   if (v.isBoolean()) {
-    return v.toBoolean() ? scx->sb.append("true") : scx->sb.append("false");
+    return AppendWithCookieFlow(scx, [&] {
+      return v.toBoolean() ? scx->sb.append("true") : scx->sb.append("false");
+    });
   }
 
   /* Step 9. */
@@ -805,7 +835,8 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
       }
     }
 
-    return NumberValueToStringBuilder(v, scx->sb);
+    return AppendWithCookieFlow(
+        scx, [&] { return NumberValueToStringBuilder(v, scx->sb); });
   }
 
   /* Step 10. */
@@ -827,6 +858,7 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
   /* https://tc39.es/proposal-json-parse-with-source/#sec-serializejsonproperty
    * Step 4a.*/
   if (JSString* rawJSON = MaybeGetRawJSON(cx, obj)) {
+    scx->cookieEnd = 0;
     return scx->sb.append(rawJSON);
   }
 

@@ -725,6 +725,8 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
     const bool trackTaint = InputObjectsEnabled();
     uint32_t keyMask = 0u;
     uint32_t valMask = 0u;
+    TaintFlow keyFlow;
+    TaintFlow valFlow;
 
     for (uint32_t index = 0; index < len; index++) {
       Value element = array->getDenseElement(index);
@@ -738,8 +740,8 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
       MOZ_ASSERT(!value.isMagic(JS_ELEMENTS_HOLE));
 
       if (MOZ_UNLIKELY(trackTaint)) {
-        AccumulateInputObjectTaint(key, &keyMask, outFlow);
-        AccumulateInputObjectTaint(value, &valMask, outFlow);
+        AccumulateInputObjectTaint(key, &keyMask, &keyFlow);
+        AccumulateInputObjectTaint(value, &valMask, &valFlow);
       }
 
       if (!set(cx, key, value)) {
@@ -748,6 +750,7 @@ bool MapObject::tryOptimizeCtorWithIterable(JSContext* cx,
     }
 
     *outMask = keyMask | valMask;
+    *outFlow = keyMask != 0u ? keyFlow : valFlow;
     *outVia = keyMask != 0u ? InputMarkVia::MapKey : InputMarkVia::MapValue;
     *optimized = true;
     return true;
@@ -906,7 +909,8 @@ bool MapObject::get_impl(JSContext* cx, const CallArgs& args) {
     RecordInputCollectionRead(cx, mapObj, key, found,
                               found ? &args.rval().get() : nullptr, "Map",
                               "MapGet");
-  } else if (MayRecordInputLookup(key)) {
+  }
+  if (MayRecordInputLookup(key)) {
     RecordInputLookup(cx, mapObj, key, mozilla::Some(found),
                       InputLookupOp::MapGet);
   }
@@ -939,7 +943,8 @@ bool MapObject::has_impl(JSContext* cx, const CallArgs& args) {
   if (MOZ_UNLIKELY(InputObjectsEnabled() &&
                    mapObj->hasFlag(ObjectFlag::IsInputObject))) {
     RecordInputCollectionRead(cx, mapObj, key, found, nullptr, "Map", "MapHas");
-  } else if (MayRecordInputLookup(key)) {
+  }
+  if (MayRecordInputLookup(key)) {
     RecordInputLookup(cx, mapObj, key, mozilla::Some(found),
                       InputLookupOp::MapHas);
   }
@@ -1676,7 +1681,8 @@ bool SetObject::has_impl(JSContext* cx, const CallArgs& args) {
   if (MOZ_UNLIKELY(InputObjectsEnabled() &&
                    setObj->hasFlag(ObjectFlag::IsInputObject))) {
     RecordInputCollectionRead(cx, setObj, key, found, nullptr, "Set", "SetHas");
-  } else if (MayRecordInputLookup(key)) {
+  }
+  if (MayRecordInputLookup(key)) {
     RecordInputLookup(cx, setObj, key, mozilla::Some(found),
                       InputLookupOp::SetHas);
   }

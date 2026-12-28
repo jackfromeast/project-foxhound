@@ -252,6 +252,7 @@ struct InputReportRecord {
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
+  bool mInputNames = false;
   bool mHasFlags = false;
   nsCString mFlags;
   const char* mNeedleType = nullptr;
@@ -616,7 +617,8 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
   if (aRecord.mKind == InputReportKind::Property &&
       (!JS_DefineProperty(aCx, obj, "mark", double(aRecord.mMarkId),
                           JSPROP_ENUMERATE) ||
-       !DefineAscii(aCx, obj, "via", aRecord.mVia))) {
+       !DefineAscii(aCx, obj, "via", aRecord.mVia) ||
+       !DefineBool(aCx, obj, "input_names", aRecord.mInputNames))) {
     return false;
   }
   if (aRecord.mHasFlags &&
@@ -782,6 +784,13 @@ HashNumber HashOfValue(const InputRead& aRead) {
   return hash;
 }
 
+// Whether a text came out of a cookie.
+template <typename T>
+bool IsOfCookie(const T* aText) {
+  return aText && (CollectAttackerSourceMask(aText->Taint()) &
+                   kSecretAttackerSourceMask) != 0u;
+}
+
 // Whether a record is of a comparison or a lookup whose input carries no
 // attacker source but cookie and storage ones.
 bool IsCookieInput(const JS::InputRecord& aRecord) {
@@ -837,6 +846,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mPresent = aRead.mPresent;
   record.mMarkId = aRead.mMarkId;
   record.mVia = aRead.mVia;
+  record.mInputNames = aRead.mInputNames;
   if (aRead.mKey) {
     record.mHasKey = true;
     CopyUntainted(*aRead.mKey, record.mKey);
@@ -866,6 +876,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       record.mKind == InputReportKind::Compare ||
       record.mKind == InputReportKind::Lookup) {
     distinctKey.AppendPrintf("|%d", record.mPresent);
+  }
+  // So that a read of an object of the page never hides one of an attacker's.
+  if (record.mInputNames) {
+    distinctKey.AppendLiteral("|input names");
   }
   if (record.mHasFlags) {
     distinctKey.AppendPrintf("|%s", record.mFlags.get());
@@ -928,6 +942,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     uint32_t count = aRead.mNames ? aRead.mNames->Length()
                                   : aRead.mNamesUTF8->Length();
     for (uint32_t i = 0; i < count && i < kNamesMax; i++) {
+      if (aRead.mNames ? IsOfCookie(&aRead.mNames->ElementAt(i))
+                       : IsOfCookie(&aRead.mNamesUTF8->ElementAt(i))) {
+        record.mNamesCut = true;
+        continue;
+      }
       nsString name;
       if (aRead.mNames) {
         CopyUntainted(aRead.mNames->ElementAt(i), name);
@@ -1698,6 +1717,24 @@ bool LacksAttackerSource(const InputRead& aRead) {
          (!aRead.mTaintSources || aRead.mTaintSources->IsEmpty());
 }
 
+// Whether the key of a read, which its record would show, came out of a cookie.
+bool AsksForNameOfCookie(const InputRead& aRead) {
+  return IsOfCookie(aRead.mKey) || IsOfCookie(aRead.mKeyUTF8);
+}
+
+// Only the reads of the cookies themselves show their text, and no read of a
+// text that the page made of one, as an item of the storage.
+InputRead WithoutTextOfCookie(const InputRead& aRead) {
+  InputRead read(aRead);
+  if (strcmp(read.mSource, "document.cookie") != 0 &&
+      strcmp(read.mSource, "cookieStore") != 0 &&
+      (IsOfCookie(read.mValue) || IsOfCookie(read.mValueUTF8))) {
+    read.mValue = nullptr;
+    read.mValueUTF8 = nullptr;
+  }
+  return read;
+}
+
 // Appends the names of the attacker and compare-only sources of a mask, as
 // CollectSourceMask gives it.
 void AppendSourceNames(uint32_t aMask, nsTArray<nsCString>& aSources) {
@@ -1717,7 +1754,7 @@ void AppendSourceNames(uint32_t aMask, nsTArray<nsCString>& aSources) {
 }  // namespace
 
 void ReportInputRead(const InputRead& aRead) {
-  if (LacksAttackerSource(aRead)) {
+  if (LacksAttackerSource(aRead) || AsksForNameOfCookie(aRead)) {
     return;
   }
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
@@ -1726,7 +1763,7 @@ void ReportInputRead(const InputRead& aRead) {
     return;
   }
   reader->mGlobal->EnsureInputReports().Add(
-      cx, aRead, reader->mSite,
+      cx, WithoutTextOfCookie(aRead), reader->mSite,
       reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
 }
 
@@ -1761,7 +1798,7 @@ DeferredInputRead::~DeferredInputRead() = default;
 
 void DeferredInputRead::Complete(const InputRead& aRead) {
   if (!InputReportsEnabled() || LacksAttackerSource(aRead) ||
-      mData->mReader.mGlobal->IsDying()) {
+      AsksForNameOfCookie(aRead) || mData->mReader.mGlobal->IsDying()) {
     return;
   }
   JS::InputReadSite site = mData->mReader.mSite;
@@ -1769,7 +1806,7 @@ void DeferredInputRead::Complete(const InputRead& aRead) {
     site.filename = mData->mFilename.get();
   }
   mData->mReader.mGlobal->EnsureInputReports().Add(
-      nullptr, aRead, site,
+      nullptr, WithoutTextOfCookie(aRead), site,
       mData->mReader.mHasInputUrl ? &mData->mReader.mInputUrl : nullptr,
       &mData->mLocation);
 }
@@ -1956,6 +1993,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mPresent = aRecord.present;
   read.mMarkId = aRecord.markId;
   read.mVia = aRecord.via;
+  read.mInputNames = aRecord.inputNames;
   read.mFlags = aRecord.flags;
   read.mNeedleType = aRecord.needleType;
   nsDependentCString error(aRecord.error ? aRecord.error : "");

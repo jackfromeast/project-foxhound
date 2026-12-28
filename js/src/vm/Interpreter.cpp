@@ -3204,7 +3204,8 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       ReservedRooted<jsid> id(&rootId0);
       mozilla::Maybe<InputObjectMetadata> keyMark;
       if (MOZ_UNLIKELY(InputObjectsEnabled())) {
-        if (!ToPropertyKeyOfWrite(cx, REGS.stackHandleAt(-3), nullptr, &id,
+        RootedObject written(cx, TargetOfWrite(receiver));
+        if (!ToPropertyKeyOfWrite(cx, REGS.stackHandleAt(-3), written, &id,
                                   &keyMark)) {
           goto error;
         }
@@ -4882,8 +4883,8 @@ bool js::SetObjectElementWithReceiver(JSContext* cx, HandleObject obj,
   RootedId id(cx);
   AutoKeyOfTraps keyOfTraps(cx, index);
   mozilla::Maybe<InputObjectMetadata> keyMark;
-  if (!ToPropertyKeyOfWrite(cx, index, TargetOfWrite(obj, receiver), &id,
-                            &keyMark)) {
+  RootedObject written(cx, TargetOfWrite(receiver));
+  if (!ToPropertyKeyOfWrite(cx, index, written, &id, &keyMark)) {
     return false;
   }
   bool succeeded = false;
@@ -5076,7 +5077,7 @@ bool js::InitElemGetterSetterOperation(JSContext* cx, jsbytecode* pc,
     return false;
   }
   if (MOZ_UNLIKELY(keyMark.isSome())) {
-    return MarkInputObject(cx, obj, std::move(*keyMark));
+    return MarkInputObjectOfWrite(cx, obj, id, std::move(*keyMark));
   }
   return true;
 }

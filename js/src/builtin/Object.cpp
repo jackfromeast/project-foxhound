@@ -1248,7 +1248,7 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
 JS_PUBLIC_API bool JS_AssignObject(JSContext* cx, JS::HandleObject target,
                                    JS::HandleObject src) {
   bool optimized = false;
-  const InputMarkOfCopy mark(target, src);
+  InputMarkOfCopy mark(cx, target, src);
 
   if (!TryAssignPlain(cx, target, src, &optimized)) {
     return false;
@@ -1259,7 +1259,7 @@ JS_PUBLIC_API bool JS_AssignObject(JSContext* cx, JS::HandleObject target,
   if (!optimized && !AssignSlow(cx, target, src)) {
     return false;
   }
-  return mark.finish(cx, target, InputMarkVia::ObjectAssign);
+  return mark.finish(cx, target, InputMarkVia::ObjectAssign, optimized);
 }
 
 // ES2018 draft rev 48ad2688d8f964da3ea8c11163ef20eb126fb8a4
@@ -1364,7 +1364,7 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
   if (!props) {
     return false;
   }
-  const InputMarkOfCopy mark(obj, props);
+  InputMarkOfCopy mark(cx, obj, props);
 
   // Step 3.
   RootedIdVector keys(cx);

@@ -542,6 +542,7 @@ static MOZ_ALWAYS_INLINE bool InitElemOperation(JSContext* cx, jsbytecode* pc,
                                                 HandleValue val) {
   MOZ_ASSERT(!val.isMagic(JS_ELEMENTS_HOLE));
 
+  AutoKeyOfTraps keyOfTraps(cx, idval);
   RootedId id(cx);
   mozilla::Maybe<InputObjectMetadata> keyMark;
   if (!ToPropertyKeyOfWrite(cx, idval, obj, &id, &keyMark)) {
@@ -553,7 +554,7 @@ static MOZ_ALWAYS_INLINE bool InitElemOperation(JSContext* cx, jsbytecode* pc,
     return false;
   }
   if (MOZ_UNLIKELY(keyMark.isSome())) {
-    return MarkInputObject(cx, obj, std::move(*keyMark));
+    return MarkInputObjectOfWrite(cx, obj, id, std::move(*keyMark));
   }
   return true;
 }

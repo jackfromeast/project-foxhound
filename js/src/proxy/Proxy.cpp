@@ -664,9 +664,12 @@ bool js::ProxySetProperty(JSContext* cx, HandleObject proxy, HandleId id,
   return result.checkStrictModeError(cx, proxy, id, strict);
 }
 
-bool js::ProxySetPropertyByValue(JSContext* cx, HandleObject proxy,
-                                 HandleValue idVal, HandleValue val,
-                                 bool strict) {
+// Out of line, so that a write by a key of the page has a small frame.
+static MOZ_NEVER_INLINE bool ProxySetPropertyByInputKey(JSContext* cx,
+                                                        HandleObject proxy,
+                                                        HandleValue idVal,
+                                                        HandleValue val,
+                                                        bool strict) {
   AutoKeyOfTraps keyOfTraps(cx, idVal);
   RootedId id(cx);
   mozilla::Maybe<InputObjectMetadata> keyMark;
@@ -681,6 +684,25 @@ bool js::ProxySetPropertyByValue(JSContext* cx, HandleObject proxy,
   }
   if (MOZ_UNLIKELY(keyMark.isSome() && result.ok()) &&
       !MarkInputObjectOfWrite(cx, proxy, id, std::move(*keyMark))) {
+    return false;
+  }
+  return result.checkStrictModeError(cx, proxy, id, strict);
+}
+
+bool js::ProxySetPropertyByValue(JSContext* cx, HandleObject proxy,
+                                 HandleValue idVal, HandleValue val,
+                                 bool strict) {
+  if (MOZ_UNLIKELY(CanBeInputKey(idVal))) {
+    return ProxySetPropertyByInputKey(cx, proxy, idVal, val, strict);
+  }
+  RootedId id(cx);
+  if (!ToPropertyKey(cx, idVal, &id)) {
+    return false;
+  }
+
+  ObjectOpResult result;
+  RootedValue receiver(cx, ObjectValue(*proxy));
+  if (!Proxy::setInternal(cx, proxy, id, val, receiver, result)) {
     return false;
   }
   return result.checkStrictModeError(cx, proxy, id, strict);

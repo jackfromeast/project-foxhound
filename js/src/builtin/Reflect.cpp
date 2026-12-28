@@ -150,8 +150,8 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
   mozilla::Maybe<InputObjectMetadata> keyMark;
   // Step 4, which nothing in between can see.
   RootedValue receiver(cx, args.length() > 3 ? args[3] : args.get(0));
-  if (!ToPropertyKeyOfWrite(cx, propertyKey, TargetOfWrite(target, receiver),
-                            &key, &keyMark)) {
+  RootedObject written(cx, TargetOfWrite(receiver));
+  if (!ToPropertyKeyOfWrite(cx, propertyKey, written, &key, &keyMark)) {
     return false;
   }
 

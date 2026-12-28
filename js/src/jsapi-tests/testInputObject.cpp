@@ -117,3 +117,44 @@ bool defineInput(const char* name, const char* source) {
   return true;
 }
 END_TEST(testInputObject_PartsShareNodes)
+
+// A text can have a mark that goes on behind its end. No listing gives that to
+// a name.
+BEGIN_TEST(testInputObject_MarkBehindTheEnd) {
+  const bool wasEnabled = JS::GetInputObjectsEnabled();
+  JS::SetInputObjectsEnabled(true);
+  auto restore = mozilla::MakeScopeExit(
+      [wasEnabled] { JS::SetInputObjectsEnabled(wasEnabled); });
+
+  // A build with assertions stops where the text gets such a mark.
+#ifndef DEBUG
+  CHECK(checkMark(2, 40, 2, 7));
+  CHECK(checkMark(20, 40, 0, 0));
+#endif
+  return true;
+}
+
+// The text "one two" has a mark at |begin|, and its name one at |wanted|.
+bool checkMark(uint32_t begin, uint32_t end, uint32_t wanted,
+               uint32_t wantedEnd) {
+  JS::RootedString text(cx, JS_NewStringCopyZ(cx, "one two"));
+  CHECK(text);
+  JS_SetStringTaint(
+      cx, text, SafeStringTaint(begin, end, SourceOperation("location.hash")));
+  CHECK(JS_DefineProperty(cx, global, "text", text, JSPROP_ENUMERATE));
+  JS::RootedValue name(cx);
+  for (const char* code :
+       {"Object.keys({[text]: 1})[0]",
+        "Object.keys({own: 1, ...{[text]: 1}})[1]",
+        "[...new Map([[text, 1]]).keys()][0]", "[...new Set([text])][0]"}) {
+    EVAL(code, &name);
+    const StringTaint& taint = JS_GetStringTaint(name.toString());
+    CHECK_EQUAL(taint.hasTaint(), wantedEnd != 0);
+    if (taint.hasTaint()) {
+      CHECK_EQUAL(taint.begin()->begin(), wanted);
+      CHECK_EQUAL(taint.begin()->end(), wantedEnd);
+    }
+  }
+  return true;
+}
+END_TEST(testInputObject_MarkBehindTheEnd)

@@ -15,6 +15,7 @@
 #include "mozilla/RefPtr.h"
 #include "mozilla/Span.h"
 
+#include <bitset>
 #include <stddef.h>
 #include <stdint.h>
 #include <utility>
@@ -118,10 +119,21 @@ class InputNames : public AtomicRefCounted<InputNames> {
   // memory.
   static InputNames* writable(RefPtr<InputNames>& names);
 
-  // Add names, of which the first one of equal texts stays. False when there is
-  // no room.
+  // Those of |names| whose place |wanted| has, or null when there is no memory.
+  using Places = std::bitset<MaxNames>;
+  static RefPtr<InputNames> someOf(const InputNames& names,
+                                   const Places& wanted);
+
+  // Add names that the object got now, in the place of equal ones that it had
+  // before. False when there is no room.
   [[nodiscard]] bool add(const InputNameText& name, const StringTaint& taint);
   [[nodiscard]] bool add(const InputNames& more);
+  // Adds a name that is not in the list.
+  [[nodiscard]] bool append(const InputNameText& name,
+                            const StringTaint& taint);
+  // The same for many names, all of which are of |flow|.
+  [[nodiscard]] bool appendAll(mozilla::Span<const InputNameText> names,
+                               const TaintFlow& flow);
 
   void remove(const InputNameText& name);
 
@@ -178,12 +190,18 @@ struct InputObjectMetadata {
               const StringTaint& taint, bool isNew);
   void addValue(const StringTaint& taint);
   void add(JS::Zone* zone, const InputObjectMetadata& more);
+  // Leaves out which keys an input wrote, for an object that has none of them.
+  void forgetKeys();
+  // Counts each key as one of an input, when there is no room for |names|.
+  void dropNames(JS::Zone* zone);
+  // Takes |flow| for representativeFlow when it is the first of a secret, which
+  // no record shows.
+  void preferSecret(const TaintFlow& flow);
 
  private:
   void addFlow(const TaintFlow& flow, bool ofKey, bool ofEveryKey);
   // Whether representativeFlow does not tell a key with |sources|.
   bool needsNames(uint32_t sources) const;
-  void dropNames(JS::Zone* zone);
 };
 
 }  // namespace js
@@ -308,25 +326,39 @@ bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
                               bool adoptSourceIdentity = false,
                               bool withNames = false);
 
-// The mark that |dst| gets when the names of |src| are copied to it. It is made
-// before that, because a name that |dst| has already stays that of whoever
-// wrote it first.
+// The mark that |dst| gets when the names of |src| but those of |excluded| are
+// copied to it. It is made before that, because a name that |dst| has already
+// stays that of whoever wrote it first.
 class MOZ_STACK_CLASS InputMarkOfCopy {
  public:
-  InputMarkOfCopy(JSObject* dst, JSObject* src) {
+  InputMarkOfCopy(JSContext* cx, JSObject* dst, JSObject* src,
+                  JSObject* excluded = nullptr) {
     if (MOZ_UNLIKELY(InputObjectsEnabled())) {
-      find(dst, src);
+      find(cx, dst, src, excluded);
     }
   }
 
-  // Marks |dst|, which has the names now.
-  bool finish(JSContext* cx, HandleObject dst, InputMarkVia via) const {
-    return MOZ_LIKELY(!mark_) || finishSlow(cx, dst, via);
+  // Marks |dst|, which has the names now. Without |withNames| the copy has
+  // marked it for each of them itself.
+  bool finish(JSContext* cx, HandleObject dst, InputMarkVia via,
+              bool withNames = true) {
+    if (MOZ_LIKELY(!mark_)) {
+      return true;
+    }
+    if (!withNames) {
+      mark_->forgetKeys();
+    }
+    return finishSlow(cx, dst, via);
   }
 
  private:
-  void find(JSObject* dst, JSObject* src);
-  void leaveOutNamesOf(PlainObject* dst, JSObject* src);
+  void find(JSContext* cx, JSObject* dst, JSObject* src, JSObject* excluded);
+  // Of the names that an input wrote, those that |dst| gets.
+  void takeNames(JSContext* cx, JSObject* dst, NativeObject* src,
+                 JSObject* excluded);
+  // Whether all names of the list are among those that a copy of |src| gets. It
+  // can say no when they are, in another order.
+  static bool hasAllNamesInOrder(NativeObject* src, const InputNames& names);
   bool finishSlow(JSContext* cx, HandleObject dst, InputMarkVia via) const;
 
   mozilla::Maybe<InputObjectMetadata> mark_;
@@ -345,8 +377,9 @@ bool LookupFlowOfEveryKey(JSObject* obj, TaintFlow* outFlow);
 class InputNameTaints {
  public:
   // Without an |operation| no flow gets a step.
-  InputNameTaints(const InputObjectMetadata& meta, const char* operation,
-                  bool knownOnly = false);
+  // Of an object in |zone|, with its |meta|.
+  InputNameTaints(JS::Zone* zone, const InputObjectMetadata& meta,
+                  const char* operation, bool knownOnly = false);
 
   // Empty for a name of the page.
   SafeStringTaint taintOf(const InputNameText& name);
@@ -384,7 +417,7 @@ class InputNamesOfListing {
                    mozilla::Maybe<InputNamesOfListing>* out);
 
   // Of the name |id| in the list of |obj|, which stays the same object.
-  SafeStringTaint taintOf(JSObject* obj, PropertyKey id);
+  SafeStringTaint taintOf(JSContext* cx, JSObject* obj, PropertyKey id);
 
  private:
   const bool ofOwnNames_;
@@ -415,9 +448,15 @@ JSLinearString* NameWithTaint(JSContext* cx, Handle<JSLinearString*> name,
 bool AddTaintOfName(JSContext* cx, MutableHandleValue name,
                     InputNameTaints& taints);
 
+// Whether the page's key |argument| can be one of an input, which an object can
+// give.
+inline bool CanBeInputKey(const Value& argument) {
+  return argument.isObject() || IsTaintedText(argument);
+}
+
 // Makes the |id| of a key that the page writes. |outMark| is for
 // MarkInputObjectOfWrite, if there is one. |target| is the object that gets the
-// key, or a proxy in front of it, or null when it can be another one.
+// key, or a proxy in front of it, or null when there is none.
 bool ToPropertyKeyOfWrite(JSContext* cx, HandleValue argument,
                           HandleObject target, MutableHandleId id,
                           mozilla::Maybe<InputObjectMetadata>* outMark);
@@ -425,12 +464,9 @@ bool ToPropertyKeyOfWrite(JSContext* cx, HandleValue argument,
 // The object that |obj| is or, as a proxy of the page, stands in front of.
 JSObject* ObjectBehindProxy(JSObject* obj);
 
-// The target of a write to |obj| with |receiver|, as above.
-inline HandleObject TargetOfWrite(HandleObject obj, const Value& receiver) {
-  return receiver.isObject() && (&receiver.toObject() == obj ||
-                                 ObjectBehindProxy(&receiver.toObject()) == obj)
-             ? obj
-             : nullptr;
+// The object that a write with |receiver| makes a new name on, as above.
+inline JSObject* TargetOfWrite(const Value& receiver) {
+  return receiver.isObject() ? &receiver.toObject() : nullptr;
 }
 
 // Marks |target|, or the object behind it when it has the name |id| now.

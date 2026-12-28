@@ -794,7 +794,7 @@ MapObject* MapObject::createFromIterable(JSContext* cx, Handle<JSObject*> proto,
     if (MOZ_UNLIKELY(InputObjectsEnabled()) && iterable.isObject()) {
       JSObject* source = UnwrapInputObjectSource(&iterable.toObject());
       if (source && source->is<MapObject>()) {
-        copied.emplace(obj, source);
+        copied.emplace(cx, obj, source);
       }
     }
 
@@ -1610,7 +1610,7 @@ SetObject* SetObject::createFromIterable(JSContext* cx, Handle<JSObject*> proto,
     if (MOZ_UNLIKELY(InputObjectsEnabled()) && iterable.isObject()) {
       JSObject* source = UnwrapInputObjectSource(&iterable.toObject());
       if (source && source->is<SetObject>()) {
-        copied.emplace(obj, source);
+        copied.emplace(cx, obj, source);
       }
     }
 
@@ -1849,7 +1849,7 @@ bool SetObject::copy(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   Rooted<SetObject*> from(cx, &args[0].toObject().as<SetObject>());
-  const InputMarkOfCopy mark(result, from);
+  InputMarkOfCopy mark(cx, result, from);
 
   auto addToResult = [cx, &result](auto& entry) {
     return result->addHashableValue(cx, entry);

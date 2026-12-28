@@ -37,6 +37,9 @@ const OPERATIONS = {
     Object.getOwnPropertyDescriptor(o, key),
   "defineProperty": (o, key) =>
     Object.defineProperty(o, key, {value: 1, configurable: true}),
+  "defineProperty, as an assignment does": (o, key) =>
+    Object.defineProperty(o, key, {value: 1, writable: true, enumerable: true,
+                                   configurable: true}),
   "defineProperty, a getter": (o, key) =>
     Object.defineProperty(o, key, {get: () => 1, configurable: true}),
   "__defineGetter__": (o, key) =>
@@ -250,6 +253,40 @@ function statesBehindProxies() {
         }
       }
     }
+    // One name of an input, in each way to write it, also behind two proxies.
+    const written = {value: 1, writable: true, enumerable: true, configurable: true};
+    const writes = {
+      "an assignment": (proxy, name) => { proxy[name] = 1; },
+      "Reflect.set": (proxy, name) => Reflect.set(proxy, name, 1),
+      "defineProperty": (proxy, name) => Object.defineProperty(proxy, name, written),
+      "defineProperties": (proxy, name) =>
+        Object.defineProperties(proxy, {[name]: written}),
+      "Reflect.defineProperty": (proxy, name) =>
+        Reflect.defineProperty(proxy, name, written),
+    };
+    const target = (object, name, value) => { object[name] = value; return true; };
+    for (const [way, write] of Object.entries(writes)) {
+      for (const [handler, outer] of [[{}], [{set: target}], [{set: Reflect.set}],
+                                      [{}, {}], [{set: target}, {}],
+                                      [{}, {set: Reflect.set}],
+                                      [{set: Reflect.set}, {set: Reflect.set}]]) {
+        const object = {own: 1};
+        let proxy = new Proxy(object, handler);
+        proxy = outer ? new Proxy(proxy, outer) : proxy;
+        write(proxy, String.tainted("own", "location.search"));
+        assertEq(marked(Object.keys(object)), "", `${way}, a name of the page`);
+        write(proxy, String.tainted("view", "location.search"));
+        assertEq(marked(Object.keys(object)), "view", way);
+      }
+    }
+
+    // A trap that hides a name from a copy, and one that has another name.
+    const hiding = new Proxy(query, {ownKeys: () => ["own1", "own2"]});
+    for (const copy of [{...hiding}, Object.assign({}, hiding)]) {
+      copy.view = 1;
+      assertEq(marked(Object.keys(copy)), "", "a name that a trap hides");
+    }
+
     // A trap that keeps the name elsewhere, and one that refuses it.
     const kept = {};
     for (const set of [(_, name, value) => { kept[name] = value; return true; },

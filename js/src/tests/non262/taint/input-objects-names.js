@@ -171,6 +171,66 @@ function namesOfThePage() {
               ["", QUERY], "defineProperties");
 }
 
+// Whether a name is new is a matter of the object that gets it.
+function writesForAnotherObject() {
+  class Base {}
+  class Child extends Base {
+    put(name) { super[name] = 1; }
+  }
+  const known = String.tainted("home", "location.search");
+  const ways = {
+    "super": (object, name) => object.put(name),
+    "Reflect.set": (object, name) => Reflect.set({}, name, 1, object),
+    "Reflect.set to one that has it": (object, name) =>
+      Reflect.set({home: 1}, name, 1, object),
+  };
+  for (const [way, write] of Object.entries(ways)) {
+    for (let i = 0; i < 200; i++) {
+      const object = new Child();
+      object.home = 1;
+      write(object, known);
+      write(object, query);
+      assertNames(object, ["", QUERY], `${way}, a name of the page`);
+      const empty = new Child();
+      write(empty, known);
+      assertNames(empty, ["home: location.search"], way);
+    }
+  }
+}
+
+// A write that makes no name leaves none in the table.
+function writesThatMakeNoName() {
+  const name = String.tainted("view", "location.search");
+  const ways = {
+    "a setter": () => new class { set view(value) {} },
+    "a name that cannot be written": () =>
+      Object.create(Object.freeze({view: 1})),
+    "a frozen object": () => Object.freeze({[path]: 1}),
+    "a sealed object": () => Object.seal({}),
+  };
+  for (const [way, make] of Object.entries(ways)) {
+    for (const mark of [false, true]) {
+      const object = make();
+      if (mark && Object.isExtensible(object)) {
+        object[hash] = 1;
+      }
+      for (const write of [() => { "use strict"; object[name] = 1; },
+                           () => { Reflect.set(object, name, 1); }]) {
+        try {
+          write();
+        } catch (error) {
+          assertEq(error instanceof TypeError, true, way);
+        }
+      }
+      assertEq(Object.hasOwn(object, "view"), false, way);
+      if (Object.isExtensible(object)) {
+        Object.defineProperty(object, "view", {value: 1, enumerable: true});
+        assertNames(object, mark ? [HASH, ""] : [""], way);
+      }
+    }
+  }
+}
+
 function copiesHaveTheirOwn() {
   const object = {[path]: 1};
   const copy = {...object};
@@ -178,6 +238,43 @@ function copiesHaveTheirOwn() {
   object[hash] = 3;
   assertNames(object, [PATH, HASH], "the first one");
   assertNames(copy, [PATH, QUERY], "the copy");
+}
+
+// A copy has the taint of the names that it got, and nothing of others.
+function onlyWhatIsCopied() {
+  const message = () =>
+    JSON.parse(String.tainted('{"a":1,"0":2}', "location.search"));
+  const wanted = ["0: location.search", "a: location.search", ""];
+  assertNames({...message(), own: 1}, wanted, "a spread of a whole object");
+  assertNames(Object.assign({}, message(), {own: 1}), wanted, "an assign of one");
+  assertNames(Object.assign(new class {}(), message(), {own: 1}), wanted,
+              "an assign to an object of a class");
+  const {a, ...others} = message();
+  others.a = 1;
+  assertNames(others, ["0: location.search", ""], "a rest of one");
+  assertNames({...{...message()}, own: 1}, wanted, "a copy of a copy");
+
+  // An object that has nothing but an index is not empty.
+  assertNames({0: 1, ...message()}, ["", "a: location.search"], "a spread");
+  assertNames(Object.assign({0: 1}, message()), ["", "a: location.search"],
+              "an assign");
+  const index = String.tainted("0", "location.search");
+  assertNames({0: 1, ...{[index]: 2}}, [""], "a spread of an index");
+  assertNames(Object.defineProperties({0: 1}, {[index]: {value: 2}}), [""],
+              "defineProperties of an index");
+
+  const object = {own: 1, [path]: 1, [query]: 1};
+  const {["/shop/item"]: _, ...rest} = object;
+  rest["/shop/item"] = 1;
+  assertNames(rest, ["", QUERY, ""], "a name that a rest leaves out");
+  delete object["?q=known"];
+  const copy = {...object};
+  copy["?q=known"] = 1;
+  assertNames(copy, ["", PATH, ""], "a name that the first one has no more");
+  Object.defineProperty(object, "/shop/item", {enumerable: false});
+  const seen = {...object};
+  seen["/shop/item"] = 1;
+  assertNames(seen, ["", ""], "a name that is not listed");
 }
 
 function prototypes() {
@@ -232,6 +329,25 @@ function limits() {
   assertEq(partsOf(Object.keys({mine: 1, ...many(256)})[0]), "");
   assertEq(takeFullInputNamesCount(), 0);
 
+  // A copy of an object with too many has no more than it can tell either.
+  const isMarked = object => Object.keys(object).map(name => name.taint.length > 0);
+  for (const [way, copy] of Object.entries({
+    "a spread": {...full},
+    "a spread behind a name": {mine: 1, ...full},
+    "a spread with a getter": {
+      ...Object.defineProperty(many(257), "own", {get: () => 1, enumerable: true}),
+    },
+    "an assign": Object.assign({mine: 1}, full),
+    "an assign to an object with a name of an input":
+      Object.assign({[hash]: 1}, full),
+    "a proxy": {mine: 1, ...new Proxy(full, {})},
+  })) {
+    assertEq(isMarked(copy).every(marked => marked), true, way);
+  }
+  const {own: _, ...few} = {...many(255), [hash]: 1};
+  assertEq(isMarked(few).every(marked => marked), true, "a rest");
+  takeFullInputNamesCount();
+
   // 32 parts of a name.
   const long = "x" + Array(16).fill(path + "-" + query).join("+");
   assertNames({[long]: 1}, [Array(16).fill(`${PATH}, ${QUERY}`).join(", ")],
@@ -240,6 +356,135 @@ function limits() {
   assertEq(name.taint.length, 32);
   assertEq(partsOf(name).endsWith(", ?q=known.#part.sid-2: document.cookie"),
            true, partsOf(name));
+}
+
+// No record shows a name of a cookie, also not when an object has more names
+// than it can tell.
+function secretsBehindTheLimit() {
+  const fill = (object, count, place) => {
+    for (let i = 0; i < count; i++) {
+      object[i === place ? cookie : hash + i] = 1;
+    }
+    return object;
+  };
+  const message = () =>
+    JSON.parse(String.tainted('{"type":1}', "location.search"));
+  const objects = {
+    "the first name": () => fill({}, 300, 0),
+    "the last one that fits": () => fill({}, 256, 255),
+    "the first one behind": () => fill({}, 257, 256),
+    "the last one": () => fill({}, 300, 299),
+    "the first name of a message": () => fill(message(), 300, 0),
+    "the last name of a message": () => fill(message(), 300, 299),
+    "behind a value": () => fill(fill({value: cookie}, 299, -1), 1, 0),
+    "an assign": () => Object.assign(fill({}, 300, -1), {[cookie]: 1}),
+    "an assign of a message": () =>
+      Object.assign(fill({}, 300, -1), fill(message(), 1, 0)),
+    "a copy": () => ({own: 1, ...fill({}, 300, 0)}),
+    "a copy of a message": () => ({...fill(message(), 1, 0), ...fill({}, 300, -1)}),
+  };
+  setInputLookupsEnabled(true);
+  try {
+    for (const [what, make] of Object.entries(objects)) {
+      const object = make();
+      const names = Object.keys(object);
+      assertEq(partsOf(names.find(name => name === "sid-2")), COOKIE, what);
+      const table = {home: 1};
+      setInputRecording(true);
+      for (const name of names) {
+        object[name];
+        name in object;
+        table[name];
+      }
+      const records = drainInputRecords();
+      setInputRecording(false);
+      assertEq(JSON.stringify(records).includes("sid-2"), false, what);
+    }
+  } finally {
+    setInputRecording(false);
+    setInputLookupsEnabled(false);
+  }
+}
+
+// A name that was deleted is a new one when it comes again.
+function namesThatComeAgain() {
+  const object = {[String.tainted("home", "location.search")]: 1};
+  delete object.home;
+  object[String.tainted("home", "location.hash")] = 1;
+  assertNames(object, ["home: location.hash"], "a write");
+  delete object.home;
+  Object.assign(object, {[String.tainted("home", "window.name")]: 1});
+  assertNames(object, ["home: window.name"], "an assign");
+}
+
+// The engine throws the tables of the names of large objects away when memory
+// is short. A listing makes them again, and does not look for each name in all.
+function listingAfterACollection() {
+  const count = 60000;
+  const make = first => {
+    const object = {[first]: 1};
+    for (let i = 0; i < count; i++) {
+      object["name" + i] = i;
+    }
+    return object;
+  };
+  const list = object => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      gc(undefined, "shrinking");
+      const start = performance.now();
+      let marks = 0;
+      for (const name in object) {
+        marks += name.taint.length;
+      }
+      best = Math.min(best, performance.now() - start);
+      assertEq(marks, object.own ? 0 : 1);
+    }
+    return best;
+  };
+  const plain = list(make("own"));
+  const marked = list(make(hash));
+  assertEq(marked < 10 * plain + 20, true, `${marked} ms, and ${plain} without`);
+}
+
+// Without memory for a list, too many names count as an input's, and the loss
+// is told.
+function noMemory() {
+  if (typeof oomAtAllocation !== "function") {
+    return;
+  }
+  const inputs = [path, query, hash, referrer, windowName, stored];
+  const object = {own: 1};
+  for (const input of inputs) {
+    object[input] = 1;
+  }
+  takeFullInputNamesCount();
+  for (const [way, namesOf] of Object.entries({
+    "a listing": object => Object.keys(object),
+    "a copy": object => Object.keys(Object.assign({mine: 1}, object)),
+  })) {
+    for (let i = 1; ; i++) {
+      let names;
+      oomAtAllocation(i);
+      try {
+        names = namesOf(object);
+      } catch (error) {
+        assertEq(error, "out of memory", way);
+      }
+      const failed = resetOOMFailure();
+      const lost = takeFullInputNamesCount();
+      if (names) {
+        const marked = names.filter(name => name.taint.length > 0);
+        assertEq(marked.filter(name => inputs.includes(name)).length,
+                 inputs.length, `${way}, allocation ${i}`);
+        assertEq(lost > 0, marked.length > inputs.length,
+                 `${way}, allocation ${i}`);
+      }
+      if (!failed) {
+        break;
+      }
+    }
+  }
 }
 
 // Places that the compilers know, with names of the page and of inputs in turn.
@@ -279,10 +524,17 @@ function garbage() {
 waysToMakeAName();
 severalNames();
 namesOfThePage();
+writesForAnotherObject();
+writesThatMakeNoName();
 copiesHaveTheirOwn();
+onlyWhatIsCopied();
 prototypes();
 objectsOfAnInput();
 limits();
+secretsBehindTheLimit();
+namesThatComeAgain();
+listingAfterACollection();
+noMemory();
 hotCode();
 garbage();
 

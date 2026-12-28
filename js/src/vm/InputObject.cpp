@@ -161,15 +161,17 @@ bool InputNames::addPart(size_t firstPart, uint32_t begin, uint32_t end,
 }
 
 bool InputNames::add(const InputNameText& name, const StringTaint& taint) {
-  if (find(name)) {
-    return true;
-  }
+  remove(name);
+  return append(name, taint);
+}
+
+bool InputNames::append(const InputNameText& name, const StringTaint& taint) {
   const size_t firstPart = parts_.length();
   bool fits = names_.length() < MaxNames;
   for (const TaintRange& range : taint) {
-    if (SourcesOf(range.flow()) != 0u) {
-      fits =
-          fits && addPart(firstPart, range.begin(), range.end(), range.flow());
+    const uint32_t end = std::min(range.end(), name.length);
+    if (SourcesOf(range.flow()) != 0u && range.begin() < end) {
+      fits = fits && addPart(firstPart, range.begin(), end, range.flow());
     }
   }
   const size_t count = parts_.length() - firstPart;
@@ -194,6 +196,21 @@ bool InputNames::add(const InputNames& more) {
   return true;
 }
 
+bool InputNames::appendAll(mozilla::Span<const InputNameText> names,
+                           const TaintFlow& flow) {
+  const mozilla::Maybe<uint32_t> input = noteInput(flow);
+  if (!input || names.size() > MaxNames - names_.length() ||
+      !names_.reserve(names_.length() + names.size()) ||
+      !parts_.reserve(parts_.length() + names.size())) {
+    return false;
+  }
+  for (const InputNameText& name : names) {
+    names_.infallibleAppend(Name{name, uint32_t(parts_.length()), 1});
+    parts_.infallibleAppend(Part{0, name.length, *input});
+  }
+  return true;
+}
+
 void InputNames::remove(const InputNameText& name) {
   const Name* found = find(name);
   if (!found) {
@@ -210,6 +227,28 @@ void InputNames::remove(const InputNameText& name) {
   }
 }
 
+RefPtr<InputNames> InputNames::someOf(const InputNames& names,
+                                      const Places& wanted) {
+  RefPtr<InputNames> some = js_new<InputNames>();
+  if (!some || !some->inputs_.appendAll(names.inputs_)) {
+    return nullptr;
+  }
+  some->sources_ = names.sources_;
+  for (size_t i = 0; i < names.names_.length(); i++) {
+    if (!wanted[i]) {
+      continue;
+    }
+    const Name& name = names.names_[i];
+    const mozilla::Span<const Part> parts = names.partsOf(name);
+    if (!some->names_.append(
+            Name{name.text, uint32_t(some->parts_.length()), name.partCount}) ||
+        !some->parts_.append(parts.data(), parts.size())) {
+      return nullptr;
+    }
+  }
+  return some;
+}
+
 RefPtr<InputNames> InputNames::of(const InputNameText& name,
                                   const StringTaint& taint) {
   RefPtr<InputNames> names = js_new<InputNames>();
@@ -224,8 +263,13 @@ InputNames* InputNames::writable(RefPtr<InputNames>& names) {
     names = js_new<InputNames>();
   } else if (!names->hasOneRef()) {
     RefPtr<InputNames> own = js_new<InputNames>();
-    if (own && !own->add(*names)) {
-      own = nullptr;
+    if (own) {
+      own->sources_ = names->sources_;
+      if (!own->inputs_.appendAll(names->inputs_) ||
+          !own->names_.appendAll(names->names_) ||
+          !own->parts_.appendAll(names->parts_)) {
+        own = nullptr;
+      }
     }
     names = std::move(own);
   }
@@ -250,22 +294,27 @@ const TaintFlow& InputNames::flow() const {
   return inputs_[0];
 }
 
+void InputObjectMetadata::preferSecret(const TaintFlow& flow) {
+  if ((SourcesOf(flow) & kSecretAttackerSourceMask) != 0u &&
+      (SourcesOf(representativeFlow) & kSecretAttackerSourceMask) == 0u) {
+    representativeFlow = flow;
+  }
+}
+
 void InputObjectMetadata::addFlow(const TaintFlow& flow, bool ofKey,
                                   bool ofEveryKey) {
   taintSourceMask |= SourcesOf(flow);
-  // That of the keys counts most, and among these that of each key.
+  // That of the keys counts most, and among these that of each key. Of equal
+  // ones the first counts.
   const auto rank = [](bool ofKey, bool ofEveryKey) {
     return ofEveryKey ? 2 : ofKey ? 1 : 0;
   };
   const int had = rank(hasInputKey, isEveryKeyInput);
   const int gets = rank(ofKey, ofEveryKey);
-  // Of equal ones the first counts, or the first of a secret, which no record
-  // shows.
-  if (gets > had || !representativeFlow.head() ||
-      (gets == had &&
-       (SourcesOf(representativeFlow) & kSecretAttackerSourceMask) == 0u &&
-       (SourcesOf(flow) & kSecretAttackerSourceMask) != 0u)) {
+  if (gets > had || !representativeFlow.head()) {
     representativeFlow = flow;
+  } else if (gets == had || areNamesFull) {
+    preferSecret(flow);
   }
   hasInputKey |= ofKey;
   isEveryKeyInput |= ofEveryKey;
@@ -276,10 +325,19 @@ bool InputObjectMetadata::needsNames(uint32_t sources) const {
          (!isEveryKeyInput || (sources & ~SourcesOf(representativeFlow)) != 0u);
 }
 
+void InputObjectMetadata::forgetKeys() {
+  isEveryKeyInput = false;
+  areNamesFull = false;
+  names = nullptr;
+}
+
 void InputObjectMetadata::dropNames(JS::Zone* zone) {
   // Too many marks are better than too few.
   isEveryKeyInput = true;
   areNamesFull = true;
+  if (names) {
+    preferSecret(names->flow());
+  }
   names = nullptr;
   zone->noteFullInputNames();
 }
@@ -288,14 +346,15 @@ void InputObjectMetadata::addKey(JS::Zone* zone, const InputNameText& key,
                                  const StringTaint& taint, bool isNew) {
   TaintFlow flow;
   const uint32_t sources = CollectAttackerSourceMask(taint, &flow);
-  addFlow(flow, true, false);
-  taintSourceMask |= sources;
   if (isNew && needsNames(sources)) {
     InputNames* own = InputNames::writable(names);
     if (!own || !own->add(key, taint)) {
       dropNames(zone);
     }
   }
+  // Behind that, since a secret counts most when there is no room.
+  addFlow(flow, true, false);
+  taintSourceMask |= sources;
 }
 
 void InputObjectMetadata::addValue(const StringTaint& taint) {
@@ -310,17 +369,21 @@ void InputObjectMetadata::addValue(const StringTaint& taint) {
 void InputObjectMetadata::add(JS::Zone* zone, const InputObjectMetadata& more) {
   addFlow(more.representativeFlow, more.hasInputKey, more.isEveryKeyInput);
   taintSourceMask |= more.taintSourceMask;
-  if (!more.names || names == more.names ||
-      !needsNames(more.names->sources())) {
+  if (!more.names || names == more.names) {
     return;
   }
-  if (!names) {
-    names = more.names;
-    return;
+  if (needsNames(more.names->sources())) {
+    if (!names) {
+      names = more.names;
+      return;
+    }
+    InputNames* own = InputNames::writable(names);
+    if (!own || !own->add(*more.names)) {
+      dropNames(zone);
+    }
   }
-  InputNames* own = InputNames::writable(names);
-  if (!own || !own->add(*more.names)) {
-    dropNames(zone);
+  if (areNamesFull) {
+    preferSecret(more.names->flow());
   }
 }
 
@@ -330,7 +393,8 @@ static TaintFlow FlowOfMark(const InputObjectMetadata& meta) {
              : SyntheticFlowForAttackerMask(meta.taintSourceMask);
 }
 
-InputNameTaints::InputNameTaints(const InputObjectMetadata& meta,
+InputNameTaints::InputNameTaints(JS::Zone* zone,
+                                 const InputObjectMetadata& meta,
                                  const char* operation, bool knownOnly)
     : names_(meta.names), operation_(operation) {
   if (meta.isEveryKeyInput && !knownOnly) {
@@ -339,7 +403,10 @@ InputNameTaints::InputNameTaints(const InputObjectMetadata& meta,
   if (names_) {
     for (const TaintFlow& flow : names_->inputs()) {
       if (!inputs_.append(ListedFlow{flow})) {
+        // Too many marks are better than too few.
+        everyName_.flow = names_->flow();
         names_ = nullptr;
+        zone->noteFullInputNames();
         break;
       }
     }
@@ -446,13 +513,13 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
 }
 
 // Whether |obj| has |id| as a name of its own.
-static bool HasOwnName(JSObject* obj, PropertyKey id) {
+static bool HasOwnName(JSContext* cx, JSObject* obj, PropertyKey id) {
   if (!obj->is<NativeObject>()) {
     return false;
   }
   NativeObject* native = &obj->as<NativeObject>();
   return (id.isInt() && native->containsDenseElement(id.toInt())) ||
-         native->containsPure(id);
+         native->contains(cx, id);
 }
 
 JSObject* js::ObjectBehindProxy(JSObject* obj) {
@@ -465,7 +532,8 @@ JSObject* js::ObjectBehindProxy(JSObject* obj) {
 
 // Notes the text |key|, of which a write makes |id|. A |target| that has a mark
 // gets it at once, any other object after the write. Never GCs.
-static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
+static void NoteKeyOfWrite(JSContext* cx, JSString* key, PropertyKey id,
+                           JSObject* target,
                            mozilla::Maybe<InputObjectMetadata>* outMark) {
   const uint32_t sources = CollectAttackerSourceMask(key->taint());
   if (sources == 0u) {
@@ -475,25 +543,26 @@ static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
   JS::Zone* zone = key->zone();
   bool isNew = true;
   if (target) {
-    const bool isProxy = IsScriptedProxy(target);
     target = ObjectBehindProxy(target);
     if (!IsMarkableInputObject(target)) {
       return;
     }
     zone = target->zone();
-    isNew = !HasOwnName(target, id);
-    if (target->hasFlag(ObjectFlag::IsInputObject) && !isProxy) {
-      if (InputObjectMetadata* meta =
-              zone->inputObjectMetadata().lookup(target)) {
-        const bool isKnown = !isNew && meta->hasInputKey &&
-                             (sources & ~meta->taintSourceMask) == 0u;
-        if (!isKnown) {
-          meta->addKey(zone, name, key->taint(), isNew);
-        }
+    isNew = !HasOwnName(cx, target, id);
+    const InputObjectMetadata* meta =
+        target->hasFlag(ObjectFlag::IsInputObject)
+            ? zone->inputObjectMetadata().lookup(target)
+            : nullptr;
+    if (meta) {
+      // An object with too many names tells one flow for each new one.
+      const uint32_t known = !isNew ? meta->taintSourceMask
+                             : meta->areNamesFull
+                                 ? SourcesOf(meta->representativeFlow)
+                                 : 0u;
+      if (meta->hasInputKey && (sources & ~known) == 0u) {
         return;
       }
-    }
-    if (!HasRoomForMark(zone, sources, true)) {
+    } else if (!HasRoomForMark(zone, sources, true)) {
       zone->noteDroppedZoneMark();
       return;
     }
@@ -505,9 +574,13 @@ static void NoteKeyOfWrite(JSString* key, PropertyKey id, JSObject* target,
 bool js::MarkInputObjectOfWrite(JSContext* cx, JSObject* target, PropertyKey id,
                                 InputObjectMetadata&& mark) {
   RootedObject owner(cx, ObjectBehindProxy(target));
-  // A trap can have done anything else with the name.
-  if (owner != target && !HasOwnName(owner, id)) {
-    return true;
+  if (!HasOwnName(cx, owner, id)) {
+    // A trap can have done anything else with the name.
+    if (owner != target) {
+      return true;
+    }
+    // A setter has the value, or a name of a prototype kept it away.
+    mark.forgetKeys();
   }
   return MarkInputObject(cx, owner, std::move(mark));
 }
@@ -601,9 +674,7 @@ void js::ForgetInputKey(JSObject* obj, const Value& key) {
 void js::ForgetInputKeys(JSObject* obj) {
   if (InputObjectMetadata* meta =
           obj->zone()->inputObjectMetadata().lookup(obj)) {
-    meta->isEveryKeyInput = false;
-    meta->areNamesFull = false;
-    meta->names = nullptr;
+    meta->forgetKeys();
   }
 }
 
@@ -649,52 +720,139 @@ bool js::PropagateInputObjectMark(JSContext* cx, HandleObject dst,
   }
   InputObjectMetadata mark = *meta;
   if (!withNames) {
-    mark.isEveryKeyInput = false;
-    mark.names = nullptr;
+    mark.forgetKeys();
   }
   return MarkAsSource(cx, dst, mark, via, adoptSourceIdentity);
 }
 
-void InputMarkOfCopy::find(JSObject* dst, JSObject* src) {
+// Finds the names of an object in a list in the same time for a long one.
+class PlacesOfInputNames {
+ public:
+  explicit PlacesOfInputNames(const InputNames* names) {
+    if (names) {
+      names_ = names->names();
+      for (size_t i = 0; i < names_.size(); i++) {
+        places_[slotOf(names_[i].text)] = i + 1;
+      }
+    }
+  }
+
+  mozilla::Maybe<size_t> find(const InputNameText& name) const {
+    const size_t place = places_[slotOf(name)];
+    return place != 0 ? mozilla::Some(place - 1) : mozilla::Nothing();
+  }
+
+ private:
+  static constexpr size_t Slots = 2 * InputNames::MaxNames;
+
+  // The slot of |name|, which is free when the list does not have it.
+  size_t slotOf(const InputNameText& name) const {
+    size_t slot = mozilla::ScrambleHashCode(name.hash) % Slots;
+    while (places_[slot] != 0 && !(names_[places_[slot] - 1].text == name)) {
+      slot = (slot + 1) % Slots;
+    }
+    return slot;
+  }
+
+  mozilla::Span<const InputNames::Name> names_;
+  // Behind the place of each name in |names_|, or 0.
+  uint16_t places_[Slots] = {};
+};
+
+void InputMarkOfCopy::find(JSContext* cx, JSObject* dst, JSObject* src,
+                           JSObject* excluded) {
   const InputObjectMetadata* meta = FindMarkOfSource(src);
   if (!meta) {
     return;
   }
   mark_.emplace(*meta);
   dstWasMarked_ = dst->hasFlag(ObjectFlag::IsInputObject);
-  if (meta->hasInputKey && dst->is<PlainObject>() &&
-      !dst->as<PlainObject>().empty()) {
-    leaveOutNamesOf(&dst->as<PlainObject>(), UnwrapInputObjectSource(src));
+  if (meta->hasInputKey && dst->is<PlainObject>()) {
+    takeNames(cx, dst, &UnwrapInputObjectSource(src)->as<NativeObject>(),
+              excluded);
   }
 }
 
-void InputMarkOfCopy::leaveOutNamesOf(PlainObject* dst, JSObject* src) {
-  if (!src->is<PlainObject>()) {
+bool InputMarkOfCopy::hasAllNamesInOrder(NativeObject* src,
+                                         const InputNames& names) {
+  size_t left = names.names().size();
+  // From the last name to the first.
+  for (ShapePropertyIter<NoGC> iter(src->shape()); !iter.done() && left != 0;
+       iter++) {
+    if (!iter->key().isSymbol() && iter->enumerable() &&
+        InputNameText::of(iter->key()) == names.names()[left - 1].text) {
+      left--;
+    }
+  }
+  return left == 0;
+}
+
+void InputMarkOfCopy::takeNames(JSContext* cx, JSObject* dst, NativeObject* src,
+                                JSObject* excluded) {
+  const RefPtr<InputNames> known = mark_->names;
+  const TaintFlow everyKey =
+      mark_->isEveryKeyInput ? FlowOfMark(*mark_) : TaintFlow();
+  mark_->forgetKeys();
+  if (!known && !everyKey.head()) {
     return;
   }
-  PlainObject* from = &src->as<PlainObject>();
-  InputNameTaints taints(*mark_, nullptr);
-  InputObjectMetadata mark = *mark_;
-  mark.isEveryKeyInput = false;
-  mark.names = nullptr;
-  const auto addName = [&](PropertyKey id) {
-    if (!id.isSymbol() && !HasOwnName(dst, id)) {
-      const InputNameText name = InputNameText::of(id);
-      const SafeStringTaint taint = taints.taintOf(name);
-      if (taint.hasTaint()) {
-        mark.addKey(dst->zone(), name, taint, true);
-      }
+  // Copies with the same names share the list, such as those of a state that
+  // the page copies for each change.
+  const NativeObject& target = dst->as<NativeObject>();
+  if (!everyKey.head() && !excluded && target.empty() &&
+      target.getDenseInitializedLength() == 0 &&
+      hasAllNamesInOrder(src, *known)) {
+    mark_->names = known;
+    mark_->preferSecret(known->flow());
+    return;
+  }
+  const PlacesOfInputNames places(known.get());
+  InputNames::Places taken;
+  Vector<InputNameText, 8, SystemAllocPolicy> others;
+  bool fits = true;
+  const auto take = [&](PropertyKey id) {
+    if (id.isSymbol() || !fits) {
+      return;
+    }
+    const InputNameText name = InputNameText::of(id);
+    const mozilla::Maybe<size_t> place = places.find(name);
+    if ((!place && !everyKey.head()) || HasOwnName(cx, dst, id) ||
+        (excluded && HasOwnName(cx, excluded, id))) {
+      return;
+    }
+    if (place) {
+      taken.set(*place);
+    } else if (name.length != 0) {
+      fits = others.length() < InputNames::MaxNames && others.append(name);
     }
   };
-  for (uint32_t i = 0; i < from->getDenseInitializedLength(); i++) {
-    if (from->containsDenseElement(i)) {
-      addName(PropertyKey::Int(i));
+  for (uint32_t i = 0; i < src->getDenseInitializedLength(); i++) {
+    if (src->containsDenseElement(i)) {
+      take(PropertyKey::Int(i));
     }
   }
-  for (ShapePropertyIter<NoGC> iter(from->shape()); !iter.done(); iter++) {
-    addName(iter->key());
+  for (ShapePropertyIter<NoGC> iter(src->shape()); !iter.done(); iter++) {
+    if (iter->enumerable()) {
+      take(iter->key());
+    }
   }
-  *mark_ = std::move(mark);
+
+  if (taken.any()) {
+    mark_->names = taken.count() == known->names().size()
+                       ? known
+                       : InputNames::someOf(*known, taken);
+    fits = fits && mark_->names;
+  }
+  if (fits && !others.empty()) {
+    InputNames* own = InputNames::writable(mark_->names);
+    fits = own && own->appendAll({others.begin(), others.length()}, everyKey);
+  }
+  if (!fits) {
+    mark_->names = known;
+    mark_->dropNames(dst->zone());
+  } else if (mark_->names) {
+    mark_->preferSecret(mark_->names->flow());
+  }
 }
 
 bool InputMarkOfCopy::finishSlow(JSContext* cx, HandleObject dst,
@@ -754,7 +912,7 @@ bool js::LookupInputNames(JSObject* obj,
                           const char* operation, bool knownOnly) {
   const InputObjectMetadata* meta = FindInputKeyMark(obj);
   if (meta && (meta->names || (meta->isEveryKeyInput && !knownOnly))) {
-    outTaints->emplace(*meta, operation, knownOnly);
+    outTaints->emplace(obj->zone(), *meta, operation, knownOnly);
   }
   return outTaints->isSome();
 }
@@ -768,11 +926,12 @@ void InputNamesOfListing::find(JSObject* obj, bool ofOwnNames,
   }
 }
 
-SafeStringTaint InputNamesOfListing::taintOf(JSObject* obj, PropertyKey id) {
+SafeStringTaint InputNamesOfListing::taintOf(JSContext* cx, JSObject* obj,
+                                             PropertyKey id) {
   size_t depth = 0;
   for (JSObject* cur = UnwrapInputObjectSource(obj); cur;
        cur = cur->staticPrototype(), depth++) {
-    if (HasOwnName(cur, id)) {
+    if (HasOwnName(cx, cur, id)) {
       if (depth != depth_) {
         depth_ = depth;
         taints_.reset();
@@ -852,9 +1011,7 @@ bool js::AddTaintOfName(JSContext* cx, MutableHandleValue name,
   return true;
 }
 
-bool JS::HasInputNames(JSObject* obj) {
-  return !!FindInputKeyMark(obj);
-}
+bool JS::HasInputNames(JSObject* obj) { return !!FindInputKeyMark(obj); }
 
 bool JS::AddTaintOfInputName(JSContext* cx, HandleObject obj, HandleId id,
                              MutableHandleValue name) {
@@ -884,7 +1041,7 @@ uint32_t JS::TakeFullInputNamesCount(JS::Zone* zone) {
 bool js::ToPropertyKeyOfWrite(JSContext* cx, HandleValue argument,
                               HandleObject target, MutableHandleId id,
                               mozilla::Maybe<InputObjectMetadata>* outMark) {
-  if (MOZ_LIKELY(!InputObjectsEnabled())) {
+  if (MOZ_LIKELY(!InputObjectsEnabled() || !CanBeInputKey(argument))) {
     return ToPropertyKey(cx, argument, id);
   }
   RootedValue key(cx, argument);
@@ -898,7 +1055,7 @@ bool js::ToPropertyKeyOfWrite(JSContext* cx, HandleValue argument,
     return false;
   }
   if (IsTaintedText(key)) {
-    NoteKeyOfWrite(key.toString(), id, target, outMark);
+    NoteKeyOfWrite(cx, key.toString(), id, target, outMark);
   }
   return true;
 }

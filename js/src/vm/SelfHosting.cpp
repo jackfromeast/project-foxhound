@@ -509,7 +509,7 @@ static bool intrinsic_DefineDataProperty(JSContext* cx, unsigned argc,
   if (!DefineProperty(cx, obj, id, desc)) {
     return false;
   }
-  if (keyMark && !MarkInputObject(cx, obj, std::move(*keyMark))) {
+  if (keyMark && !MarkInputObjectOfWrite(cx, obj, id, std::move(*keyMark))) {
     return false;
   }
 
@@ -1674,7 +1674,7 @@ static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx,
 
   if (from->is<NativeObject>() && target->is<PlainObject>() &&
       (!excludedItems || excludedItems->is<PlainObject>())) {
-    const InputMarkOfCopy mark(target, from);
+    InputMarkOfCopy mark(cx, target, from, excludedItems);
     bool optimized;
     if (!CopyDataPropertiesNative(
             cx, target.as<PlainObject>(), from.as<NativeObject>(),

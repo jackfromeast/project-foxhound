@@ -499,13 +499,13 @@ class TaintFlow {
   TaintFlow::Iterator begin() const;
   TaintFlow::Iterator end() const;
 
-  // Constructs a new taint node as child of the head node in this flow and
-  // returns a new taint flow starting at that node.
   // Foxhound: the sources of the names that a step of kNamesOperation in this
   // flow stands for, and their flow with the steps since then.
   uint32_t sourcesOfNames() const;
   TaintFlow flowOfNames() const;
 
+  // Constructs a new taint node as child of the head node in this flow and
+  // returns a new taint flow starting at that node.
   static TaintFlow extend(const TaintFlow& flow, TaintOperation operation);
 
   // Append two taint flows together

@@ -969,8 +969,9 @@ NativeIterator::NativeIterator(JSContext* cx,
     }
     if (MOZ_UNLIKELY(inputNames.isSome())) {
       Rooted<JSLinearString*> name(cx, str);
-      str = NameWithTaint(
-          cx, name, inputNames->taintOf(objBeingIterated, props[i]), gcHeap);
+      str = NameWithTaint(cx, name,
+                          inputNames->taintOf(cx, objBeingIterated, props[i]),
+                          gcHeap);
       if (!str) {
         *hadError = true;
         return;

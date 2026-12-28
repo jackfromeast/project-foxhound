@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Check that an item of localStorage keeps the taint of its value after the store gave it to the parent process</title>
+    <title>Check that an item of localStorage keeps the taint of its name and value after the store gave it to the parent process</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
@@ -64,6 +64,101 @@
             localStorage.clear();
           }
         }
+      });
+
+      // The ways to ask for the name of the only item.
+      const NAMES = {
+        "key()": store => store.key(0),
+        "Object.keys()": store => Object.keys(store)[0],
+        "Object.getOwnPropertyNames()": store => Object.getOwnPropertyNames(store)[0],
+        "Reflect.ownKeys()": store => Reflect.ownKeys(store)[0],
+        "Object.entries()": store => Object.entries(store)[0][0],
+        "for...in": store => {
+          for (const name in store) {
+            return name;
+          }
+          return null;
+        },
+      };
+
+      add_task(async function test_the_name() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        const plain = store => store.setItem("abc", "value");
+        const marked = store => store.setItem("a" + T("bc"), "value");
+        for (const [what, writes, expected] of [
+          ["an input", [marked], "bc@1:window.name"],
+          ["none", [plain], ""],
+          ["a value of another input", [store => store.setItem("abc", T("value", "document.referrer"))], ""],
+          ["an input and a value of another one", [store => store.setItem("a" + T("bc"), T("value", "document.referrer"))], "bc@1:window.name"],
+          ["an empty value", [store => store.setItem("a" + T("bc"), "")], "bc@1:window.name"],
+          ["another value under the plain name", [marked, store => store.setItem("abc", "other")], "bc@1:window.name"],
+          ["an equal value under the plain name", [marked, plain], "bc@1:window.name"],
+          ["an item that was removed", [marked, store => store.removeItem("abc"), plain], ""],
+          ["an empty item that was removed", [store => store.setItem(T("abc"), ""), store => store.removeItem("abc"), plain], ""],
+          ["a store that was cleared", [marked, store => store.clear(), plain], ""],
+        ]) {
+          for (const isAtOnce of [true, false]) {
+            localStorage.clear();
+            sessionStorage.clear();
+            for (const write of writes) {
+              write(localStorage);
+              write(sessionStorage);
+              if (!isAtOnce) {
+                await snapshotEnds();
+              }
+            }
+            await snapshotEnds();
+            for (const [kind, store] of Object.entries({localStorage, sessionStorage})) {
+              for (const [way, nameOf] of Object.entries(NAMES)) {
+                const name = nameOf(store);
+                is(name, "abc", `${kind}, ${way}, the name, ${what}`);
+                is(inputs(name), expected, `${kind}, ${way}, ${what}, ${isAtOnce ? "at once" : "one after the other"}`);
+              }
+            }
+          }
+        }
+        localStorage.clear();
+        sessionStorage.clear();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Each list has the names of the store as it is then, and its own ones.
+      add_task(async function test_a_list_of_names() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        const listed = () => Object.keys(localStorage).sort().map(name => `${name} ${inputs(name)}`).join(", ");
+        localStorage.setItem("own", "1");
+        localStorage.setItem(T("one"), "1");
+        localStorage.setItem("two" + T("!", "document.referrer"), "1");
+        await snapshotEnds();
+        is(listed(), "one one@0:window.name, own , two! !@3:document.referrer", "three names");
+        localStorage.removeItem("one");
+        localStorage.setItem("one", "1");
+        await snapshotEnds();
+        is(listed(), "one , own , two! !@3:document.referrer", "the page has written one of them itself");
+        localStorage.clear();
+        is(listed(), "", "no name");
+
+        for (const [kind, store] of Object.entries({localStorage, sessionStorage})) {
+          const written = () => inputs(JSON.stringify(store));
+          store.setItem(T("one"), "1");
+          await snapshotEnds();
+          is(JSON.stringify(store), '{"one":"1"}', `${kind}, the text of a store`);
+          is(written(), "one@2:window.name", `${kind}, its name, without a list before`);
+          for (const [way, copy] of Object.entries({
+            "Object.assign()": Object.assign({}, store),
+            "spread": {...store},
+            "Object.fromEntries()": Object.fromEntries(Object.entries(store)),
+          })) {
+            is(inputs(Object.keys(copy)[0]), "one@0:window.name", `${kind}, its name in a copy by ${way}`);
+          }
+          is(Object.keys(store).length, 1, `${kind}, a list`);
+          store.removeItem("one");
+          store.setItem("one", "1");
+          is(inputs(JSON.stringify(store, ["one"])), "", `${kind}, the name that the page has written itself since the list, by a list of its own`);
+          is(written(), "", `${kind}, the same, by the names of the store`);
+          store.clear();
+        }
+        await SpecialPowers.popPrefEnv();
       });
 
       add_task(async function test_the_next_page() {
@@ -149,7 +244,7 @@
       });
 
       // Writes to the store in the parent process, which has no input of this one.
-      const writeElsewhere = value => SpecialPowers.spawnChrome([location.origin, KEY, value], async (origin, key, text) => {
+      const writeElsewhere = (value, key = KEY) => SpecialPowers.spawnChrome([location.origin, key, value], async (origin, key, text) => {
         const principal = Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin);
         const store = Services.domStorageManager.createStorage(null, principal, principal, "");
         if (text === null) {
@@ -176,6 +271,33 @@
       });
 
       // The table is bounded. The oldest value goes first, and each one is counted.
+      add_task(async function test_a_name_and_another_process() {
+        localStorage.setItem(T("name"), "value");
+        await snapshotEnds();
+        await writeElsewhere(null, "name");
+        localStorage.setItem("name", "value");
+        is(inputs(localStorage.key(0)), "", "an item that the page makes anew, at once");
+        await snapshotEnds();
+        is(inputs(localStorage.key(0)), "", "an item that the page makes anew, later");
+        localStorage.clear();
+
+        localStorage.setItem(T("name"), T("value"));
+        await snapshotEnds();
+        await writeElsewhere("another", "name");
+        is(localStorage.getItem("name"), "another", "the value of the other process");
+        is(inputs(localStorage.getItem("name")), "", "it has no input");
+        is(inputs(localStorage.key(0)), "name@0:window.name", "the name of an item with another value");
+        await snapshotEnds();
+        await writeElsewhere("value", "name");
+        is(inputs(localStorage.getItem("name")), "", "the old value from the other process");
+        await writeElsewhere(null, "name");
+        is(localStorage.getItem("name"), null, "no item any more");
+        await writeElsewhere("value", "name");
+        is(inputs(localStorage.key(0)), "", "the name that the other process made anew");
+        localStorage.clear();
+        await snapshotEnds();
+      });
+
       add_task(async function test_limits() {
         await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
         let forgotten = 0;
@@ -196,6 +318,11 @@
         is(marked("below"), 2900, "a value just below the limit of size");
         is(marked("small"), 1, "an older one beside it");
         is(forgotten, 0, "nothing is forgotten");
+        localStorage.setItem(T("a name"), "x".repeat(1e6));
+        await snapshotEnds();
+        is(marked("below"), 2900, "a long value without an input takes no place beside the name");
+        is(forgotten, 0, "nothing is forgotten for it");
+        localStorage.removeItem("a name");
 
         localStorage.setItem("above", text(3100));
         await snapshotEnds();

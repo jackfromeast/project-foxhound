@@ -249,6 +249,14 @@ extern JS_PUBLIC_API bool AddTaintOfInputName(JSContext* cx, HandleObject obj,
                                               HandleId id,
                                               MutableHandleValue name);
 
+// For the list of names that |proxy|, an object of the DOM such as a storage,
+// makes now: forgets the names of the last list, and notes a |name| that an
+// input wrote. The page then gets it with its taint.
+extern JS_PUBLIC_API void ForgetInputNamesOfProxy(JSObject* proxy);
+extern JS_PUBLIC_API bool NoteInputNameOfProxy(JSContext* cx,
+                                               HandleObject proxy,
+                                               HandleString name);
+
 }  // namespace JS
 
 #endif  // js_friend_TaintInputReport_h

@@ -31,9 +31,23 @@ constexpr uint32_t kOwnSource = AttackerSourceBit("localStorage.getItem");
 struct Item : LinkedListElement<Item> {
   nsCString mOrigin;
   nsString mKey;
+  // A void one when it has no input.
   nsString mValue;
   size_t mSize = 0;
 };
+
+bool HasInput(const nsAString& aText) {
+  return (CollectAttackerSourceMask(aText.Taint()) & ~kOwnSource) != 0;
+}
+
+size_t ShortenAndMeasure(nsString& aText) {
+  size_t size = aText.Length() * sizeof(char16_t);
+  for (TaintRange& range : aText.Taint()) {
+    range.flow().shorten();
+    size += range.flow().steps() * kStepSize;
+  }
+  return size;
+}
 
 struct Table {
   // The one that was written last is at the end.
@@ -91,38 +105,43 @@ void MakeTable() {
 uint32_t Store(const nsACString& aOrigin, const nsAString& aKey,
                const nsAString& aValue) {
   MOZ_ASSERT(NS_IsMainThread());
-  const bool hasInput =
-      (CollectAttackerSourceMask(aValue.Taint()) & ~kOwnSource) != 0;
+  const bool isRemoved = aValue.IsVoid();
+  const bool hasInput = HasInput(aValue);
+  nsString key(aKey);
   if (!sTable) {
-    if (!hasInput) {
+    if (isRemoved || (!hasInput && !HasInput(key))) {
       return 0;
     }
     MakeTable();
   }
   if (Item* old = Find(aOrigin, aKey)) {
-    // A value that a page writes back keeps the flow that it has.
-    if (hasInput && old->mValue == aValue &&
-        HaveSameInputs(aValue.Taint(), old->mValue.Taint(), kOwnSource)) {
+    // An item that a page writes back keeps the flows that it has.
+    if (hasInput ? old->mValue == aValue &&
+                       HaveSameInputs(aValue.Taint(), old->mValue.Taint(),
+                                      kOwnSource)
+                 : !isRemoved && old->mValue.IsVoid()) {
       old->remove();
       sTable->mByAge.insertBack(old);
       return 0;
     }
+    key = old->mKey;
     Remove(*old);
   }
-  if (!hasInput) {
+  if (isRemoved || (!hasInput && !HasInput(key))) {
     return 0;
   }
 
   auto item = MakeUnique<Item>();
   item->mOrigin = aOrigin;
-  item->mKey = aKey;
-  item->mKey.AssignTaint(EmptyTaint);
-  item->mValue = aValue;
-  item->mSize = (aKey.Length() + aValue.Length()) * sizeof(char16_t);
-  for (TaintRange& range : item->mValue.Taint()) {
-    range.flow().shorten();
-    item->mSize += range.flow().steps() * kStepSize;
+  item->mKey = key;
+  if (!HasInput(key)) {
+    item->mKey.AssignTaint(EmptyTaint);
   }
+  item->mValue.SetIsVoid(true);
+  if (hasInput) {
+    item->mValue = aValue;
+  }
+  item->mSize = ShortenAndMeasure(item->mKey) + ShortenAndMeasure(item->mValue);
   if (item->mSize > kMaxSize) {
     return 1;
   }
@@ -135,7 +154,7 @@ uint32_t Store(const nsACString& aOrigin, const nsAString& aKey,
   sTable->mCount++;
   sTable->mSize += item->mSize;
   sTable->mByAge.insertBack(item.get());
-  const nsString key = item->mKey;
+  key.AssignTaint(EmptyTaint);
   sTable->mOrigins.LookupOrInsert(aOrigin).InsertOrUpdate(key, std::move(item));
   return forgotten;
 }
@@ -154,16 +173,26 @@ void Clear(const nsACString& aOrigin) {
 
 void Restore(const nsACString& aOrigin, const nsAString& aKey,
              nsAString& aValue) {
-  const Item* item =
-      sTable && !aValue.isTainted() ? Find(aOrigin, aKey) : nullptr;
+  Item* item = sTable && !aValue.isTainted() ? Find(aOrigin, aKey) : nullptr;
   if (!item) {
     return;
   }
-  if (item->mValue == aValue) {
-    aValue.AssignTaint(item->mValue.Taint());
-  } else {
-    // Another process has written, or the store was cleared from outside.
+  // Another process can have written, or the store was cleared from outside.
+  if (aValue.IsVoid()) {
     Remove(*item);
+  } else if (!item->mValue.IsVoid()) {
+    if (item->mValue == aValue) {
+      aValue.AssignTaint(item->mValue.Taint());
+    } else {
+      Store(aOrigin, aKey, EmptyString());
+    }
+  }
+}
+
+void RestoreName(const nsACString& aOrigin, nsAString& aKey) {
+  if (const Item* item =
+          sTable && !aKey.isTainted() ? Find(aOrigin, aKey) : nullptr) {
+    aKey.AssignTaint(item->mKey.Taint());
   }
 }
 

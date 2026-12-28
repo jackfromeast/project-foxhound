@@ -2331,10 +2331,19 @@ bool AppendNamedPropertyIds(JSContext* cx, JS::Handle<JSObject*> proxy,
                             nsTArray<nsString>& names,
                             bool shadowPrototypeProperties,
                             JS::MutableHandleVector<jsid> props) {
+  // Foxhound: an id carries no taint, so the engine keeps that of the names.
+  JS::ForgetInputNamesOfProxy(proxy);
   for (uint32_t i = 0; i < names.Length(); ++i) {
+    const bool isTainted = names[i].isTainted();
     JS::Rooted<JS::Value> v(cx);
     if (!xpc::NonVoidStringToJsval(cx, names[i], &v)) {
       return false;
+    }
+    if (MOZ_UNLIKELY(isTainted)) {
+      JS::Rooted<JSString*> name(cx, v.toString());
+      if (!JS::NoteInputNameOfProxy(cx, proxy, name)) {
+        return false;
+      }
     }
 
     JS::Rooted<jsid> id(cx);

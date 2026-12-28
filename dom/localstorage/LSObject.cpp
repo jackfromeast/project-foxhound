@@ -545,6 +545,7 @@ void LSObject::Key(uint32_t aIndex, nsAString& aResult,
     return;
   }
 
+  StoredInputs::RestoreName(mOrigin, result);
   aResult = result;
 }
 
@@ -595,6 +596,9 @@ void LSObject::GetSupportedNames(nsTArray<nsString>& aNames) {
   if (NS_WARN_IF(NS_FAILED(rv))) {
     return;
   }
+  for (nsString& name : aNames) {
+    StoredInputs::RestoreName(mOrigin, name);
+  }
   ReportNameListing(aNames);
 }
 
@@ -628,6 +632,10 @@ void LSObject::SetItem(const nsAString& aKey, const nsAString& aValue,
     return;
   }
 
+  if (info.oldValue().IsVoid()) {
+    // Another process can have removed the item, or the store was cleared.
+    StoredInputs::Store(mOrigin, aKey, VoidString());
+  }
   const uint32_t forgotten = StoredInputs::Store(mOrigin, aKey, aValue);
   if (nsPIDOMWindowInner* window = GetParentObject()) {
     AddStoredInputDrops(window->AsGlobal(), forgotten);

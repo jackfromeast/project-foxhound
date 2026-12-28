@@ -219,6 +219,14 @@ const WAYS = {
     h.useText(text);
     h.use({q: h.address(), c: text});
   },
+  "the names of a storage from the disk": async h => {
+    localStorage.setItem(h.text(), "1");
+    await closeStorage();
+    Object.keys(localStorage);
+    for (let i = 0; i < localStorage.length; i++) {
+      h.useText(localStorage.key(i));
+    }
+  },
   "the parameters of an address": h => {
     const params = new URLSearchParams(`x=${h.text()}&${h.text()}=1&q=${h.address()}`);
     params.get("x");
@@ -269,18 +277,13 @@ function closeStorage() {
   });
 }
 
-// Numbers carry no taint, and neither do the names of a storage on the disk and of
-// objects that get no mark, such as functions.
+// Numbers carry no taint, and neither do the names of objects that get no mark,
+// such as functions.
 const STILL_SHOWN = {
   "a number that page code made": h => h.use({q: h.address(), n: Number(h.number())}),
   "a number in another object": h => h.use({q: h.address(), n: h.numbers().n}),
   "a number in a list of its own": h =>
     h.use({q: h.address(), n: JSON.parse(`[${h.number()}]`)}),
-  "the names of a storage from the disk": async h => {
-    localStorage.setItem(h.text(), "1");
-    await closeStorage();
-    Object.keys(localStorage);
-  },
   "the names of a function": h =>
     h.ask(Object.assign(() => {}, {home: 1}, {[h.text()]: 1}), h.address()),
 };

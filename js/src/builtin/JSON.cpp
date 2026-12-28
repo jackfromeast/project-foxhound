@@ -533,19 +533,6 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
   LookupCookieFlow(obj, &scx->cookieFlow);
   scx->cookieEnd = 0;
 
-  // The names that an input wrote have their taint in the text. When an input
-  // can have chosen each name, also the brace has its flow, which JSON.parse
-  // marks the object by and nobody else sees.
-  Maybe<InputNameTaints> nameTaints;
-  LookupInputNames(obj, &nameTaints, nullptr);
-  TaintFlow everyKeyFlow;
-  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
-              LookupFlowOfEveryKey(obj, &everyKeyFlow)
-          ? !scx->sb.append(u'{', scx->flowOfNames(everyKeyFlow))
-          : !scx->sb.append('{')) {
-    return false;
-  }
-
   /* Steps 5-7. */
   Maybe<RootedIdVector> ids;
   const RootedIdVector* props;
@@ -563,6 +550,24 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
       return false;
     }
     props = ids.ptr();
+  }
+
+  // The names that an input wrote have their taint in the text. When an input
+  // can have chosen each name, also the brace has its flow, which JSON.parse
+  // marks the object by and nobody else sees. This comes behind the list, since
+  // an object of the DOM has only the names of its last one, and none when the
+  // page gave the names.
+  Maybe<InputNameTaints> nameTaints;
+  const JSObject* listed = ids ? nullptr : UnwrapInputObjectSource(obj);
+  if (!listed || !listed->is<ProxyObject>()) {
+    LookupInputNames(obj, &nameTaints, nullptr);
+  }
+  TaintFlow everyKeyFlow;
+  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+              LookupFlowOfEveryKey(obj, &everyKeyFlow)
+          ? !scx->sb.append(u'{', scx->flowOfNames(everyKeyFlow))
+          : !scx->sb.append('{')) {
+    return false;
   }
 
   /* My kingdom for not-quite-initialized-from-the-start references. */

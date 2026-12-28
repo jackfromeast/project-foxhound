@@ -9,17 +9,18 @@
 
 // Foxhound: the parent process keeps the items of localStorage as plain texts,
 // so a value has lost its inputs when the snapshot of the store ends, some
-// seconds after the write. These are the last values with an input of an
-// attacker that pages of this process stored, with their taint, for a read that
-// gives an equal text.
+// seconds after the write, and so has the name of the item. These are the last
+// items with an input of an attacker in their value or their name that pages of
+// this process stored, with their taint, for a read that gives an equal text.
 //
 // So an equal text that another process stored has the inputs of this one, as
 // long as this process has read no other text in between. There are at most
-// 1,000 values of 32 MB together with their taint. The oldest goes first.
+// 1,000 items of 32 MB together with their taint. The oldest goes first.
 namespace mozilla::dom::StoredInputs {
 
-// |aValue| is the new value of the item, a void one for an item without any.
-// Gives the number of values whose inputs were forgotten for a limit.
+// |aValue| is the new value of the item, a void one for an item without any. A
+// name that has inputs keeps them when it is written again. Gives the number of
+// items whose inputs were forgotten for a limit.
 uint32_t Store(const nsACString& aOrigin, const nsAString& aKey,
                const nsAString& aValue);
 
@@ -28,6 +29,9 @@ void Clear(const nsACString& aOrigin);
 // Gives the value that an item has now the taint that it was stored with.
 void Restore(const nsACString& aOrigin, const nsAString& aKey,
              nsAString& aValue);
+
+// The same for the name of an item, as a list of the names gives it.
+void RestoreName(const nsACString& aOrigin, nsAString& aKey);
 
 }  // namespace mozilla::dom::StoredInputs
 

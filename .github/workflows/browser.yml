@@ -198,8 +198,18 @@ jobs:
       - name: Look for Rust, Python and the Command Line Tools
         if: runner.environment != 'github-hosted'
         run: |
+          shell=$(uname -m)
+          if [ "$shell" != arm64 ]; then
+            echo "::error::This job runs under Rosetta: uname -m says $shell and not arm64. The package of the runner is $RUNNER_ARCH. Set up the one for macOS ARM64, and start it in a terminal that is not opened with Rosetta."
+            exit 1
+          fi
           "$HOME/.cargo/bin/rustup" --version
           python3.11 --version
+          python=$(python3.11 -c 'import platform; print(platform.machine())')
+          if [ "$python" != arm64 ]; then
+            echo "::error::python3.11 runs under Rosetta: it says $python and not arm64. Install the one of python.org, and look at which python3.11 comes first in the path of the runner."
+            exit 1
+          fi
           xcode-select --print-path
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -214,6 +224,17 @@ jobs:
           rustup install ${RUST_VERSION}
           rustup default ${RUST_VERSION}
           which -a rustup rustc
+
+      # mach bootstrap can end with 0 and have installed nothing. It does so under Rosetta.
+      - name: Look for the compiler and its cache
+        if: runner.environment != 'github-hosted'
+        run: |
+          for tool in clang/bin/clang sccache/sccache; do
+            if [ ! -x "$HOME/.mozbuild/$tool" ]; then
+              echo "::error::mach bootstrap ended without an error, but ~/.mozbuild/$tool is not there. The step Bootstrap says why."
+              exit 1
+            fi
+          done
 
       # The folder is clean in each run, so an old object can hide nothing. This cache
       # knows a file by its text and its options, and mach bootstrap has brought it.

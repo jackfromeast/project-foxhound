@@ -36,15 +36,20 @@ jobs:
     # The type of runner that the job will run on
     runs-on: ubuntu-latest
 
+    # The limits are those of browser.yml.
+    timeout-minutes: 120
+
     # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
 
       - name: Update
+        timeout-minutes: 20
         run: |
           sudo apt-get update
           pip install junit-xml
 
       - name: Checkout release branch
+        timeout-minutes: 90
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -62,10 +67,12 @@ jobs:
         run: echo "ac_add_options --enable-taintspew" >> .mozconfig
         
       - name: Bootstrap Build Tools
+        timeout-minutes: 15
         run: |
           ./mach --no-interactive bootstrap --application-choice=js
 
       - name: Install Rust
+        timeout-minutes: 10
         run: |
           RUST_VERSION=$(grep '^RUST_VERSION=' .PLAYWRIGHT_VERSION | cut -d'"' -f2)
           if ! echo "${RUST_VERSION}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -124,6 +131,7 @@ jobs:
           fi
 
       - name: Upload Report
+        timeout-minutes: 15
         uses: actions/upload-artifact@v4  # upload test results
         if:  ${{ matrix.taintspew == 'false' &&  matrix.jitspew == 'false' && (success() || failure()) }} # run this step even if previous step failed
         with:
@@ -131,6 +139,7 @@ jobs:
           path: jstest_output.xml
 
       - name: Upload Artifacts
+        timeout-minutes: 15
         uses: actions/upload-artifact@v4  # upload test results
         if:  ${{ matrix.taintspew == 'false' &&  matrix.jitspew == 'false' && (success() || failure()) }} # run this step even if previous step failed
         with:

@@ -24,9 +24,12 @@ jobs:
   # Test applying playwright patches and installing dependencies
   patch:
     runs-on: ubuntu-latest
+    # The limits are those of browser.yml.
+    timeout-minutes: 90
 
     steps:
       - name: Install Dependencies
+        timeout-minutes: 45
         run: |
           sudo apt-get update
           sudo apt-get install -y   \
@@ -41,6 +44,7 @@ jobs:
           python3 -m pip install setuptools
 
       - name: Checkout release branch
+        timeout-minutes: 90
         uses: actions/checkout@v3
         with:
           path: foxhound

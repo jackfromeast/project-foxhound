@@ -29,9 +29,13 @@ jobs:
     # The type of runner that the job will run on
     runs-on: ubuntu-22.04
 
+    # The limits are those of browser.yml.
+    timeout-minutes: 180
+
     # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
       - name: Free Disk Space (Ubuntu)
+        timeout-minutes: 30
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -44,6 +48,7 @@ jobs:
 
 
       - name: Install Dependencies
+        timeout-minutes: 45
         run: |
           sudo apt-get update
           sudo apt-get install -y   \
@@ -60,15 +65,18 @@ jobs:
 
 
       - name: Checkout release branch
+        timeout-minutes: 90
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
       - name: Bootstrap
+        timeout-minutes: 20
         run: |
           ./mach --no-interactive bootstrap --application-choice=js
 
       - name: Install Rust
+        timeout-minutes: 10
         run: |
           RUST_VERSION=$(grep '^RUST_VERSION=' .PLAYWRIGHT_VERSION | cut -d'"' -f2)
           if ! echo "${RUST_VERSION}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -79,6 +87,7 @@ jobs:
           rustup default "${RUST_VERSION}"
 
       - name: Bootstrap Hazard Analysis
+        timeout-minutes: 20
         run: |
           ./mach hazards bootstrap
       

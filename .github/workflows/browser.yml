@@ -24,8 +24,13 @@ jobs:
   ubuntu-build:
     runs-on: ubuntu-22.04
     name: Ubuntu
+    # A step that waits for the network can hang, and GitHub ends a job only after six
+    # hours. The limits are about ten times what a step takes, and more where a slow
+    # mirror has taken long before. A step that builds or tests has none of its own.
+    timeout-minutes: 300
     steps:
       - name: Free Disk Space (Ubuntu)
+        timeout-minutes: 30
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -37,11 +42,13 @@ jobs:
           swap-storage: true
       
       - name: Set Swap Space
+        timeout-minutes: 10
         uses: pierotofy/set-swap-space@master
         with:
           swap-size-gb: 10
 
       - name: Install Dependencies
+        timeout-minutes: 45
         run: |
           df -h
           sudo apt-get update
@@ -58,6 +65,7 @@ jobs:
           python3 -m pip install setuptools
 
       - name: Checkout release branch
+        timeout-minutes: 90
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -68,6 +76,7 @@ jobs:
           bash build.sh -p -n
 
       - name: Bootstrap
+        timeout-minutes: 20
         run: |
           df -h
           bash build.sh -u -v
@@ -85,6 +94,7 @@ jobs:
           ./mach test --log-xunit=taint_test_output.xml --headless taint dom/base/test/test_input_*
 
       - name: Upload Test Results
+        timeout-minutes: 15
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -92,10 +102,12 @@ jobs:
           path: ./*test_output.xml
 
       - name: Package
+        timeout-minutes: 25
         run: |
           bash build.sh -s -u
 
       - name: Upload Artifacts
+        timeout-minutes: 15
         uses: actions/upload-artifact@v4
         with:
           name: foxhound-ubuntu
@@ -180,9 +192,11 @@ jobs:
     # is, by which a run of an outside contributor waits for an approval.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-latest' }}
     name: MacOS
+    timeout-minutes: 350
     steps:
 
       - name: Checkout release branch
+        timeout-minutes: 90
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -191,6 +205,7 @@ jobs:
       # The Homebrew rustup of the runner image breaks `rustup which rustc` in
       # configure, so the build uses the upstream rustup instead.
       - name: Install Rust
+        timeout-minutes: 10
         if: runner.environment == 'github-hosted'
         run: |
           source .PLAYWRIGHT_VERSION
@@ -220,6 +235,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Bootstrap
+        timeout-minutes: 20
         env:
           SYSTEM: ${{ runner.environment != 'github-hosted' && '--no-system-changes' || '' }}
         run: |
@@ -253,6 +269,7 @@ jobs:
           python3.11 ./mach build
   
       - name: Package
+        timeout-minutes: 15
         run: |
           python3.11 ./mach package
 
@@ -260,6 +277,7 @@ jobs:
       # nothing of the build. So it does not decide the check there, and a pull request
       # sends none.
       - name: Upload Artifacts
+        timeout-minutes: 15
         if: runner.environment == 'github-hosted' || github.event_name != 'pull_request'
         continue-on-error: ${{ runner.environment != 'github-hosted' }}
         uses: actions/upload-artifact@v4

@@ -23,9 +23,12 @@ jobs:
   # Test complete build on Ubuntu
   ubuntu-build-clang-plugin:
     runs-on: ubuntu-22.04
+    # The limits are those of browser.yml.
+    timeout-minutes: 240
 
     steps:
       - name: Free Disk Space (Ubuntu)
+        timeout-minutes: 30
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -39,11 +42,13 @@ jobs:
       # Without swap the plugin build starves the runner of memory and the
       # job ends with "The hosted runner lost communication with the server".
       - name: Set Swap Space
+        timeout-minutes: 10
         uses: pierotofy/set-swap-space@master
         with:
           swap-size-gb: 10
 
       - name: Install Dependencies
+        timeout-minutes: 45
         run: |
           df -h
           sudo apt-get update
@@ -60,6 +65,7 @@ jobs:
           python3 -m pip install setuptools
 
       - name: Checkout release branch
+        timeout-minutes: 90
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -70,6 +76,7 @@ jobs:
           bash build.sh -p -n
 
       - name: Bootstrap
+        timeout-minutes: 20
         run: |
           df -h
           bash build.sh -u -v

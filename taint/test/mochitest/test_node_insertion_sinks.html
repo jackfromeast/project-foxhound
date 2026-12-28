@@ -384,6 +384,51 @@
         is(sinksOf(reports), "element.appendChild", "second render");
       });
 
+      // append(), prepend(), before() and after() report all taint in the markup, but
+      // not what sinks have told already.
+      add_task(async function test_markup_sinks_report_once() {
+        const link = () => {
+          const anchor = document.createElement("a");
+          anchor.href = String.tainted("#tainted");
+          return anchor;
+        };
+        const parentWithChild = () => {
+          const parent = newParent();
+          parent.appendChild(document.createElement("i"));
+          return parent;
+        };
+        for (const [sink, insert] of Object.entries({
+          "element.append": (parent, ...nodes) => parent.append(...nodes),
+          "element.prepend": (parent, ...nodes) => parent.prepend(...nodes),
+          "element.before": (parent, ...nodes) => parent.firstChild.before(...nodes),
+          "element.after": (parent, ...nodes) => parent.firstChild.after(...nodes),
+        })) {
+          const sinks = f => sinksOf(reportsOf(f));
+          is(sinks(() => insert(parentWithChild(), link())), "a.href", `${sink}: an attribute that a.href told`);
+          is(sinks(() => insert(parentWithChild(), link(), link())), "a.href,a.href", `${sink}: two of them`);
+          is(sinks(() => {
+            const anchor = link();
+            anchor.title = String.tainted("title");
+            insert(parentWithChild(), anchor);
+          }), `a.href,${sink}`, `${sink}: a title beside it, which nothing told`);
+          is(sinks(() => insert(parentWithChild(), String.tainted("text"))), sink, `${sink}: a text`);
+          is(sinks(() => insert(parentWithChild(), link(), String.tainted("text"))), `a.href,${sink}`,
+             `${sink}: a text beside what a.href told`);
+
+          const image = document.createElement("img");
+          image.id = String.tainted("tainted");
+          is(sinks(() => insert(parentWithChild(), image)), sink, `${sink}: an attribute that nothing told`);
+          is(sinks(() => insert(parentWithChild(), image)), "", `${sink}: the same element once more`);
+          is(sinks(() => { image.id = String.tainted("other"); insert(parentWithChild(), image); }), sink,
+             `${sink}: after a new value`);
+
+          const template = document.createElement("template");
+          template.content.appendChild(document.createElement("b")).title = String.tainted("title");
+          is(sinks(() => insert(parentWithChild(), template)), sink, `${sink}: what a template holds`);
+          is(sinks(() => insert(parentWithChild(), document.createElement("b"), "text")), "", `${sink}: no taint`);
+        }
+      });
+
       add_task(async function test_changed_data_reports_again() {
         let anchor = document.createElement("a");
         let reports = reportsOf(() => {

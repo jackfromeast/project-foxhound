@@ -8,41 +8,43 @@
  */
 
 #include "nsTaintingUtils.h"
-#include "mozilla/dom/ScriptSettings.h"
 
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
-#include "jsfriendapi.h"
-#include "js/friend/TaintCanary.h"
-#include "js/StructuredClone.h"
-#include "mozilla/dom/ToJSValue.h"
+
 #include "XPathGenerator.h"
-#include "nsContentUtils.h"
-#include "nsString.h"
-#include "nsReadableUtils.h"
-#include "mozilla/Logging.h"
-#include "mozilla/StaticPrefs_tainting.h"
-#include "mozilla/dom/CharacterDataBuffer.h"
-#include "mozilla/dom/FormData.h"
-#include "mozilla/dom/URLSearchParams.h"
-#include "nsGkAtoms.h"
+#include "js/StructuredClone.h"
+#include "js/friend/TaintCanary.h"
+#include "jsfriendapi.h"
 #include "mozilla/ClearOnShutdown.h"
-#include "mozilla/StaticPtr.h"
-#include "mozilla/dom/Document.h"
-#include "mozilla/dom/ShadowRoot.h"
+#include "mozilla/Logging.h"
 #include "mozilla/Preferences.h"
 #include "mozilla/Services.h"
 #include "mozilla/StaticMutex.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/StaticPtr.h"
+#include "mozilla/dom/CharacterDataBuffer.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/dom/FormData.h"
+#include "mozilla/dom/HTMLTemplateElement.h"
+#include "mozilla/dom/ScriptSettings.h"
+#include "mozilla/dom/ShadowRoot.h"
+#include "mozilla/dom/ToJSValue.h"
+#include "mozilla/dom/URLSearchParams.h"
+#include "nsContentUtils.h"
+#include "nsGkAtoms.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIObserverService.h"
 #include "nsNetUtil.h"
+#include "nsReadableUtils.h"
+#include "nsString.h"
 #include "nsThreadUtils.h"
 #include "xpcpublic.h"
-#include <string>
-#include <unordered_set>
 
 // Foxtrot coverage, defined in js/src/jsapi.cpp.
 JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
@@ -1366,16 +1368,7 @@ static bool IsScriptOrStyle(const nsINode* aNode) {
           aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
 }
 
-// Whether aNode itself holds tainted data, or a canary token the canary
-// fallback reports, where it can run code or load something: a run-or-load
-// attribute, or its text inside a script or style.
-static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
-  if (const Element* element = Element::FromNode(aNode)) {
-    return HasRunOrLoadAttributeTaint(*element);
-  }
-  if (!aNode.IsText() || !IsScriptOrStyle(aNode.GetParentNode())) {
-    return false;
-  }
+static bool HoldsTaintInText(const nsINode& aNode) {
   const CharacterDataBuffer* text = aNode.AsContent()->GetCharacterDataBuffer();
   if (text->isTainted() && HasSinkTaint(text->Taint())) {
     return true;
@@ -1383,6 +1376,43 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
   return text->Is2b()
              ? MayHoldCanary(mozilla::Span(text->Get2b(), text->GetLength()))
              : MayHoldCanary(mozilla::Span(text->Get1b(), text->GetLength()));
+}
+
+// Whether aNode itself holds tainted data, or a canary token the canary
+// fallback reports, where it can run code or load something: a run-or-load
+// attribute, or its text inside a script or style.
+static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
+  if (const Element* element = Element::FromNode(aNode)) {
+    return HasRunOrLoadAttributeTaint(*element);
+  }
+  return aNode.IsText() && IsScriptOrStyle(aNode.GetParentNode()) &&
+         HoldsTaintInText(aNode);
+}
+
+bool HoldsUnreportedTaint(nsINode& aRoot) {
+  for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
+    const bool isReported = IsTaintReported(*node);
+    if (const Element* element = Element::FromNode(node)) {
+      for (uint32_t i = 0, count = element->GetAttrCount(); i < count; ++i) {
+        const BorrowedAttrInfo attr = element->GetAttrInfoAt(i);
+        if ((IsAttrValueTainted(*attr.mValue) ||
+             AttrValueMayHoldCanary(*attr.mValue)) &&
+            !(isReported &&
+              IsRunOrLoadAttribute(*element, attr.mName->LocalName()))) {
+          return true;
+        }
+      }
+      // The markup shows what a template holds.
+      if (auto* holder = HTMLTemplateElement::FromNode(node);
+          holder && HoldsUnreportedTaint(*holder->Content())) {
+        return true;
+      }
+    } else if (node->IsCharacterData() && HoldsTaintInText(*node) &&
+               !(isReported && IsScriptOrStyle(node->GetParentNode()))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,

@@ -2444,6 +2444,19 @@ static nsINode* FindViableNextSibling(
 
 namespace {
 
+// Foxhound: what an insertion of aNode puts into the tree, a node or the nodes
+// of a fragment.
+void AppendInsertedNodes(nsINode& aNode, nsTArray<nsCOMPtr<nsINode>>& aNodes) {
+  if (!aNode.IsDocumentFragment()) {
+    aNodes.AppendElement(&aNode);
+    return;
+  }
+  for (nsIContent* child = aNode.GetFirstChild(); child;
+       child = child->GetNextSibling()) {
+    aNodes.AppendElement(child);
+  }
+}
+
 // Foxhound: the sink of a script call that inserts aNode into aParent. It
 // applies when the insertion makes aNode live: when it connects aNode to a
 // document, adopts aNode from another document, or puts it into a connected
@@ -2462,16 +2475,8 @@ class MOZ_STACK_CLASS InsertionSink final {
   InsertionSink(const char* aName, bool (*aIsSinkEnabled)(), nsINode& aNode,
                 const nsINode& aParent)
       : mName(aName) {
-    if (!Applies(aIsSinkEnabled, aNode, aParent)) {
-      return;
-    }
-    if (!aNode.IsDocumentFragment()) {
-      mInserted.AppendElement(&aNode);
-      return;
-    }
-    for (nsIContent* child = aNode.GetFirstChild(); child;
-         child = child->GetNextSibling()) {
-      mInserted.AppendElement(child);
+    if (Applies(aIsSinkEnabled, aNode, aParent)) {
+      AppendInsertedNodes(aNode, mInserted);
     }
   }
 
@@ -2532,6 +2537,37 @@ class MOZ_STACK_CLASS InsertionSink final {
   AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
 };
 
+// Foxhound: the sink of append, prepend, before and after, which reports the
+// markup of the inserted nodes with all of its taint, wherever they go. It is
+// silent when sinks have reported all of that taint already.
+class MOZ_STACK_CLASS MarkupSink final {
+ public:
+  // Construct it before the insertion, as InsertionSink.
+  MarkupSink(const char* aName, nsINode& aNode) : mName(aName) {
+    AppendInsertedNodes(aNode, mInserted);
+    if (aNode.IsContent()) {
+      aNode.AsContent()->GetTextForTaintCheck(mMarkup);
+    }
+    mIsReported = NeedsTaintSinkCheck(mMarkup) && !HoldsUnreportedTaint(aNode);
+  }
+
+  void Report() {
+    if (mIsReported ||
+        !ReportedTaintSink(mMarkup, mName, mInserted.SafeElementAt(0))) {
+      return;
+    }
+    for (nsINode* node : mInserted) {
+      MarkRunOrLoadTaintReported(*node);
+    }
+  }
+
+ private:
+  const char* mName;
+  AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
+  nsAutoString mMarkup;
+  bool mIsReported;
+};
+
 }  // namespace
 
 nsINode* nsINode::InsertBeforeFromJS(nsINode& aNode, nsINode* aChild,
@@ -2583,16 +2619,10 @@ void nsINode::Before(const Sequence<OwningNodeOrString>& aNodes,
                               ? viablePreviousSibling->GetNextSibling()
                               : parent->GetFirstChild();
 
-  // Foxhound: check whether we are adding a tainted element to the DOM tree
-  nsAutoString tStr;
-  nsCOMPtr<nsINode> nodeForTainting = node->IsDocumentFragment() ? node->GetFirstChild() : node;
-  if (node->IsContent())  {
-    node->AsContent()->GetTextForTaintCheck(tStr);
-  }
-
+  MarkupSink sink("element.before", *node);
   parent->InsertBefore(*node, viablePreviousSibling, aRv);
 
-  ReportTaintSink(tStr, "element.before", nodeForTainting);
+  sink.Report();
 }
 
 void nsINode::After(const Sequence<OwningNodeOrString>& aNodes,
@@ -2610,16 +2640,10 @@ void nsINode::After(const Sequence<OwningNodeOrString>& aNodes,
     return;
   }
 
-  // Foxhound: check whether we are adding a tainted element to the DOM tree
-  nsAutoString tStr;
-  nsCOMPtr<nsINode> nodeForTainting = node->IsDocumentFragment() ? node->GetFirstChild() : node;
-  if (node->IsContent())  {
-    node->AsContent()->GetTextForTaintCheck(tStr);
-  }
-
+  MarkupSink sink("element.after", *node);
   parent->InsertBefore(*node, viableNextSibling, aRv);
 
-  ReportTaintSink(tStr, "element.after", nodeForTainting);
+  sink.Report();
 }
 
 void nsINode::ReplaceWith(const Sequence<OwningNodeOrString>& aNodes,
@@ -2756,17 +2780,11 @@ void nsINode::Prepend(const Sequence<OwningNodeOrString>& aNodes,
     return;
   }
 
-  // Foxhound: check whether we are adding a tainted element to the DOM tree
-  nsAutoString tStr;
-  nsCOMPtr<nsINode> nodeForTainting = node->IsDocumentFragment() ? node->GetFirstChild() : node;
-  if (node->IsContent())  {
-    node->AsContent()->GetTextForTaintCheck(tStr);
-  }
-
+  MarkupSink sink("element.prepend", *node);
   nsCOMPtr<nsIContent> refNode = mFirstChild;
   InsertBefore(*node, refNode, aRv);
 
-  ReportTaintSink(tStr, "element.prepend", nodeForTainting);
+  sink.Report();
 }
 
 void nsINode::Append(const Sequence<OwningNodeOrString>& aNodes,
@@ -2777,16 +2795,10 @@ void nsINode::Append(const Sequence<OwningNodeOrString>& aNodes,
     return;
   }
 
-  // Foxhound: check whether we are adding a tainted element to the DOM tree
-  nsAutoString tStr;
-  nsCOMPtr<nsINode> nodeForTainting = node->IsDocumentFragment() ? node->GetFirstChild() : node;
-  if (node->IsContent())  {
-    node->AsContent()->GetTextForTaintCheck(tStr);
-  }
-
+  MarkupSink sink("element.append", *node);
   AppendChild(*node, aRv);
 
-  ReportTaintSink(tStr, "element.append", nodeForTainting);
+  sink.Report();
 }
 
 // https://dom.spec.whatwg.org/#dom-parentnode-replacechildren

@@ -312,13 +312,11 @@
           element.remove();
         }
 
-        // Known failure: append() does not ask whether a sink has told the attribute,
-        // here as after a.href.
-        const element = document.createElement("a");
-        element.href = input("#fxsink");
         reports.length = 0;
+        const element = document.createElement("p");
+        element.style.color = input("red");
         document.body.append(element);
-        todo_is(reports.length, 0, "append() after a.href");
+        is(reports.map(({sink}) => sink).join(), "element.style", "append() does not tell it again");
         element.remove();
       });
     </script>

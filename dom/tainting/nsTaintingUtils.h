@@ -252,6 +252,11 @@ void ClearTaintReported(nsINode& aNode);
 void ClearTaintReportedForAttribute(mozilla::dom::Element& aElement,
                                     const nsAtom* aName);
 
+// Foxhound: whether the markup of aRoot holds taint, or a canary token that the
+// fallback reports, that no sink has reported: anything but the run-or-load
+// data of nodes that are marked as reported.
+bool HoldsUnreportedTaint(nsINode& aRoot);
+
 // Foxhound: Whether aRoot's tree, shadow trees included, holds run-or-load
 // taint that is not marked as reported. Appends to aInShadowRoots the
 // outermost nodes with such taint that lie in a shadow root, which the markup

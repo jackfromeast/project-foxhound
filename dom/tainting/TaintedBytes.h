@@ -13,13 +13,21 @@
 #include "Taint.h"
 #include "js/GCAPI.h"
 #include "js/TypeDecls.h"
+#include "js/friend/BufferTaint.h"
 #include "mozilla/Span.h"
+#include "mozilla/UniquePtr.h"
 #include "nsStringFwd.h"
 #include "nsTArray.h"
 
+class nsIGlobalObject;
+
 namespace mozilla {
 class Encoding;
-}
+namespace dom {
+class ReflectionData;
+class ReflectionScanner;
+}  // namespace dom
+}  // namespace mozilla
 
 // Foxhound: the taint of text that becomes bytes and a text again, see "Bytes"
 // in taint/docs/TaintFlow.md.
@@ -60,10 +68,33 @@ class TaintedBytesRing {
   size_t mTotal = 0;
 };
 
+// The taint of a body that a page reads as a stream, piece by piece.
+class StreamedBodyTaint {
+ public:
+  // |aTaint| is that of the whole body, as a Blob knows it.
+  explicit StreamedBodyTaint(SafeStringTaint&& aTaint);
+  // The body can write an input back. A value that two pieces share is tainted
+  // in the second one, since the page has the first one already.
+  explicit StreamedBodyTaint(ReflectionData* aData);
+  ~StreamedBodyTaint();
+
+  // The next |aLength| bytes of the body have been written to the start of
+  // |aView|, a new array or one that the page handed over.
+  void TaintNextPiece(nsIGlobalObject* aGlobal, JSObject* aView, size_t aLength,
+                      bool aIsNew);
+
+ private:
+  SafeStringTaint mTaint;
+  UniquePtr<ReflectionScanner> mScanner;
+  // The end of what was searched.
+  nsTArray<uint8_t> mTail;
+  uint64_t mRead = 0;
+};
+
 }  // namespace mozilla::dom
 
 // More bytes than this are not remembered.
-constexpr size_t kTaintedBytesMax = 1 << 20;
+constexpr size_t kTaintedBytesMax = JS::kMaxKnownBytes;
 
 // The ranges count bytes.
 void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,

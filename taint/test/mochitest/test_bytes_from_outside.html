@@ -1,0 +1,252 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The taint of bytes that a page gets from outside</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+const MB = 1024 * 1024;
+const input = text => String.tainted(text, "location.search");
+const encode = text => new TextEncoder().encode(text);
+const decode = bytes => new TextDecoder().decode(bytes);
+
+// The parts of a text that come from |source|, as [begin, end].
+function rangesOf(text, source) {
+  const ranges = [];
+  for (const {begin, end, flow} of text.taint) {
+    if (!flow.some(({operation}) => operation === source)) {
+      continue;
+    }
+    if (ranges.at(-1)?.[1] === begin) {
+      ranges.at(-1)[1] = end;
+    } else {
+      ranges.push([begin, end]);
+    }
+  }
+  return JSON.stringify(ranges);
+}
+
+const sources = text => [...new Set([...text.taint].flatMap(({flow}) => flow)
+  .filter(({source}) => source).map(({operation}) => operation))].sort().join();
+
+function nextMessage(target) {
+  return new Promise(resolve => {
+    target.addEventListener("message", ({data}) => resolve(data), {once: true});
+  });
+}
+
+function messageOf(data) {
+  const answer = nextMessage(window);
+  postMessage(data, "*");
+  return answer;
+}
+
+add_task(async function test_a_message() {
+  const text = decode(await messageOf(encode("own " + input("canary") + " own")));
+  is(text, "own canary own", "the same text");
+  is(rangesOf(text, "MessageEvent"), "[[0,14]]", "all of a message is an input");
+  is(rangesOf(text, "location.search"), "[[4,10]]", "and what was one stays one");
+
+  const buffer = encode("one buffer").buffer;
+  const {first, second, whole} = await messageOf({
+    first: new Uint8Array(buffer, 0, 3), second: new Uint8Array(buffer, 4), whole: buffer,
+  });
+  for (const bytes of [first, second, whole]) {
+    const part = decode(bytes);
+    is(rangesOf(part, "MessageEvent"), `[[0,${part.length}]]`, `"${part}" is an input`);
+    is([...part.taint].flatMap(({flow}) => flow).filter(({source}) => source).length, 1,
+       "and only once, though three objects show its bytes");
+  }
+});
+
+// Above 4 KB no copy of the bytes is kept, and a hash for each 256 of them tells
+// whether they changed.
+add_task(async function test_a_large_message() {
+  const data = await messageOf(new Uint8Array(200 * 1024).fill(97));
+  is(rangesOf(decode(data), "MessageEvent"), `[[0,${data.length}]]`, "all of it");
+  is(rangesOf(decode(data.subarray(1000, 1010)), "MessageEvent"), "[[0,10]]", "a part");
+  data[1000] = 98;
+  is(rangesOf(decode(data), "MessageEvent"), `[[0,768],[1024,${data.length}]]`,
+     "a store takes the taint of its block");
+  is(rangesOf(decode(data.slice(0, 1200)), "MessageEvent"), "[[0,768],[1024,1200]]", "a copy");
+  data.set(encode("words of the page"), 2000);
+  is(rangesOf(decode(data.subarray(1990, 2030)), "MessageEvent"), "[]",
+     "a text of the page, and the rest of its block");
+  is(rangesOf(decode(data.subarray(2048, 2060)), "MessageEvent"), "[[0,12]]", "behind it");
+});
+
+add_task(async function test_the_limit() {
+  for (const [length, wanted] of [[MB, `[[0,${MB}]]`], [MB + 1, "[]"]]) {
+    const data = await messageOf(new Uint8Array(length).fill(97));
+    is(rangesOf(decode(data), "MessageEvent"), wanted, `a message of ${length} bytes`);
+  }
+});
+
+add_task(async function test_a_worker() {
+  // A large message goes on to a worker, which decodes it.
+  const code = "onmessage = ({data}) => postMessage(new TextDecoder().decode(data).slice(0, 20));";
+  const worker = new Worker(URL.createObjectURL(new Blob([code])));
+  const data = await messageOf(new Uint8Array(200 * 1024).fill(97));
+  const answer = nextMessage(worker);
+  worker.postMessage(data, [data.buffer]);
+  is(rangesOf(await answer, "MessageEvent"), "[[0,20]]", "its bytes keep the source");
+  worker.terminate();
+});
+
+add_task(async function test_a_socket() {
+  for (const type of ["arraybuffer", "blob"]) {
+    const socket = await connectWebSocket(
+      "ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket_bytes");
+    socket.binaryType = type;
+    const messages = [];
+    await new Promise(resolve => {
+      socket.onmessage = ({data}) => {
+        if (messages.push(data) === 2) {
+          resolve();
+        }
+      };
+    });
+    const textOf = async data => type === "blob" ? data.text() : decode(data);
+    const [short, long] = [await textOf(messages[0]), await textOf(messages[1])];
+    is(short, "a message", `${type}: the text`);
+    is(rangesOf(short, "WebSocket.MessageEvent.data"), "[[0,9]]", `${type}: is an input`);
+    is(long.length, MB + 1, `${type}: a long message`);
+    is(rangesOf(long, "WebSocket.MessageEvent.data"), "[]", `${type}: is not marked`);
+    socket.close();
+  }
+});
+
+const VALUE = "fxbytesvalue1";
+const SJS = new URL(`bytes_in_pieces.sjs?v=${VALUE}`, location.href).href;
+const TEXT = `own ${VALUE} own ${VALUE} end`;
+
+// The window of a page whose address had the value.
+async function windowWithValue() {
+  const frame = document.createElement("iframe");
+  frame.src = `input_reflection.sjs?mode=landing&x=${VALUE}`;
+  const loaded = new Promise(resolve => { frame.onload = resolve; });
+  document.body.append(frame);
+  await loaded;
+  return frame.contentWindow;
+}
+
+// The answers of a server are searched only for who asks for records.
+add_task(async function setUpAnswers() {
+  await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+});
+
+add_task(async function test_xhr() {
+  const xhr = new (await windowWithValue()).XMLHttpRequest();
+  xhr.open("GET", SJS);
+  xhr.responseType = "arraybuffer";
+  await new Promise(resolve => {
+    xhr.onload = resolve;
+    xhr.send();
+  });
+  const text = decode(xhr.response);
+  is(text, TEXT, "the same text");
+  is(rangesOf(text, "server.reflection"), "[[4,17],[22,35]]", "what the server writes back");
+  is(xhr.response, xhr.response, "the same buffer");
+  is(rangesOf(decode(xhr.response), "server.reflection"), "[[4,17],[22,35]]", "read again");
+});
+
+add_task(async function test_a_streamed_answer() {
+  const {body} = await (await windowWithValue()).fetch(SJS);
+  const decoder = new TextDecoder();
+  const pieces = [];
+  for await (const piece of body) {
+    pieces.push(decoder.decode(piece, {stream: true}));
+  }
+  const text = pieces.join("");
+  is(text, TEXT, "the same text");
+  if (pieces.length === 1) {
+    todo(false, "the answer came in one piece");
+    return;
+  }
+  is(rangesOf(text, "server.reflection"), "[[4,17],[27,35]]",
+     "the page has the start of the second value before its end is there");
+});
+
+add_task(async function test_a_stream_in_a_worker() {
+  await windowWithValue();
+  const code = `onmessage = async () => {
+    const decoder = new TextDecoder();
+    let text = "";
+    for await (const piece of (await fetch("${SJS}")).body) {
+      text += decoder.decode(piece, {stream: true});
+    }
+    postMessage(text);
+  };`;
+  const worker = new Worker(URL.createObjectURL(new Blob([code])));
+  const answer = nextMessage(worker);
+  worker.postMessage(0);
+  const text = await answer;
+  is(text, TEXT, "the same text");
+  is(rangesOf(text, "server.reflection").slice(0, 7), "[[4,17]", "the first value");
+  worker.terminate();
+});
+
+async function readAll(stream) {
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const piece of stream) {
+    text += decoder.decode(piece, {stream: true});
+  }
+  return text;
+}
+
+add_task(async function test_the_start_of_a_long_stream() {
+  const places = [500000, MB - 100, MB + 50];
+  const url = `${SJS}&length=${MB + 200000}&at=${places}`;
+  // Once in small pieces, and once in a large one that goes on behind the first
+  // 1 MB, since all of the answer is there before it is read.
+  for (const waits of [false, true]) {
+    const answer = await (await windowWithValue()).fetch(url);
+    if (waits) {
+      await answer.clone().arrayBuffer();
+    }
+    const way = waits ? "a large piece" : "small pieces";
+    const text = await readAll(answer.body);
+    is(text.length, MB + 200000, `${way}: all of the text`);
+    const ends = JSON.parse(rangesOf(text, "server.reflection")).map(([, end]) => end - VALUE.length);
+    is(ends.join(), places.slice(0, 2).join(),
+       `${way}: what stands in the first 1 MB is found, and nothing behind it`);
+  }
+});
+
+add_task(async function test_streams_of_the_page() {
+  const make = () => new Response("own " + input("canary") + " own");
+  is(rangesOf(await readAll(make().body), "location.search"), "[[4,10]]", "the body of an own answer");
+  is(rangesOf(await readAll(make().clone().body), "location.search"), "[[4,10]]", "of a clone");
+  for (const branch of make().body.tee()) {
+    is(rangesOf(await readAll(branch), "location.search"), "[[4,10]]", "both ends of tee()");
+  }
+  const through = new TransformStream({
+    transform(piece, controller) {
+      controller.enqueue(piece.slice());
+    },
+  });
+  is(rangesOf(await readAll(make().body.pipeThrough(through)), "location.search"), "[[4,10]]",
+     "through code of the page");
+});
+
+add_task(async function test_the_stream_of_a_blob() {
+  const blob = new Blob(["own ", input("one"), encode("\u00e9" + input("two"))]);
+  let text = "";
+  for await (const piece of blob.stream().pipeThrough(new TextDecoderStream())) {
+    text += piece;
+  }
+  is(text, "own one\u00e9two", "the same text");
+  is(rangesOf(text, "location.search"), "[[4,7],[8,11]]", "the taint of its parts");
+
+  // Into arrays of the page, three bytes at a time.
+  const reader = blob.stream().getReader({mode: "byob"});
+  const decoder = new TextDecoder();
+  text = "";
+  for (let read; !(read = await reader.read(new Uint8Array(3))).done;) {
+    text += decoder.decode(read.value, {stream: true});
+  }
+  is(rangesOf(text, "location.search"), "[[4,7],[8,11]]", "read into arrays of the page");
+});
+</script>

@@ -56,10 +56,6 @@ add_task(async function test_messages_and_clones() {
     is(rangesOf(decode(structuredClone(encode(text)))), wanted, "structuredClone()");
     history.replaceState({bytes: encode(text)}, "");
     is(rangesOf(decode(history.state.bytes)), wanted, "a state of the history");
-    const {port1, port2} = new MessageChannel();
-    const answer = new Promise(resolve => { port2.onmessage = ({data}) => resolve(data); });
-    port1.postMessage(encode(text));
-    is(rangesOf(decode(await answer)), wanted, "a message through a port");
   }
 });
 

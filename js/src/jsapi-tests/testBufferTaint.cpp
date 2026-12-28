@@ -747,3 +747,144 @@ BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_CountedMemory) {
   return true;
 }
 END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_CountedMemory)
+
+// A message from outside is an input as a whole, also its bytes. A large one
+// gets no copy of them, and the hash of a block tells whether the page changed
+// it.
+BEGIN_FIXTURE_TEST(BufferTaintTest, testBufferTaint_Messages) {
+  AutoLeaveZeal leave(cx);
+  JS::RootedValue value(cx);
+  constexpr uint32_t kLarge = 200 * 1024;
+  CHECK(makeArray("a", kLarge, {}));
+  EXEC("a.buffer;");
+  const size_t before = cx->zone()->mallocHeapSize.bytes();
+  CHECK(receive("a"));
+  // Four bytes for each of 800 blocks, and the entry.
+  CHECK(cx->zone()->mallocHeapSize.bytes() - before < 10000);
+  CHECK(checkRanges("a", "0-204800 message"));
+  CHECK(receive("a"));
+  CHECK(cx->zone()->mallocHeapSize.bytes() - before < 10000);
+  CHECK(checkRanges("a", "0-204800 message"));
+  CHECK(stepsOf("a", 2));
+  CHECK(checkRanges("a.subarray(1000, 1010)", "0-10 message"));
+  CHECK(checkRanges("a.slice(5)", "0-204795 message"));
+  EXEC("a[1000] = 0;");
+  CHECK(checkRanges("a", "0-768 message, 1024-204800 message, changed"));
+  // Nobody takes the changed bytes for those of the message later.
+  CHECK(noteKnown("a"));
+  CHECK(checkRanges("a", "0-768 message, 1024-204800 message, changed"));
+  EXEC("a.set(new Uint8Array(100), 2000); var moved = a.buffer.transfer();");
+  CHECK(checkRanges("moved",
+                    "0-768 message, 1024-1792 message, 2304-204800 message, "
+                    "changed"));
+
+  // A copy within a message, as of one who takes the first bytes off it.
+  for (const uint32_t length : {4096u, 4097u, 8192u}) {
+    CHECK(makeArray("packet", length, {}));
+    CHECK(receive("packet"));
+    EXEC("packet.copyWithin(0, 100);");
+    CHECK(checkRanges("packet.subarray(0, 3800)", "0-3800 message"));
+    EXEC("packet.set(packet.subarray(0, 1000), 700);");
+    CHECK(checkRanges("packet.subarray(700, 1700)", "0-1000 message"));
+  }
+  // Bytes of the page that a copy surrounds with equal ones get no taint.
+  EXEC("var zeros = new Uint8Array(8192);");
+  CHECK(receive("zeros"));
+  EXEC("zeros.fill(9, 4200, 4300); zeros.copyWithin(3000, 4096, 7000);");
+  CHECK(checkRanges("zeros.subarray(3104, 3204)", ""));
+  CHECK(checkRanges("zeros.subarray(3256, 5904)", "0-2648 message"));
+
+  // The parts of a message in a larger array have no copy of their bytes.
+  CHECK(makeArray("piece", kLarge, {}));
+  EXEC("var joined = new Uint8Array(20 * piece.length);");
+  CHECK(receive("piece"));
+  const size_t beforeJoin = cx->zone()->mallocHeapSize.bytes();
+  EXEC("for (let i = 0; i < 20; i++) joined.set(piece, i * piece.length);");
+  CHECK(cx->zone()->mallocHeapSize.bytes() - beforeJoin < 200000);
+  CHECK(checkRanges("joined", "0-4096000 message"));
+  EXEC("joined.set(new Uint8Array(10), 1000000);");
+  CHECK(checkRanges("joined.subarray(999000, 1002000)",
+                    "0-936 message, 1192-3000 message, changed"));
+  CHECK(checkRanges("joined.subarray(4000000)", "0-96000 message"));
+
+  // Neither has a clone, as a worker gets one.
+  EXEC("piece[5] = 0;");
+  const size_t beforeClone = cx->zone()->mallocHeapSize.bytes();
+  EVAL("piece", &value);
+  JSAutoStructuredCloneBuffer buffer(JS::StructuredCloneScope::DifferentProcess,
+                                     nullptr, nullptr);
+  CHECK(buffer.write(cx, value));
+  CHECK(buffer.read(cx, &value));
+  CHECK(JS_SetProperty(cx, global, "copy", value));
+  buffer.clear();
+  CHECK(cx->zone()->mallocHeapSize.bytes() - beforeClone < kLarge + 20000);
+  CHECK(checkRanges("copy", "256-204800 message"));
+
+#ifdef JS_64BIT
+  // At the end of the largest buffer that is known, with a last block that is
+  // shorter than the others. Nobody writes to the rest, so it takes no memory.
+  EXEC("var far = new Uint8Array(2 ** 32 - 50);");
+  EXEC("far.set(piece.subarray(0, 5000), far.length - 5000);");
+  CHECK(checkRanges("far.subarray(far.length - 200)", "0-200 message"));
+  EXEC("far = null;");
+#endif
+
+  // All bytes of a message are an input, also those that changed since an
+  // earlier one.
+  CHECK(makeArray("again", kLarge, {}));
+  CHECK(receive("again"));
+  EXEC("again[1000] ^= 1;");
+  CHECK(receive("again"));
+  CHECK(checkRanges("again",
+                    "0-768 message, 768-1024 message, 1024-204800 message"));
+
+  // A short one knows each byte, and one with taint keeps it.
+  CHECK(makeArray("b", 24, {}));
+  CHECK(receive("b"));
+  EXEC("b[10] = 0;");
+  CHECK(checkRanges("b", "0-10 message, 11-24 message, changed"));
+  CHECK(makeArray("c", kLarge, {{4, 12, "one"}}));
+  CHECK(receive("c"));
+  CHECK(checkRanges("c", "0-4 message, 4-12 one, 12-204800 message"));
+
+  // Each buffer once, however many objects show it, and all others.
+  CHECK(makeArray("d", 5000, {}));
+  EXEC(
+      "var nested = {list: [d, d.buffer, new DataView(d.buffer)],"
+      "              map: new Map([[1, d.subarray(4)]]), none: [],"
+      "              empty: new Uint8Array(0), large: new Uint8Array(1 << 20),"
+      "              larger: new Uint8Array((1 << 20) + 1)};");
+  CHECK(receive("nested"));
+  CHECK(stepsOf("d", 1));
+  CHECK(checkRanges("nested.empty", ""));
+  CHECK(checkRanges("nested.large", "0-1048576 message"));
+  CHECK(checkRanges("nested.larger", ""));
+  return true;
+}
+
+// Whether the flow of the first taint in |code| has so many steps.
+bool stepsOf(const char* code, uint32_t wanted) {
+  JS::RootedValue value(cx);
+  EVAL(code, &value);
+  JS::AutoCheckCannotGC nogc;
+  bool changed;
+  const SafeStringTaint taint =
+      JS::GetTaintOfBytes(&value.toObject(), &changed, nogc);
+  CHECK(taint.hasTaint() && !changed);
+  uint32_t steps = 0;
+  for ([[maybe_unused]] TaintNode& node : taint.begin()->flow()) {
+    steps++;
+  }
+  CHECK_EQUAL(steps, wanted);
+  return true;
+}
+
+bool receive(const char* name) {
+  JS::RootedValue value(cx);
+  CHECK(JS_GetProperty(cx, global, name, &value));
+  TaintOperation operation("message");
+  operation.setSource();
+  JS_MarkTaintSource(cx, &value, operation);
+  return true;
+}
+END_FIXTURE_TEST(BufferTaintTest, testBufferTaint_Messages)

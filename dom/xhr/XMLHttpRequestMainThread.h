@@ -788,6 +788,7 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   // its candidates; then scans the response text as far as it has arrived.
   void StartReflections(nsIChannel* aChannel);
   void ScanReflections(nsAString& aText);
+  void TaintResultArrayBuffer();
 
   bool ShouldBlockAuthPrompt();
 

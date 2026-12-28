@@ -65,6 +65,7 @@
 #include "js/ErrorInterceptor.h"
 #include "js/ErrorReport.h"           // JSErrorBase
 #include "js/experimental/JitInfo.h"  // JSJitInfo
+#include "js/friend/BufferTaint.h"    // JS::MarkTaintSourceWithoutBytes
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"    // js::AutoCheckRecursionLimit
 #include "js/friend/TaintCanary.h"
@@ -95,8 +96,11 @@
 #include "util/Identifier.h"  // IsIdentifier
 #include "util/StringBuilder.h"
 #include "util/Text.h"
+#include "vm/ArrayBufferObject.h"
+#include "vm/ArrayBufferViewObject.h"
 #include "vm/ArrayObject.h"
 #include "vm/BoundFunctionObject.h"
+#include "vm/BufferTaint.h"
 #include "vm/EnvironmentObject.h"
 #include "vm/ErrorObject.h"
 #include "vm/ErrorReporting.h"
@@ -5139,18 +5143,18 @@ static bool IsTaintSourceContainer(JSObject* obj) {
          obj->is<StringObject>() || obj->is<ErrorObject>();
 }
 
-// Marks every string in |value|, also the strings nested in the objects above,
-// so that a flow keeps a hop such as a message however deep its string sits.
-// The strings share one source node. Each object is visited once, at most
-// kMaxTaintSourceValues values are visited, and nothing in the walk can GC.
+// Marks every string in |value| and the bytes of every buffer, also those
+// nested in the objects above, so that a flow keeps a hop such as a message
+// however deep its string sits. The strings share one source node. Each object
+// is visited once, at most kMaxTaintSourceValues values are visited, and
+// nothing in the walk can GC.
 //
 // When |value| is a string, it becomes a copy with the mark. The string itself
 // can be one of the page: an event that a script made has the script's, and the
 // nursery makes one string of two equal ones that have no taint. Nothing
 // between the copy and its mark can GC.
-JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
-                                      JS::MutableHandleValue value,
-                                      const TaintOperation& op) {
+static void MarkTaintSourceIn(JSContext* cx, MutableHandleValue value,
+                              const TaintOperation& op, bool withBytes) {
   if (value.isString()) {
     JS::RootedString text(cx, value.toString());
     if (text->empty()) {
@@ -5193,6 +5197,17 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
             return false;
           }
           str->taint().overlay(0, str->length(), source);
+        }
+      } else if (v.isObject() && (v.toObject().is<ArrayBufferObject>() ||
+                                  v.toObject().is<ArrayBufferViewObject>())) {
+        // Of many views of a buffer the first one marks its bytes.
+        JSObject* owner = withBytes ? OwnerOfBytes(&v.toObject()) : nullptr;
+        if (owner && !seen.has(owner)) {
+          if (!seen.put(owner)) {
+            allocationFailed = true;
+            return false;
+          }
+          OverlayTaintOfBytes(owner, source);
         }
       } else if (v.isObject() && IsTaintSourceContainer(&v.toObject())) {
         JSObject* obj = &v.toObject();
@@ -5266,6 +5281,18 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
       break;
     }
   }
+}
+
+JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
+                                      JS::MutableHandleValue value,
+                                      const TaintOperation& op) {
+  MarkTaintSourceIn(cx, value, op, true);
+}
+
+JS_PUBLIC_API void JS::MarkTaintSourceWithoutBytes(JSContext* cx,
+                                                   MutableHandleValue value,
+                                                   const TaintOperation& op) {
+  MarkTaintSourceIn(cx, value, op, false);
 }
 
 JS_PUBLIC_API TaintOperation

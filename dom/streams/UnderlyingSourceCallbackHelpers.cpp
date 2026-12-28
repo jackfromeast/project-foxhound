@@ -237,10 +237,12 @@ NS_IMPL_CYCLE_COLLECTION_WEAK_PTR_INHERITED(InputToReadableStreamAlgorithms,
                                             mPullPromise, mStream)
 
 InputToReadableStreamAlgorithms::InputToReadableStreamAlgorithms(
-    JSContext* aCx, nsIAsyncInputStream* aInput, ReadableStream* aStream)
+    JSContext* aCx, nsIAsyncInputStream* aInput, ReadableStream* aStream,
+    UniquePtr<StreamedBodyTaint> aTaint)
     : mOwningEventTarget(GetCurrentSerialEventTarget()),
       mInput(new InputStreamHolder(aStream->GetParentObject(), this, aInput)),
-      mStream(aStream) {
+      mStream(aStream),
+      mTaint(std::move(aTaint)) {
   mInput->Init(aCx);
 }
 
@@ -392,6 +394,10 @@ void InputToReadableStreamAlgorithms::WriteIntoReadRequestBuffer(
     return;
   }
 
+  if (mTaint) {
+    mTaint->TaintNextPiece(aStream->GetParentObject(), aBuffer, written, false);
+  }
+
   // All good.
 }
 
@@ -486,6 +492,11 @@ void InputToReadableStreamAlgorithms::PullFromInputStream(JSContext* aCx,
       JS_ClearPendingException(aCx);
       aRv.ThrowTypeError("Out of memory");
       return;
+    }
+
+    if (mTaint) {
+      mTaint->TaintNextPiece(mStream->GetParentObject(), view, bytesWritten,
+                             true);
     }
 
     // Step 9.2. Perform ?
@@ -587,7 +598,7 @@ NonAsyncInputToReadableStreamAlgorithms::PullCallbackImpl(
     }
 
     mAsyncAlgorithms = MakeRefPtr<InputToReadableStreamAlgorithms>(
-        aCx, asyncStream, aController.Stream());
+        aCx, asyncStream, aController.Stream(), std::move(mTaint));
   }
 
   MOZ_ASSERT(!mInput);

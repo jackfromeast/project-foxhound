@@ -7,8 +7,10 @@
 
 #include "mozilla/DOMEventTargetHelper.h"
 #include "mozilla/HoldDropJSObjects.h"
+#include "mozilla/UniquePtr.h"
 #include "mozilla/WeakPtr.h"
 #include "mozilla/dom/Promise.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UnderlyingSourceBinding.h"
 #include "nsIAsyncInputStream.h"
 #include "nsISupports.h"
@@ -238,8 +240,9 @@ class InputToReadableStreamAlgorithms
   NS_DECL_CYCLE_COLLECTION_CLASS_INHERITED(InputToReadableStreamAlgorithms,
                                            UnderlyingSourceAlgorithmsWrapper)
 
-  InputToReadableStreamAlgorithms(JSContext* aCx, nsIAsyncInputStream* aInput,
-                                  ReadableStream* aStream);
+  InputToReadableStreamAlgorithms(
+      JSContext* aCx, nsIAsyncInputStream* aInput, ReadableStream* aStream,
+      UniquePtr<StreamedBodyTaint> aTaint = nullptr);
 
   // Streams algorithms
 
@@ -286,6 +289,9 @@ class InputToReadableStreamAlgorithms
 
   // mStream never changes after construction and before CC
   MOZ_KNOWN_LIVE RefPtr<ReadableStream> mStream;
+
+  // Foxhound: null when no byte of the stream can have taint.
+  UniquePtr<StreamedBodyTaint> mTaint;
 };
 
 class NonAsyncInputToReadableStreamAlgorithms
@@ -296,8 +302,9 @@ class NonAsyncInputToReadableStreamAlgorithms
       NonAsyncInputToReadableStreamAlgorithms,
       UnderlyingSourceAlgorithmsWrapper)
 
-  explicit NonAsyncInputToReadableStreamAlgorithms(nsIInputStream& aInput)
-      : mInput(&aInput) {}
+  explicit NonAsyncInputToReadableStreamAlgorithms(
+      nsIInputStream& aInput, UniquePtr<StreamedBodyTaint> aTaint = nullptr)
+      : mInput(&aInput), mTaint(std::move(aTaint)) {}
 
   already_AddRefed<Promise> PullCallbackImpl(
       JSContext* aCx, ReadableStreamControllerBase& aController,
@@ -330,6 +337,7 @@ class NonAsyncInputToReadableStreamAlgorithms
 
   nsCOMPtr<nsIInputStream> mInput;
   RefPtr<InputToReadableStreamAlgorithms> mAsyncAlgorithms;
+  UniquePtr<StreamedBodyTaint> mTaint;
 };
 
 }  // namespace mozilla::dom

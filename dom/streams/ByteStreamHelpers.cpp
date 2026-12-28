@@ -7,6 +7,7 @@
 #include "js/ArrayBuffer.h"
 #include "js/RootingAPI.h"
 #include "js/experimental/TypedData.h"
+#include "js/friend/BufferTaint.h"
 #include "mozilla/ErrorResult.h"
 
 namespace mozilla::dom {
@@ -45,8 +46,12 @@ JSObject* TransferArrayBuffer(JSContext* aCx, JS::Handle<JSObject*> aObject) {
   }
 
   // Step 5.
-  return JS::NewArrayBufferWithContents(aCx, bufferLength,
-                                        std::move(bufferData));
+  JSObject* transferred =
+      JS::NewArrayBufferWithContents(aCx, bufferLength, std::move(bufferData));
+  if (transferred) {
+    JS::MoveTaintOfBuffer(unwrappedObj, transferred);
+  }
+  return transferred;
 }
 
 // https://streams.spec.whatwg.org/#can-transfer-array-buffer

@@ -37,15 +37,26 @@ extern JS_PUBLIC_API void SetTaintOfBytes(JSObject* obj, size_t length,
 extern JS_PUBLIC_API SafeStringTaint
 GetTaintOfBytes(JSObject* obj, bool* changed, const AutoRequireNoGC& nogc);
 
+// To be called when |to| got the contents of |from|, which has none any more.
+// Both are buffers and no wrappers.
+extern JS_PUBLIC_API void MoveTaintOfBuffer(JSObject* from, JSObject* to);
+
 // Notes that the browser wrote all bytes of |obj| and that SetTaintOfBytes()
 // told all of their taint. Longer buffers than this are left out.
 constexpr size_t kMaxKnownBytes = size_t(1) << 20;
+// The bytes of a longer message get no taint. They are hardly ever a text.
+constexpr size_t kMaxTaintedMessage = kMaxKnownBytes;
 extern JS_PUBLIC_API void NoteKnownBytes(JSObject* obj);
 
 // Whether the bytes of |obj| are still those that NoteKnownBytes() saw, so that
 // their taint need not be looked for anywhere else.
 extern JS_PUBLIC_API bool AreBytesKnown(JSObject* obj,
                                         const AutoRequireNoGC& nogc);
+
+// As JS_MarkTaintSource(), but for a value that is still in the hands of the
+// script that made it: the bytes in it stay as they are.
+extern JS_PUBLIC_API void MarkTaintSourceWithoutBytes(
+    JSContext* cx, MutableHandle<Value> value, const TaintOperation& op);
 
 }  // namespace JS
 

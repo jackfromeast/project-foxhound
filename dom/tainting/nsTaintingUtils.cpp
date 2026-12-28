@@ -19,6 +19,7 @@
 
 #include "XPathGenerator.h"
 #include "js/StructuredClone.h"
+#include "js/friend/BufferTaint.h"
 #include "js/friend/TaintCanary.h"
 #include "jsfriendapi.h"
 #include "mozilla/ClearOnShutdown.h"
@@ -658,6 +659,16 @@ nsresult MarkTaintSource(JSContext* cx, JS::MutableHandle<JS::Value> aValue, con
     TaintOperation op = GetTaintOperation(cx, name, arg);
     op.setSource();
     JS_MarkTaintSource(cx, aValue, op);
+  }
+  return NS_OK;
+}
+
+nsresult MarkTaintSourceWithoutBytes(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg)
+{
+  if (isSourceActive(name)) {
+    TaintOperation op = GetTaintOperation(cx, name, arg);
+    op.setSource();
+    JS::MarkTaintSourceWithoutBytes(cx, aValue, op);
   }
   return NS_OK;
 }

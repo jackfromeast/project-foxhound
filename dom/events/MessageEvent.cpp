@@ -153,7 +153,13 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
     mDataTaintMarked = true;
     // A text comes back as a copy that has the mark.
     JS::Rooted<JS::Value> data(aCx, mData);
-    MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+    if (IsTrusted()) {
+      MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+    } else {
+      // An event that a script made is still in its hands. Its bytes cannot get
+      // a copy, and those of a message have its taint already.
+      MarkTaintSourceWithoutBytes(aCx, &data, "MessageEvent", mOrigin);
+    }
     mData = data;
   }
 

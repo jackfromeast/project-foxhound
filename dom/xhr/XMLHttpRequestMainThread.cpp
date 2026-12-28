@@ -9,6 +9,7 @@
 
 #include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/ReflectionData.h"
+#include "mozilla/dom/TaintedBytes.h"
 
 #include <algorithm>
 #ifndef XP_WIN
@@ -433,6 +434,24 @@ void XMLHttpRequestMainThread::StartReflections(nsIChannel* aChannel) {
   if (data->HasCandidates()) {
     mReflectionScanner = MakeUnique<ReflectionScanner>(data);
   }
+}
+
+void XMLHttpRequestMainThread::TaintResultArrayBuffer() {
+  size_t length;
+  bool isShared;
+  uint8_t* data;
+  JS::GetArrayBufferLengthAndData(mResultArrayBuffer, &length, &isShared,
+                                  &data);
+  if (length > kTaintedBytesMax) {
+    return;
+  }
+  nsCOMPtr<nsPIDOMWindowInner> inner = GetOwnerWindow();
+  const Span<const uint8_t> bytes(data, length);
+  SafeStringTaint taint;
+  mReflectionScanner->TaintBytes(inner ? inner->GetExtantDoc() : nullptr, bytes,
+                                 0, taint);
+  RememberTaintedAnswer(bytes, taint);
+  TaintNewBytes(mResultArrayBuffer, taint);
 }
 
 // Each read returns a string whose taint MarkTaintSource rebuilt, so the spans
@@ -920,6 +939,9 @@ void XMLHttpRequestMainThread::GetResponse(
         if (!mResultArrayBuffer) {
           aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
           return;
+        }
+        if (MOZ_UNLIKELY(mReflectionScanner)) {
+          TaintResultArrayBuffer();
         }
       }
       aResponse.setObject(*mResultArrayBuffer);

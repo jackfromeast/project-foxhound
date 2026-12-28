@@ -17,6 +17,12 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/UniquePtr.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/ReflectionCandidates.h"
+#include "mozilla/dom/ReflectionData.h"
+#include "nsIGlobalObject.h"
+#include "nsPIDOMWindow.h"
 #include "nsString.h"
 
 using namespace mozilla;
@@ -28,21 +34,26 @@ namespace {
 // decodes again.
 class DecodingWalk {
  public:
-  DecodingWalk(mozilla::Span<const uint8_t> aBytes, const Encoding& aEncoding)
-      : mBytes(aBytes), mDecoder(aEncoding.NewDecoderWithoutBOMHandling()) {}
+  DecodingWalk(mozilla::Span<const uint8_t> aBytes, const Encoding& aEncoding,
+               bool aStream)
+      : mBytes(aBytes),
+        mDecoder(aEncoding.NewDecoderWithoutBOMHandling()),
+        mStream(aStream) {}
 
   uint32_t UnitsBefore(size_t aByte) { return Decode(aByte); }
 
   // One byte more finishes a character that is cut there. When that byte is a
-  // character of its own, it counts too.
+  // character of its own, it counts too. At the end of the text a character
+  // that is cut becomes a replacement character.
   uint32_t UnitsThrough(size_t aByte) {
-    return Decode(std::min(aByte + 1, mBytes.Length()));
+    return aByte < mBytes.Length() ? Decode(aByte + 1) : Finish(mStream);
   }
 
   uint32_t Finish(bool aStream) {
     Decode(mBytes.Length());
-    if (!aStream) {
+    if (!aStream && !mFinished) {
       Decode(mozilla::Span<const uint8_t>(), true);
+      mFinished = true;
     }
     return mUnit;
   }
@@ -67,6 +78,8 @@ class DecodingWalk {
   nsTArray<char16_t> mText;
   size_t mByte = 0;
   uint32_t mUnit = 0;
+  bool mStream;
+  bool mFinished = false;
 };
 
 constexpr size_t kTaintedBytesEntries = 32;
@@ -245,6 +258,56 @@ SafeStringTaint RecallTaintedBytes(Span<const uint8_t> aBytes) {
   return ring ? ring->TaintOfWhole(aBytes) : SafeStringTaint();
 }
 
+StreamedBodyTaint::StreamedBodyTaint(SafeStringTaint&& aTaint)
+    : mTaint(std::move(aTaint)) {}
+
+StreamedBodyTaint::StreamedBodyTaint(ReflectionData* aData)
+    : mScanner(MakeUnique<ReflectionScanner>(aData)) {}
+
+StreamedBodyTaint::~StreamedBodyTaint() = default;
+
+void StreamedBodyTaint::TaintNextPiece(nsIGlobalObject* aGlobal,
+                                       JSObject* aView, size_t aLength,
+                                       bool aIsNew) {
+  const uint64_t begin = mRead;
+  mRead += aLength;
+  if (!mScanner) {
+    if (mTaint.hasTaint() && mRead <= UINT32_MAX) {
+      JS::SetTaintOfBytes(aView, aLength, mTaint.safeSubTaint(begin, mRead));
+    }
+    return;
+  }
+  if (begin >= kTaintedBytesMax) {
+    // The page can hand over a buffer with the taint of an earlier piece.
+    if (!aIsNew) {
+      JS::SetTaintOfBytes(aView, aLength, StringTaint());
+    }
+    return;
+  }
+  JS::AutoCheckCannotGC nogc;
+  bool isShared;
+  const Span<const uint8_t> piece(
+      static_cast<uint8_t*>(JS_GetArrayBufferViewData(aView, &isShared, nogc)),
+      aLength);
+  const size_t before = mTail.Length();
+  mTail.AppendElements(
+      piece.To(std::min<uint64_t>(aLength, kTaintedBytesMax - begin)));
+  nsPIDOMWindowInner* inner = aGlobal ? aGlobal->GetAsInnerWindow() : nullptr;
+  SafeStringTaint taint;
+  mScanner->TaintBytes(inner ? inner->GetExtantDoc() : nullptr, mTail, before,
+                       taint);
+  const SafeStringTaint own = taint.safeSubTaint(before, mTail.Length());
+  if (mTail.Length() > kReflectionMaxValueBytes) {
+    mTail.RemoveElementsAt(0, mTail.Length() - kReflectionMaxValueBytes);
+  }
+  RememberTaintedAnswer(piece, own);
+  if (aIsNew) {
+    TaintNewBytes(aView, own);
+  } else {
+    JS::SetTaintOfBytes(aView, aLength, own);
+  }
+}
+
 SafeStringTaint TaintOfPageBytes(JSObject* aObject, Span<const uint8_t> aBytes,
                                  const JS::AutoRequireNoGC& aNoGC) {
   bool changed;
@@ -269,8 +332,8 @@ SafeStringTaint TaintOfText(Span<const uint8_t> aBytes,
   }
   return &aEncoding == UTF_8_ENCODING
              ? TaintOfUtf8(aBytes, aTaint, aStream, aLength)
-             : TaintOfCharacters(DecodingWalk(aBytes, aEncoding), aTaint,
-                                 aStream, aLength);
+             : TaintOfCharacters(DecodingWalk(aBytes, aEncoding, aStream),
+                                 aTaint, aStream, aLength);
 }
 
 void TaintBase64(nsAString& aText, uint32_t aFrom, const StringTaint& aBytes) {

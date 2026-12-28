@@ -335,8 +335,8 @@ already_AddRefed<ReadableStream> Blob::Stream(JSContext* aCx,
     return nullptr;
   }
 
-  auto algorithms =
-      MakeRefPtr<NonAsyncInputToReadableStreamAlgorithms>(*stream);
+  auto algorithms = MakeRefPtr<NonAsyncInputToReadableStreamAlgorithms>(
+      *stream, MakeUnique<StreamedBodyTaint>(mImpl->Taint()));
 
   // Step 1: Let stream be a new ReadableStream created in blob’s relevant
   // Realm.

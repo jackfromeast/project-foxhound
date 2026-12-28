@@ -130,18 +130,6 @@ static bool IsUint8ArrayObject(HandleValue v) {
          v.toObject().as<TypedArrayObject>().type() == Scalar::Uint8;
 }
 
-// The offsets and the length count elements of |target|.
-static inline void CopyTaintOfElements(TypedArrayObject* target, size_t offset,
-                                       TypedArrayObject* source,
-                                       size_t sourceOffset, size_t length) {
-  if (EitherHasTaintEntry(target, source) &&
-      CanUseBitwiseCopy(target->type(), source->type())) {
-    const size_t size = target->bytesPerElement();
-    CopyTaintOfBytesSlow(target, offset * size, source, sourceOffset * size,
-                         length * size);
-  }
-}
-
 /* static */
 bool TypedArrayObject::ensureHasBuffer(JSContext* cx,
                                        Handle<TypedArrayObject*> typedArray) {
@@ -1507,7 +1495,10 @@ template <typename T>
           "setFromTypedArray can only fail for overlapping buffers");
       return nullptr;
     }
-    CopyTaintOfElements(obj, 0, srcArray, 0, elementLength);
+    if (CanUseBitwiseCopy(obj->type(), srcArray->type())) {
+      CopyTaintOfBytes(obj, 0, srcArray, 0,
+                       elementLength * obj->bytesPerElement());
+    }
   }
 
   // Step 6.b.v.
@@ -1879,11 +1870,15 @@ template <typename T>
 static MOZ_NEVER_INLINE bool SetFromTypedArrayWithTaint(
     TypedArrayObject* target, size_t targetLength, TypedArrayObject* source,
     size_t sourceLength, size_t offset, size_t sourceOffset) {
+  const size_t size = CanUseBitwiseCopy(target->type(), source->type())
+                          ? target->bytesPerElement()
+                          : 0;
+  TaintOfCopy taint(source, sourceOffset * size, sourceLength * size);
   if (!ElementSpecific<T, UnsharedOps>::setFromTypedArray(
           target, targetLength, source, sourceLength, offset, sourceOffset)) {
     return false;
   }
-  CopyTaintOfElements(target, offset, source, sourceOffset, sourceLength);
+  taint.giveTo(target, offset * size);
   return true;
 }
 
@@ -2334,8 +2329,13 @@ static bool TypedArray_copyWithin(JSContext* cx, const CallArgs& args) {
     SharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
   } else {
     auto data = UnsharedOps::extract(tarray).cast<uint8_t*>();
-    UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
-    CopyTaintOfBytes(tarray, byteDest, tarray, byteSrc, byteSize);
+    if (MOZ_UNLIKELY(tarray->hasTaintEntry())) {
+      TaintOfCopy taint(tarray, byteSrc, byteSize);
+      UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
+      taint.giveTo(tarray, byteDest);
+    } else {
+      UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
+    }
   }
 
   args.rval().setObject(*tarray);

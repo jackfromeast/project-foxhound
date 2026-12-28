@@ -7,8 +7,6 @@
 #include "js/friend/BufferTaint.h"
 #include "vm/BufferTaint.h"
 
-#include "mozilla/HashFunctions.h"
-
 #include <algorithm>
 #include <iterator>
 #include <string.h>
@@ -31,7 +29,15 @@ template class js::WeakObjectTable<UniquePtr<BufferTaint>>;
 // can be equal by chance.
 static constexpr uint32_t kShortestRest = 4;
 
-static constexpr size_t kHashedBlock = 1024;
+// In a long part of a message a change takes the taint of this many bytes.
+static constexpr uint32_t kMessageBlock = 256;
+
+// A longer part of a message gets no copy of its bytes, since it can be a piece
+// of a video, and nearly none is changed by the page. Hashes tell of a change.
+static constexpr uint32_t kMaxCopiedMessage = 4096;
+
+// Of the bytes that the browser wrote.
+static constexpr size_t kKnownBlock = 1024;
 
 // About what an entry takes with its place in the table, a piece with its place
 // among the others, and the operations of a flow, which live as long as the
@@ -39,6 +45,32 @@ static constexpr size_t kHashedBlock = 1024;
 static constexpr size_t kEntryBytes = 256;
 static constexpr size_t kPieceBytes = 96;
 static constexpr size_t kFlowBytes = 768;
+
+// Faster than mozilla::HashBytes(), since a short text is encoded in some 60
+// ns, and a message can have 1 MB.
+static uint32_t HashOf(BufferTaint::Bytes bytes) {
+  constexpr size_t kWord = sizeof(uint64_t);
+  uint64_t hash = bytes.size();
+  const auto add = [&](const uint8_t* from, size_t length) {
+    uint64_t word = 0;
+    memcpy(&word, from, length);
+    hash = (hash ^ word) * 0x9E3779B97F4A7C15;
+    hash ^= hash >> 32;
+  };
+  size_t at = 0;
+  for (; at + kWord <= bytes.size(); at += kWord) {
+    add(bytes.data() + at, kWord);
+  }
+  if (at < bytes.size()) {
+    // The rest with some bytes in front of it, so that it is a whole word too.
+    if (bytes.size() >= kWord) {
+      add(bytes.data() + bytes.size() - kWord, kWord);
+    } else {
+      add(bytes.data(), bytes.size());
+    }
+  }
+  return uint32_t(hash);
+}
 
 BufferTaint::BufferTaint(JS::Zone* zone)
     : alloc_(zone), zone_(ZoneAllocator::from(zone)), hashes_(zone) {
@@ -81,6 +113,44 @@ void BufferTaint::add(uint32_t begin, uint32_t end, const TaintFlow& flow,
   }
 }
 
+uint32_t BufferTaint::Piece::blocks() const {
+  return (end - 1 - grid) / kMessageBlock + 1;
+}
+
+void BufferTaint::addHashed(uint32_t begin, uint32_t end, const TaintFlow& flow,
+                            const uint8_t* bytes) {
+  Piece piece{end, flow};
+  piece.grid = begin;
+  piece.gridEnd = end;
+  piece.hashes = alloc_.maybe_pod_malloc<uint32_t>(piece.blocks());
+  if (!piece.hashes) {
+    return;
+  }
+  for (uint32_t i = 0; i < piece.blocks(); i++) {
+    const uint32_t from = i * kMessageBlock;
+    piece.hashes[i] =
+        HashOf({bytes + from, std::min(kMessageBlock, end - begin - from)});
+  }
+  pieces_.insert_or_assign(begin, piece);
+}
+
+void BufferTaint::addPart(const Piece& piece, uint32_t first, uint32_t begin,
+                          uint32_t end) {
+  if (piece.bytes) {
+    add(begin, end, piece.flow, piece.bytes + (begin - first));
+    return;
+  }
+  const uint32_t skipped = (begin - piece.grid) / kMessageBlock;
+  Piece part{end, piece.flow};
+  part.grid = piece.grid + skipped * kMessageBlock;
+  part.gridEnd = piece.gridEnd;
+  part.hashes = alloc_.maybe_pod_malloc<uint32_t>(part.blocks());
+  if (part.hashes) {
+    std::copy_n(piece.hashes + skipped, part.blocks(), part.hashes);
+    pieces_.insert_or_assign(begin, part);
+  }
+}
+
 void BufferTaint::clear(uint32_t begin, uint32_t end) {
   auto next = firstBehind(pieces_, begin);
   while (next != pieces_.end() && next->first < end) {
@@ -88,59 +158,90 @@ void BufferTaint::clear(uint32_t begin, uint32_t end) {
     const Piece piece = next->second;
     next = pieces_.erase(next);
     if (first < begin) {
-      add(first, begin, piece.flow, piece.bytes);
+      addPart(piece, first, first, begin);
     }
     if (piece.end > end) {
-      add(end, piece.end, piece.flow, piece.bytes + (end - first));
+      addPart(piece, first, end, piece.end);
     }
-    alloc_.free_(piece.bytes, piece.end - first);
+    if (piece.bytes) {
+      alloc_.free_(piece.bytes, piece.end - first);
+    } else {
+      alloc_.free_(piece.hashes, piece.blocks());
+    }
   }
 }
 
 void BufferTaint::replace(Bytes bytes, uint32_t offset,
-                          const StringTaint& taint) {
+                          const StringTaint& taint, bool ofMessage) {
   if (bytes.empty()) {
     return;
   }
   clear(offset, offset + bytes.size());
   for (const TaintRange& range : taint) {
+    const uint32_t begin = range.begin();
     const uint32_t end = std::min<uint32_t>(range.end(), bytes.size());
-    if (range.begin() < end) {
-      add(offset + range.begin(), offset + end, range.flow(),
-          bytes.data() + range.begin());
+    if (begin >= end) {
+      break;
+    }
+    if (ofMessage && end - begin > kMaxCopiedMessage) {
+      addHashed(offset + begin, offset + end, range.flow(),
+                bytes.data() + begin);
+    } else {
+      add(offset + begin, offset + end, range.flow(), bytes.data() + begin);
     }
   }
   count(kEntryBytes + pieces_.size() * kPieceBytes +
         (hasTaint() ? kFlowBytes : 0));
 }
 
-SafeStringTaint BufferTaint::taintOf(Bytes bytes, uint32_t offset,
-                                     bool* changed) const {
+SafeStringTaint BufferTaint::taintOf(Bytes all, uint32_t offset,
+                                     uint32_t length, bool* changed,
+                                     bool* ofMessage) const {
   SafeStringTaint taint;
   *changed = false;
-  if (bytes.empty()) {
+  *ofMessage = false;
+  if (length == 0) {
     return taint;
   }
-  const uint32_t last = offset + bytes.size();
+  const uint32_t last = offset + length;
   for (auto next = firstBehind(pieces_, offset);
        next != pieces_.end() && next->first < last; next++) {
     const Piece& piece = next->second;
     const uint32_t begin = std::max(next->first, offset);
     const uint32_t end = std::min(piece.end, last);
+    if (!piece.bytes) {
+      *ofMessage = true;
+      for (uint32_t from = begin; from < end;) {
+        const uint32_t i = (from - piece.grid) / kMessageBlock;
+        const uint32_t block = piece.grid + i * kMessageBlock;
+        const uint32_t to =
+            block + std::min(kMessageBlock, piece.gridEnd - block);
+        const uint32_t until = std::min(to, end);
+        // The buffer can have become shorter.
+        if (to <= all.size() &&
+            HashOf(all.Subspan(block, to - block)) == piece.hashes[i]) {
+          taint.append(TaintRange(from - offset, until - offset, piece.flow));
+        } else {
+          *changed = true;
+        }
+        from = until;
+      }
+      continue;
+    }
     const uint8_t* was = piece.bytes + (begin - next->first);
-    const uint8_t* is = bytes.data() + (begin - offset);
+    const uint8_t* is = all.data() + begin;
     const auto append = [&](uint32_t from, uint32_t to) {
       taint.append(
           TaintRange(begin - offset + from, begin - offset + to, piece.flow));
     };
-    const uint32_t length = end - begin;
-    if (memcmp(was, is, length) == 0) {
-      append(0, length);
+    const uint32_t size = end - begin;
+    if (memcmp(was, is, size) == 0) {
+      append(0, size);
       continue;
     }
     *changed = true;
-    for (uint32_t from = 0, i = 0; i <= length; i++) {
-      if (i < length && was[i] == is[i]) {
+    for (uint32_t from = 0, i = 0; i <= size; i++) {
+      if (i < size && was[i] == is[i]) {
         continue;
       }
       if (i - from >= kShortestRest) {
@@ -152,16 +253,27 @@ SafeStringTaint BufferTaint::taintOf(Bytes bytes, uint32_t offset,
   return taint;
 }
 
+bool BufferTaint::markMessageAgain(uint32_t length, const TaintFlow& flow) {
+  if (pieces_.size() != 1) {
+    return false;
+  }
+  auto& [begin, piece] = *pieces_.begin();
+  if (piece.bytes || begin != 0 || piece.end != length) {
+    return false;
+  }
+  piece.flow = TaintFlow::append(piece.flow, flow);
+  return true;
+}
+
 static uint32_t HashOfBlock(BufferTaint::Bytes all, size_t block) {
-  const size_t begin = block * kHashedBlock;
-  return mozilla::HashBytes(all.data() + begin,
-                            std::min(kHashedBlock, all.size() - begin));
+  const size_t begin = block * kKnownBlock;
+  return HashOf(all.Subspan(begin, std::min(kKnownBlock, all.size() - begin)));
 }
 
 void BufferTaint::setKnown(Bytes all) {
   hashes_.clear();
   hashedLength_ = all.size();
-  for (size_t block = 0; block * kHashedBlock < all.size(); block++) {
+  for (size_t block = 0; block * kKnownBlock < all.size(); block++) {
     if (!hashes_.append(HashOfBlock(all, block))) {
       hashes_.clear();
       return;
@@ -173,8 +285,8 @@ bool BufferTaint::isKnown(Bytes all, size_t offset, size_t length) const {
   if (hashes_.empty() || all.size() != hashedLength_ || length == 0) {
     return false;
   }
-  for (size_t block = offset / kHashedBlock;
-       block * kHashedBlock < offset + length; block++) {
+  for (size_t block = offset / kKnownBlock;
+       block * kKnownBlock < offset + length; block++) {
     if (HashOfBlock(all, block) != hashes_[block]) {
       return false;
     }
@@ -277,7 +389,8 @@ static BufferTaint* PutNewTaint(JSObject* owner) {
 
 // |entry| is that of the owner, or null when it has none.
 static void SetTaint(const OwnedBytes& bytes, BufferTaint* entry, size_t offset,
-                     size_t length, const StringTaint& taint) {
+                     size_t length, const StringTaint& taint,
+                     bool ofMessage = false) {
   if (!entry && taint.hasTaint()) {
     entry = PutNewTaint(bytes.owner);
   }
@@ -286,14 +399,22 @@ static void SetTaint(const OwnedBytes& bytes, BufferTaint* entry, size_t offset,
   }
   const bool hadTaint = entry->hasTaint();
   entry->replace(bytes.bytes().Subspan(offset, length), bytes.offset + offset,
-                 taint);
+                 taint, ofMessage);
   if (!hadTaint && entry->hasTaint()) {
     TellViews(bytes.owner);
   }
 }
 
 void js::MoveTaintOfBytes(JSObject* from, JSObject* to) {
-  if (LookupTaint(from)) {
+  const BufferTaint* known = LookupTaint(from);
+  if (known && from->zone() != to->zone()) {
+    // An entry counts its memory in the zone that it was made in.
+    const OwnedBytes bytes = FindOwnedBytes(to);
+    bool changed, ofMessage;
+    const SafeStringTaint taint =
+        known->taintOf(bytes.all, 0, bytes.length, &changed, &ofMessage);
+    SetTaint(bytes, LookupTaint(to), 0, bytes.length, taint, ofMessage);
+  } else if (known) {
     BufferTaintTable& table = from->zone()->bufferTaint();
     UniquePtr<BufferTaint> taint = std::move(*table.lookup(from));
     table.remove(from);
@@ -301,31 +422,66 @@ void js::MoveTaintOfBytes(JSObject* from, JSObject* to) {
   }
 }
 
-void js::CopyTaintOfBytesSlow(JSObject* target, size_t targetOffset,
-                              JSObject* source, size_t sourceOffset,
-                              size_t length) {
+TaintOfCopy::TaintOfCopy(JSObject* source, size_t offset, size_t length)
+    : length_(length) {
   const OwnedBytes from = FindOwnedBytes(source);
+  if (const BufferTaint* entry = LookupTaint(from.owner)) {
+    bool changed;
+    taint_ = entry->taintOf(from.all, from.offset + offset, length, &changed,
+                            &ofMessage_);
+  }
+}
+
+void TaintOfCopy::giveTo(JSObject* target, size_t offset) {
   const OwnedBytes to = FindOwnedBytes(target);
-  const BufferTaint* taintFrom = LookupTaint(from.owner);
-  BufferTaint* taintTo = LookupTaint(to.owner);
-  if (!to.owner || length == 0 || (!taintFrom && !taintTo)) {
+  if (to.owner && length_ != 0) {
+    SetTaint(to, LookupTaint(to.owner), offset, length_, taint_, ofMessage_);
+  }
+}
+
+JSObject* js::OwnerOfBytes(JSObject* obj) { return FindOwnedBytes(obj).owner; }
+
+void js::OverlayTaintOfBytes(JSObject* owner, const TaintFlow& flow) {
+  const OwnedBytes found = FindOwnedBytes(owner);
+  if (!found.owner || found.length == 0 ||
+      found.length > JS::kMaxTaintedMessage) {
     return;
   }
-  // Both can be the same object, and then the copy can have written over the
-  // bytes that it took. The target has them.
-  const BufferTaint::Bytes copied = to.bytes().Subspan(targetOffset, length);
-  SafeStringTaint taint;
-  if (taintFrom) {
-    bool changed;
-    taint = taintFrom->taintOf(copied, from.offset + sourceOffset, &changed);
+  JS::AutoCheckCannotGC nogc;
+  BufferTaint* entry = LookupTaint(owner);
+  bool changed;
+  SafeStringTaint taint = JS::GetTaintOfBytes(owner, &changed, nogc);
+  // A message can come from two sources, such as a socket and its event.
+  if (entry && !changed && entry->markMessageAgain(found.length, flow)) {
+    return;
   }
-  SetTaint(to, taintTo, targetOffset, length, taint);
+  taint.overlay(0, found.length, flow);
+  SetTaint(found, entry, 0, found.length, taint, true);
 }
 
 bool js::HasTaintOfBytes(JSObject* obj) {
   JS::AutoCheckCannotGC nogc;
   bool changed;
   return JS::GetTaintOfBytes(obj, &changed, nogc).hasTaint();
+}
+
+SafeStringTaint js::TaintOfAllBytes(ArrayBufferObject* buffer,
+                                    bool* ofMessage) {
+  *ofMessage = false;
+  const OwnedBytes found = FindOwnedBytes(buffer);
+  const BufferTaint* entry = LookupTaint(found.owner);
+  bool changed;
+  return entry ? entry->taintOf(found.all, 0, found.length, &changed, ofMessage)
+               : SafeStringTaint();
+}
+
+void js::SetTaintOfAllBytes(JSObject* obj, const StringTaint& taint,
+                            bool ofMessage) {
+  const OwnedBytes found = FindOwnedBytes(obj);
+  if (found.owner) {
+    SetTaint(found, LookupTaint(found.owner), 0, found.length, taint,
+             ofMessage);
+  }
 }
 
 JS_PUBLIC_API void JS::SetTaintOfBytes(JSObject* obj, size_t length,
@@ -342,7 +498,9 @@ JS_PUBLIC_API SafeStringTaint JS::GetTaintOfBytes(JSObject* obj, bool* changed,
   *changed = false;
   const OwnedBytes found = FindOwnedBytes(obj);
   const BufferTaint* entry = LookupTaint(found.owner);
-  return entry ? entry->taintOf(found.bytes(), found.offset, changed)
+  bool ofMessage;
+  return entry ? entry->taintOf(found.all, found.offset, found.length, changed,
+                                &ofMessage)
                : SafeStringTaint();
 }
 
@@ -353,30 +511,8 @@ void BufferTaintTable::makeRoomForOneWithoutTaint() {
   }
 }
 
-// Of the few bytes of an array that has no buffer. A short text is encoded in
-// some 60 ns, and mozilla::HashBytes() takes a good part of that.
-static uint32_t HashOfShortBytes(BufferTaint::Bytes bytes) {
-  constexpr size_t kWord = sizeof(uint64_t);
-  uint64_t hash = bytes.size();
-  const auto add = [&](const uint8_t* from, size_t length) {
-    uint64_t word = 0;
-    memcpy(&word, from, length);
-    hash = (hash ^ word) * 0x9E3779B97F4A7C15;
-    hash ^= hash >> 32;
-  };
-  size_t at = 0;
-  for (; at + kWord <= bytes.size(); at += kWord) {
-    add(bytes.data() + at, kWord);
-  }
-  if (at < bytes.size()) {
-    // The rest with some bytes in front of it, so that it is a whole word too.
-    if (bytes.size() >= kWord) {
-      add(bytes.data() + bytes.size() - kWord, kWord);
-    } else {
-      add(bytes.data(), bytes.size());
-    }
-  }
-  return uint32_t(hash);
+JS_PUBLIC_API void JS::MoveTaintOfBuffer(JSObject* from, JSObject* to) {
+  js::MoveTaintOfBytes(from, to);
 }
 
 JS_PUBLIC_API void JS::NoteKnownBytes(JSObject* obj) {
@@ -385,8 +521,8 @@ JS_PUBLIC_API void JS::NoteKnownBytes(JSObject* obj) {
     auto& array = obj->as<FixedLengthTypedArrayObject>();
     if (!array.hasBuffer()) {
       array.setKnownBytes(
-          HashOfShortBytes({static_cast<uint8_t*>(array.dataPointerUnshared()),
-                            array.byteLength()}));
+          HashOf({static_cast<uint8_t*>(array.dataPointerUnshared()),
+                  array.byteLength()}));
       return;
     }
   }
@@ -411,8 +547,7 @@ JS_PUBLIC_API bool JS::AreBytesKnown(JSObject* obj,
   const OwnedBytes found = FindOwnedBytes(obj);
   if (found.owner && found.owner->is<ArrayBufferViewObject>()) {
     auto& view = found.owner->as<ArrayBufferViewObject>();
-    return view.hasKnownBytes() &&
-           view.hasKnownBytes(HashOfShortBytes(found.all));
+    return view.hasKnownBytes() && view.hasKnownBytes(HashOf(found.all));
   }
   const BufferTaint* entry = LookupTaint(found.owner);
   return entry && entry->isKnown(found.all, found.offset, found.length);

@@ -1494,6 +1494,27 @@ template void FetchBody<Request>::SetBodyUsed(JSContext* aCx, ErrorResult& aRv);
 template void FetchBody<Response>::SetBodyUsed(JSContext* aCx,
                                                ErrorResult& aRv);
 
+// Foxhound: what tells of the inputs in the body.
+template <class Derived>
+BodyInputs FetchBody<Derived>::GetBodyInputs() const {
+  BodyInputs inputs;
+  if constexpr (std::is_same_v<Derived, Response>) {
+    SafeRefPtr<InternalResponse> internal =
+        DerivedClass()->GetInternalResponse();
+    inputs.mTaint = internal->BodyTaint();
+    inputs.mIsOwnFromCache = internal->IsOwnFromCache();
+    if (MOZ_UNLIKELY(InputReflectionsEnabled()) &&
+        (DerivedClass()->Type() == ResponseType::Basic ||
+         DerivedClass()->Type() == ResponseType::Cors)) {
+      inputs.mReflectionData = internal->GetReflectionData();
+    }
+  } else if constexpr (std::is_same_v<Derived, Request>) {
+    SafeRefPtr<InternalRequest> internal = DerivedClass()->GetInternalRequest();
+    inputs.mTaint = internal->BodyTaint();
+  }
+  return inputs;
+}
+
 template <class Derived>
 already_AddRefed<Promise> FetchBody<Derived>::ConsumeBody(
     JSContext* aCx, BodyConsumer::ConsumeType aType, ErrorResult& aRv) {
@@ -1577,21 +1598,7 @@ already_AddRefed<Promise> FetchBody<Derived>::ConsumeBody(
   nsCString initialURL;
   GetInitialURL(initialURL);
 
-  BodyInputs inputs;
-  if constexpr (std::is_same_v<Derived, Response>) {
-    SafeRefPtr<InternalResponse> internal =
-        DerivedClass()->GetInternalResponse();
-    inputs.mTaint = internal->BodyTaint();
-    inputs.mIsOwnFromCache = internal->IsOwnFromCache();
-    if (MOZ_UNLIKELY(InputReflectionsEnabled()) &&
-        (DerivedClass()->Type() == ResponseType::Basic ||
-         DerivedClass()->Type() == ResponseType::Cors)) {
-      inputs.mReflectionData = internal->GetReflectionData();
-    }
-  } else if constexpr (std::is_same_v<Derived, Request>) {
-    SafeRefPtr<InternalRequest> internal = DerivedClass()->GetInternalRequest();
-    inputs.mTaint = internal->BodyTaint();
-  }
+  BodyInputs inputs = GetBodyInputs();
 
   RefPtr<Promise> promise = BodyConsumer::Create(
       global, mMainThreadEventTarget, bodyStream, signalImpl, aType,
@@ -1754,8 +1761,14 @@ already_AddRefed<ReadableStream> FetchBody<Derived>::GetBody(JSContext* aCx,
   //
   // Step 4: Otherwise, set stream to a new ReadableStream object, and set up
   // stream with byte reading support.
-  auto algorithms =
-      MakeRefPtr<NonAsyncInputToReadableStreamAlgorithms>(*inputStream);
+  UniquePtr<StreamedBodyTaint> taint;
+  if (BodyInputs inputs = GetBodyInputs(); inputs.mTaint.hasTaint()) {
+    taint = MakeUnique<StreamedBodyTaint>(std::move(inputs.mTaint));
+  } else if (MOZ_UNLIKELY(inputs.mReflectionData)) {
+    taint = MakeUnique<StreamedBodyTaint>(inputs.mReflectionData);
+  }
+  auto algorithms = MakeRefPtr<NonAsyncInputToReadableStreamAlgorithms>(
+      *inputStream, std::move(taint));
   RefPtr<ReadableStream> body = ReadableStream::CreateByteNative(
       aCx, DerivedClass()->GetParentObject(), *algorithms, Nothing(), aRv);
   if (aRv.Failed()) {

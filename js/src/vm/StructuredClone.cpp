@@ -2558,7 +2558,7 @@ bool JSStructuredCloneWriter::startWrite(HandleValue v) {
       return out.writePair(SCTAG_BOOLEAN_OBJECT, unboxed.toBoolean());
     }
     case ESClass::RegExp: {
-      RegExpShared* re = RegExpToShared(context(), obj);
+      RootedRegExpShared re(context(), RegExpToShared(context(), obj));
       if (!re) {
         return false;
       }

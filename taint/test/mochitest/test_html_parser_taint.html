@@ -1,0 +1,85 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the parser of HTML keeps the marks of characters that it holds back</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A line end, a lone < or ] and the end of a comment are known only with the
+      // characters behind them. Each part between { and } is an input of its own.
+      const inputs = (text) => text.split(/\{([^}]*)\}/)
+        .map((part, i) => i % 2 ? String.tainted(part, "location.hash") : part)
+        .reduce((all, part) => all + part);
+
+      // Reading an attribute is a source of its own, which does not count here.
+      const marked = (text) => text.taint.filter(({flow}) => flow.some(({operation}) => operation === "location.hash"))
+        .reduceRight((told, {begin, end}) => `${told.slice(0, begin)}{${told.slice(begin, end)}}${told.slice(end)}`,
+          Array.from({length: text.length}, (_, i) => text[i]).join(""));
+
+      function contentOf(node) {
+        return [
+          ...node.data === undefined ? [] : [marked(node.data)],
+          ...Array.from(node.attributes ?? [], ({value}) => marked(value)),
+          ...Array.from(node.childNodes, contentOf).flat(),
+        ];
+      }
+
+      const CASES = [
+        ["a text", "1{x}2", ["1{x}2"]],
+        ["line ends", "1{\r\n}2{\r}3\r\n{x}\r{y}{\n}", ["1{\n}2{\n}3\n{x}\n{y}{\n}"]],
+        ["line ends in a value", "<p title='1{\r\n}2{\n}3\r\n{x}\n{y}{\r}'></p>", ["1{\n}2{\n}3\n{x}\n{y}{\n}"]],
+        ["line ends in a script", "<script>1{\r\n}2\r\n{x}<\/script>", ["1{\n}2\n{x}"]],
+        ["a lone <", "1{<} 2 < {3}", ["1{<} 2 < {3}"]],
+        ["<>", "1{<>}2<>{3}", ["1{<>}2<>{3}"]],
+        ["< at the end", "1{<}", ["1{<}"]],
+        ["< and </ in a text area", "<textarea>1{<}2{</}3<{4}</{5}</textarea>", ["1{<}2{</}3<{4}</{5}"]],
+        ["< in a script", "<script>1 {<} 2 < {3}<\/script>", ["1 {<} 2 < {3}"]],
+        ["] in a CDATA section", "<svg><![CDATA[1{]}2{]]}3]{4}]]></svg>", ["1{]}2{]]}3]{4}"]],
+        ["comments", "<!--{x}--><!--1{x}--{y}-{\r\n}2\r\n{z}-->", ["{x}", "1{x}--{y}-{\n}2\n{z}"]],
+        ["a comment that is none", "<!1{x}{\r\n}\r\n2>", ["1{x}{\n}\n2"]],
+        ["no input", "1\r\n< 2<!--3-->", ["1\n< 2", "3"]],
+      ];
+
+      add_task(async function test_dom_parser() {
+        for (const [name, source, expected] of CASES) {
+          const {body} = new DOMParser().parseFromString(inputs(`<body>${source}`), "text/html");
+          SimpleTest.isDeeply(contentOf(body), expected, `DOMParser: ${name}`);
+        }
+      });
+
+      add_task(async function test_the_end_of_a_comment() {
+        const {firstChild} = new DOMParser().parseFromString(inputs("<body><!--{x--}>"), "text/html").body;
+        is(firstChild.data.taint[0].end, 1, "the mark ends with the text");
+      });
+
+      add_task(async function test_inner_html() {
+        for (const [name, source, expected] of CASES) {
+          const element = document.createElement("template");
+          element.innerHTML = inputs(source);
+          SimpleTest.isDeeply(contentOf(element.content), expected, `innerHTML: ${name}`);
+        }
+      });
+
+      // Each character comes on its own, so a character is held back over the end
+      // of what the parser has.
+      add_task(async function test_document_write() {
+        for (const [name, source, expected] of CASES) {
+          const frame = document.body.appendChild(document.createElement("iframe"));
+          const {contentDocument} = frame;
+          contentDocument.open();
+          contentDocument.write("<body>");
+          const text = inputs(source.replaceAll("script", "style"));
+          for (let i = 0; i < text.length; i++) {
+            contentDocument.write(text.charAt(i));
+          }
+          contentDocument.close();
+          SimpleTest.isDeeply(contentOf(contentDocument.body).map((told) => told.replaceAll("}{", "")),
+            expected.map((told) => told.replaceAll("}{", "")), `document.write: ${name}`);
+          frame.remove();
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

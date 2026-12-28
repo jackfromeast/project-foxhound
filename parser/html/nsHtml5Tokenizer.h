@@ -284,6 +284,8 @@ class nsHtml5Tokenizer {
   autoJArray<char16_t, int32_t> charRefBuf;
   int32_t charRefBufLen;
   SafeStringTaint charRefTaint;
+  // Foxhound: the taint of the character that ended the last run of text.
+  TaintFlow heldBackFlow;
   autoJArray<char16_t, int32_t> bmpChar;
   autoJArray<char16_t, int32_t> astralChar;
 
@@ -366,16 +368,12 @@ class nsHtml5Tokenizer {
     strBufTaint.clear();
   }
 
-  inline void appendStrBuf(char16_t c) {
+  inline void appendStrBuf(char16_t c, const TaintFlow& flow) {
+    strBufTaint.concat(flow, strBufLen);
     if (MOZ_UNLIKELY(strBufLen == strBuf.length)) {
       EnsureBufferSpaceShouldNeverHappen(1);
     }
     strBuf[strBufLen++] = c;
-  }
-
-  inline void appendStrBuf(char16_t c, const TaintFlow& flow) {
-    strBufTaint.concat(flow, strBufLen);
-    appendStrBuf(c);
   }
 
  protected:
@@ -415,13 +413,13 @@ class nsHtml5Tokenizer {
     }
   }
 
-  inline void appendSecondHyphenToBogusComment() {
-    appendStrBuf('-', TaintFlow());
+  inline void appendSecondHyphenToBogusComment(const TaintFlow& flow) {
+    appendStrBuf('-', flow);
   }
 
   inline void adjustDoubleHyphenAndAppendToStrBufAndErr(
-      char16_t c, bool reportedConsecutiveHyphens) {
-    appendStrBuf(c, TaintFlow());
+      char16_t c, const TaintFlow& flow, bool reportedConsecutiveHyphens) {
+    appendStrBuf(c, flow);
   }
 
   void appendStrBuf(char16_t* buffer, int32_t offset, int32_t length,
@@ -436,7 +434,19 @@ class nsHtml5Tokenizer {
   void emitComment(int32_t provisionalHyphens, int32_t pos);
 
  protected:
+  void flushRun(char16_t* buf, const StringTaint& taint, int32_t pos);
+  // Foxhound: also remembers the taint of the character at pos.
   void flushChars(char16_t* buf, const StringTaint& taint, int32_t pos);
+  // Foxhound: hands on characters that ended a run and turned out to be text.
+  // They take the taint of the first one.
+  inline void emitHeldBack(const char16_t* text, int32_t length) {
+    if (heldBackFlow) {
+      tokenHandler->characters(text, SafeStringTaint(heldBackFlow, length), 0,
+                               length);
+    } else {
+      tokenHandler->characters(text, EmptyTaint, 0, length);
+    }
+  }
 
  private:
   void strBufToElementNameString();
@@ -580,8 +590,7 @@ class nsHtml5Tokenizer {
                 if (P::reportErrors) {
                   errLtGt();
                 }
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         2);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 2);
                 cstart = pos + 1;
                 state = P::transition(mViewSource.get(), nsHtml5Tokenizer::DATA,
                                       reconsume, pos);
@@ -591,8 +600,7 @@ class nsHtml5Tokenizer {
                 if (P::reportErrors) {
                   errBadCharAfterLt(c);
                 }
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         1);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
                 cstart = pos;
                 reconsume = true;
                 state = P::transition(mViewSource.get(), nsHtml5Tokenizer::DATA,
@@ -940,11 +948,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -1307,14 +1315,14 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
@@ -1363,11 +1371,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -1405,14 +1413,14 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
@@ -1452,7 +1460,7 @@ class nsHtml5Tokenizer {
               }
               case '-': {
                 adjustDoubleHyphenAndAppendToStrBufAndErr(
-                    c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
                 reportedConsecutiveHyphens = true;
                 continue;
               }
@@ -1464,14 +1472,14 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                adjustDoubleHyphenAndAppendToStrBufCarriageReturn<P>();
+                adjustDoubleHyphenAndAppendToStrBufCarriageReturn<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                adjustDoubleHyphenAndAppendToStrBufLineFeed<P>();
+                adjustDoubleHyphenAndAppendToStrBufLineFeed<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
@@ -1490,7 +1498,7 @@ class nsHtml5Tokenizer {
               }
               default: {
                 adjustDoubleHyphenAndAppendToStrBufAndErr(
-                    c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
                 reportedConsecutiveHyphens = true;
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
@@ -1526,14 +1534,14 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
@@ -1579,14 +1587,14 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
@@ -1631,14 +1639,14 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 state =
                     P::transition(mViewSource.get(), nsHtml5Tokenizer::COMMENT,
                                   reconsume, pos);
@@ -1682,13 +1690,13 @@ class nsHtml5Tokenizer {
               NS_HTML5_CONTINUE(stateloop);
             }
             case '\r': {
-              appendStrBufCarriageReturn<P>();
+              appendStrBufCarriageReturn<P>(taint.atRef(pos));
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
               NS_HTML5_BREAK(stateloop);
             }
             case '\n': {
-              appendStrBufLineFeed<P>();
+              appendStrBufLineFeed<P>(taint.atRef(pos));
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
               NS_HTML5_CONTINUE(stateloop);
@@ -1727,7 +1735,7 @@ class nsHtml5Tokenizer {
                 errNestedComment();
               }
               adjustDoubleHyphenAndAppendToStrBufAndErr(
-                  c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
               reportedConsecutiveHyphens = true;
               state =
                   P::transition(mViewSource.get(),
@@ -1741,7 +1749,7 @@ class nsHtml5Tokenizer {
                 errNestedComment();
               }
               adjustDoubleHyphenAndAppendToStrBufAndErr(
-                  c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
               reportedConsecutiveHyphens = true;
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
@@ -1753,7 +1761,7 @@ class nsHtml5Tokenizer {
                 errNestedComment();
               }
               adjustDoubleHyphenAndAppendToStrBufAndErr(
-                  c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
               reportedConsecutiveHyphens = true;
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
@@ -1764,7 +1772,7 @@ class nsHtml5Tokenizer {
                 errNestedComment();
               }
               adjustDoubleHyphenAndAppendToStrBufAndErr(
-                  c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
               reportedConsecutiveHyphens = true;
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT_END_BANG,
@@ -1780,7 +1788,7 @@ class nsHtml5Tokenizer {
                 errNestedComment();
               }
               adjustDoubleHyphenAndAppendToStrBufAndErr(
-                  c, reportedConsecutiveHyphens);
+                    c, taint.atRef(pos), reportedConsecutiveHyphens);
               reportedConsecutiveHyphens = true;
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
@@ -1821,13 +1829,13 @@ class nsHtml5Tokenizer {
               NS_HTML5_CONTINUE(stateloop);
             }
             case '\r': {
-              appendStrBufCarriageReturn<P>();
+              appendStrBufCarriageReturn<P>(taint.atRef(pos));
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
               NS_HTML5_BREAK(stateloop);
             }
             case '\n': {
-              appendStrBufLineFeed<P>();
+              appendStrBufLineFeed<P>(taint.atRef(pos));
               state = P::transition(mViewSource.get(),
                                     nsHtml5Tokenizer::COMMENT, reconsume, pos);
               NS_HTML5_CONTINUE(stateloop);
@@ -1931,8 +1939,7 @@ class nsHtml5Tokenizer {
               break;
             }
             default: {
-              tokenHandler->characters(nsHtml5Tokenizer::RSQB_RSQB, EmptyTaint,
-                                       0, 1);
+              emitHeldBack(nsHtml5Tokenizer::RSQB_RSQB, 1);
               cstart = pos;
               reconsume = true;
               state = P::transition(mViewSource.get(),
@@ -1951,8 +1958,7 @@ class nsHtml5Tokenizer {
             c = P::checkChar(this, buf, pos);
             switch (c) {
               case ']': {
-                tokenHandler->characters(nsHtml5Tokenizer::RSQB_RSQB,
-                                         EmptyTaint, 0, 1);
+                emitHeldBack(nsHtml5Tokenizer::RSQB_RSQB, 1);
                 continue;
               }
               case '>': {
@@ -1966,8 +1972,7 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               default: {
-                tokenHandler->characters(nsHtml5Tokenizer::RSQB_RSQB,
-                                         EmptyTaint, 0, 2);
+                emitHeldBack(nsHtml5Tokenizer::RSQB_RSQB, 2);
                 cstart = pos;
                 reconsume = true;
                 state = P::transition(mViewSource.get(),
@@ -2016,11 +2021,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_BREAK(attributevaluesinglequotedloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -2678,8 +2683,7 @@ class nsHtml5Tokenizer {
                 NS_HTML5_BREAK(rawtextrcdatalessthansignloop);
               }
               default: {
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         1);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
                 cstart = pos;
                 reconsume = true;
                 state = P::transition(mViewSource.get(), returnState, reconsume,
@@ -2698,8 +2702,7 @@ class nsHtml5Tokenizer {
             }
             c = P::checkChar(this, buf, pos);
             if (!endTagExpectationAsArray) {
-              tokenHandler->characters(nsHtml5Tokenizer::LT_SOLIDUS, EmptyTaint,
-                                       0, 2);
+              emitHeldBack(nsHtml5Tokenizer::LT_SOLIDUS, 2);
               cstart = pos;
               reconsume = true;
               state =
@@ -2712,8 +2715,7 @@ class nsHtml5Tokenizer {
                 folded += 0x20;
               }
               if (folded != e) {
-                tokenHandler->characters(nsHtml5Tokenizer::LT_SOLIDUS,
-                                         EmptyTaint, 0, 2);
+                emitHeldBack(nsHtml5Tokenizer::LT_SOLIDUS, 2);
                 emitStrBuf();
                 cstart = pos;
                 reconsume = true;
@@ -2767,8 +2769,7 @@ class nsHtml5Tokenizer {
                   NS_HTML5_CONTINUE(stateloop);
                 }
                 default: {
-                  tokenHandler->characters(nsHtml5Tokenizer::LT_SOLIDUS,
-                                           EmptyTaint, 0, 2);
+                  emitHeldBack(nsHtml5Tokenizer::LT_SOLIDUS, 2);
                   emitStrBuf();
                   cstart = pos;
                   reconsume = true;
@@ -2808,11 +2809,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_BREAK(boguscommentloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -2846,18 +2847,18 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '-': {
-                appendSecondHyphenToBogusComment();
+                appendSecondHyphenToBogusComment(taint.atRef(pos));
                 NS_HTML5_CONTINUE(boguscommenthyphenloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 state = P::transition(mViewSource.get(),
                                       nsHtml5Tokenizer::BOGUS_COMMENT,
                                       reconsume, pos);
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 state = P::transition(mViewSource.get(),
                                       nsHtml5Tokenizer::BOGUS_COMMENT,
                                       reconsume, pos);
@@ -2935,8 +2936,7 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '!': {
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         1);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
                 cstart = pos;
                 state = P::transition(
                     mViewSource.get(),
@@ -2944,8 +2944,7 @@ class nsHtml5Tokenizer {
                 NS_HTML5_BREAK(scriptdatalessthansignloop);
               }
               default: {
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         1);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
                 cstart = pos;
                 reconsume = true;
                 state = P::transition(mViewSource.get(),
@@ -3180,8 +3179,7 @@ class nsHtml5Tokenizer {
               }
               case 'S':
               case 's': {
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         1);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
                 cstart = pos;
                 index = 1;
                 state = P::transition(
@@ -3191,8 +3189,7 @@ class nsHtml5Tokenizer {
                 NS_HTML5_BREAK(scriptdataescapedlessthanloop);
               }
               default: {
-                tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0,
-                                         1);
+                emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
                 cstart = pos;
                 reconsume = true;
                 state = P::transition(mViewSource.get(),
@@ -3951,11 +3948,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -4131,11 +4128,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -4429,11 +4426,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -4477,11 +4474,11 @@ class nsHtml5Tokenizer {
                 NS_HTML5_CONTINUE(stateloop);
               }
               case '\r': {
-                appendStrBufCarriageReturn<P>();
+                appendStrBufCarriageReturn<P>(taint.atRef(pos));
                 NS_HTML5_BREAK(stateloop);
               }
               case '\n': {
-                appendStrBufLineFeed<P>();
+                appendStrBufLineFeed<P>(taint.atRef(pos));
                 continue;
               }
               case '\0': {
@@ -4543,34 +4540,37 @@ class nsHtml5Tokenizer {
       }
     }
   stateloop_end:;
-    flushChars(buf, taint, pos);
+    // Foxhound: a character that is held back can go on in the next buffer.
+    flushRun(buf, taint, pos);
     stateSave = state;
     returnStateSave = returnState;
     return pos;
   }
   void initDoctypeFields();
   template <class P>
-  inline void adjustDoubleHyphenAndAppendToStrBufCarriageReturn() {
+  inline void adjustDoubleHyphenAndAppendToStrBufCarriageReturn(
+      const TaintFlow& flow) {
     P::silentCarriageReturn(this);
-    adjustDoubleHyphenAndAppendToStrBufAndErr('\n', false);
+    adjustDoubleHyphenAndAppendToStrBufAndErr('\n', flow, false);
   }
 
   template <class P>
-  inline void adjustDoubleHyphenAndAppendToStrBufLineFeed() {
+  inline void adjustDoubleHyphenAndAppendToStrBufLineFeed(
+      const TaintFlow& flow) {
     P::silentLineFeed(this);
-    adjustDoubleHyphenAndAppendToStrBufAndErr('\n', false);
+    adjustDoubleHyphenAndAppendToStrBufAndErr('\n', flow, false);
   }
 
   template <class P>
-  inline void appendStrBufLineFeed() {
+  inline void appendStrBufLineFeed(const TaintFlow& flow) {
     P::silentLineFeed(this);
-    appendStrBuf('\n');
+    appendStrBuf('\n', flow);
   }
 
   template <class P>
-  inline void appendStrBufCarriageReturn() {
+  inline void appendStrBufCarriageReturn(const TaintFlow& flow) {
     P::silentCarriageReturn(this);
-    appendStrBuf('\n');
+    appendStrBuf('\n', flow);
   }
 
   template <class P>
@@ -4578,7 +4578,7 @@ class nsHtml5Tokenizer {
                                  int32_t pos) {
     P::silentCarriageReturn(this);
     flushChars(buf, taint, pos);
-    tokenHandler->characters(nsHtml5Tokenizer::LF, 0, 1);
+    emitHeldBack(nsHtml5Tokenizer::LF, 1);
     cstart = INT32_MAX;
   }
 

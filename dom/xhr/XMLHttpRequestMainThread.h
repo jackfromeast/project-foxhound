@@ -463,6 +463,13 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
                                     const StringTaint& aTaint,
                                     uint32_t *writeCount);
 
+  // Foxhound: the taint of the next aLength bytes for the parser of the
+  // document: what the server gave them, and the source that responseText has.
+  SafeStringTaint TaintForParser(const StringTaint& aTaint, uint32_t aLength);
+  nsTArray<nsString> TaintSourceArguments();
+  // GetAllResponseHeaders, also while a synchronous request loads.
+  void GetResponseHeaders(nsACString& aResponseHeaders);
+
   static nsresult StreamReaderFunc(nsITaintawareInputStream* in,
                                    void* closure,
                                    const char* fromRawSegment,
@@ -543,6 +550,8 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   nsCString mRequestMethod;
   nsCOMPtr<nsIURI> mRequestURL;
   RefPtr<Document> mResponseXML;
+  // Foxhound: the source of its texts, one for the whole answer.
+  Maybe<TaintFlow> mDocumentSource;
 
   nsCOMPtr<nsIStreamListener> mXMLParserStreamListener;
 

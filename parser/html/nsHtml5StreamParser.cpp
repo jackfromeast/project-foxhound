@@ -435,7 +435,7 @@ nsHtml5StreamParser::SetupDecodingAndWriteSniffingBufferAndCurrentSegment(
     Span<const uint8_t> aPrefix, Span<const uint8_t> aFromSegment, const StringTaint& aTaint) {
   NS_ASSERTION(IsParserThread(), "Wrong thread!");
   mUnicodeDecoder = mEncoding->NewDecoderWithBOMRemoval();
-  nsresult rv = WriteStreamBytes(aPrefix, EmptyTaint);
+  nsresult rv = WriteStreamBytes(aPrefix, mSniffedTaint);
   NS_ENSURE_SUCCESS(rv, rv);
   return WriteStreamBytes(aFromSegment, aTaint);
 }
@@ -705,7 +705,6 @@ nsresult nsHtml5StreamParser::SniffStreamBytes(Span<const uint8_t> aFromSegment,
   }
   // if we get here, there either was no BOM or the BOM sniffing isn't complete
   // yet
-  // Foxhound: TODO deal with this case
 
   MOZ_ASSERT(mCharsetSource != kCharsetFromByteOrderMark,
              "Should not come here if BOM was found.");
@@ -813,6 +812,8 @@ nsresult nsHtml5StreamParser::SniffStreamBytes(Span<const uint8_t> aFromSegment,
       Span(prefix, prefixLength), aFromSegment, aTaint);
   }
 
+  mSniffedTaint.concat(aTaint, mSniffedLength);
+  mSniffedLength += aFromSegment.Length();
   return NS_OK;
 }
 

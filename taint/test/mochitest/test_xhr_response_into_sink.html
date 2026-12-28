@@ -48,14 +48,12 @@
         checkReport(txt, "XMLHttpRequest.response(json)", "innerHTML", () => { document.createElement("div").innerHTML = txt; });
       });
 
-      // Known failure: only the text of an answer is a source, not the document
-      // that the browser makes of it.
       add_task(async function test_document() {
         for (const type of ["html", "xml"]) {
           const {response} = await load(`xhr_server.sjs?${type}`, "document");
           const {textContent} = response.getElementById("bar");
           is(textContent, "hello", `${type}: the text of the document`);
-          todo_is(textContent.taint.length, 1, `${type}: the text of the document is marked`);
+          is(stepsOf(textContent).at(-1), "XMLHttpRequest.response", `${type}: the source of a text of the document`);
         }
       });
     </script>

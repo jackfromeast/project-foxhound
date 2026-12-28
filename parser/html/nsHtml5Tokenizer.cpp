@@ -261,18 +261,27 @@ void nsHtml5Tokenizer::appendStrBuf(char16_t* buffer, int32_t offset,
 
 void nsHtml5Tokenizer::emitComment(int32_t provisionalHyphens, int32_t pos) {
   RememberGt(pos);
-  tokenHandler->comment(strBuf, strBufTaint, 0, strBufLen - provisionalHyphens);
+  const int32_t length = strBufLen - provisionalHyphens;
+  tokenHandler->comment(strBuf, strBufTaint.safeSubTaint(0, length), 0, length);
   clearStrBufAfterUse();
   cstart = pos + 1;
   suspendIfRequestedAfterCurrentNonTextToken();
 }
 
-void nsHtml5Tokenizer::flushChars(char16_t* buf, const StringTaint& taint,
-                                  int32_t pos) {
+void nsHtml5Tokenizer::flushRun(char16_t* buf, const StringTaint& taint,
+                                int32_t pos) {
   if (pos > cstart) {
     tokenHandler->characters(buf, taint, cstart, pos - cstart);
   }
   cstart = INT32_MAX;
+}
+
+void nsHtml5Tokenizer::flushChars(char16_t* buf, const StringTaint& taint,
+                                  int32_t pos) {
+  flushRun(buf, taint, pos);
+  if (taint.hasTaint() || heldBackFlow) {
+    heldBackFlow = taint.atRef(pos);
+  }
 }
 
 void nsHtml5Tokenizer::strBufToElementNameString() {
@@ -504,7 +513,7 @@ void nsHtml5Tokenizer::maybeEmitReplacementCharacter(char16_t* buf,
 void nsHtml5Tokenizer::emitPlaintextReplacementCharacter(
     char16_t* buf, const StringTaint& taint, int32_t pos) {
   flushChars(buf, taint, pos);
-  tokenHandler->characters(REPLACEMENT_CHARACTER, EmptyTaint, 0, 1);
+  emitHeldBack(REPLACEMENT_CHARACTER, 1);
   cstart = pos + 1;
 }
 
@@ -560,28 +569,26 @@ eofloop:
     switch (state) {
       case nsHtml5Tokenizer::SCRIPT_DATA_LESS_THAN_SIGN:
       case nsHtml5Tokenizer::SCRIPT_DATA_ESCAPED_LESS_THAN_SIGN: {
-        tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0, 1);
+        emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
         NS_HTML5_BREAK(eofloop);
       }
       case TAG_OPEN: {
         errEofAfterLt();
-        tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0, 1);
+        emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
         NS_HTML5_BREAK(eofloop);
       }
       case nsHtml5Tokenizer::RAWTEXT_RCDATA_LESS_THAN_SIGN: {
-        tokenHandler->characters(nsHtml5Tokenizer::LT_GT, EmptyTaint, 0, 1);
+        emitHeldBack(nsHtml5Tokenizer::LT_GT, 1);
         NS_HTML5_BREAK(eofloop);
       }
       case nsHtml5Tokenizer::NON_DATA_END_TAG_NAME: {
-        tokenHandler->characters(nsHtml5Tokenizer::LT_SOLIDUS, EmptyTaint, 0,
-                                 2);
+        emitHeldBack(nsHtml5Tokenizer::LT_SOLIDUS, 2);
         emitStrBuf();
         NS_HTML5_BREAK(eofloop);
       }
       case CLOSE_TAG_OPEN: {
         errEofAfterLt();
-        tokenHandler->characters(nsHtml5Tokenizer::LT_SOLIDUS, EmptyTaint, 0,
-                                 2);
+        emitHeldBack(nsHtml5Tokenizer::LT_SOLIDUS, 2);
         NS_HTML5_BREAK(eofloop);
       }
       case TAG_NAME: {
@@ -852,11 +859,11 @@ eofloop:
         continue;
       }
       case CDATA_RSQB: {
-        tokenHandler->characters(nsHtml5Tokenizer::RSQB_RSQB, EmptyTaint, 0, 1);
+        emitHeldBack(nsHtml5Tokenizer::RSQB_RSQB, 1);
         NS_HTML5_BREAK(eofloop);
       }
       case CDATA_RSQB_RSQB: {
-        tokenHandler->characters(nsHtml5Tokenizer::RSQB_RSQB, EmptyTaint, 0, 2);
+        emitHeldBack(nsHtml5Tokenizer::RSQB_RSQB, 2);
         NS_HTML5_BREAK(eofloop);
       }
       case DATA:
@@ -1032,6 +1039,7 @@ void nsHtml5Tokenizer::end() {
   nonInternedTagName->setNameForNonInterned(nullptr, false);
   attributeName = nullptr;
   nonInternedAttributeName->setNameForNonInterned(nullptr);
+  heldBackFlow = TaintFlow();
   tokenHandler->endTokenization();
   if (attributes) {
     attributes->clear(0);
@@ -1042,6 +1050,7 @@ void nsHtml5Tokenizer::resetToDataState() {
   clearStrBufAfterUse();
   charRefBufLen = 0;
   charRefTaint.clear();
+  heldBackFlow = TaintFlow();
   stateSave = nsHtml5Tokenizer::DATA;
   lastCR = false;
   index = 0;
@@ -1079,6 +1088,7 @@ void nsHtml5Tokenizer::loadState(nsHtml5Tokenizer* other) {
   charRefBufLen = other->charRefBufLen;
   nsHtml5ArrayCopy::arraycopy(other->charRefBuf, charRefBuf, charRefBufLen);
   charRefTaint = other->charRefTaint;
+  heldBackFlow = other->heldBackFlow;
   stateSave = other->stateSave;
   returnStateSave = other->returnStateSave;
   endTagExpectation = other->endTagExpectation;

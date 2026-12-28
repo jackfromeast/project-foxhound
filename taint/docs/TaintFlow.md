@@ -49,6 +49,12 @@ Inputs have two ranks. What an attacker sends directly, such as `location.hash` 
 
 The parser of XML gives the texts, values of attributes, comments, CDATA sections and instructions the marks that they have in the source, for `DOMParser`, `innerHTML` in a document of XHTML, and an answer whose stream has marks, as the one of HTML does. A reference such as `&lt;` gives its marks to what it stands for. So does one to an entity of the document. A mark in the declaration of an entity or of a value for all elements is lost, and so are those in names and in the document type. When the source has one flow from end to end, as an answer of a request has, everything has that flow, also what the document type gives.
 
+The parser of HTML holds some characters back until it knows what they are: a line end, a `<` that begins no tag, and `]` in a CDATA section. They keep their marks. Where it holds two back, such as `</` in a text area, both have the mark of the first.
+
+The document that an `XMLHttpRequest` makes of its answer, of HTML or of XML, has the source `XMLHttpRequest.response` with the same arguments as `responseText`. So every text and value in it is marked from end to end. The source has no place in the code, since no code of the page runs when the answer comes.
+
+Firefox also parses each answer of XML whose request has no `responseType` of its own, so that a page can read `responseXML`. **Such an answer costs its marks even when the page reads only `responseText`**: 83 in place of 30 ms for 1 MB, 270 in place of 94 ms for 3 MB. It is a known limit. Without marks there, the flows out of `responseXML` would be lost. A request with `responseType = "text"` pays nothing.
+
 ## What a flow leaves out
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.

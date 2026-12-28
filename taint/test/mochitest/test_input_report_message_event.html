@@ -124,7 +124,7 @@
           window.sender = new Worker(URL.createObjectURL(new Blob([code])));
           sender.onmessage = e => e.data;
         `);
-        await settle(500);
+        await untilRecords(state, {channel: "Worker", operation: "data"}, 2);
         let [text, object] = findRecords(state, {channel: "Worker", operation: "data"});
         is(object?.excerpt, "[object]", "both are read");
         is(object?.taint_sources.join(), text?.taint_sources.join(), "with the same sources");
@@ -149,7 +149,7 @@
           worker.onmessage = e => e.data;
           window.channelObjects = [channel, bc1, bc2, worker];
         `);
-        await settle(500);
+        await untilRecords(state, {source: "MessageEvent", operation: "data"}, 3);
         let channels = new Set(findRecords(state, {source: "MessageEvent", operation: "data"}).map(r => r.channel));
         ok(channels.has("MessagePort"), `MessagePort: ${[...channels]}`);
         ok(channels.has("BroadcastChannel"), "BroadcastChannel");
@@ -184,7 +184,7 @@
           window.readerWorker = new Worker(URL.createObjectURL(new Blob([source])));
           readerWorker.postMessage("fxcanary2");
         `);
-        await settle(500);
+        await untilRecords(state, {source: "MessageEvent", operation: "data"});
         let data = findRecords(state, {source: "MessageEvent", operation: "data"});
         is(data.length, 1, "a worker's read reaches the owner window");
         is(data[0]?.excerpt, "fxcanary2", "worker: excerpt");

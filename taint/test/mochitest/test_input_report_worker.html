@@ -66,7 +66,7 @@
         await setInputPrefs();
         let state = await openInputFrame("?wk1=1&fxdecoy=1");
         startWorker(state, "closeInTask", `w.postMessage(location.search);`);
-        await settle(500);
+        await untilRecords(state, {key: "wk1"});
         let records = findRecords(state, {key: "wk1"});
         is(records.length, 1, "read then close() in one task: the record arrives");
         let detail = state.events.find(d => d.records.some(r => r.key === "wk1"));
@@ -81,7 +81,7 @@
         await setInputPrefs();
         let state = await openInputFrame("?wk2=1&fxdecoy=1");
         startWorker(state, "closeInMicrotask", `w.postMessage(location.search);`);
-        await settle(500);
+        await untilRecords(state, {key: "wk2"});
         is(findRecords(state, {key: "wk2"}).length, 1, "read in a microtask then close(): the record arrives");
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
@@ -94,7 +94,7 @@
           w.onmessage = e => { if (e.data === "started") setTimeout(() => w.terminate(), 100); };
           w.postMessage(location.search);
         `);
-        await settle(1500);
+        await untilRecords(state, {key: "wk3"});
         is(findRecords(state, {key: "wk3"}).length, 1,
            "read then terminated in the same task: the relay by window id delivers the record");
         closeInputFrame(state);
@@ -110,7 +110,7 @@
           window.outerWorker = new Worker(URL.createObjectURL(new Blob([sources.nested])));
           outerWorker.postMessage({url: innerUrl, search: location.search});
         `);
-        await settle(1000);
+        await untilRecords(state, {key: "wk4"});
         let records = findRecords(state, {key: "wk4"});
         is(records.length, 1, "a nested worker's record reaches the top window");
         let detail = state.events.find(d => d.records.some(r => r.key === "wk4"));
@@ -154,13 +154,13 @@
           window.firstWorker = new Worker(URL.createObjectURL(new Blob([source("wk7")])));
           firstWorker.postMessage(location.search);
         `);
-        await settle(500);
+        await untilRecords(state, {key: "wk7"});
         runInFrame(state, `
           window.secondWorker = new Worker(URL.createObjectURL(new Blob([
             "onmessage = e => { new URLSearchParams(e.data).get('wk8'); };"])));
           secondWorker.postMessage(location.search);
         `);
-        await settle(500);
+        await untilRecords(state, {key: "wk8"});
         let second = state.events.find(d => d.records.some(r => r.key === "wk8"));
         is(second?.workers.length, 1, "the second batch lists one worker");
         is(second?.records.find(r => r.key === "wk8")?.worker, 0, "its record indexes the batch's list");
@@ -175,7 +175,7 @@
         await setInputPrefs();
         let state = await openInputFrame("?wk5=1&fxdecoy=1");
         startWorker(state, "presentAndAbsent", `w.postMessage(location.search);`);
-        await settle(500);
+        await untilRecords(state, {key: "wkAbsent"});
         is(findRecords(state, {key: "wk5"})[0]?.present, true, "worker: present");
         is(findRecords(state, {key: "wkAbsent"})[0]?.present, false, "worker: absent");
         runInFrame(state, `lastWorker.terminate();`);

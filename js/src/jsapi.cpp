@@ -5148,7 +5148,7 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
   TaintFlow source(op);
   uint32_t attackerMask =
       InputObjectsEnabled() && op.isSource() ? AttackerSourceBit(op.name()) : 0;
-  static constexpr size_t kMaxMarkedObjectsPerMessage = 256;
+  static constexpr size_t kMaxMarkedObjectsPerMessage = 1024;
   JS::RootedVector<JSObject*> toMark(cx);
   bool allocationFailed = false;
   {
@@ -5175,11 +5175,13 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
           allocationFailed = true;
           return false;
         }
-        if (isNew && attackerMask != 0 && IsMarkableInputObject(obj) &&
-            toMark.length() < kMaxMarkedObjectsPerMessage &&
-            !toMark.append(obj)) {
-          allocationFailed = true;
-          return false;
+        if (isNew && attackerMask != 0 && IsMarkableInputObject(obj)) {
+          if (toMark.length() >= kMaxMarkedObjectsPerMessage) {
+            obj->zone()->noteDroppedZoneMark();
+          } else if (!toMark.append(obj)) {
+            allocationFailed = true;
+            return false;
+          }
         }
       }
       return true;

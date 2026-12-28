@@ -12,6 +12,7 @@
 
 #include "builtin/Number.h"
 #include "js/friend/TaintInputReport.h"
+#include "util/Unicode.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/FrameIter.h"
 #include "vm/InputObject.h"
@@ -34,24 +35,10 @@ namespace {
 // Comparisons on storage and cookie values compare names that the page's own
 // storage or cookie code knows, so they are not recorded, except cookie values
 // while InputCompareCookies() holds.
-constexpr uint32_t kStorageAttackerSourceMask =
-    AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
-    AttackerSourceBit("document.cookie") |
-    AttackerSourceBit("localStorage.getItem") |
-    AttackerSourceBit("sessionStorage.getItem");
-static_assert(AttackerSourceBit("StorageEvent") != 0u &&
-                  AttackerSourceBit("cookieStore.get") != 0u &&
-                  AttackerSourceBit("document.cookie") != 0u &&
-                  AttackerSourceBit("localStorage.getItem") != 0u &&
-                  AttackerSourceBit("sessionStorage.getItem") != 0u,
-              "storage attacker sources must be in kAttackerSources");
-
 constexpr uint32_t kCompareSourceMask =
-    kValidAttackerSourceMask & ~kStorageAttackerSourceMask;
+    kValidAttackerSourceMask & ~kStoredSourceMask;
 
-// A string is an input when it carries one of these sources. A needle carries
-// no source of SourceMask at all, so a cookie or storage value is never a key,
-// with one exception: see NeedleMask.
+// A string is an input when it carries one of these sources.
 constexpr uint32_t kInputSourceMask =
     kCompareSourceMask | kCompareOnlySourceMask;
 
@@ -64,13 +51,18 @@ uint32_t InputSourceMask() {
                                : kInputSourceMask;
 }
 
-// Gecko cuts keys at 256 UTF-16 units and marks the cut, so one more unit is
-// copied. Excerpts are cut at 128.
+// Gecko cuts keys at 256 UTF-16 units and marks the cut, and excerpts at 128,
+// both without splitting a character, so one more unit is copied.
 constexpr size_t kKeyCopyLimit = 257;
-constexpr size_t kExcerptCopyLimit = 128;
+constexpr size_t kExcerptCopyLimit = 129;
+
+// An excerpt begins so many units before an input that stands behind the first
+// half of what fits into it.
+constexpr size_t kExcerptLead = 32;
 
 // Array searches report at most this many pairs whose needle is an element,
-// beyond the 96 needles per Array search site that Gecko keeps.
+// beyond the 96 needles per Array search site that Gecko keeps, and the pair that
+// matched wherever it stands.
 constexpr uint32_t kMaxArrayElementNeedles = 256;
 
 // A TableSwitch reports at most this many case values per run, the needles
@@ -116,16 +108,37 @@ uint32_t SourceMask(const JSString* str) {
   return str->isTainted() ? CollectSourceMask(str->taint()) : 0u;
 }
 
-// The mask that decides whether a string can be the needle against an input
-// with inputMask. A string with only a compare-only source, a message origin,
-// is the needle of an attacker input, as it was before the origin carried a
-// source: `e.origin !== params.get("parentOrigin")` keys the origin.
-uint32_t NeedleMask(uint32_t needleMask, uint32_t inputMask) {
-  if (needleMask == kCompareOnlySourceMask &&
-      (inputMask & kCompareSourceMask) != 0u) {
-    return 0u;
+constexpr uint32_t kMessageSourceMask =
+    AttackerSourceBit("MessageEvent") |
+    AttackerSourceBit("WebSocket.MessageEvent.data");
+
+// Of two strings with sources the higher one is the input of the record, and the
+// other one its needle: a message, which can come at any time, before what the
+// page was opened with, before what a server wrote back, before the origin of a
+// message. A cookie or a storage value is only ever the needle of these.
+uint32_t InputRank(uint32_t mask) {
+  if ((mask & kMessageSourceMask) != 0u) {
+    return 4;
   }
-  return needleMask;
+  if ((mask & kCompareSourceMask & ~kReflectionSourceMask) != 0u) {
+    return 3;
+  }
+  if ((mask & kCompareSourceMask) != 0u) {
+    return 2;
+  }
+  return (mask & kCompareOnlySourceMask) != 0u ? 1 : 0;
+}
+
+// Whether the first of two strings is the input. Of two with the same rank it is.
+bool IsFirstTheInput(uint32_t firstMask, uint32_t secondMask) {
+  return firstMask != 0u &&
+         (secondMask == 0u || InputRank(firstMask) >= InputRank(secondMask));
+}
+
+// Whether a string is an input whose comparison with this needle is recorded.
+bool IsRecordedInput(uint32_t mask, uint32_t needleMask) {
+  return needleMask == 0u ? (mask & InputSourceMask()) != 0u
+                          : InputRank(mask) != 0;
 }
 
 // Walks the self-hosted frames between the record point and the page frame,
@@ -158,9 +171,10 @@ bool WalkSelfHostedFrames(JSContext* cx, Visit visit,
   return false;
 }
 
-bool IsPageLevel(JSContext* cx) {
+bool IsPageLevel(JSContext* cx, JS::InputReadSite* site = nullptr) {
   uint32_t count = 0;
-  return WalkSelfHostedFrames(cx, [&count](PropertyName*) { count++; }) &&
+  return WalkSelfHostedFrames(
+             cx, [&count](PropertyName*) { count++; }, site) &&
          count == 0;
 }
 
@@ -218,13 +232,87 @@ size_t CopyStringPrefix(JSString* root, char16_t (&dst)[Cap]) {
   return written;
 }
 
+// Whether a needle is the origin of a message and its input an attacker string,
+// as in `e.origin !== params.get("parentOrigin")`. Of all needles that are inputs
+// themselves this one is a key, as readers know it.
+bool IsOriginForInput(uint32_t needleMask, uint32_t inputMask) {
+  return needleMask == kCompareOnlySourceMask &&
+         (inputMask & kCompareSourceMask) != 0u;
+}
+
+// Each of them makes a string one of two inputs.
+constexpr uint32_t kAnySourceMask =
+    kValidAttackerSourceMask | kCompareOnlySourceMask;
+
+// Where the excerpt of a text begins: at its start, or shortly before its first
+// character with one of these sources when only that shows it. A range behind
+// the end of the text would be a fault elsewhere, and must not become a read
+// there.
+size_t ExcerptBegin(const JSLinearString* text, uint32_t sources) {
+  for (const TaintRange& range : text->taint()) {
+    const TaintNode* head = range.flow().head();
+    if (!head || (head->sourceMask() & sources) == 0u) {
+      continue;
+    }
+    if (range.begin() < kExcerptCopyLimit / 2 ||
+        range.begin() >= text->length()) {
+      return 0;
+    }
+    const size_t begin = range.begin() - kExcerptLead;
+    return unicode::IsTrailSurrogate(text->latin1OrTwoByteChar(begin))
+               ? begin - 1
+               : begin;
+  }
+  return 0;
+}
+
+struct Excerpt {
+  size_t length = 0;
+  size_t begin = 0;
+  // Of the whole text.
+  uint32_t hash = 0;
+};
+
+Excerpt CopyExcerpt(JSString* text, uint32_t sources,
+                    char16_t (&dst)[kExcerptCopyLimit]) {
+  Excerpt excerpt;
+  // Without a context the flattening neither collects nor reports an error.
+  JSLinearString* linear = text->ensureLinear(nullptr);
+  if (!linear) {
+    excerpt.length = CopyStringPrefix(text, dst);
+    return excerpt;
+  }
+  excerpt.hash = HashInputString(linear);
+  excerpt.begin = ExcerptBegin(linear, sources);
+  excerpt.length =
+      std::min(kExcerptCopyLimit, linear->length() - excerpt.begin);
+  JS::AutoCheckCannotGC nogc;
+  if (linear->hasLatin1Chars()) {
+    std::copy_n(linear->latin1Chars(nogc) + excerpt.begin, excerpt.length, dst);
+  } else {
+    std::copy_n(linear->twoByteChars(nogc) + excerpt.begin, excerpt.length,
+                dst);
+  }
+  return excerpt;
+}
+
+// Sets the value of a record to an excerpt of the input |text|.
+void SetValue(JS::InputRecord& record, JSString* text,
+              char16_t (&chars)[kExcerptCopyLimit]) {
+  const Excerpt excerpt = CopyExcerpt(text, InputSourceMask(), chars);
+  record.value = chars;
+  record.valueLength = excerpt.length;
+  record.valueBegin = excerpt.begin;
+  record.valueHash = excerpt.hash;
+}
+
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
             JSString* needle, bool present, OpInfo info,
-            const char* flags = nullptr, const char* needleType = nullptr) {
+            const char* flags = nullptr, const char* needleType = nullptr,
+            const JS::InputReadSite* site = nullptr) {
   char16_t key[kKeyCopyLimit];
   char16_t excerpt[kExcerptCopyLimit];
-  size_t keyLength = CopyStringPrefix(needle, key);
-  size_t excerptLength = CopyStringPrefix(haystack, excerpt);
+  char16_t otherExcerpt[kExcerptCopyLimit];
 
   JS::InputRecord record;
   record.kind = "compare";
@@ -232,58 +320,61 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.operation = info.operation;
   record.flags = flags;
   record.needleType = needleType;
-  record.key = key;
-  record.keyLength = keyLength;
-  record.hasKey = true;
+  record.otherSourceMask = SourceMask(needle);
+  if (record.otherSourceMask == 0u ||
+      IsOriginForInput(record.otherSourceMask, haystackMask)) {
+    record.key = key;
+    record.keyLength = CopyStringPrefix(needle, key);
+    record.hasKey = true;
+  } else if ((record.otherSourceMask & kSecretAttackerSourceMask) == 0u) {
+    const Excerpt other = CopyExcerpt(needle, kAnySourceMask, otherExcerpt);
+    record.otherValue = otherExcerpt;
+    record.otherValueLength = other.length;
+    record.otherValueBegin = other.begin;
+    record.otherValueHash = other.hash;
+  }
   record.present = present;
   record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
-  record.value = excerpt;
-  record.valueLength = excerptLength;
-  // Without a context the flattening neither collects nor reports an error.
-  if (JSLinearString* linear = haystack->ensureLinear(nullptr)) {
-    record.valueHash = HashInputString(linear);
-  }
+  SetValue(record, haystack, excerpt);
+  record.site = site;
   JS::ReportInputRecord(cx, record);
 }
 
-// A symmetric pair: exactly one side carries a source, which must be one
-// whose comparisons are recorded. Returns whether it was reported.
+// A symmetric pair. Returns whether it was reported.
 bool RecordPair(JSContext* cx, JSString* lhs, JSString* rhs, bool equal,
                 InputCompareOp op) {
   if (lhs == rhs || !RecordGateOpen(cx)) {
     return false;
   }
-  uint32_t lhsMask = SourceMask(lhs);
-  uint32_t rhsMask = SourceMask(rhs);
-  if (lhsMask != 0u && rhsMask != 0u) {
-    uint32_t lhsAsNeedle = NeedleMask(lhsMask, rhsMask);
-    rhsMask = NeedleMask(rhsMask, lhsMask);
-    lhsMask = lhsAsNeedle;
-  }
-  if ((lhsMask != 0u) == (rhsMask != 0u)) {
+  const uint32_t lhsMask = SourceMask(lhs);
+  const uint32_t rhsMask = SourceMask(rhs);
+  if ((lhsMask | rhsMask) == 0u) {
     return false;
   }
-  JSString* haystack = lhsMask != 0u ? lhs : rhs;
-  JSString* needle = lhsMask != 0u ? rhs : lhs;
-  uint32_t mask = lhsMask | rhsMask;
-  if ((mask & InputSourceMask()) == 0u || needle->empty() ||
-      !IsPageLevel(cx)) {
+  const bool isLhsInput = IsFirstTheInput(lhsMask, rhsMask);
+  JSString* haystack = isLhsInput ? lhs : rhs;
+  JSString* needle = isLhsInput ? rhs : lhs;
+  const uint32_t mask = isLhsInput ? lhsMask : rhsMask;
+  // Nothing collects garbage before the report, so the site stays valid.
+  JS::InputReadSite site;
+  if (!IsRecordedInput(mask, isLhsInput ? rhsMask : lhsMask) ||
+      needle->empty() || !IsPageLevel(cx, &site)) {
     return false;
   }
-  Report(cx, haystack, mask, needle, equal, InfoOf(op));
+  Report(cx, haystack, mask, needle, equal, InfoOf(op), nullptr, nullptr,
+         site.filename ? &site : nullptr);
   return true;
 }
 
 // The source mask of a directed operation's input, or 0 when the operation is
-// not recorded: the input needs a recorded source, and the needle none.
+// not recorded.
 uint32_t DirectedInputMask(JSString* input, JSString* needle) {
-  uint32_t mask = SourceMask(input);
-  if ((mask & InputSourceMask()) == 0u ||
-      (needle && NeedleMask(SourceMask(needle), mask) != 0u)) {
+  const uint32_t mask = SourceMask(input);
+  if (mask == 0u) {
     return 0u;
   }
-  return mask;
+  return IsRecordedInput(mask, needle ? SourceMask(needle) : 0u) ? mask : 0u;
 }
 
 // Reports |input|, whose mask is |mask|, compared with |number|, after the
@@ -558,7 +649,7 @@ void js::RecordInputCompareArrayElement(JSContext* cx, HandleValue element,
                                         HandleValue searchElement, bool equal,
                                         InputCompareOp op) {
   if (element.isString() && searchElement.isString()) {
-    RecordPair(cx, element.toString(), searchElement.toString(), equal, op);
+    RecordPair(cx, searchElement.toString(), element.toString(), equal, op);
   } else if (element.isNumber() && searchElement.isString()) {
     RootedString input(cx, searchElement.toString());
     RecordInputCompareNumber(cx, input, element.toNumber(), equal, op);
@@ -730,11 +821,11 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
       break;
     }
     const Value& v = nobj->getDenseElement(i);
-    if (numberMask != 0u && v.isNumber() && !std::isnan(v.toNumber())) {
+    const bool isFull = recorded >= kMaxArrayElementNeedles;
+    if (numberMask != 0u && !isFull && v.isNumber() &&
+        !std::isnan(v.toNumber())) {
       ReportNumber(cx, search, numberMask, v.toNumber(), false, op);
-      if (++recorded >= kMaxArrayElementNeedles) {
-        return;
-      }
+      recorded++;
     } else if (v.isString()) {
       element = v.toString();
       bool equal = false;
@@ -743,16 +834,12 @@ void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,
         return;
       }
       // When the needle is the search element, one miss tells as much as
-      // many. A message origin searched for is the needle of an attacker
-      // element.
-      bool searchIsNeedle =
-          !searchIsInput || NeedleMask(searchMask, SourceMask(element)) == 0u;
-      bool skip = searchIsNeedle && !equal && recordedMiss;
-      if (!skip && RecordPair(cx, element, search, equal, op)) {
+      // many.
+      bool searchIsNeedle = !IsFirstTheInput(searchMask, SourceMask(element));
+      bool skip = !equal && (searchIsNeedle ? recordedMiss : isFull);
+      if (!skip && RecordPair(cx, search, element, equal, op)) {
         recordedMiss = recordedMiss || (searchIsNeedle && !equal);
-        if (!searchIsNeedle && ++recorded >= kMaxArrayElementNeedles) {
-          return;
-        }
+        recorded += searchIsNeedle ? 0 : 1;
       }
       if (equal) {
         return;
@@ -797,9 +884,7 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
   record.present = present;
   record.taintSourceMask = mask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
-  record.valueLength = CopyStringPrefix(text, excerpt);
-  record.value = excerpt;
-  record.valueHash = HashInputString(text);
+  SetValue(record, text, excerpt);
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;
   JS::ReportInputRecord(cx, record);

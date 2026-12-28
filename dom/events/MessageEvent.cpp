@@ -66,8 +66,9 @@ const char* ValueTagOf(const JS::Value& aValue) {
   return nullptr;
 }
 
+// |aIsMarked| says whether the data was marked as a MessageEvent source.
 void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
-                    JS::Handle<JS::Value> aData) {
+                    JS::Handle<JS::Value> aData, bool aIsMarked) {
   nsTArray<nsCString> sources;
   bool present = !aData.isNullOrUndefined();
   nsAutoJSString data;
@@ -77,9 +78,7 @@ void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
       return;
     }
     CollectAttackerSources(data.Taint(), sources);
-  } else if (present && IsTaintSourceActive("MessageEvent")) {
-    // Message data is an attacker source as a whole, whether or not this
-    // read was the one that marked its strings.
+  } else if (present && aIsMarked) {
     sources.AppendElement("MessageEvent"_ns);
   }
   aEvent.ReportRead("data", present, aData.isString() ? &data : nullptr,
@@ -177,7 +176,7 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
   }
 
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
-    ReportDataRead(*this, aCx, aData);
+    ReportDataRead(*this, aCx, aData, mDataTaintMarked);
   }
 }
 

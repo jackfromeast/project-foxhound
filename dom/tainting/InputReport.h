@@ -76,10 +76,26 @@ struct InputRead {
   const nsAString* mValue = nullptr;
   const nsACString* mValueUTF8 = nullptr;
   const char* mValueTag = nullptr;
-  // JS::HashInputText of the text when mValue is only its start.
+  // Where mValue begins in its text.
+  uint32_t mValueBegin = 0;
+  // JS::HashInputText of the text when mValue is only a part of it.
   Maybe<uint32_t> mValueHash;
+  // Of a comparison, its record of the engine.
+  const JS::InputRecord* mCompare = nullptr;
+  // The record of the engine when CountRecent can count its repeats.
+  const JS::InputRecord* mRepeats = nullptr;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
+  // Of a comparison of two inputs: the sources of the other one. When it is no
+  // key, also its text for the excerpt unless it is of a cookie, and where that
+  // begins.
+  const nsTArray<nsCString>* mOtherSources = nullptr;
+  const nsAString* mOtherValue = nullptr;
+  uint32_t mOtherValueBegin = 0;
+
+  bool HasOtherInput() const {
+    return mOtherSources && !mOtherSources->IsEmpty();
+  }
   // A derived object is an input only when it carries an attacker source.
   bool mNeedsAttackerSource = false;
   // A compare or lookup record whose input carries no attacker source but
@@ -164,8 +180,15 @@ struct ReflectionRecord;
 void AddReflectionRecord(nsIGlobalObject* aGlobal,
                          const ReflectionRecord& aRecord, uint32_t aCount);
 
-// Counts reflection records dropped before they reached a buffer.
-void AddReflectionDrops(nsIGlobalObject* aGlobal, uint32_t aCount);
+// What a response's reflections lost before they reached a buffer: records, and
+// values of the request that nothing looked for.
+struct ReflectionDrops {
+  uint32_t mRecords = 0;
+  uint32_t mValues = 0;
+
+  bool IsEmpty() const { return mRecords == 0 && mValues == 0; }
+};
+void AddReflectionDrops(nsIGlobalObject* aGlobal, const ReflectionDrops& aDrops);
 
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);

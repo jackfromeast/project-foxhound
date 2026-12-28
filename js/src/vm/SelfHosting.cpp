@@ -804,7 +804,8 @@ static bool intrinsic_GetNextMapEntryForIterator(JSContext* cx, unsigned argc,
         if (!key) {
           return false;
         }
-        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Map.entries");
+        JSLinearString* copy = CloneAndTaintKey(
+            cx, key, TaintFlow::extend(flow, TaintOperation("Map.entries")));
         if (!copy) {
           return false;
         }
@@ -854,7 +855,8 @@ static bool intrinsic_GetNextSetEntryForIterator(JSContext* cx, unsigned argc,
         if (!key) {
           return false;
         }
-        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Set.values");
+        JSLinearString* copy = CloneAndTaintKey(
+            cx, key, TaintFlow::extend(flow, TaintOperation("Set.values")));
         if (!copy) {
           return false;
         }

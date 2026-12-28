@@ -58,6 +58,38 @@ add_task(async function test_cross_frame_number_only_message() {
   }
 });
 
+// The first 1,024 objects of a message tell which names code asks them for.
+add_task(async function test_many_objects() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+  let counted = 0;
+  for (const rows of [1024, 1100]) {
+    SpecialPowers.Cu.forceGC();
+    const details = [];
+    const onReport = event => details.push(event.detail);
+    window.addEventListener("__inputreport", onReport);
+    await new Promise(resolve => {
+      window.addEventListener("message", event => {
+        event.data.forEach((row, i) => row[`fxRow${rows}n${i}`]);
+        setTimeout(resolve, 0);
+      }, {once: true});
+      window.postMessage(Array.from({length: rows}, (_, id) => ({id})), "*");
+    });
+    window.removeEventListener("__inputreport", onReport);
+    const keys = new Set(details.flatMap(d => d.records)
+      .filter(r => r.kind === "property" && r.input_names).map(r => r.key));
+    is(keys.size, 1024, `${rows} objects: the names asked of 1,024`);
+    ok(keys.has(`fxRow${rows}n1023`), `${rows} objects: the first ones`);
+    const {zone_mark_cap: all} = details.at(-1).dropped;
+    is(all - counted, rows - 1024, `${rows} objects: the others are counted`);
+    counted = all;
+  }
+  await SpecialPowers.popPrefEnv();
+});
+
 add_task(async function test_cross_compartment_message_event_read() {
   await SpecialPowers.pushPrefEnv({set: [
     ["tainting.active", true],

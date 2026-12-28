@@ -1,0 +1,202 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the records of comparisons of two inputs, and that an excerpt shows the input</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Which of two inputs is the input of a record is tested for every tier in
+      // js/src/tests/non262/taint/input-compare-two-inputs.js.
+
+      SimpleTest.requestFlakyTimeout("messages are asynchronous");
+
+      // Gives the comparisons with a text of the page, and those of two inputs.
+      async function comparesOf(query, code, message) {
+        await setInputPrefs();
+        let state = await openInputFrame(query);
+        runInFrame(state, `{ const isSame = (a, b) => a === b;
+          const id = new URLSearchParams(location.search).get("id"); ${code} }`);
+        if (message) {
+          state.win.postMessage(message, "*");
+        }
+        await settle(100);
+        let constants = findRecords(state, {kind: "compare"});
+        let pairs = state.events.flatMap(d => d.compared_inputs ?? []);
+        let counts = new Map(state.events.flatMap(d => d.counts));
+        let otherKeys = new Map(state.events.flatMap(d => d.other_keys ?? []));
+        let otherValues = new Map(state.events.flatMap(d => d.other_values ?? []));
+        let {dropped} = state.events.at(-1);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+        return {constants, pairs, counts, otherKeys, otherValues, dropped};
+      }
+
+      add_task(async function test_message_and_address() {
+        let {constants, pairs, counts} = await comparesOf("?id=7", `
+          addEventListener("message", e => {
+            for (let i = 0; i < 3; i++) isSame(e.data.id, id + "-widget");
+            isSame(e.data.id, "7-widget");
+          });`, {id: "7-widget"});
+        is(pairs.length, 1, "one record of the two inputs");
+        let [r] = pairs;
+        is(r?.kind, "compare", "its kind");
+        is(r?.key, null, "it has no key, which is a text of the page");
+        is(r?.excerpt, "7-widget", "the message is the input");
+        is(r?.taint_sources.join(), "MessageEvent", "its source");
+        is(r?.other_excerpt, "7-widget", "the text made of the address is the other one");
+        is(r?.other_sources.join(), "location.search", "its source");
+        is(r?.present, true, "they are equal");
+        is(counts.get(r?.seq), 3, "it counts its repeats");
+        is(constants.length, 1, "one record of the constant");
+        is(constants[0]?.key, "7-widget", "which is its key");
+        ok(constants[0] && !("other_sources" in constants[0]), "it tells of no other input");
+      });
+
+      add_task(async function test_cookie() {
+        let {constants, pairs} = await comparesOf("?id=fxid", `
+          document.cookie = "fxtwo=s3cret";
+          isSame(id, document.cookie.split("fxtwo=")[1].split(";")[0]);
+          document.cookie = "fxtwo=; max-age=0";`);
+        is(pairs.length, 1, "a comparison with a cookie");
+        is(pairs[0]?.excerpt, "fxid", "the address is the input");
+        is(pairs[0]?.other_excerpt, null, "the text of a cookie stays out");
+        is(pairs[0]?.other_sources.join(), "document.cookie", "its source is told");
+        ok(!JSON.stringify([constants, pairs]).includes("s3cret"), "no record has the text");
+      });
+
+      // The origin of a message stays the key of a record that readers know, and
+      // its source tells that it is no constant, also beside one with its text.
+      add_task(async function test_origin_and_address() {
+        let {constants, pairs} = await comparesOf("?id=https://parent.example", `
+          isSame(id, location.origin);
+          addEventListener("message", e => {
+            isSame(id, e.origin);
+          });`, "x");
+        is(pairs.length, 0, "no comparison of two inputs");
+        is(constants.map(r => `${r.key} ${r.other_sources}`).join(),
+           `${location.origin} undefined,${location.origin} MessageEvent.origin`,
+           "a record for the constant and one for the origin");
+        let r = constants[1];
+        is(r?.excerpt, "https://parent.example", "the address is the input");
+        is(r?.taint_sources.join(), "location.search", "its source");
+        ok(r && !("other_excerpt" in r), "the text of the origin is the key alone");
+      });
+
+      // Two other inputs at one place have a record each, also when they differ
+      // behind what an excerpt shows or have the same text.
+      add_task(async function test_different_other_inputs() {
+        let {pairs} = await comparesOf("?id=fxid", `
+          const long = "a".repeat(200);
+          for (let text of ["one", "two", long + "x", long + "y"]) {
+            localStorage.fxtwo = text;
+            isSame(id, localStorage.fxtwo);
+          }
+          window.name = "one";
+          isSame(id, window.name);
+          localStorage.removeItem("fxtwo");`);
+        is(pairs.map(r => `${r.other_excerpt.length} ${r.other_sources}`).join(),
+           "3 localStorage.getItem,3 localStorage.getItem,128 localStorage.getItem," +
+           "128 localStorage.getItem,3 window.name", "a record for each");
+      });
+
+      // Constants keep their place beside inputs that change all the time.
+      add_task(async function test_needles_of_two_kinds() {
+        let {constants, pairs} = await comparesOf("?id=fxid", `
+          for (let i = 0; i < 40; i++) {
+            localStorage.fxtwo = "stored" + i;
+            isSame(id, localStorage.fxtwo);
+          }
+          localStorage.removeItem("fxtwo");
+          for (let i = 0; i < 32; i++) isSame(id, "word" + i);`);
+        is(pairs.length, 32, "32 stored values");
+        is(constants.length, 32, "32 constants");
+      });
+
+      // One busy place tells 64 pairs at most, also when all match, and never uses
+      // up what a constant elsewhere needs.
+      add_task(async function test_busy_place() {
+        let {constants, pairs, otherKeys} = await comparesOf("?id=fxid", `
+          for (let i = 0; i < 5000; i++) {
+            window.name = "fxid" + i;
+            isSame(id + i, window.name);
+          }
+          (() => id === "admin")();`);
+        is(pairs.length, 64, "64 pairs of one place");
+        is(otherKeys.get(pairs[0]?.seq), 5000 - 64, "the others are counted");
+        is(constants.map(r => r.key).join(), "admin", "a constant at another place");
+      });
+
+      // The records of two inputs have a budget of their own.
+      add_task(async function test_many_places() {
+        let {constants, pairs, dropped} = await comparesOf("?id=fxid", `
+          for (let place = 0; place < 140; place++) {
+            const isEqual = new Function("a", "b", "return a === b; //" + place);
+            for (let i = 0; i < 32; i++) {
+              window.name = "fxname" + place + "x" + i;
+              isEqual(id, window.name);
+            }
+          }
+          (() => id === "admin")();`);
+        ok(pairs.length >= 1000 && pairs.length <= 4096, `${pairs.length} pairs`);
+        is(pairs.length + dropped.compared_inputs_budget, 140 * 32, "the others are counted");
+        is(constants.map(r => r.key).join(), "admin", "a constant at another place");
+      });
+
+      // Two lists of a thousand inputs make a million comparisons at one place. It
+      // tells 32 texts of the second list, each with some of the first, and counts
+      // all others. A match and a pair with another source still have a record.
+      add_task(async function test_two_long_lists() {
+        const ids = Array.from({length: 1000}, (_, i) => `identifier-${i}`);
+        let {pairs, counts, otherKeys, otherValues} = await comparesOf("?id=fxid", `
+          addEventListener("message", ({data: {a, b, same}}) => {
+            a.filter(x => b.find(y => isSame(y, x)));
+            isSame(b[0], same);
+            isSame(b[0], id);
+          });`, {a: ids, b: ids.map(text => `${text}x`), same: `${ids[0]}x`});
+        let lists = pairs.slice(0, -2);
+        is(new Set(lists.map(r => r.other_excerpt)).size, 32, "32 texts of the second list");
+        ok(lists.every(r => !r.present), "none matched");
+        let compared = ({seq}) =>
+          (counts.get(seq) ?? 1) + (otherKeys.get(seq) ?? 0) + (otherValues.get(seq) ?? 0);
+        is(lists.reduce((sum, r) => sum + compared(r), 0), 1000 * 1000, "no comparison is lost");
+        is(otherKeys.get(lists[0]?.seq), 968 * 1000, "those with other texts are counted for the place");
+        let [match, other] = pairs.slice(-2);
+        is(`${match?.present} ${match?.other_excerpt}`, "true identifier-0x", "a match at the full place");
+        is(`${other?.other_sources} ${other?.other_excerpt}`, "location.search fxid", "another input there");
+      });
+
+      // Only different texts fill a place, not repeats of one.
+      add_task(async function test_repeats() {
+        let {pairs, counts, otherKeys} = await comparesOf("?id=fxid", `
+          window.name = "fxid";
+          for (let i = 0; i < 5000; i++) isSame(id, window.name);
+          for (let i = 0; i < 20; i++) {
+            window.name = "fxid" + i;
+            isSame(id + i, window.name);
+          }`);
+        is(pairs.length, 21, "a record for each match");
+        is(counts.get(pairs[0]?.seq), 5000, "the repeats are counted by theirs");
+        is(otherKeys.size, 0, "nothing is left out");
+      });
+
+      add_task(async function test_excerpt() {
+        let {constants: [far, near, split], pairs: [pair]} = await comparesOf("?id=fxvalue", `
+          isSame("a text of the page. ".repeat(10) + id, "x");
+          isSame("a text. " + id + " ".repeat(200), "x");
+          isSame(id + "a".repeat(120) + "\u{1f600}", "x");
+          window.name = "fxname";
+          isSame(id, "a text of the page. ".repeat(10) + window.name);`);
+        is(far?.excerpt, "f the page. a text of the page. fxvalue", "an input behind 200 characters");
+        is(far?.excerpt_at, 168, "where the excerpt begins");
+        is(near?.excerpt, ("a text. fxvalue" + " ".repeat(200)).slice(0, 128), "an input near the start");
+        ok(near && !("excerpt_at" in near), "begins at the start");
+        is(split?.excerpt, "fxvalue" + "a".repeat(120), "no half of a character at its end");
+        is(pair?.other_excerpt, "f the page. a text of the page. fxname", "the other one of two inputs");
+        is(pair?.other_excerpt_at, 168, "where its excerpt begins");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

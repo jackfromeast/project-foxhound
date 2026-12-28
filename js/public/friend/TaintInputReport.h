@@ -25,6 +25,8 @@
 
 #include "js/TypeDecls.h"
 
+class StringTaint;
+
 namespace JS {
 
 // The tier of the frame that read an input.
@@ -114,8 +116,19 @@ struct InputRecord {
   uint32_t compareOnlySourceMask = 0;
   const char16_t* value = nullptr;
   size_t valueLength = 0;
-  // HashInputText of the text of which |value| is the start.
+  // Where |value| begins in its text.
+  size_t valueBegin = 0;
+  // HashInputText of the text of which |value| is a part.
   uint32_t valueHash = 0;
+  // Of a compare record whose needle is an input too: all sources of the needle.
+  // It has no key, except for the origin of a message (vm/InputCompare.cpp), but
+  // what the fields of |value| say of the input. A needle with cookie taint has
+  // no text.
+  uint32_t otherSourceMask = 0;
+  const char16_t* otherValue = nullptr;
+  size_t otherValueLength = 0;
+  size_t otherValueBegin = 0;
+  uint32_t otherValueHash = 0;
   const char* valueTag = nullptr;
   uint64_t markId = 0;
   const char* via = nullptr;

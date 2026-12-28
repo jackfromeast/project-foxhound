@@ -10046,6 +10046,19 @@ static bool ReadInputTable(JSContext* cx, const JS::InputTable& table,
   return true;
 }
 
+static void AppendSourceNames(uint32_t mask, std::vector<std::string>* names) {
+  for (size_t i = 0; i < std::size(kAttackerSources); i++) {
+    if ((mask & (uint32_t{1} << i)) != 0u) {
+      names->emplace_back(kAttackerSources[i]);
+    }
+  }
+  if ((mask & kCompareOnlySourceMask) != 0u) {
+    for (std::string_view name : kCompareOnlySources) {
+      names->emplace_back(name);
+    }
+  }
+}
+
 // Foxhound: the shell's side of input reports. It keeps each record with its
 // site, so that jstests can compare the site and the tier across JIT tiers.
 static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
@@ -10087,16 +10100,15 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (record.value) {
     r.value.assign(record.value, record.valueLength);
   }
+  r.valueBegin = record.valueBegin;
   r.valueHash = record.valueHash;
-  for (size_t i = 0; i < std::size(kAttackerSources); i++) {
-    if ((record.taintSourceMask & (uint32_t{1} << i)) != 0u) {
-      r.taintSources.emplace_back(kAttackerSources[i]);
-    }
-  }
-  if ((record.compareOnlySourceMask & kCompareOnlySourceMask) != 0u) {
-    for (std::string_view name : kCompareOnlySources) {
-      r.taintSources.emplace_back(name);
-    }
+  AppendSourceNames(record.taintSourceMask | record.compareOnlySourceMask,
+                    &r.taintSources);
+  AppendSourceNames(record.otherSourceMask, &r.otherSources);
+  r.hasOtherValue = record.otherValue != nullptr;
+  if (record.otherValue) {
+    r.otherValue.assign(record.otherValue, record.otherValueLength);
+    r.otherValueBegin = record.otherValueBegin;
   }
   if (record.table && !ReadInputTable(cx, *record.table, &r)) {
     JS_ClearPendingException(cx);
@@ -10248,6 +10260,21 @@ static bool DefineTable(JSContext* cx, HandleObject obj,
                            JSPROP_ENUMERATE);
 }
 
+static bool DefineNames(JSContext* cx, HandleObject obj, const char* property,
+                        const std::vector<std::string>& names) {
+  RootedObject array(cx, JS::NewArrayObject(cx, 0));
+  if (!array) {
+    return false;
+  }
+  for (uint32_t i = 0; i < names.size(); i++) {
+    RootedString name(cx, JS_NewStringCopyZ(cx, names[i].c_str()));
+    if (!name || !JS_DefineElement(cx, array, i, name, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  return JS_DefineProperty(cx, obj, property, array, JSPROP_ENUMERATE);
+}
+
 static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
   static const char* const tiers[] = {"interp", "blinterp", "baseline", "ion",
                                       "wasm"};
@@ -10295,26 +10322,27 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
           cx, JS_NewUCStringCopyN(cx, r.value.data(), r.value.size()));
       if (!value ||
           !JS_DefineProperty(cx, obj, "value", value, JSPROP_ENUMERATE) ||
+          !JS_DefineProperty(cx, obj, "valueBegin", r.valueBegin,
+                             JSPROP_ENUMERATE) ||
           !JS_DefineProperty(cx, obj, "valueHash", r.valueHash,
                              JSPROP_ENUMERATE)) {
         return false;
       }
     }
-    RootedObject sources(cx, JS::NewArrayObject(cx, 0));
-    if (!sources) {
+    if (!DefineNames(cx, obj, "taintSources", r.taintSources) ||
+        (!r.otherSources.empty() &&
+         !DefineNames(cx, obj, "otherSources", r.otherSources))) {
       return false;
     }
-    uint32_t sourceIndex = 0;
-    for (const std::string& source : r.taintSources) {
-      RootedString name(cx, JS_NewStringCopyZ(cx, source.c_str()));
-      if (!name || !JS_DefineElement(cx, sources, sourceIndex++, name,
-                                     JSPROP_ENUMERATE)) {
+    if (r.hasOtherValue) {
+      RootedString other(cx, JS_NewUCStringCopyN(cx, r.otherValue.data(),
+                                                 r.otherValue.size()));
+      if (!other ||
+          !JS_DefineProperty(cx, obj, "otherValue", other, JSPROP_ENUMERATE) ||
+          !JS_DefineProperty(cx, obj, "otherValueBegin", r.otherValueBegin,
+                             JSPROP_ENUMERATE)) {
         return false;
       }
-    }
-    if (!JS_DefineProperty(cx, obj, "taintSources", sources,
-                           JSPROP_ENUMERATE)) {
-      return false;
     }
     if (!JS_DefineProperty(cx, obj, "key", key, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, obj, "present",

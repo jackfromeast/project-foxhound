@@ -31,7 +31,7 @@ namespace mozilla::dom {
 
 namespace {
 
-constexpr uint32_t kMaxStoredPerSnapshot = 32;
+constexpr uint32_t kMaxStoredPerSnapshot = kReflectionMaxCandidatesPerUrl;
 constexpr uint32_t kMaxPending = 64;
 
 struct Scope {
@@ -140,9 +140,10 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
   nsAutoCString url;
   RequestUrl(aScope.mURI, url);
   aOut.urls().AppendElement(url);
-  AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
+  aOut.droppedCandidates() =
+      AppendQueryCandidates(aScope.mURI, 0, aOut.candidates());
   if (aScope.mNavigation && StaticPrefs::tainting_input_reflection_path()) {
-    AppendPathCandidates(
+    aOut.droppedCandidates() += AppendPathCandidates(
         aScope.mURI, 0,
         kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
         aOut.candidates());
@@ -216,6 +217,7 @@ void CopyPending(const ReflectionData* aFrom, net::ReflectionLoadData& aTo) {
     return;
   }
   aTo.droppedPending() += aFrom->Data().droppedPending();
+  aTo.droppedCandidates() += aFrom->Data().droppedCandidates();
   for (const net::PendingReflection& pending : aFrom->Data().pending()) {
     net::PendingReflection copy(pending);
     copy.url() = UrlIndex(aTo.urls(), aFrom->Url(pending.url()));
@@ -225,7 +227,7 @@ void CopyPending(const ReflectionData* aFrom, net::ReflectionLoadData& aTo) {
 
 void SetData(nsILoadInfo* aLoadInfo, net::ReflectionLoadData&& aData) {
   if (aData.candidates().IsEmpty() && aData.pending().IsEmpty() &&
-      aData.droppedPending() == 0) {
+      aData.droppedPending() == 0 && aData.droppedCandidates() == 0) {
     aLoadInfo->SetReflectionData(nullptr);
     return;
   }
@@ -330,11 +332,16 @@ void ReflectionOnResponseHeaders(nsIChannel* aChannel,
   }
   net::ReflectionLoadData candidates;
   BuildCandidates(aChannel, scope, candidates);
-  if (candidates.candidates().IsEmpty()) {
+  // The body of an answer is searched for the same values, and counts what it
+  // leaves out. A redirect has none.
+  const uint32_t leftOut =
+      aLocation.IsEmpty() ? 0 : candidates.droppedCandidates();
+  if (candidates.candidates().IsEmpty() && leftOut == 0) {
     return;
   }
   ReflectionMatcher matcher(candidates.candidates());
   net::ReflectionLoadData data;
+  data.droppedCandidates() = leftOut;
   RefPtr<ReflectionData> existing = scope.mLoadInfo->GetReflectionData();
   CopyPending(existing, data);
   ScanHeader(matcher, candidates, aLocation, ReflectionWhere::Location, data);
@@ -357,6 +364,7 @@ void ReflectionOnRedirect(nsIURI* aOldURI, nsIURI* aNewURI,
       !ReflectionSameOrigin(aOldURI, aNewURI);
   net::ReflectionLoadData data;
   data.droppedPending() = existing->Data().droppedPending();
+  data.droppedCandidates() = existing->Data().droppedCandidates();
   for (const net::PendingReflection& pending : existing->Data().pending()) {
     nsAutoCString url(existing->Url(pending.url()));
     if (crossOrigin) {

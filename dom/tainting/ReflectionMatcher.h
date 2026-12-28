@@ -55,7 +55,9 @@ class ReflectionMatcher final {
             nsTArray<Match>& aOut) const;
 
  private:
-  static constexpr uint32_t kSlots = 512;
+  // Enough that a scan for the values of a full URL, each in up to six forms, is
+  // as fast as one for a few.
+  static constexpr uint32_t kSlots = 4096;
 
   template <typename CharT>
   struct Table {

@@ -13,12 +13,13 @@
 
     SimpleTest.requestFlakyTimeout("Waits for frames to load and to flush their records.");
 
-    // Header reflections of a document are delivered right after its document
-    // element is inserted, before any of its scripts runs, so a test listens
+    // Header reflections of a document, and the counts of what its answer was not
+    // searched for, are delivered right after its document element is inserted,
+    // before any of its scripts runs, so a test listens
     // from the document-element-inserted observer, as Playwright's init
     // script does from the chrome event that follows it.
     function captureFromInsertion(match) {
-      const state = {records: []};
+      const state = {records: [], dropped: {}};
       const observer = {
         observe(subject) {
           const doc = SpecialPowers.unwrap(subject);
@@ -29,6 +30,7 @@
             if (!e.isTrusted) {
               return;
             }
+            Object.assign(state.dropped, e.detail.dropped);
             for (const r of e.detail.records) {
               if (r.kind === "reflection") {
                 state.records.push(r);
@@ -248,6 +250,72 @@
          "input_url is the earlier request");
     });
 
+    // An answer is searched for 128 values of its address, and only the first 256
+    // parameters are looked at.
+    add_task(async function test_many_values() {
+      for (const [count, told] of [[128, 128], [140, 128], [300, 128]]) {
+        const names = Array.from({length: count}, (_, i) => `p${i}`);
+        const query = names.map((name, i) => `${name}=fx${count}v${String(i).padStart(3, "0")}`).join("&");
+        const frame = document.createElement("iframe");
+        frame.src = `${SJS}?mode=many&${query}`;
+        document.body.appendChild(frame);
+        ok(await until(() => frame.contentWindow.fxLoaded), `${count} values: loaded`);
+        await settle(100);
+        const {fxRecords, fxDropped} = frame.contentWindow;
+        is(new Set(fxRecords.map(r => r.key)).size, told, `${count} values: records`);
+        const marked = names.filter(name =>
+          frame.contentDocument.getElementById(name).textContent.taint.length);
+        is(marked.length, told, `${count} values: tainted texts`);
+        is(marked.at(-1), "p127", `${count} values: the first ones`);
+        is(fxDropped.reflection_values ?? 0, count - told, `${count} values: the others are counted`);
+        is(fxDropped.kind_budget, 0, `${count} values: apart from records`);
+        frame.remove();
+      }
+    });
+
+    // A redirect says how many values of its address it was not searched for, and
+    // a value above 512 bytes counts as left out.
+    add_task(async function test_values_left_out() {
+      async function droppedOf(query, match = query) {
+        const capture = captureFromInsertion(match);
+        const frame = document.createElement("iframe");
+        frame.src = `${SJS}?${query}`;
+        document.body.appendChild(frame);
+        ok(await until(() => frame.contentWindow.fxLoaded), "loaded");
+        await settle(100);
+        capture.stop();
+        frame.remove();
+        return capture.dropped.reflection_values ?? 0;
+      }
+      const values = n => Array.from({length: n}, (_, i) => `r${i}=fxredir${String(i).padStart(3, "0")}`).join("&");
+      is(await droppedOf(`mode=redirect&${values(128)}`, "mode=landing"), 0, "a redirect with 128 values");
+      is(await droppedOf(`mode=redirect&${values(140)}`, "mode=landing"), 12, "a redirect with 140");
+      const long = length => "fxlong0" + "a".repeat(length - 7);
+      is(await droppedOf(`mode=landing&q=${long(512)}`), 0, "a value of 512 bytes");
+      is(await droppedOf(`mode=landing&q=${long(513)}`), 1, "a value of 513");
+    });
+
+    // The texts of an answer are searched up to 8 MiB, and further ones counted.
+    add_task(async function test_long_answer() {
+      const frame = document.createElement("iframe");
+      frame.src = `${SJS}?mode=long&q=fxbehind01`;
+      document.body.appendChild(frame);
+      ok(await until(() => frame.contentWindow.fxLoaded, 30000), "loaded");
+      await settle(100);
+      const {fxRecords, fxDropped} = frame.contentWindow;
+      ok(!fxRecords.some(r => r.where === "text"), "a value behind 8 MiB is not found");
+      ok(fxDropped.kind_budget > 0, "and its text is counted");
+      frame.remove();
+    });
+
+    // The first of many values of an address is still looked for in a later page.
+    add_task(async function test_stored_with_many_values() {
+      const more = Array.from({length: 127}, (_, i) => `m${i}=fxmore${String(i).padStart(3, "0")}`);
+      await reflectionsOf(`mode=store&note=fxmany2note&${more.join("&")}`);
+      const records = await reflectionsOf("mode=show");
+      ok(records.some(r => r.key === "note" && r.canary === "fxmany2note"), "the first value");
+    });
+
     add_task(async function test_jsonp() {
       const records = await reflectionsOf(
         "mode=jsonppage&cb=fxcallbk01&q=fxjsonpq02", "fxDone");
@@ -317,6 +385,66 @@
       expectNone(records, "c", "an opaque fetch");
       expectNone(records, "q", "a CORS-blocked XHR");
       frame.remove();
+    });
+
+    // No record shows what came out of a cookie, except the reads of the cookie
+    // itself. One way is left: a page that puts a cookie into the address of a
+    // request. The marks of an address stay in the process of the page, and the
+    // parent process, which reads the values of the address, does not get them. The
+    // record of another value shows the cookie too, in its input_url.
+    const SECRET = "fxs3cretToken42";
+    const PLAIN = "fxplain77x";
+    const REQUESTS = {
+      "fetch()": `query => fetch("${SJS}?mode=api&" + query).then(res => res.text())`,
+      "XMLHttpRequest": `query => new Promise(resolve => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "${SJS}?mode=api&" + query);
+        xhr.onload = () => resolve(xhr.responseText);
+        xhr.send();
+      })`,
+      "a script": `query => new Promise(resolve => {
+        window.fxAnswer = resolve;
+        const script = document.createElement("script");
+        script.src = "${SJS}?mode=jsonp&callback=fxAnswer&" + query;
+        document.body.appendChild(script);
+      })`,
+    };
+
+    add_task(async function test_cookie_in_an_address() {
+      const readCookie = `document.cookie.split("fxsid=")[1].split(";")[0]`;
+      const shows = records => JSON.stringify(records).includes(SECRET);
+      document.cookie = `fxsid=${SECRET}`;
+      for (const [way, ask] of Object.entries(REQUESTS)) {
+        const frame = document.createElement("iframe");
+        frame.src = `${SJS}?mode=landing`;
+        document.body.appendChild(frame);
+        await new Promise(resolve => { frame.onload = resolve; });
+        const win = frame.contentWindow;
+        await win.eval(`(async () => {
+          const ask = ${ask};
+          await ask("q=${PLAIN}&sid=" + ${readCookie});
+          await ask("q=" + ${readCookie});
+        })()`);
+        await settle(100);
+        const records = Array.from(win.fxRecords);
+        frame.remove();
+        const plain = matching(records, "q", "response body", PLAIN);
+        is(plain.length, 1, `${way}: a value beside the cookie has its record`);
+        todo(!shows(plain), `${way}: whose input_url does not show the cookie`);
+        todo(!shows(records.filter(r => !plain.includes(r))), `${way}: no record of the cookie`);
+      }
+
+      // eslint-disable-next-line no-eval
+      const sid = eval(readCookie);
+      const records = await reflectionsOf(`mode=text&ti=${PLAIN}&q=${sid}`);
+      const plain = matching(records, "ti", "title", PLAIN).concat(matching(records, "ti", "text", PLAIN));
+      is(plain.length, 1, "a frame: a value beside the cookie has its record");
+      todo(!shows(plain), "a frame: whose input_url does not show the cookie");
+      todo(!shows(matching(records, "q", "text")), "a frame: no record of the cookie");
+
+      await reflectionsOf(`mode=store&note=${sid}`);
+      todo(!shows(await reflectionsOf("mode=show")), "a later page that shows it: no record of the cookie");
+      document.cookie = "fxsid=; max-age=0";
     });
 
     add_task(async function test_pref_off() {

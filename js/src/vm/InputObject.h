@@ -32,7 +32,35 @@ class JSTracer;
 
 namespace js {
 
+// The sources of values that the page keeps itself.
+inline constexpr uint32_t kStoredSourceMask =
+    AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
+    AttackerSourceBit("document.cookie") |
+    AttackerSourceBit("localStorage.getItem") |
+    AttackerSourceBit("sessionStorage.getItem");
+static_assert(AttackerSourceBit("StorageEvent") != 0u &&
+                  AttackerSourceBit("cookieStore.get") != 0u &&
+                  AttackerSourceBit("document.cookie") != 0u &&
+                  AttackerSourceBit("localStorage.getItem") != 0u &&
+                  AttackerSourceBit("sessionStorage.getItem") != 0u,
+              "stored sources must be in kAttackerSources");
+
+// AttackerSourceBit searches a list of names when it is called at run time, so
+// code that runs often compares with constants.
+inline constexpr uint32_t kReflectionSourceMask =
+    AttackerSourceBit("server.reflection");
+static_assert(kReflectionSourceMask != 0u);
+
+// A zone marks so many objects that only hold an input as a value, or whose
+// names come out of a cookie or the storage, such as the rows of a cache.
 inline constexpr uint32_t kMaxMarkedObjectsPerZone = 4096;
+// Behind them there is as much room for objects with a key that an attacker can
+// have chosen now, such as a parsed query or a message, and for objects with a
+// value that a server wrote back: when that is the query as the server parsed it,
+// its names have no taint, and only what code asks for in vain tells that it is
+// a query.
+inline constexpr uint32_t kMaxInputKeyObjectsPerZone =
+    2 * kMaxMarkedObjectsPerZone;
 
 enum class InputMarkVia : uint8_t {
   Key,
@@ -249,8 +277,10 @@ bool PropagateInputObjectMark(JSContext* cx, HandleObject dst, HandleObject src,
 
 TaintFlow SyntheticFlowForAttackerMask(uint32_t mask);
 
-// The flow that the enumerated keys of |obj| carry, if they carry one.
-bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow);
+// The flow that the keys of |obj| carry, if they carry one. An enumeration
+// gives its name and extends the flow once, since all of its keys share it.
+bool LookupInputKeyFlow(JSObject* obj, TaintFlow* outFlow,
+                        const char* opName = nullptr);
 
 // The flow of a cookie that |obj| got as a key or a value, if it got one. What
 // it holds now can be a number out of that cookie, which carries no taint.
@@ -264,7 +294,7 @@ inline bool IsCookieText(const Value& value) {
 }
 
 JSLinearString* CloneAndTaintKey(JSContext* cx, Handle<JSLinearString*> key,
-                                 const TaintFlow& flow, const char* opName,
+                                 const TaintFlow& flow,
                                  gc::Heap heap = gc::Heap::Default);
 
 bool ToPropertyKeyAndExtractTaint(JSContext* cx, HandleValue argument,

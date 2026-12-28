@@ -265,6 +265,8 @@ struct ReflectionLoadData
   ReflectionCandidate[] candidates;
   PendingReflection[] pending;
   uint32_t droppedPending;
+  // The values that the response is not searched for.
+  uint32_t droppedCandidates;
 };
 
 /**

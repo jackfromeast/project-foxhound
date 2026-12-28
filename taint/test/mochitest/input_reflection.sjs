@@ -7,11 +7,13 @@
 const CAPTURE = `<script>
 window.fxRecords = [];
 window.fxAll = [];
+window.fxDropped = {};
 window.fxSinks = [];
 addEventListener("__inputreport", e => {
   if (!e.isTrusted) {
     return;
   }
+  Object.assign(window.fxDropped, e.detail.dropped);
   for (const r of e.detail.records) {
     window.fxAll.push(r);
     if (r.kind === "reflection") {
@@ -93,6 +95,19 @@ const MODES = {
       `<p>Results for ${escapeHtml(p.q || "")}</p><p>${entities(p.h || "")}</p><textarea>${escapeHtml(p.t || "")}</textarea>`,
       {},
       `<title>${escapeHtml(p.ti || "")}</title>`
+    );
+  },
+  many({ mode, ...values }, response) {
+    const items = Object.entries(values).map(([key, value]) => `<li id="${escapeHtml(key)}">${escapeHtml(value)}</li>`);
+    page(response, `<ul>${items.join("")}</ul>`);
+  },
+  long(p, response) {
+    const line = `<p>${"a text of the page. ".repeat(3200)}</p>`;
+    response.setHeader("Content-Type", "text/html; charset=utf-8", false);
+    response.setHeader("Cache-Control", "no-store", false);
+    // The text is too long for send(), which encodes it.
+    response.write(
+      `<!doctype html><html><head>${CAPTURE}</head><body>${line.repeat(140)}<p>${escapeHtml(p.q)}</p><script>window.fxLoaded = true;</script></body></html>`
     );
   },
   attributes(p, response) {

@@ -953,7 +953,6 @@ NativeIterator::NativeIterator(JSContext* cx,
   AutoSelectGCHeap gcHeap(cx);
 
   TaintFlow inputKeyFlow;
-  const char* inputKeyOp = forObjectKeys ? "Object.keys" : "for...in";
   if (MOZ_UNLIKELY(InputObjectsEnabled()) && objBeingIterated) {
     JSObject* marked = nullptr;
     if (forObjectKeys) {
@@ -971,7 +970,8 @@ NativeIterator::NativeIterator(JSContext* cx,
       }
     }
     if (marked) {
-      LookupInputKeyFlow(marked, &inputKeyFlow);
+      LookupInputKeyFlow(marked, &inputKeyFlow,
+                         forObjectKeys ? "Object.keys" : "for...in");
     }
   }
   MOZ_ASSERT_IF(inputKeyFlow.head() != nullptr, !hasActualIndices);
@@ -987,7 +987,7 @@ NativeIterator::NativeIterator(JSContext* cx,
     }
     if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && str->length() > 0) {
       Rooted<JSLinearString*> keyRoot(cx, str);
-      str = CloneAndTaintKey(cx, keyRoot, inputKeyFlow, inputKeyOp, gcHeap);
+      str = CloneAndTaintKey(cx, keyRoot, inputKeyFlow, gcHeap);
       if (!str) {
         *hadError = true;
         return;

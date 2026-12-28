@@ -1,0 +1,68 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a taint report runs no code of the page</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Known failures: ReportTaintSink in JS_ReportTaintSink (jsapi.cpp) is a
+      // script in the page's global. It calls what the page has put in place of
+      // Date.now, document.createEvent, initCustomEvent and dispatchEvent, and
+      // reads the page's own parent and document.referrer.
+
+      // Replaces a method or getter by one that also writes its name into calls.
+      function watch(calls, target, key) {
+        const old = Object.getOwnPropertyDescriptor(target, key);
+        const watched = f => function (...args) {
+          calls.push(key);
+          return f.apply(this, args);
+        };
+        Object.defineProperty(target, key, old.value ? {...old, value: watched(old.value)} :
+          {...old, get: watched(old.get)});
+        return () => Object.defineProperty(target, key, old);
+      }
+
+      const WATCHED = [
+        [Date, "now"], [Document.prototype, "createEvent"], [Document.prototype, "referrer"],
+        [CustomEvent.prototype, "initCustomEvent"], [EventTarget.prototype, "dispatchEvent"],
+        [window, "parent"],
+      ];
+
+      function callsDuring(run) {
+        const calls = [];
+        const restore = WATCHED.map(([target, key]) => watch(calls, target, key));
+        try {
+          run();
+        } finally {
+          restore.forEach(undo => undo());
+        }
+        return calls;
+      }
+
+      add_task(function test_page_code() {
+        const element = document.createElement("p");
+        is(callsDuring(() => { element.innerHTML = "<b>x</b>"; }).join(), "", "no taint, no report");
+        const calls = callsDuring(() => { element.innerHTML = String.tainted("<b>x</b>"); });
+        for (const [, key] of WATCHED) {
+          todo_is(calls.filter(call => call === key).length, 0, `a report does not call the page's ${key}`);
+        }
+      });
+
+      add_task(function test_report_inside_a_report() {
+        const {dispatchEvent} = EventTarget.prototype;
+        let calls = 0;
+        EventTarget.prototype.dispatchEvent = function (event) {
+          if (++calls < 20) {
+            document.createElement("p").innerHTML = String.tainted("<i>y</i>");
+          }
+          return dispatchEvent.call(this, event);
+        };
+        document.createElement("p").innerHTML = String.tainted("<b>x</b>");
+        EventTarget.prototype.dispatchEvent = dispatchEvent;
+        todo_is(calls, 0, "a report that is on its way makes no further one");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

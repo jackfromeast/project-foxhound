@@ -465,6 +465,8 @@ class alignas(alignof(uint32_t)) ParserAtom {
 
   bool isUsedByStencil() const { return flags_ & UsedByStencilFlag; }
 
+  bool hasTaint() const { return taintDataSize_ > 0; }
+
  private:
   bool isMarkedAtomize() const { return flags_ & AtomizeFlag; }
 
@@ -743,6 +745,12 @@ class ParserAtomsTable {
                                      const char16_t* char16Ptr,
                                      uint32_t length,
                                     const StringTaint& taint = EmptyTaint);
+
+  // Foxhound: A tainted literal has an entry of its own, also when a well-known
+  // or tiny atom has the same characters. This gives the atom of an untainted
+  // literal, for the places that compare atoms by identity.
+  TaggedParserAtomIndex internWithoutTaint(FrontendContext* fc,
+                                           TaggedParserAtomIndex index);
 
   TaggedParserAtomIndex internJSAtom(FrontendContext* fc,
                                      CompilationAtomCache& atomCache,

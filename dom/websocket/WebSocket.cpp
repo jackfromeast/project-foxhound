@@ -2097,12 +2097,12 @@ nsresult WebSocket::CreateAndDispatchMessageEvent(const nsACString& aData,
 
     // Foxhound: Propagate Taint
     JS_SetStringTaint(cx, jsString, aData.Taint());
+    jsData.setString(jsString);
+
     // Foxhound: WebSocket.MessageEvent.data
     nsString url;
     GetUrl(url);
-    MarkTaintSource(cx, jsString, "WebSocket.MessageEvent.data", url);
-
-    jsData.setString(jsString);
+    MarkTaintSource(cx, &jsData, "WebSocket.MessageEvent.data", url);
   }
 
   mImpl->mService->WebSocketMessageAvailable(

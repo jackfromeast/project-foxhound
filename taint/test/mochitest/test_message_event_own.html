@@ -222,6 +222,27 @@
         }
       });
 
+      // A read is one source, and the text of a socket has its own.
+      add_task(async function test_a_socket_is_one_source() {
+        for (let isOn of [true, false]) {
+          await SpecialPowers.pushPrefEnv({set: [["tainting.source.WebSocket.MessageEvent.data", isOn]]});
+          for (let text of ["1", "ok", "message", "a-long-message".repeat(100)]) {
+            let socket = new WebSocket(`ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket?${text}`);
+            let event = await nextMessage(socket);
+            is(event.data, text, `the text of ${text.length} characters arrives`);
+            for (let read of ["first", "second"]) {
+              is(sourcesOf({s: event.data}), isOn ? "WebSocket.MessageEvent.data" : "MessageEvent",
+                 `${read} read of ${text.length} characters, the socket's own source ${isOn ? "on" : "off"}`);
+            }
+            let made = nextMessage(socket);
+            socket.dispatchEvent(new MessageEvent("message", {data: own(TEXT)}));
+            is(sourcesOf({s: (await made).data}), "MessageEvent", "an event that a script made");
+            socket.close();
+          }
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
       // A text of one letter is no string of its own.
       add_task(async function test_a_short_text() {
         let received = nextMessage(window);

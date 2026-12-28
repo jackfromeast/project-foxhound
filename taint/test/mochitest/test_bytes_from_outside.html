@@ -111,6 +111,7 @@ add_task(async function test_a_socket() {
     const [short, long] = [await textOf(messages[0]), await textOf(messages[1])];
     is(short, "a message", `${type}: the text`);
     is(rangesOf(short, "WebSocket.MessageEvent.data"), "[[0,9]]", `${type}: is an input`);
+    is(rangesOf(short, "MessageEvent"), "[]", `${type}: has one source`);
     is(long.length, MB + 1, `${type}: a long message`);
     is(rangesOf(long, "WebSocket.MessageEvent.data"), "[]", `${type}: is not marked`);
     socket.close();

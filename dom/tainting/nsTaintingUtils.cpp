@@ -625,25 +625,6 @@ static nsresult MarkTaintSource(mozilla::dom::DOMString &str, TaintOperation ope
   return NS_OK;
 }
 
-nsresult MarkTaintSource(JSContext* cx, JSString* str, const char* name)
-{
-  if (isSourceActive(name)) {
-    TaintOperation op = GetTaintOperation(cx, name);
-    op.setSource();
-    JS_MarkTaintSource(cx, str, op);
-  }
-  return NS_OK;
-}
-
-nsresult MarkTaintSource(JSContext* aCx, JSString* str, const char* name, const nsAString &arg) {
-  if (isSourceActive(name)) {
-    TaintOperation op = GetTaintOperation(aCx, name, arg);
-    op.setSource();
-    JS_MarkTaintSource(aCx, str, op);
-  }
-  return NS_OK;
-}
-
 nsresult MarkTaintSource(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const char* name) {
   if (isSourceActive(name)) {
     TaintOperation op = GetTaintOperation(cx, name);

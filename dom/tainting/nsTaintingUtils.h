@@ -110,10 +110,6 @@ nsresult MarkTaintSource(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, co
 // For a value that a script made and still has: its bytes get no taint.
 nsresult MarkTaintSourceWithoutBytes(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
 
-nsresult MarkTaintSource(JSContext* aCx, JSString* str, const char* name);
-
-nsresult MarkTaintSource(JSContext* aCx, JSString* str, const char* name, const nsAString &arg);
-
 nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsAString &arg);
 
 nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsTArray<nsString> &arg);

@@ -71,8 +71,10 @@ function theGapIsMarked() {
   assertEq(gaps[0], 8, 'behind the first steps');
   assertEq(gaps.at(-1) <= steps.length - 16, true, 'none among the newest');
   assertEq(steps[8].gap, true);
-  const buffer = serialize(text);
-  assertEq(JSON.stringify(deserialize(buffer).taint), JSON.stringify(text.taint), 'a clone');
+  if (typeof serialize === 'function') {
+    const buffer = serialize(text);
+    assertEq(JSON.stringify(deserialize(buffer).taint), JSON.stringify(text.taint), 'a clone');
+  }
 }
 
 // Steps at places of their own all stay, however many there are.
@@ -222,7 +224,9 @@ loopsOfCodeAlone();
 theGapIsMarked();
 noStepIsLostWholly();
 aLongWayStaysWhole();
-theNamesOfAnObject();
+if (typeof setInputObjectsEnabled === 'function') {
+  theNamesOfAnObject();
+}
 eachKeyOfAStore();
 eachReplacementOfAnEscaper();
 noFlowIsLonger();

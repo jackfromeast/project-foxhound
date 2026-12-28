@@ -211,6 +211,11 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, const nsAString
 
 nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAString &arg);
 
+// Foxhound: the same for the value of a header, whose bytes are Latin-1. Those
+// above read theirs as UTF-8, and report nothing when they are none.
+nsresult ReportTaintSinkHeader(const nsACString& aValue, const char* aName,
+                               const nsAString& aArg);
+
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name);
 
 // Foxhound: whether a report of the sink can go out now.

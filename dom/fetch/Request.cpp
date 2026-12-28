@@ -426,8 +426,7 @@ SafeRefPtr<Request> Request::Constructor(
       nsTArray<InternalHeaders::Entry> headerEntries;
       headers->GetEntries(headerEntries);
       for (InternalHeaders::Entry entry : headerEntries) {
-        ReportTaintSink(entry.mName, "fetch.header(key)", url);
-        ReportTaintSink(entry.mValue, "fetch.header(value)", url);
+        Headers::ReportToSinks(entry.mName, entry.mValue, url);
       }
     } else {
       headers = new InternalHeaders(*requestHeaders);
@@ -538,7 +537,9 @@ SafeRefPtr<Request> Request::Clone(ErrorResult& aRv) {
 
 Headers* Request::Headers_() {
   if (!mHeaders) {
-    mHeaders = new Headers(mGlobal, mRequest->Headers());
+    const nsCOMPtr<nsIURI> url = mRequest->GetURL();
+    mHeaders = new Headers(mGlobal, mRequest->Headers(),
+                           url ? url->GetSpecOrDefault() : nsCString());
   }
 
   return mHeaders;

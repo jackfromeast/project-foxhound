@@ -7,6 +7,8 @@
 #include "mozilla/ErrorResult.h"
 #include "mozilla/Preferences.h"
 #include "mozilla/dom/WorkerPrivate.h"
+#include "nsNetUtil.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -73,6 +75,40 @@ already_AddRefed<Headers> Headers::Create(
   }
 
   return headers.forget();
+}
+
+void Headers::Append(const nsACString& aName, const nsACString& aValue,
+                     ErrorResult& aRv) {
+  mInternalHeaders->Append(aName, aValue, aRv);
+  if (!aRv.Failed()) {
+    ReportWritten(aName, aValue);
+  }
+}
+
+void Headers::Set(const nsACString& aName, const nsACString& aValue,
+                  ErrorResult& aRv) {
+  mInternalHeaders->Set(aName, aValue, aRv);
+  if (!aRv.Failed()) {
+    ReportWritten(aName, aValue);
+  }
+}
+
+/* static */
+void Headers::ReportToSinks(const nsACString& aName, const nsACString& aValue,
+                            const nsAString& aRequestAddress) {
+  ReportTaintSink(aName, "fetch.header(key)", aRequestAddress);
+  ReportTaintSinkHeader(aValue, "fetch.header(value)", aRequestAddress);
+}
+
+void Headers::ReportWritten(const nsACString& aName,
+                            const nsACString& aValue) const {
+  if (mRequestAddress.IsVoid()) {
+    return;
+  }
+  // As it is sent, and as those in the second argument of fetch() are told.
+  nsAutoCString value;
+  NS_TrimHTTPWhitespace(aValue, value);
+  ReportToSinks(aName, value, NS_ConvertUTF8toUTF16(mRequestAddress));
 }
 
 JSObject* Headers::WrapObject(JSContext* aCx,

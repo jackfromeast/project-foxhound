@@ -1026,6 +1026,16 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
   return ReportTaintSink(TaintSinkContext(), str, name, arg);
 }
 
+nsresult ReportTaintSinkHeader(const nsACString& aValue, const char* aName,
+                               const nsAString& aArg) {
+  // Nearly every header is plain, and needs no copy.
+  if (!NeedsTaintSinkCheck(aValue)) {
+    return ReportTaintSink(aValue, aName, aArg);
+  }
+  // It widens each byte, in spite of its name, and keeps the marks.
+  return ReportTaintSink(NS_ConvertASCIItoUTF16(aValue), aName, aArg);
+}
+
 // Sinks that report an attribute value of the node while it is set.
 constexpr std::string_view kAttributeSinks[] = {
     "a.href",            "a.ping",       "area.href",

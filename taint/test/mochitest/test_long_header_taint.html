@@ -1,0 +1,91 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the headers of a request keep the taint of long texts</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = text => String.tainted(text, "window.name");
+      const SERVER = "fetch_server.sjs?text";
+
+      // The parts with an input of each report of a sink.
+      let reports = [];
+      addEventListener("__taintreport", ({detail: {sink, str}}) => {
+        const parts = Array.from(str.taint).filter(({flow}) => flow.at(-1).operation == "window.name");
+        reports.push(`${sink} ${parts.map(({begin, end}) => `${begin}-${end}`)}`);
+      });
+
+      const xhr = headers => {
+        const request = new XMLHttpRequest();
+        request.open("GET", SERVER);
+        for (const [name, value] of Object.entries(headers)) {
+          request.setRequestHeader(name, value);
+        }
+        request.send();
+      };
+      const WAYS = {
+        "fetch() with an object": [headers => fetch(SERVER, {headers}), "fetch.header"],
+        "fetch() with a list": [headers => fetch(SERVER, {headers: Object.entries(headers)}), "fetch.header"],
+        "fetch() with Headers": [headers => fetch(SERVER, {headers: new Headers(headers)}), "fetch.header"],
+        "new Request()": [headers => new Request(SERVER, {headers}), "fetch.header"],
+        "XMLHttpRequest": [xhr, "XMLHttpRequest.setRequestHeader"],
+      };
+
+      add_task(async function test_values() {
+        for (const [way, [send, sink]] of Object.entries(WAYS)) {
+          for (const length of [10, 100, 1000, 5000]) {
+            const text = "x".repeat(length);
+            for (const [what, value, expected] of [
+              ["an input", T(text), `0-${length}`],
+              ["an input within a text", ("a" + T(text) + "b").trim(), `1-${length + 1}`],
+              ["a joined text", "a" + T(text), `1-${length + 1}`],
+            ]) {
+              reports = [];
+              await send({"X-Own": value});
+              is(reports.filter(report => report.startsWith(`${sink}(value)`)).join(), `${sink}(value) ${expected}`, `${way}, ${what} of ${length} characters`);
+            }
+          }
+        }
+      });
+
+      add_task(async function test_names() {
+        for (const [way, [send, sink]] of Object.entries(WAYS)) {
+          for (const length of [10, 1000]) {
+            reports = [];
+            const pair = Object.fromEntries([["x".repeat(length), "own"]]);
+            await send(pair);
+            is(reports.join(), "", `${way}, a name and a value of the page, ${length} characters`);
+          }
+        }
+        for (const length of [10, 1000]) {
+          reports = [];
+          const headers = new Headers();
+          headers.append(T("x".repeat(length)), "own");
+          await fetch(SERVER, {headers});
+          is(reports.join(), `fetch.header(key) 0-${length}`, `a name of ${length} characters`);
+        }
+      });
+
+      // The text itself, and not a copy of it, is what most pages send.
+      add_task(async function test_the_address() {
+        const address = location.href;
+        history.replaceState(null, "", "?q=" + "x".repeat(2000));
+        for (const [way, [send, sink]] of Object.entries(WAYS)) {
+          const texts = [];
+          const onReport = ({detail: {str, sink: name}}) => {
+            if (name == `${sink}(value)`) {
+              texts.push(Array.from(str.taint).some(({flow}) => flow.at(-1).operation == "location.href"));
+            }
+          };
+          addEventListener("__taintreport", onReport);
+          await send({"X-Page": location.href});
+          removeEventListener("__taintreport", onReport);
+          SimpleTest.isDeeply(texts, [true], `${way}, the address of the page`);
+        }
+        history.replaceState(null, "", address);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

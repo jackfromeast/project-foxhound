@@ -2624,6 +2624,8 @@ bool ConvertJSValueToByteString(BindingCallContext& cx, JS::Handle<JS::Value> v,
 
     size_t length = JS::GetStringLength(s);
     if (XPCStringConvert::MaybeAssignLatin1StringChars(s, length, result)) {
+      // Foxhound: Propagate taint
+      result.AssignTaint(JS_GetStringTaint(s));
       return true;
     }
   } else {

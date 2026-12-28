@@ -829,12 +829,13 @@ nsTArray<nsString> XMLHttpRequestMainThread::TaintSourceArguments() {
   args.AppendElement(NS_ConvertUTF8toUTF16(
       mRequestURL ? mRequestURL->GetSpecOrDefault() : EmptyCString()));
 
+  // Headers are Latin-1, which this widens in spite of its name.
   nsAutoCString headers;
   mAuthorRequestHeaders.GetAll(headers);
-  args.AppendElement(NS_ConvertUTF8toUTF16(headers));
+  args.AppendElement(NS_ConvertASCIItoUTF16(headers));
 
   GetResponseHeaders(headers);
-  args.AppendElement(NS_ConvertUTF8toUTF16(headers));
+  args.AppendElement(NS_ConvertASCIItoUTF16(headers));
   return args;
 }
 

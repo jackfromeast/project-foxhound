@@ -311,6 +311,19 @@ A command that finds nothing editable, or that goes into an element with `conten
 
 The other commands have no sink of their own. `createLink` and `insertImage` are told once by `a.href` and `img.src`. `insertText` makes no markup, and what `foreColor`, `fontName` and `formatBlock` write runs nothing and loads nothing. `drop` and `paste` events of a script insert nothing, and `Document.parseHTMLUnsafe()` makes a document that runs nothing, whose nodes are told when they come into a page.
 
+## Headers of a request
+
+`fetch.header(key)` and `fetch.header(value)` tell a header once, when the page gives it to a request, with the address of the request as the argument:
+
+1. In the second argument of `fetch()` or `new Request()`.
+2. By `set()` or `append()` on the `headers` of a `Request`, as `XMLHttpRequest.setRequestHeader` does.
+
+They do not wait for `fetch()`. A request with headers has always been told when it is made, also when nobody sends it, and at `fetch()` nothing would say which of its headers had been told by then. So a header that the page takes out again is told too.
+
+`new Headers()` belongs to no request and tells nothing until it is given to one. `fetch(request)`, `new Request(request)` and `request.clone()` do not tell again what the request has. When its `headers` are given to another request in the second argument, that one tells them for itself.
+
+The value is told as Latin-1, as the page reads it, and not as UTF-8.
+
 ## Addresses that navigate or load
 
 | Sink | Reported string |

@@ -165,6 +165,9 @@ txStylesheetSink::HandleProcessingInstruction(const char16_t* aTarget,
   return NS_OK;
 }
 
+// Foxhound: a style sheet of XSLT has no taint.
+void txStylesheetSink::SetTaint(const nsTArray<SafeStringTaint>* aTaint) {}
+
 NS_IMETHODIMP
 txStylesheetSink::HandleXMLDeclaration(const char16_t* aVersion,
                                        const char16_t* aEncoding,

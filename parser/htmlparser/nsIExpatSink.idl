@@ -5,13 +5,21 @@
 #include "nsISupports.idl"
 interface nsIScriptError;
 
+%{C++
+#include "nsTArrayForwardDeclare.h"
+
+class SafeStringTaint;
+%}
+
+[ptr] native TaintOfTextsPtr(const nsTArray<SafeStringTaint>);
+
 /**
  * This interface should be implemented by any content sink that wants
  * to get output from expat and do something with it; in other words,
  * by any sink that handles some sort of XML dialect.
  */
 
-[scriptable, uuid(01f681af-0f22-4725-a914-0d396114daf0)]
+[scriptable, builtinclass, uuid(01f681af-0f22-4725-a914-0d396114daf0)]
 interface nsIExpatSink : nsISupports
 {
   /**
@@ -108,4 +116,12 @@ interface nsIExpatSink : nsISupports
   boolean ReportError(in wstring aErrorText,
                       in wstring aSourceText,
                       in nsIScriptError aError);
+
+  /**
+   * Foxhound: called around one of the calls above when the text that it hands
+   * over, or a value of an attribute, has taint. Null after that call.
+   * @param aTaint one entry for each attribute, else one for the text: the data of
+   *        a processing instruction, and the source text of an error
+   */
+  [notxpcom, nostdcall] void setTaint(in TaintOfTextsPtr aTaint);
 };

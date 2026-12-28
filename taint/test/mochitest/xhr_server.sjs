@@ -48,6 +48,13 @@ function handleRequest(request, response) {
      response.write(`<div id="a">hello!</div>`);
      break;
 
+    case "e2e-bytes-xml":
+     // The bytes of \u00e9 and \u{1f600}. The ranges count bytes.
+     response.setHeader("Content-Type", "text/xml", false);
+     response.setHeader("X-Taint", '[{"begin": 16, "end": 21, "source": "e2e"}]', false);
+     response.write('<a id="a">\xc3\xa9\xf0\x9f\x98\x80input</a>');
+     break;
+
     case "e2e-partial-xml":
      response.setHeader("Content-Type", "text/xml", false);
      response.setHeader("X-Taint", '[{"begin": 12, "end": 18, "source": "e2e"}]', false);

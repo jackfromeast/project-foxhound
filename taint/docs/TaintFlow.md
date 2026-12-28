@@ -47,6 +47,8 @@ An element keeps the flow of one lookup that found it: `getElementById`, `queryS
 
 Inputs have two ranks. What an attacker sends directly, such as `location.hash` or a message, counts more than a text out of the storage, which the page wrote itself. So a lookup by `location.hash` takes the place of one by a stored text, and one by a stored text that of the page's own. A lookup of the same rank or a lower one changes nothing. A lookup by a cookie alone counts as one of the page's own and shows no cookie. Input records leave out what a cookie names, so without this a record whose key is an attribute of the element would be missing.
 
+The parser of XML gives the texts, values of attributes, comments, CDATA sections and instructions the marks that they have in the source, for `DOMParser`, `innerHTML` in a document of XHTML, and an answer whose stream has marks, as the one of HTML does. A reference such as `&lt;` gives its marks to what it stands for. So does one to an entity of the document. A mark in the declaration of an entity or of a value for all elements is lost, and so are those in names and in the document type. When the source has one flow from end to end, as an answer of a request has, everything has that flow, also what the document type gives.
+
 ## What a flow leaves out
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.

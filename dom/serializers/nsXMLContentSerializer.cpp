@@ -151,19 +151,19 @@ nsresult nsXMLContentSerializer::AppendTextData(Text* aText,
     return NS_OK;
   }
 
-  if (characterDataBuffer->Is2b()) {
-    const char16_t* strStart = characterDataBuffer->Get2b() + aStartOffset;
-    if (aTranslateEntities) {
-      // Foxhound: propagate taint
-      aStr.Taint().concat(characterDataBuffer->Taint().safeSubTaint(aStartOffset, endoffset), aStr.Length());
-      NS_ENSURE_TRUE(AppendAndTranslateEntities(
-                         Substring(strStart, strStart + length), aStr),
-                     NS_ERROR_OUT_OF_MEMORY);
-    } else {
-      NS_ENSURE_TRUE(aStr.Append(Substring(strStart, strStart + length),
-                                 mozilla::fallible),
-                     NS_ERROR_OUT_OF_MEMORY);
+  // Foxhound: the text has its own taint, which moves with each character.
+  auto append = [&](nsAString& aData) {
+    if (characterDataBuffer->Taint().hasTaint()) {
+      aData.AssignTaint(
+          characterDataBuffer->Taint().safeSubTaint(aStartOffset, endoffset));
     }
+    return aTranslateEntities ? AppendAndTranslateEntities(aData, aStr)
+                              : aStr.Append(aData, mozilla::fallible);
+  };
+  if (characterDataBuffer->Is2b()) {
+    nsDependentSubstring utf16(characterDataBuffer->Get2b() + aStartOffset,
+                               length);
+    NS_ENSURE_TRUE(append(utf16), NS_ERROR_OUT_OF_MEMORY);
   } else {
     nsAutoString utf16;
     if (!CopyASCIItoUTF16(
@@ -171,15 +171,7 @@ nsresult nsXMLContentSerializer::AppendTextData(Text* aText,
             mozilla::fallible_t())) {
       return NS_ERROR_OUT_OF_MEMORY;
     }
-    if (aTranslateEntities) {
-      NS_ENSURE_TRUE(AppendAndTranslateEntities(utf16, aStr),
-                     NS_ERROR_OUT_OF_MEMORY);
-    } else {
-      // Foxhound: propagate taint
-      aStr.Taint().concat(characterDataBuffer->Taint().safeSubTaint(aStartOffset, endoffset), aStr.Length());
-      NS_ENSURE_TRUE(aStr.Append(utf16, mozilla::fallible),
-                     NS_ERROR_OUT_OF_MEMORY);
-    }
+    NS_ENSURE_TRUE(append(utf16), NS_ERROR_OUT_OF_MEMORY);
   }
 
   return NS_OK;

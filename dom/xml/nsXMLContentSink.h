@@ -5,6 +5,7 @@
 #ifndef nsXMLContentSink_h_
 #define nsXMLContentSink_h_
 
+#include "Taint.h"
 #include "js/ColumnNumber.h"  // JS::ColumnNumberOneOrigin
 #include "mozilla/Span.h"
 #include "mozilla/dom/FromParser.h"
@@ -104,7 +105,8 @@ class nsXMLContentSink : public nsContentSink,
 
   virtual nsresult AddAttributes(const char16_t** aNode,
                                  mozilla::dom::Element* aElement);
-  nsresult AddText(mozilla::Span<const char16_t> aText);
+  nsresult AddText(mozilla::Span<const char16_t> aText,
+                   const StringTaint& aTaint);
 
   virtual bool OnOpenContainer(const char16_t** aAtts, uint32_t aAttsCount,
                                int32_t aNameSpaceID, nsAtom* aTagName,
@@ -179,7 +181,12 @@ class nsXMLContentSink : public nsContentSink,
                               uint32_t aColumnNumber, bool aInterruptable);
   nsresult HandleEndElement(const char16_t* aName, bool aInterruptable);
   nsresult HandleCharacterData(const char16_t* aData, uint32_t aLength,
-                               bool aInterruptable);
+                               bool aInterruptable, const StringTaint& aTaint);
+
+  // Foxhound: see SetTaint.
+  const StringTaint& TaintOfText() const {
+    return mTaint ? mTaint->ElementAt(0) : EmptyTaintRef();
+  }
 
   nsCOMPtr<nsIContent> mDocElement;
   nsCOMPtr<nsIContent> mCurrentHead;  // When set, we're in an XHTML <haed>
@@ -211,6 +218,9 @@ class nsXMLContentSink : public nsContentSink,
 
   // Our currently accumulated text that we have not flushed to a textnode yet.
   AutoTArray<char16_t, 4096> mText;
+  SafeStringTaint mTaintOfText;
+
+  const nsTArray<SafeStringTaint>* mTaint = nullptr;
 };
 
 #endif  // nsXMLContentSink_h_

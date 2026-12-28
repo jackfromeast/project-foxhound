@@ -19,20 +19,32 @@
         return element;
       }
 
-      // Known failure: nsXMLContentSerializer::AppendTextData adds the marks of
-      // a text in one of its two branches for Latin-1 only, the wrong one, and
-      // those of other texts before it translates their characters.
       add_task(async function test_xml() {
         const xml = document.implementation.createDocument(XHTML, "div");
+        const input = String.tainted("inp\u20acut");
         for (const [name, doc, write] of [
           ["XMLSerializer", document, asXML],
           ["outerHTML of XHTML", xml, (element) => element.outerHTML],
         ]) {
-          is(marked(write(elementOf(doc, "plain"))), "value", `${name}: an attribute keeps its marks`);
-          todo_is(marked(write(elementOf(doc, "a" + String.tainted("input")))), "value|input", `${name}: a text`);
-          todo_is(marked(write(elementOf(doc, "<" + String.tainted("inp\u20acut")))), "value|inp\u20acut",
-            `${name}: a text beyond Latin-1 behind an escape`);
+          for (const [text, expected] of [
+            ["plain", "value"],
+            ["a" + String.tainted("input"), "value|input"],
+            ["<" + String.tainted("inp\u20acut"), "value|inp\u20acut"],
+            ["\u20ac&" + String.tainted("a<b") + ">c", "value|a&lt;b"],
+            [String.tainted("one") + "\u{1f600}\u00e9" + String.tainted("two") + "\u00a0", "value|one|two"],
+          ]) {
+            const element = elementOf(doc, text);
+            is(marked(write(element)), expected, `${name}: ${JSON.stringify(text)}`);
+          }
+          // Texts one behind the other, and what is no text.
+          const element = doc.createElementNS(XHTML, "b");
+          element.append("a&b", input, doc.createComment("own " + input), "<c>", "d" + input);
+          is(marked(write(element)), Array(3).fill(input).join("|"), `${name}: several texts and a comment`);
         }
+        const data = xml.createElementNS(null, "a");
+        data.append(xml.createCDATASection("<" + input), xml.createProcessingInstruction("own", "x" + input));
+        is(asXML(data), `<a><![CDATA[<${input}]]><?own x${input}?></a>`, "a CDATA section and an instruction");
+        is(marked(asXML(data)), `${input}|${input}`, "and their marks");
       });
 
       // Known failure: nsPlainTextSerializer, which writes the text of a

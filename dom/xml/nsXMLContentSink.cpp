@@ -57,6 +57,7 @@
 #include "nsNodeInfoManager.h"
 #include "nsReadableUtils.h"
 #include "nsRect.h"
+#include "nsTaintingUtils.h"
 #include "nsTextNode.h"
 #include "nsUnicharUtils.h"
 #include "nsXMLPrettyPrinter.h"
@@ -810,13 +811,14 @@ nsresult nsXMLContentSink::FlushText(bool aReleaseTextNode) {
         ++mInNotification;
       }
 
-      // Foxhound: nsXMLContentSink isn't taint aware..
-      rv = mLastTextNode->AppendText(mText.Elements(), mText.Length(), notify, EmptyTaint);
+      rv = mLastTextNode->AppendText(mText.Elements(), mText.Length(), notify,
+                                     mTaintOfText);
       if (notify) {
         --mInNotification;
       }
 
       mText.ClearAndRetainStorage();
+      mTaintOfText.clear();
     } else {
       RefPtr<nsTextNode> textContent =
           new (mNodeInfoManager) nsTextNode(mNodeInfoManager);
@@ -824,8 +826,10 @@ nsresult nsXMLContentSink::FlushText(bool aReleaseTextNode) {
       mLastTextNode = textContent;
 
       // Set the text in the text node
-      textContent->SetText(mText.Elements(), mText.Length(), false, EmptyTaint);
+      textContent->SetText(mText.Elements(), mText.Length(), false,
+                           mTaintOfText);
       mText.ClearAndRetainStorage();
+      mTaintOfText.clear();
 
       // Add text to its parent
       rv = AddContentAsLeaf(textContent);
@@ -1170,7 +1174,9 @@ nsXMLContentSink::HandleComment(const char16_t* aName) {
   FlushText();
 
   RefPtr<Comment> comment = new (mNodeInfoManager) Comment(mNodeInfoManager);
-  comment->SetText(nsDependentString(aName), false);
+  nsDependentString text(aName);
+  text.AssignTaint(TaintOfText());
+  comment->SetText(text, false);
   nsresult rv = AddContentAsLeaf(comment);
   DidAddContent();
 
@@ -1182,15 +1188,14 @@ nsXMLContentSink::HandleCDataSection(const char16_t* aData, uint32_t aLength) {
   // XSLT doesn't differentiate between text and cdata and wants adjacent
   // textnodes merged, so add as text.
   if (mXSLTProcessor) {
-    return AddText(Span(aData, aLength));
+    return AddText(Span(aData, aLength), TaintOfText());
   }
 
   FlushText();
 
   RefPtr<CDATASection> cdata =
     new (mNodeInfoManager) CDATASection(mNodeInfoManager);
-  // Foxhound: here and above, no taint available..
-  cdata->SetText(aData, aLength, false, EmptyTaint);
+  cdata->SetText(aData, aLength, false, TaintOfText());
   nsresult rv = AddContentAsLeaf(cdata);
   DidAddContent();
 
@@ -1225,16 +1230,17 @@ nsXMLContentSink::HandleDoctypeDecl(const nsAString& aSubset,
 
 NS_IMETHODIMP
 nsXMLContentSink::HandleCharacterData(const char16_t* aData, uint32_t aLength) {
-  return HandleCharacterData(aData, aLength, true);
+  return HandleCharacterData(aData, aLength, true, TaintOfText());
 }
 
 nsresult nsXMLContentSink::HandleCharacterData(const char16_t* aData,
                                                uint32_t aLength,
-                                               bool aInterruptable) {
+                                               bool aInterruptable,
+                                               const StringTaint& aTaint) {
   nsresult rv = NS_OK;
   if (aData && mState != eXMLContentSinkState_InProlog &&
       mState != eXMLContentSinkState_InEpilog) {
-    rv = AddText(Span(aData, aLength));
+    rv = AddText(Span(aData, aLength), aTaint);
   }
   return aInterruptable && NS_SUCCEEDED(rv) ? DidProcessATokenImpl() : rv;
 }
@@ -1245,7 +1251,8 @@ nsXMLContentSink::HandleProcessingInstruction(const char16_t* aTarget,
   FlushText();
 
   const nsDependentString target(aTarget);
-  const nsDependentString data(aData);
+  nsDependentString data(aData);
+  data.AssignTaint(TaintOfText());
 
   RefPtr<ProcessingInstruction> node =
       NS_NewXMLProcessingInstruction(mNodeInfoManager, target, data);
@@ -1339,6 +1346,10 @@ nsXMLContentSink::ReportError(const char16_t* aErrorText,
   // The expat driver should report the error.  We're just cleaning up the mess.
   *_retval = true;
 
+  // It is that of the source text, not of the attributes and texts below.
+  const SafeStringTaint taint = TaintOfText().safeCopy();
+  mTaint = nullptr;
+
   mPrettyPrintXML = false;
 
   mState = eXMLContentSinkState_InProlog;
@@ -1358,6 +1369,7 @@ nsXMLContentSink::ReportError(const char16_t* aErrorText,
 
   // Clear any buffered-up text we have.
   mText.ClearAndRetainStorage();
+  mTaintOfText.clear();
 
   if (mXSLTProcessor) {
     // Get rid of the XSLT processor.
@@ -1392,7 +1404,8 @@ nsXMLContentSink::ReportError(const char16_t* aErrorText,
   rv = HandleStartElement(parsererror.get(), dirAttr, 0, 2, 0);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  rv = HandleCharacterData(aErrorText, NS_strlen(aErrorText), false);
+  rv =
+      HandleCharacterData(aErrorText, NS_strlen(aErrorText), false, EmptyTaint);
   NS_ENSURE_SUCCESS(rv, rv);
 
   nsAutoString sourcetext(errorNs);
@@ -1403,7 +1416,7 @@ nsXMLContentSink::ReportError(const char16_t* aErrorText,
   rv = HandleStartElement(sourcetext.get(), noAtts, 0, (uint32_t)-1, 0);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  rv = HandleCharacterData(aSourceText, NS_strlen(aSourceText), false);
+  rv = HandleCharacterData(aSourceText, NS_strlen(aSourceText), false, taint);
   NS_ENSURE_SUCCESS(rv, rv);
 
   rv = HandleEndElement(sourcetext.get(), false);
@@ -1417,25 +1430,39 @@ nsXMLContentSink::ReportError(const char16_t* aErrorText,
   return NS_OK;
 }
 
+void nsXMLContentSink::SetTaint(const nsTArray<SafeStringTaint>* aTaint) {
+  mTaint = aTaint;
+}
+
 nsresult nsXMLContentSink::AddAttributes(const char16_t** aAtts,
                                          Element* aContent) {
+  // Foxhound: a report runs code of the page, which must not happen within the
+  // parser. No sink reports from here in HTML either. An element that comes into
+  // a document of the page is reported then.
+  AutoSuppressParserAttrSinks suppressSinks(true);
+
   // Add tag attributes to the content attributes
   RefPtr<nsAtom> prefix, localName;
-  while (*aAtts) {
+  for (size_t i = 0; *aAtts; i++) {
     int32_t nameSpaceID;
     nsContentUtils::SplitExpatName(aAtts[0], getter_AddRefs(prefix),
                                    getter_AddRefs(localName), &nameSpaceID);
 
     // Add attribute to content
-    aContent->SetAttr(nameSpaceID, localName, prefix,
-                      nsDependentString(aAtts[1]), false);
+    nsDependentString value(aAtts[1]);
+    if (mTaint) {
+      value.AssignTaint(mTaint->ElementAt(i));
+    }
+    aContent->SetAttr(nameSpaceID, localName, prefix, value, false);
     aAtts += 2;
   }
 
   return NS_OK;
 }
 
-nsresult nsXMLContentSink::AddText(mozilla::Span<const char16_t> aNewText) {
+nsresult nsXMLContentSink::AddText(mozilla::Span<const char16_t> aNewText,
+                                   const StringTaint& aTaint) {
+  uint32_t copied = 0;
   // Copy data from string into our buffer; flush buffer when it fills up.
   while (!aNewText.IsEmpty()) {
     size_t spaceRemaining = mText.Capacity() - mText.Length();
@@ -1450,8 +1477,11 @@ nsresult nsXMLContentSink::AddText(mozilla::Span<const char16_t> aNewText) {
 
     size_t numCharsToCopy = std::min(spaceRemaining, aNewText.Length());
     const auto [newText1, newText2] = aNewText.SplitAt(numCharsToCopy);
+    mTaintOfText.concat(aTaint.safeSubTaint(copied, copied + numCharsToCopy),
+                        mText.Length());
     mText.AppendElements(newText1);
     aNewText = newText2;
+    copied += numCharsToCopy;
   }
 
   return NS_OK;

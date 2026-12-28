@@ -5,6 +5,7 @@
 #include "nsExpatDriver.h"
 #include "mozilla/fallible.h"
 #include "nsCOMPtr.h"
+#include "nsExpatTaint.h"
 #include "CParserContext.h"
 #include "nsIExpatSink.h"
 #include "nsIContentSink.h"
@@ -28,6 +29,7 @@
 #include "nsXPCOMCIDInternal.h"
 #include "nsUnicharInputStream.h"
 #include "nsContentUtils.h"
+#include "mozilla/AutoRestore.h"
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/NullPrincipal.h"
 #include "mozilla/RandomNum.h"
@@ -416,6 +418,41 @@ class MOZ_STACK_CLASS AllocAttrs {
 #undef NUM_STACK_SLOTS
 };
 
+Maybe<nsExpatTaint> nsExpatDriver::TaintedSource() {
+  if (MOZ_LIKELY(!mScanner || !mScanner->Taint().hasTaint())) {
+    return mozilla::Nothing();
+  }
+  if (const TaintFlow* whole = mScanner->WholeFlow()) {
+    return mozilla::Some(nsExpatTaint(*whole));
+  }
+  const XML_Index index = RLBOX_EXPAT_SAFE_MCALL(MOZ_XML_GetCurrentByteIndex,
+                                                 safe_unverified<XML_Index>);
+  return mozilla::Some(
+      nsExpatTaint(*mScanner, uint32_t(index) / sizeof(char16_t)));
+}
+
+template <typename F>
+nsresult nsExpatDriver::CallSink(const nsTArray<SafeStringTaint>& aTaint,
+                                 F&& aCall) {
+  if (aTaint.IsEmpty()) {
+    return aCall();
+  }
+  const nsCOMPtr<nsIExpatSink> sink = mSink;
+  sink->SetTaint(&aTaint);
+  const nsresult rv = aCall();
+  sink->SetTaint(nullptr);
+  return rv;
+}
+
+template <typename F>
+nsresult nsExpatDriver::CallSink(const StringTaint& aTaint, F&& aCall) {
+  nsTArray<SafeStringTaint> taint;
+  if (aTaint.hasTaint()) {
+    taint.AppendElement(aTaint);
+  }
+  return CallSink(taint, aCall);
+}
+
 /* static */
 void nsExpatDriver::HandleStartElement(rlbox_sandbox_expat& aSandbox,
                                        tainted_expat<void*> /* aUserData */,
@@ -477,12 +514,18 @@ void nsExpatDriver::HandleStartElement(rlbox_sandbox_expat& aSandbox,
       return;
     }
 
-    nsresult rv = self->mSink->HandleStartElement(
-        name, attrs, attrArrayLength,
-        RLBOX_EXPAT_SAFE_CALL(MOZ_XML_GetCurrentLineNumber,
-                              safe_unverified<XML_Size>),
-        RLBOX_EXPAT_SAFE_CALL(MOZ_XML_GetCurrentColumnNumber,
-                              safe_unverified<XML_Size>));
+    nsTArray<SafeStringTaint> taint;
+    if (const auto source = self->TaintedSource()) {
+      taint = source->OfAttributes(attrs, attrArrayLength / 2);
+    }
+    nsresult rv = self->CallSink(taint, [&] {
+      return self->mSink->HandleStartElement(
+          name, attrs, attrArrayLength,
+          RLBOX_EXPAT_SAFE_CALL(MOZ_XML_GetCurrentLineNumber,
+                                safe_unverified<XML_Size>),
+          RLBOX_EXPAT_SAFE_CALL(MOZ_XML_GetCurrentColumnNumber,
+                                safe_unverified<XML_Size>));
+    });
     self->MaybeStopParser(rv);
   }
 }
@@ -567,12 +610,19 @@ nsresult nsExpatDriver::HandleCharacterData(const char16_t* aValue,
                                             const uint32_t aLength) {
   NS_ASSERTION(mSink, "content sink not found!");
 
+  SafeStringTaint taint;
+  if (const auto source = TaintedSource()) {
+    taint = source->OfCharacters(aValue, aLength, mInCData);
+  }
   if (mInCData) {
+    const uint32_t length = mCDataText.Length();
     if (!mCDataText.Append(aValue, aLength, fallible)) {
       MaybeStopParser(NS_ERROR_OUT_OF_MEMORY);
     }
+    mCDataText.Taint().concat(taint, length);
   } else if (mSink) {
-    nsresult rv = mSink->HandleCharacterData(aValue, aLength);
+    nsresult rv = CallSink(
+        taint, [&] { return mSink->HandleCharacterData(aValue, aLength); });
     MaybeStopParser(rv);
   }
 
@@ -592,7 +642,11 @@ nsresult nsExpatDriver::HandleComment(const char16_t* aValue) {
     mInternalSubset.Append(aValue);
     mInternalSubset.AppendLiteral("-->");
   } else if (mSink) {
-    nsresult rv = mSink->HandleComment(aValue);
+    SafeStringTaint taint;
+    if (const auto source = TaintedSource()) {
+      taint = source->OfComment(aValue);
+    }
+    nsresult rv = CallSink(taint, [&] { return mSink->HandleComment(aValue); });
     MaybeStopParser(rv);
   }
 
@@ -616,7 +670,13 @@ nsresult nsExpatDriver::HandleProcessingInstruction(const char16_t* aTarget,
     mInternalSubset.Append(aData);
     mInternalSubset.AppendLiteral("?>");
   } else if (mSink) {
-    nsresult rv = mSink->HandleProcessingInstruction(aTarget, aData);
+    SafeStringTaint taint;
+    if (const auto source = TaintedSource()) {
+      taint = source->OfInstruction(aData);
+    }
+    nsresult rv = CallSink(taint, [&] {
+      return mSink->HandleProcessingInstruction(aTarget, aData);
+    });
     MaybeStopParser(rv);
   }
 
@@ -670,8 +730,9 @@ nsresult nsExpatDriver::HandleEndCdataSection() {
 
   mInCData = false;
   if (mSink) {
-    nsresult rv =
-        mSink->HandleCDataSection(mCDataText.get(), mCDataText.Length());
+    nsresult rv = CallSink(mCDataText.Taint(), [&] {
+      return mSink->HandleCDataSection(mCDataText.get(), mCDataText.Length());
+    });
     MaybeStopParser(rv);
   }
   mCDataText.Truncate();
@@ -1141,8 +1202,10 @@ nsresult nsExpatDriver::HandleError() {
 
   // mSink might be null here if our parser was terminated.
   if (mSink && shouldReportError) {
-    rv = mSink->ReportError(errorText.get(), sourceText.get(), serr,
-                            &shouldReportError);
+    rv = CallSink(sourceText.Taint(), [&] {
+      return mSink->ReportError(errorText.get(), sourceText.get(), serr,
+                                &shouldReportError);
+    });
     if (NS_FAILED(rv)) {
       shouldReportError = true;
     }
@@ -1275,6 +1338,9 @@ void nsExpatDriver::ParseChunk(const char16_t* aBuffer, uint32_t aLength,
 }
 
 nsresult nsExpatDriver::ResumeParse(nsScanner& aScanner, bool aIsFinalChunk) {
+  mozilla::AutoRestore<const nsScanner*> restoreScanner(mScanner);
+  mScanner = &aScanner;
+
   // We keep the scanner pointing to the position where Expat will start
   // parsing.
   nsScannerIterator currentExpatPosition;
@@ -1398,6 +1464,8 @@ nsresult nsExpatDriver::ResumeParse(nsScanner& aScanner, bool aIsFinalChunk) {
 
         // Look for the next newline after the last one we consumed
         nsScannerIterator lastLine = currentExpatPosition;
+        const uint32_t startOfLine =
+            aScanner.IndexOf(currentExpatPosition) - mLastLine.Length();
         while (lastLine != end) {
           length = uint32_t(lastLine.size_forward());
           uint32_t endOffset = 0;
@@ -1414,6 +1482,9 @@ nsresult nsExpatDriver::ResumeParse(nsScanner& aScanner, bool aIsFinalChunk) {
 
           lastLine.advance(length);
         }
+        // Foxhound: the document of an error shows the line.
+        mLastLine.AssignTaint(aScanner.Taint().safeSubTaint(
+            startOfLine, startOfLine + mLastLine.Length()));
 
         HandleError();
       }

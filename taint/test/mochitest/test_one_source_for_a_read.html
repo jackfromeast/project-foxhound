@@ -1,0 +1,153 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a read of the page is one source</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A value that the browser fetches from an attribute for itself is no read of the
+      // page. The source is what the page has read, once. An input that is in the text
+      // already stays.
+
+      const input = text => String.tainted(text, "location.hash");
+      const make = (tag, attributes = {}, ...children) => {
+        const element = document.createElement(tag);
+        for (const [name, value] of Object.entries(attributes)) {
+          element.setAttribute(name, value);
+        }
+        element.append(...children);
+        return element;
+      };
+      // Each part with a mark, and the names of its steps from the first on.
+      const flowsOf = text => text.taint.map(({begin, end, flow}) =>
+        `${text.slice(begin, end)}: ${flow.map(({operation}) => operation).filter(name => name !== "function").reverse().join(" > ")}`).join(" | ");
+
+      add_task(async function test_controls() {
+        for (const [name, source, element] of [
+          ["a text field", "input.value", value => Object.assign(make("input"), {value})],
+          ["a text field with an attribute", "input.value", value => make("input", {value})],
+          ["a hidden field", "input.value", value => make("input", {type: "hidden", value})],
+          ["a button", "input.value", value => make("input", {type: "submit", value})],
+          ["a checkbox", "input.value", value => make("input", {type: "checkbox", value})],
+          ["a text area", "textarea.value", value => Object.assign(make("textarea"), {value})],
+          ["a text area with a text", "textarea.value", value => make("textarea", {}, value)],
+          ["a list", "select.value", value => make("select", {}, make("option", {value}, "own"))],
+        ]) {
+          is(flowsOf(element("fxpage").value), `fxpage: ${source}`, `${name}: a text of the page`);
+          is(flowsOf(element(input("fxinput")).value), `fxinput: location.hash > ${source}`, `${name}: an input`);
+          is(flowsOf(element(`own ${input("fxinput")}`).value), `own : ${source} | fxinput: location.hash > concat > ${source}`,
+             `${name}: an input behind a text`);
+          is(element("").value.taint.length, 0, `${name}: empty`);
+        }
+        is(make("input", {type: "checkbox"}).value, "on", "a checkbox without a value");
+        is(make("input", {type: "checkbox"}).value.taint.length, 0, "has no mark");
+        is(make("select", {}, make("option", {}, "text")).value, "text", "an option without a value");
+        is(flowsOf(make("select", {}, make("option", {}, input("fxinput"))).value), "fxinput: location.hash", "keeps an input");
+      });
+
+      // The browser reads the value of a field to change it or to hand it on.
+      add_task(async function test_what_the_browser_moves() {
+        for (const [tag, source] of [["input", "input.value"], ["textarea", "textarea.value"]]) {
+          const field = () => Object.assign(make(tag), {value: input("fxinput")});
+          const once = `fxinput: location.hash > ${source}`;
+          is(flowsOf(field().cloneNode(true).value), once, `${tag}: a clone`);
+          const changed = field();
+          changed.setRangeText("own", 7, 7);
+          is(changed.value, "fxinputown", `${tag}: setRangeText()`);
+          is(flowsOf(changed.value.slice(0, 7)).split(source).length, 2, `${tag}: is one source: ${flowsOf(changed.value)}`);
+          const form = make("form", {}, field());
+          form.firstChild.defaultValue = input("fxreset");
+          form.reset();
+          is(flowsOf(form.firstChild.value), `fxreset: location.hash > ${source}`, `${tag}: after a reset`);
+        }
+        const typed = Object.assign(make("input"), {value: input("fxinput")});
+        typed.type = "hidden";
+        is(flowsOf(typed.value), "fxinput: location.hash > input.value", "a text field that is hidden now");
+        typed.type = "text";
+        is(flowsOf(typed.value), "fxinput: location.hash > input.value", "and a text field again");
+      });
+
+      add_task(async function test_what_the_page_reads_itself() {
+        is(flowsOf(make("option", {value: "fxpage"}).value), "fxpage: element.attribute", "option.value");
+        is(flowsOf(make("p", {title: "fxpage"}).title), "fxpage: element.attribute", "title");
+        is(flowsOf(make("iframe", {name: "fxpage"}).name), "fxpage: element.attribute", "the name of a frame");
+        is(flowsOf(make("input", {name: "fxpage"}).name), "fxpage: element.attribute", "the name of a field");
+        is(flowsOf(make("input", {value: "fxpage"}).defaultValue).includes("element.attribute"), true, "defaultValue");
+      });
+
+      // The page has found the element by an input.
+      add_task(async function test_an_element_that_an_input_chose() {
+        for (const [name, element] of Object.entries({
+          "input.value": make("input", {id: "fxchosen", value: "fxpage"}),
+          "textarea.value": make("textarea", {id: "fxchosen"}, "fxpage"),
+          "select.value": make("select", {id: "fxchosen"}, make("option", {value: "fxpage"}, "own")),
+        })) {
+          document.body.appendChild(element);
+          const flows = flowsOf(document.getElementById(input("fxchosen")).value);
+          ok(flows.includes("location.hash") && flows.includes("document.getElementById"), `${name}: ${flows}`);
+          is(flows.split(name).length, 2, `${name}: once`);
+          is(flows.includes("element.attribute"), false, `${name}: no attribute`);
+          element.remove();
+        }
+      });
+
+      add_task(async function test_a_form() {
+        const form = make("form", {}, make("input", {name: "field", value: input("fxinput")}),
+                          make("textarea", {name: "area"}, input("fxarea")),
+                          make("select", {name: "list", multiple: ""}, make("option", {value: input("fxone"), selected: ""}, "own"),
+                               make("option", {value: "fxtwo", selected: ""}, "own"), make("option", {selected: ""}, input("fxtext"))));
+        document.body.appendChild(form);
+        const data = new FormData(form);
+        is(flowsOf(data.get("field")), "fxinput: location.hash > input.value", "FormData, a field");
+        is(flowsOf(data.get("area")), "fxarea: location.hash > textarea.value", "FormData, a text area");
+        is(data.getAll("list").map(flowsOf).join(), "fxone: location.hash > select.value,fxtwo: select.value,fxtext: location.hash", "FormData, a list");
+        form.remove();
+      });
+
+      const frameOf = (name, prepare = () => {}) => {
+        const frame = make("iframe", {src: "frame.html"});
+        frame.setAttribute("name", name);
+        prepare(frame);
+        const loaded = new Promise(resolve => { frame.onload = () => resolve(frame.contentWindow); });
+        document.body.appendChild(frame);
+        return loaded;
+      };
+
+      add_task(async function test_name_of_a_window() {
+        for (const [what, value, expected] of [
+          ["a text of the page", "fxpage", "fxpage: window.name"],
+          ["an input", input("fxinput"), "fxinput: location.hash > window.name"],
+          ["an input behind a text", `own${input("fxinput")}`, "own: window.name | fxinput: location.hash > concat > window.name"],
+        ]) {
+          const win = await frameOf(value);
+          is(flowsOf(win.eval("window.name")), expected, `${what}: the frame reads its name`);
+          is(flowsOf(win.name), expected, `${what}: its parent does`);
+          win.frameElement.name = value;
+          is(flowsOf(win.name), expected, `${what}: after a change of the attribute`);
+          win.name = value;
+          is(flowsOf(win.name), expected, `${what}: after a write by a script`);
+          win.frameElement.remove();
+        }
+      });
+
+      add_task(async function test_storage() {
+        const win = await frameOf("writer");
+        localStorage.setItem("fxkey", "fxold");
+        const heard = new Promise(resolve => addEventListener("storage", resolve, {once: true}));
+        win.localStorage.setItem("fxkey", "fxnew");
+        const event = await heard;
+        for (const part of ["key", "oldValue", "newValue", "url"]) {
+          const steps = event[part].taint.map(({flow}) => flow.filter(({operation}) => operation === "StorageEvent").length);
+          ok(steps.length > 0 && steps.every(count => count === 1), `${part} is one source: ${flowsOf(event[part])}`);
+        }
+        const own = new StorageEvent("storage", {newValue: input("fxinput")});
+        is(flowsOf(own.newValue), "fxinput: location.hash > StorageEvent", "an event of the page");
+        is(own.oldValue, null, "a part that is not there");
+        localStorage.clear();
+        win.frameElement.remove();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

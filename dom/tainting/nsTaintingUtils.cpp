@@ -119,6 +119,7 @@ constexpr TaintPref kSourcePrefs[] = {
     {"location.protocol", StaticPrefs::tainting_source_location_protocol},
     {"location.search", StaticPrefs::tainting_source_location_search},
     {"script.innerHTML", StaticPrefs::tainting_source_script_innerHTML},
+    {"select.value", StaticPrefs::tainting_source_element_attribute},
     {"server.reflection", StaticPrefs::tainting_source_server_reflection},
     {"sessionStorage.getItem", StaticPrefs::tainting_source_sessionStorage_getItem},
     {"textarea.value", StaticPrefs::tainting_source_textarea_value},
@@ -839,6 +840,15 @@ nsresult MarkTaintSourceElement(mozilla::dom::DOMString &str, const char* name, 
     return MarkTaintSource(str, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, node));
   }
   return NS_OK;
+}
+
+void MarkTaintSourceValue(nsAString& aValue, const char* aName,
+                          const Element& aElement) {
+  if (!aValue.IsEmpty()) {
+    aValue.Taint().overlay(0, aValue.Length(),
+                           aElement.GetSelectorTaintFlow());
+    MarkTaintSourceElement(aValue, aName, &aElement);
+  }
 }
 
 nsresult MarkTaintSourceAttribute(nsAString &str, const char* name, const mozilla::dom::Element* element,

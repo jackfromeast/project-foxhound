@@ -1770,6 +1770,12 @@ void HTMLInputElement::GetValueInternal(nsAString& aValue,
                                         CallerType aCallerType) const {
   if (mType != FormControlType::InputFile) {
     GetNonFileValueInternal(aValue);
+    // Foxhound: input.value source, but for the "on" of a checkbox and for the
+    // types whose value the browser makes, such as a color.
+    if (GetValueMode() == VALUE_MODE_VALUE ? IsSingleLineTextControl(false)
+                                           : HasAttr(nsGkAtoms::value)) {
+      MarkTaintSourceValue(aValue, "input.value", *this);
+    }
     return;
   }
 
@@ -1800,7 +1806,6 @@ void HTMLInputElement::GetNonFileValueInternal(nsAString& aValue) const {
       if (IsSingleLineTextControl(false)) {
         if (mInputData.mState) {
           mInputData.mState->GetValue(aValue, /* aForDisplay = */ false);
-          Element::SetTaintSourceGetAttr(nsGkAtoms::value, aValue);
         } else {
           // Value hasn't been set yet.
           aValue.Truncate();
@@ -1818,12 +1823,12 @@ void HTMLInputElement::GetNonFileValueInternal(nsAString& aValue) const {
 
     case VALUE_MODE_DEFAULT:
       // Treat defaultValue as value.
-      GetAttr(nsGkAtoms::value, aValue);
+      GetAttr(nsGkAtoms::value, aValue, /* doTainting = */ false);
       return;
 
     case VALUE_MODE_DEFAULT_ON:
       // Treat default value as value and returns "on" if no value.
-      if (!GetAttr(nsGkAtoms::value, aValue)) {
+      if (!GetAttr(nsGkAtoms::value, aValue, /* doTainting = */ false)) {
         aValue.AssignLiteral("on");
       }
       return;
@@ -4735,9 +4740,11 @@ void HTMLInputElement::HandleTypeChange(FormControlType aNewType,
   const ValueModeType oldValueMode = GetValueMode();
   nsAutoString oldValue;
   if (oldValueMode == VALUE_MODE_VALUE) {
-    // Doesn't matter what caller type we pass here, since we know we're not a
-    // file input anyway.
-    GetValue(oldValue, CallerType::NonSystem);
+    // Foxhound: as GetValue, but without the source of a read.
+    GetNonFileValueInternal(oldValue);
+    if (SanitizesOnValueGetter()) {
+      SanitizeValue(oldValue, SanitizationKind::ForValueGetter);
+    }
   }
 
   const bool wasTextControl = IsSingleLineTextControl(false, oldType);
@@ -4808,7 +4815,7 @@ void HTMLInputElement::HandleTypeChange(FormControlType aNewType,
         //    one, or the empty string otherwise, and then set the control's
         //    dirty value flag to false.
         nsAutoString value;
-        GetAttr(nsGkAtoms::value, value);
+        GetAttr(nsGkAtoms::value, value, /* doTainting = */ false);
         SetValueInternal(value, options);
         SetValueChanged(false);
       } else if (mValueChanged) {
@@ -6119,7 +6126,7 @@ nsresult HTMLInputElement::SetDefaultValueAsValue() {
   // The element has a content attribute value different from it's value when
   // it's in the value mode value.
   nsAutoString resetVal;
-  GetDefaultValue(resetVal);
+  GetAttr(nsGkAtoms::value, resetVal, /* doTainting = */ false);
 
   // SetValueInternal is going to sanitize the value.
   // TODO(mbrodesser): sanitizing will only happen if `mDoneCreating` is true.
@@ -7194,7 +7201,7 @@ void HTMLInputElement::GetDefaultValueFromContent(nsAString& aValue,
   if (!GetEditorState()) {
     return;
   }
-  GetDefaultValue(aValue);
+  GetAttr(nsGkAtoms::value, aValue, /* doTainting = */ false);
   // This is called by the frame to show the value.
   // We have to sanitize it when needed.
   // FIXME: Do we want to sanitize even when aForDisplay is false?

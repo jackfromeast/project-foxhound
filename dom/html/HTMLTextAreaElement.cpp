@@ -160,14 +160,14 @@ void HTMLTextAreaElement::GetType(nsAString& aType) {
 
 void HTMLTextAreaElement::GetValue(nsAString& aValue) {
   GetValueInternal(aValue);
-  Element::SetTaintSourceGetAttr(nsGkAtoms::value, aValue);
+  // Foxhound: textarea.value source
+  MarkTaintSourceValue(aValue, "textarea.value", *this);
   MOZ_ASSERT(aValue.FindChar(static_cast<char16_t>('\r')) == -1);
 }
 
 void HTMLTextAreaElement::GetValueInternal(nsAString& aValue) const {
   MOZ_ASSERT(mState);
   mState->GetValue(aValue, /* aForDisplay = */ true);
-  MarkTaintSourceElement(aValue, "textarea.value", this);
 }
 
 void HTMLTextAreaElement::SetTaintSourceGetAttr(const nsAString& aName, nsAString& aResult) const {
@@ -629,7 +629,7 @@ HTMLTextAreaElement::SubmitNamesValues(FormData* aFormData) {
 
   // Get the value
   nsAutoString value;
-  GetValueInternal(value);
+  GetValue(value);
   if (WrapValue(*this) == Wrap::Hard) {
     if (auto cols = GetWrapCols(); cols > 0) {
       int32_t flags = nsIDocumentEncoder::OutputLFLineBreak |

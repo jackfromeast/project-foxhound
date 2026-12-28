@@ -90,6 +90,12 @@ nsresult MarkTaintSource(mozilla::dom::DOMString &str, const char* name, const n
 
 nsresult MarkTaintSourceElement(mozilla::dom::DOMString &str, const char* name, const nsINode* node);
 
+// Foxhound: the value of a control that the page reads, with the flow by which
+// it has found the element, as MarkTaintSourceAttribute for an attribute. What
+// the browser fetches for itself has no source, else one read tells several.
+void MarkTaintSourceValue(nsAString& aValue, const char* aName,
+                          const mozilla::dom::Element& aElement);
+
 // Foxhound: Add taint source information to a string
 nsresult MarkTaintSourceAttribute(nsAString &str, const char* name, const mozilla::dom::Element* node,
                                   const nsAString &attr);

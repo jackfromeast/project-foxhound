@@ -44,6 +44,7 @@
 #include "nsIFrame.h"
 #include "nsLayoutUtils.h"
 #include "nsListControlFrame.h"
+#include "nsTaintingUtils.h"
 
 #ifdef ACCESSIBILITY
 #  include "nsAccessibilityService.h"
@@ -813,7 +814,16 @@ void HTMLSelectElement::GetValue(nsAString& aValue) const {
     return;
   }
 
-  option->GetValue(aValue);
+  GetValueOf(*option, aValue);
+}
+
+void HTMLSelectElement::GetValueOf(HTMLOptionElement& aOption,
+                                   nsAString& aValue) const {
+  if (aOption.GetAttr(nsGkAtoms::value, aValue, /* doTainting = */ false)) {
+    MarkTaintSourceValue(aValue, "select.value", *this);
+  } else {
+    aOption.GetText(aValue);
+  }
 }
 
 // https://html.spec.whatwg.org/#dom-select-value
@@ -1309,7 +1319,7 @@ HTMLSelectElement::SubmitNamesValues(FormData* aFormData) {
     }
 
     nsString value;
-    option->GetValue(value);
+    GetValueOf(*option, value);
 
     aFormData->AddNameValuePair(name, value);
   }

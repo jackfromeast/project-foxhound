@@ -81,6 +81,8 @@ A text of a page or of a document takes only ranges that are places in it: each 
 
 ## What a flow leaves out
 
+What the browser fetches for itself is no read of the page and gets no source. `window.name` of a frame has the source `window.name`, although the browser took the name from an attribute, and `input.value`, `textarea.value` and `select.value` have only their own. A mark that the text has already stays. `element.attribute` is the source of what the page reads from an attribute, by `getAttribute()` or a property such as `title`.
+
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces.
 
 So a flow keeps four rounds of a step that only moves text. The fourth node has `repeats: true`, which says that the step ran four times or more. Further rounds add no node, and their operands are not kept. The operations that only move text are `concat`, `slice`, `split`, `substr`, `substring`, `Array.join` and the `function` nodes of calls.

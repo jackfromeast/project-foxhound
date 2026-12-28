@@ -12,6 +12,7 @@ EXPORTS += [
 EXPORTS.mozilla.dom += [
     "InputReflection.h",
     "InputReport.h",
+    "InsertionSink.h",
     "ReflectionCandidates.h",
     "ReflectionChannel.h",
     "ReflectionData.h",
@@ -26,6 +27,7 @@ EXPORTS.mozilla.dom += [
 
 UNIFIED_SOURCES += [
     "InputReport.cpp",
+    "InsertionSink.cpp",
     "nsTaintingUtils.cpp",
     "StyleTaint.cpp",
     "TaintedBytes.cpp",

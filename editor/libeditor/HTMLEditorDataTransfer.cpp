@@ -43,6 +43,7 @@
 #include "mozilla/OwningNonNull.h"
 #include "mozilla/Preferences.h"
 #include "mozilla/Result.h"
+#include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_editor.h"
 #include "mozilla/TextComposition.h"
 #include "nsAString.h"
@@ -82,6 +83,7 @@
 #include "nsString.h"
 #include "nsStringFwd.h"
 #include "nsStringIterator.h"
+#include "nsTaintingUtils.h"
 #include "nsTextNode.h"
 #include "nsTreeSanitizer.h"
 #include "nsXPCOM.h"
@@ -707,6 +709,20 @@ Result<EditActionResult, nsresult> HTMLEditor::HTMLWithContextInserter::Run(
         "failed");
     return Err(rv);
   }
+
+  // Foxhound: the sink of the command reports the markup, so what the page gets
+  // of it is told. The rest stays in the document of the fragment.
+  nsTArray<nsCOMPtr<nsINode>> toldNodes;
+  if (mHTMLEditor.GetEditAction() == EditAction::eInsertHTML &&
+      NeedsTaintSinkCheck(aInputString) &&
+      IsTaintSinkActive("document.execCommand")) {
+    CollectRunOrLoadTaint(*fragmentAsNode, toldNodes);
+  }
+  const auto markToldNodes = MakeScopeExit([&]() {
+    for (nsINode* node : toldNodes) {
+      MarkTaintReported(*node);
+    }
+  });
 
   // we need to recalculate various things based on potentially new offsets
   // this is work to be completed at a later date (probably by jfrancis)

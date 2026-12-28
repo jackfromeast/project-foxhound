@@ -17,6 +17,7 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/RangeUtils.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/ToString.h"
 #include "mozilla/dom/CharacterData.h"
 #include "mozilla/dom/ChildIterator.h"
@@ -25,6 +26,7 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/DocumentFragment.h"
 #include "mozilla/dom/DocumentType.h"
+#include "mozilla/dom/InsertionSink.h"
 #include "mozilla/dom/InspectorFontFace.h"
 #include "mozilla/dom/NodeList.h"
 #include "mozilla/dom/RangeBinding.h"
@@ -2417,6 +2419,18 @@ already_AddRefed<nsRange> nsRange::CloneRange() const {
 }
 
 void nsRange::InsertNode(nsINode& aNode, ErrorResult& aRv) {
+  if (!IsPositioned()) {
+    InsertNodeInternal(aNode, aRv);
+    return;
+  }
+  InsertionSink sink("Range.insertNode",
+                     StaticPrefs::tainting_sink_Range_insertNode, aNode,
+                     *GetStartContainer());
+  InsertNodeInternal(aNode, aRv);
+  sink.Report(aRv);
+}
+
+void nsRange::InsertNodeInternal(nsINode& aNode, ErrorResult& aRv) {
   if (!CanAccess(aNode)) {
     aRv.Throw(NS_ERROR_DOM_SECURITY_ERR);
     return;
@@ -2552,6 +2566,10 @@ void nsRange::SurroundContents(nsINode& aNewParent, ErrorResult& aRv) {
     return;
   }
 
+  InsertionSink sink("Range.surroundContents",
+                     StaticPrefs::tainting_sink_Range_surroundContents,
+                     aNewParent, *mStart.GetContainer());
+
   // Extract the contents within the range.
 
   RefPtr<DocumentFragment> docFrag = ExtractContents(aRv);
@@ -2591,7 +2609,7 @@ void nsRange::SurroundContents(nsINode& aNewParent, ErrorResult& aRv) {
 
   // Insert aNewParent at the range's start point.
 
-  InsertNode(aNewParent, aRv);
+  InsertNodeInternal(aNewParent, aRv);
   if (aRv.Failed()) {
     return;
   }
@@ -2605,6 +2623,7 @@ void nsRange::SurroundContents(nsINode& aNewParent, ErrorResult& aRv) {
   // Select aNewParent, and its contents.
 
   SelectNode(aNewParent, aRv);
+  sink.Report(aRv);
 }
 
 void nsRange::ToString(nsAString& aReturn, ErrorResult& aErr) {

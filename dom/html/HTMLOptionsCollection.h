@@ -52,13 +52,17 @@ class HTMLOptionsCollection final : public ContentList {
   nsresult GetOptionIndex(Element* aOption, int32_t aStartIndex, bool aForward,
                           int32_t* aIndex);
 
-  void Add(const HTMLOptionElementOrHTMLOptGroupElement& aElement,
-           const Nullable<HTMLElementOrLong>& aBefore, ErrorResult& aError);
+  MOZ_CAN_RUN_SCRIPT void Add(
+      const HTMLOptionElementOrHTMLOptGroupElement& aElement,
+      const Nullable<HTMLElementOrLong>& aBefore, ErrorResult& aError);
   void Remove(int32_t aIndex);
   int32_t SelectedIndex();
   void SetSelectedIndex(int32_t aSelectedIndex);
-  void IndexedSetter(uint32_t aIndex, HTMLOptionElement* aOption,
-                     ErrorResult& aError);
+  // Foxhound: it reports as Node.appendChild and replaceChild. The code that
+  // the bindings make for a write by an index is not marked as running script.
+  MOZ_CAN_RUN_SCRIPT_BOUNDARY void IndexedSetter(uint32_t aIndex,
+                                                 HTMLOptionElement* aOption,
+                                                 ErrorResult& aError);
   void SetLength(uint32_t aLength, ErrorResult& aError);
 };
 

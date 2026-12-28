@@ -1,0 +1,454 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the sinks of an editor and of a range</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // An editor parses markup, and a range inserts an element. Both make an input
+      // run as innerHTML and appendChild() do. What a sink of its own has told is not
+      // told again.
+
+      const input = text => String.tainted(text, "location.hash");
+      const answer = text => String.tainted(text, "fetch.text()");
+      const HTML = "<img src='/nothing' onerror='window.run(1)'><b id='inserted'>1</b>";
+      // The handler of the image in HTML.
+      const ran = win => new Promise(resolve => {
+        win.run = resolve;
+      });
+
+      // An empty frame tells this window, with and without input records.
+      function reportsOf(f) {
+        const reports = [];
+        const listener = ({detail}) => reports.push(detail);
+        addEventListener("__taintreport", listener);
+        f();
+        removeEventListener("__taintreport", listener);
+        return reports;
+      }
+      const sinksOf = f => reportsOf(f).map(({sink}) => sink).join();
+
+      // An editable element with its text selected.
+      function editor() {
+        const edit = document.body.appendChild(document.createElement("div"));
+        edit.contentEditable = "true";
+        edit.textContent = "own text";
+        edit.focus();
+        getSelection().selectAllChildren(edit);
+        return edit;
+      }
+      const run = (command, value, doc = document) => doc.execCommand(command, false, value);
+
+      add_task(async function test_insertHTML() {
+        for (const [name, mark] of [["an input", input], ["an answer of the server", answer]]) {
+          const edit = editor();
+          const handler = ran(window);
+          let done;
+          const reports = reportsOf(() => { done = run("insertHTML", mark(HTML)); });
+          is(reports.map(({sink}) => sink).join(), "document.execCommand", `${name}: one report`);
+          is(String(reports[0]?.str), HTML, `${name}: the markup`);
+          is(done, true, `${name}: the command`);
+          is(await handler, 1, `${name}: its handler ran`);
+          const inserted = edit.querySelector("#inserted");
+          is(sinksOf(() => { inserted.remove(); document.body.appendChild(inserted); }), "",
+             `${name}: what was inserted is not told again`);
+          edit.remove();
+        }
+        const edit = editor();
+        is(sinksOf(() => run("insertHTML", "<b>1</b>")), "", "markup of the page");
+        is(edit.querySelector("b")?.textContent, "1", "is inserted");
+        edit.remove();
+      });
+
+      add_task(async function test_a_command_that_does_nothing() {
+        getSelection().removeAllRanges();
+        document.activeElement?.blur();
+        let done;
+        is(sinksOf(() => { done = run("insertHTML", input(HTML)); }), "", "nothing is editable");
+        is(done, false, "the command says so");
+        const area = document.body.appendChild(document.createElement("textarea"));
+        area.focus();
+        is(sinksOf(() => { done = run("insertHTML", input(HTML)); }), "", "in a textarea");
+        is([done, area.value].join(), "false,", "which takes no markup");
+        area.remove();
+      });
+
+      add_task(async function test_designMode() {
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const {contentDocument: doc, contentWindow: win} = frame;
+        doc.designMode = "on";
+        doc.body.textContent = "own text";
+        frame.focus();
+        win.getSelection().selectAllChildren(doc.body);
+        const handler = ran(win);
+        is(sinksOf(() => run("insertHTML", input(HTML), doc)), "document.execCommand", "a document that is edited");
+        is(await handler, 1, "its handler ran");
+        frame.remove();
+      });
+
+      // The report comes when the command is through, and the page can do anything then.
+      add_task(async function test_changes_in_the_listener() {
+        for (const [name, change] of [
+          ["the editor is gone", edit => edit.remove()],
+          ["it is not editable any more", edit => { edit.contentEditable = "false"; }],
+          ["the page empties it", edit => { edit.textContent = ""; }],
+        ]) {
+          const edit = editor();
+          let content = "";
+          const listener = () => {
+            removeEventListener("__taintreport", listener);
+            content = edit.innerHTML;
+            change(edit);
+          };
+          addEventListener("__taintreport", listener);
+          is(run("insertHTML", input("<i>1</i>")), true, name);
+          is(content, "<i>1</i>", `${name}: what the listener sees`);
+          edit.remove();
+        }
+      });
+
+      // What the listener takes out can be gone when the call goes on. A synchronous
+      // request lets the browser clean up meanwhile.
+      add_task(async function test_nothing_is_left_after_the_report() {
+        const takeOut = {
+          "the frame": frame => frame.remove(),
+          "the document": (frame, doc) => { doc.open(); doc.close(); },
+          "the content": (frame, doc) => doc.body.replaceChildren(),
+        };
+        const calls = {
+          "insertHTML": doc => {
+            doc.designMode = "on";
+            doc.defaultView.getSelection().selectAllChildren(doc.body);
+            run("insertHTML", input("<b id=x>1</b>"), doc);
+          },
+          "createLink": doc => {
+            doc.designMode = "on";
+            doc.defaultView.getSelection().selectAllChildren(doc.body);
+            run("createLink", input("/x"), doc);
+          },
+          "insertNode()": doc => {
+            const range = doc.createRange();
+            range.selectNodeContents(doc.body);
+            range.insertNode(marked("b", doc));
+          },
+          "surroundContents()": doc => {
+            const range = doc.createRange();
+            range.selectNodeContents(doc.body.firstChild);
+            range.surroundContents(marked("b", doc));
+          },
+          "insertAdjacentElement()": doc => doc.body.firstChild.insertAdjacentElement("afterend", marked("b", doc)),
+        };
+        for (const [what, take] of Object.entries(takeOut)) {
+          for (const [name, call] of Object.entries(calls)) {
+            const frame = document.body.appendChild(document.createElement("iframe"));
+            const {contentDocument: doc} = frame;
+            doc.body.innerHTML = "<p>own <i>text</i></p>";
+            frame.focus();
+            let reports = 0;
+            const listener = () => {
+              if (reports++) {
+                return;
+              }
+              take(frame, doc);
+              for (let i = 0; i < 2; i++) {
+                SpecialPowers.forceGC?.();
+                SpecialPowers.forceCC?.();
+              }
+              const request = new XMLHttpRequest();
+              request.open("GET", "test_editing_sinks.html", false);
+              request.send();
+            };
+            addEventListener("__taintreport", listener);
+            // The call may fail then.
+            try { call(doc); } catch (e) { info(`${name}, ${what}: ${e.name}`); }
+            removeEventListener("__taintreport", listener);
+            is(reports, 1, `${name}, ${what} is gone`);
+            frame.remove();
+          }
+        }
+      });
+
+      add_task(async function test_what_the_command_did_not_insert() {
+        const edit = editor();
+        edit.innerHTML = "<b>own</b>text";
+        const own = edit.firstChild;
+        own.id = input("fxid");
+        getSelection().selectAllChildren(edit);
+        getSelection().collapseToEnd();
+        is(sinksOf(() => run("insertHTML", input(HTML))), "document.execCommand", "beside an attribute that nothing told");
+        is(edit.firstChild, own, "which stays");
+        is(sinksOf(() => { own.remove(); document.body.appendChild(own); }), "element.appendChild", "and is told later");
+        own.remove();
+        edit.remove();
+      });
+
+      // The editor sends the input event within the command, when the markup is in.
+      add_task(async function test_changes_in_the_input_event() {
+        for (const [name, change] of Object.entries({
+          "contentEditable is off": edit => { edit.contentEditable = "false"; },
+          "contentEditable is plaintext-only": edit => { edit.contentEditable = "plaintext-only"; },
+          "the editor is gone": edit => edit.remove(),
+          "the selection is elsewhere": () => getSelection().collapse(document.body, 0),
+          "there is no selection": () => getSelection().removeAllRanges(),
+          "the page empties the editor": edit => { edit.textContent = ""; },
+        })) {
+          const edit = editor();
+          let inserted = null;
+          edit.addEventListener("input", () => {
+            inserted = edit.querySelector("#inserted");
+            change(edit);
+          }, {once: true});
+          is(sinksOf(() => run("insertHTML", input("<b id=inserted>1</b>"))), "document.execCommand", `${name}: told once`);
+          is(inserted?.textContent, "1", `${name}: the markup was in`);
+          inserted.remove();
+          is(sinksOf(() => document.body.appendChild(inserted)), "", `${name}: and is not told again`);
+          inserted.remove();
+          edit.remove();
+        }
+
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const {contentDocument: doc} = frame;
+        doc.designMode = "on";
+        doc.body.textContent = "own text";
+        frame.focus();
+        doc.defaultView.getSelection().selectAllChildren(doc.body);
+        doc.addEventListener("input", () => { doc.designMode = "off"; }, {once: true});
+        is(sinksOf(() => run("insertHTML", input("<b id=inserted>1</b>"), doc)), "document.execCommand", "designMode is off");
+        ok(doc.getElementById("inserted"), "designMode is off: the markup is in");
+        doc.designMode = "on";
+        doc.defaultView.getSelection().collapse(doc, 0);
+        let inserted;
+        const sinks = sinksOf(() => { inserted = run("insertHTML", input("<b id=second>1</b>"), doc); });
+        is(sinks, doc.getElementById("second") ? "document.execCommand" : "", `a selection on the document: ${inserted}`);
+        frame.remove();
+      });
+
+      // Elements in an editor whose content nobody edits.
+      add_task(async function test_places_that_take_no_markup() {
+        for (const markup of ["<select><option>own</option></select>", "<textarea>own</textarea>", "<iframe>own</iframe>"]) {
+          const edit = editor();
+          edit.innerHTML = markup;
+          const place = edit.querySelector("option, textarea, iframe");
+          getSelection().collapse(place.firstChild ?? place, 0);
+          is(sinksOf(() => run("insertHTML", input("<b id=inserted>1</b>"))), "", `${place.localName}: nothing is told`);
+          is(edit.querySelector("#inserted"), null, `${place.localName}: nothing is in`);
+          edit.remove();
+        }
+      });
+
+      add_task(async function test_plain_text() {
+        const edit = editor();
+        edit.contentEditable = "plaintext-only";
+        edit.focus();
+        getSelection().selectAllChildren(edit);
+        is(sinksOf(() => run("insertHTML", input("<b>1</b>"))), "", "an element for plain text");
+        is(edit.innerHTML, "1", "takes no markup");
+        edit.remove();
+      });
+
+      add_task(async function test_nested_markup() {
+        const edit = editor();
+        edit.innerHTML = "<ul><li>own</li></ul>";
+        getSelection().selectAllChildren(edit.querySelector("li"));
+        is(sinksOf(() => run("insertHTML", input("<ul id=list><li id=item>1</li></ul>"))), "document.execCommand", "a list into a list");
+        const item = edit.querySelector("#item");
+        is(sinksOf(() => { item?.remove(); document.body.appendChild(item); }), "", "its item is told");
+        item.remove();
+        edit.remove();
+      });
+
+      add_task(async function test_other_commands() {
+        for (const [command, value, sink, markup] of [
+          ["createLink", "/x", "a.href", "<a href"],
+          ["insertImage", "/x", "img.src", "<img src"],
+          ["insertText", "text", "", "text"],
+          ["formatBlock", "h1", "", "<h1>"],
+          ["foreColor", "red", "", "own text"],
+          ["fontName", "own", "", "own text"],
+        ]) {
+          const edit = editor();
+          is(sinksOf(() => run(command, input(value))), sink, `${command}: told once, by the sink of its attribute`);
+          ok(edit.innerHTML.includes(markup), `${command}: ${edit.innerHTML}`);
+          edit.remove();
+        }
+        const edit = editor();
+        getSelection().collapse(edit.firstChild, 2);
+        const link = document.body.appendChild(document.createElement("p"));
+        is(sinksOf(() => { edit.innerHTML = "a<b>b</b>"; getSelection().selectAllChildren(edit); run("createLink", input("/x")); })
+           .split(",").every(sink => sink === "a.href"), true, "createLink over two texts");
+        edit.remove();
+        link.remove();
+      });
+
+      // Only events of the user insert something.
+      add_task(async function test_events_of_a_script() {
+        const edit = editor();
+        const data = new DataTransfer();
+        data.setData("text/html", input(HTML));
+        is(sinksOf(() => {
+          edit.dispatchEvent(new DragEvent("drop", {bubbles: true, cancelable: true, dataTransfer: data}));
+          edit.dispatchEvent(new ClipboardEvent("paste", {bubbles: true, cancelable: true, clipboardData: data}));
+        }), "", "drop and paste");
+        is(edit.innerHTML, "own text", "insert nothing");
+        edit.remove();
+      });
+
+      const marked = (tag = "b", doc = document) => {
+        const element = doc.createElement(tag);
+        element.id = input("fxid");
+        return element;
+      };
+      const selected = node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range;
+      };
+      const host = () => {
+        const parent = document.body.appendChild(document.createElement("div"));
+        parent.innerHTML = "<i>own</i>";
+        return parent;
+      };
+
+      add_task(async function test_insertions() {
+        for (const [sink, insert] of Object.entries({
+          "Range.insertNode": (parent, node) => selected(parent).insertNode(node),
+          "Range.surroundContents": (parent, node) => selected(parent).surroundContents(node),
+          "element.insertAdjacentElement": (parent, node) => parent.insertAdjacentElement("afterbegin", node),
+        })) {
+          const element = marked();
+          let content = "";
+          const listener = () => { content = element.parentNode?.innerHTML; };
+          addEventListener("__taintreport", listener);
+          const parent = host();
+          is(sinksOf(() => insert(parent, element)), sink, `${sink}: an attribute that nothing told`);
+          removeEventListener("__taintreport", listener);
+          is(content, parent.innerHTML, `${sink}: the call is through when it reports`);
+          is(sinksOf(() => insert(host(), element)), "", `${sink}: within the page nothing gets live`);
+          is(sinksOf(() => { element.remove(); insert(host(), element); }), "", `${sink}: told once`);
+
+          const link = document.createElement("a");
+          is(sinksOf(() => { link.href = input("/x"); insert(host(), link); }), "a.href", `${sink}: what a.href told`);
+          const titled = document.createElement("b");
+          titled.title = input("title");
+          is(sinksOf(() => insert(host(), titled)), "", `${sink}: a title, as with appendChild()`);
+          is(sinksOf(() => insert(document.createElement("div").appendChild(document.createElement("p")), marked())), "",
+             `${sink}: outside of the page`);
+          is(sinksOf(() => insert(new DOMParser().parseFromString("<p>1</p>", "text/html").body, marked())), "",
+             `${sink}: in a document that runs nothing`);
+          is(sinksOf(() => insert(host(), document.createElement("b"))), "", `${sink}: no taint`);
+        }
+      });
+
+      add_task(async function test_places() {
+        for (const where of ["beforebegin", "afterbegin", "beforeend", "afterend"]) {
+          is(sinksOf(() => host().insertAdjacentElement(where, marked())), "element.insertAdjacentElement", where);
+        }
+        const outside = document.createElement("div");
+        is(outside.insertAdjacentElement("beforebegin", marked()), null, "no parent");
+        let error = "";
+        is(sinksOf(() => { try { host().insertAdjacentElement("nowhere", marked()); } catch (e) { error = e.name; } }), "", "no such place");
+        is(error, "SyntaxError", "throws");
+
+        const text = host().firstChild.firstChild;
+        const inText = document.createRange();
+        inText.setStart(text, 1);
+        is(sinksOf(() => inText.insertNode(marked())), "Range.insertNode", "within a text");
+        const fragment = document.createDocumentFragment();
+        fragment.append("own", document.createElement("i"));
+        fragment.lastChild.appendChild(marked("img"));
+        is(sinksOf(() => selected(host()).insertNode(fragment)), "Range.insertNode", "a fragment");
+        const style = document.head.appendChild(document.createElement("style"));
+        is(sinksOf(() => selected(style).insertNode(document.createTextNode(input("b {}")))), "Range.insertNode", "a text into a <style>");
+        error = "";
+        const parent = host();
+        is(sinksOf(() => { try { selected(parent).insertNode(document.body); } catch (e) { error = e.name; } }), "", "an insertion that throws");
+        is(error, "HierarchyRequestError", "its error");
+      });
+
+      // Setters and methods of tables, lists and the document insert as the methods of
+      // a node do, and are told as these.
+      add_task(async function test_other_insertions() {
+        const table = () => {
+          const parent = host();
+          parent.innerHTML = "<table><caption></caption><thead></thead><tbody></tbody></table>";
+          return parent.firstChild;
+        };
+        const select = () => {
+          const parent = host();
+          parent.innerHTML = "<select><option>1</option><option>2</option></select>";
+          return parent.firstChild;
+        };
+        const frame = host().appendChild(document.createElement("iframe"));
+        for (const [name, tag, sink, insert] of [
+          ["table.caption", "caption", "element.insertBefore", node => { table().caption = node; }],
+          ["table.tHead", "thead", "element.insertBefore", node => { table().tHead = node; }],
+          ["table.tFoot", "tfoot", "element.appendChild", node => { table().tFoot = node; }],
+          ["select.add()", "option", "element.appendChild", node => select().add(node)],
+          ["select.add() before an element", "option", "element.insertBefore", node => { const list = select(); list.add(node, list.firstChild); }],
+          ["select.add() before a number", "optgroup", "element.insertBefore", node => select().add(node, 1)],
+          ["options.add()", "option", "element.appendChild", node => select().options.add(node)],
+          ["an option in the place of another", "option", "element.replaceChild", node => { select().options[0] = node; }],
+          ["an option behind the others", "option", "element.appendChild", node => { select().options[2] = node; }],
+          ["document.body", "body", "element.replaceChild", node => { frame.contentDocument.body = node; }],
+        ]) {
+          const doc = tag === "body" ? frame.contentDocument : document;
+          const element = marked(tag, doc);
+          is(sinksOf(() => insert(element)), sink, `${name}: an attribute that nothing told`);
+          is(element.isConnected, true, `${name}: it is in the page`);
+          is(sinksOf(() => { element.remove(); insert(element); }), "", `${name}: told once`);
+          const inside = doc.createElement(tag);
+          inside.appendChild(doc.createElement("a")).href = input("/x");
+          is(sinksOf(() => insert(inside)), "", `${name}: what a.href told`);
+          is(sinksOf(() => insert(doc.createElement(tag))), "", `${name}: no taint`);
+        }
+        is(sinksOf(() => { document.createElement("table").tHead = marked("thead"); }), "", "a table outside of the page");
+        let error = "";
+        is(sinksOf(() => { try { table().tHead = marked("tfoot"); } catch (e) { error = e.name; } }), "", "a wrong element");
+        is(error, "HierarchyRequestError", "throws");
+      });
+
+      // moveBefore() only moves within a page or outside of it, so nothing becomes live
+      // but a text that comes into a <style>.
+      add_task(async function test_moveBefore() {
+        if (!("moveBefore" in Element.prototype)) {
+          info("no moveBefore()");
+          return;
+        }
+        const from = host();
+        const text = from.appendChild(document.createTextNode(input("b {}")));
+        const style = document.head.appendChild(document.createElement("style"));
+        is(sinksOf(() => style.moveBefore(text, null)), "element.insertBefore", "a text into a <style>");
+        is(style.sheet.cssRules.length, 1, "it is styled");
+        const element = marked();
+        from.appendChild(document.createElement("i")).appendChild(element);
+        element.id = input("other");
+        is(sinksOf(() => from.moveBefore(element, null)), "", "an element within the page");
+        let error = "";
+        is(sinksOf(() => { try { from.moveBefore(marked(), null); } catch (e) { error = e.name; } }), "", "from outside");
+        is(error, "HierarchyRequestError", "throws");
+      });
+
+      add_task(async function test_parseHTMLUnsafe() {
+        let doc;
+        is(sinksOf(() => { doc = Document.parseHTMLUnsafe(input(HTML)); }), "", "a document that runs nothing");
+        is(sinksOf(() => document.body.appendChild(doc.body.firstChild)), "element.appendChild", "its element in the page");
+      });
+
+      add_task(async function test_prefs() {
+        for (const [pref, write] of [
+          ["document.execCommand", () => { const edit = editor(); run("insertHTML", input("<b>1</b>")); edit.remove(); }],
+          ["Range.insertNode", () => selected(host()).insertNode(marked())],
+          ["Range.surroundContents", () => selected(host()).surroundContents(marked())],
+          ["element.insertAdjacentElement", () => host().insertAdjacentElement("beforeend", marked())],
+        ]) {
+          await SpecialPowers.pushPrefEnv({set: [[`tainting.sink.${pref}`, false]]});
+          is(sinksOf(write), "", `${pref}: off`);
+          await SpecialPowers.popPrefEnv();
+          is(sinksOf(write), pref, `${pref}: on again`);
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

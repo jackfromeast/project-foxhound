@@ -19496,6 +19496,16 @@
   value: true
   mirror: always
 
+- name: tainting.sink.Range.insertNode
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.Range.surroundContents
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.WebSocket
   type: RelaxedAtomicBool
   value: true
@@ -19562,6 +19572,11 @@
   mirror: always
 
 - name: tainting.sink.document.cookie
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.document.execCommand
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19835,6 +19850,11 @@
   mirror: always
 
 - name: tainting.sink.element.appendChild
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.element.insertAdjacentElement
   type: RelaxedAtomicBool
   value: true
   mirror: always

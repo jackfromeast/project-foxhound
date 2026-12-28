@@ -409,6 +409,9 @@ class nsRange final : public mozilla::dom::AbstractRange,
   void CutContents(mozilla::dom::DocumentFragment** aFragment,
                    ElementHandler aElementHandler, ErrorResult& aRv);
 
+  // Foxhound: InsertNode without the sink.
+  void InsertNodeInternal(nsINode& aNode, ErrorResult& aErr);
+
   static nsresult CloneParentsBetween(nsINode* aAncestor, nsINode* aNode,
                                       nsINode** aClosestAncestor,
                                       nsINode** aFarthestAncestor);

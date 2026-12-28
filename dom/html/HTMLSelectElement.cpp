@@ -414,18 +414,21 @@ nsListControlFrame* HTMLSelectElement::GetListBoxFrame() {
 void HTMLSelectElement::Add(
     const HTMLOptionElementOrHTMLOptGroupElement& aElement,
     const Nullable<HTMLElementOrLong>& aBefore, ErrorResult& aRv) {
-  nsGenericHTMLElement& element =
-      aElement.IsHTMLOptionElement() ? static_cast<nsGenericHTMLElement&>(
-                                           aElement.GetAsHTMLOptionElement())
-                                     : static_cast<nsGenericHTMLElement&>(
-                                           aElement.GetAsHTMLOptGroupElement());
+  const RefPtr<nsGenericHTMLElement> element =
+      aElement.IsHTMLOptionElement()
+          ? static_cast<nsGenericHTMLElement*>(
+                &aElement.GetAsHTMLOptionElement())
+          : static_cast<nsGenericHTMLElement*>(
+                &aElement.GetAsHTMLOptGroupElement());
 
   if (aBefore.IsNull()) {
-    Add(element, static_cast<nsGenericHTMLElement*>(nullptr), aRv);
+    Add(*element, static_cast<nsGenericHTMLElement*>(nullptr), aRv);
   } else if (aBefore.Value().IsHTMLElement()) {
-    Add(element, &aBefore.Value().GetAsHTMLElement(), aRv);
+    const RefPtr<nsGenericHTMLElement> before =
+        &aBefore.Value().GetAsHTMLElement();
+    Add(*element, before, aRv);
   } else {
-    Add(element, aBefore.Value().GetAsLong(), aRv);
+    Add(*element, aBefore.Value().GetAsLong(), aRv);
   }
 }
 
@@ -433,7 +436,7 @@ void HTMLSelectElement::Add(nsGenericHTMLElement& aElement,
                             nsGenericHTMLElement* aBefore,
                             ErrorResult& aError) {
   if (!aBefore) {
-    Element::AppendChild(aElement, aError);
+    AppendChildFromJS(aElement, aError);
     return;
   }
 
@@ -450,7 +453,7 @@ void HTMLSelectElement::Add(nsGenericHTMLElement& aElement,
   // If the before parameter is not null, we are equivalent to the
   // insertBefore method on the parent of before.
   nsCOMPtr<nsINode> refNode = aBefore;
-  parent->InsertBefore(aElement, refNode, aError);
+  parent->InsertBeforeFromJS(aElement, refNode, aError);
 }
 
 void HTMLSelectElement::Remove(int32_t aIndex) const {

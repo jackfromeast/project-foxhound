@@ -122,7 +122,7 @@ void HTMLOptionsCollection::IndexedSetter(uint32_t aIndex,
   NS_ASSERTION(aIndex <= mElements.Length(), "SetLength lied");
 
   if (aIndex == mElements.Length()) {
-    select->AppendChild(*aOption, aError);
+    select->AppendChildFromJS(*aOption, aError);
     return;
   }
 
@@ -139,7 +139,7 @@ void HTMLOptionsCollection::IndexedSetter(uint32_t aIndex,
     return;
   }
 
-  parent->ReplaceChild(*aOption, *refChild, aError);
+  parent->ReplaceChildFromJS(*aOption, *refChild, aError);
 }
 
 int32_t HTMLOptionsCollection::SelectedIndex() {

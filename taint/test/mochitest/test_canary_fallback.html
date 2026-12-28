@@ -64,6 +64,18 @@
     let frame;
     let writable;
 
+    function rangeIn(parent) {
+      const range = document.createRange();
+      range.selectNodeContents(parent);
+      return range;
+    }
+
+    function named() {
+      const element = document.createElement("b");
+      element.id = TOKEN;
+      return element;
+    }
+
     // One driver per tainting.sink.* sink. Each passes VALUE, or a string with
     // TOKEN where VALUE is not a valid argument, to the sink once.
     const SINKS = {
@@ -79,6 +91,8 @@
       "MessagePort.postMessage": () => new MessageChannel().port1.postMessage(VALUE),
       "Range.createContextualFragment(fragment)": () =>
         document.createRange().createContextualFragment(VALUE),
+      "Range.insertNode": () => rangeIn(host()).insertNode(parsedScript()),
+      "Range.surroundContents": () => rangeIn(host()).surroundContents(named()),
       "WebSocket": () => new WebSocket("ws://mochi.test:8888/" + TOKEN).close(),
       "WebSocket.send": () => {
         const ws = new WebSocket("ws://mochi.test:8888/");
@@ -112,6 +126,13 @@
         document.cookie = "fxc=" + TOKEN;
         document.cookie = "fxc=; max-age=0";
       },
+      "document.execCommand": () => {
+        const edit = host();
+        edit.contentEditable = "true";
+        edit.focus();
+        getSelection().selectAllChildren(edit);
+        document.execCommand("insertHTML", false, VALUE);
+      },
       "document.write": () => {
         const d = writable.contentDocument;
         d.open(); listenIn(writable.contentWindow); d.write(VALUE); d.close();
@@ -124,6 +145,7 @@
       "element.append": () => host().append(VALUE),
       "element.appendChild": () => host().appendChild(parsedScript()),
       "element.before": () => { const p = host(); p.before(VALUE); },
+      "element.insertAdjacentElement": () => host().insertAdjacentElement("beforeend", named()),
       "element.insertBefore": () => host().insertBefore(parsedScript(), null),
       "element.prepend": () => host().prepend(VALUE),
       "element.replaceChild": () => {

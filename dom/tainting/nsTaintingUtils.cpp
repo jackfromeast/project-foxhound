@@ -138,6 +138,9 @@ constexpr TaintPref kSinkPrefs[] = {
      StaticPrefs::tainting_sink_MessagePort_postMessage},
     {"Range.createContextualFragment(fragment)",
      StaticPrefs::tainting_sink_Range_createContextualFragment_fragment},
+    {"Range.insertNode", StaticPrefs::tainting_sink_Range_insertNode},
+    {"Range.surroundContents",
+     StaticPrefs::tainting_sink_Range_surroundContents},
     {"WebSocket", StaticPrefs::tainting_sink_WebSocket},
     {"WebSocket.send", StaticPrefs::tainting_sink_WebSocket_send},
     {"XMLHttpRequest.open(password)",
@@ -157,12 +160,15 @@ constexpr TaintPref kSinkPrefs[] = {
     {"client.navigate", StaticPrefs::tainting_sink_client_navigate},
     {"clients.openWindow", StaticPrefs::tainting_sink_clients_openWindow},
     {"document.cookie", StaticPrefs::tainting_sink_document_cookie},
+    {"document.execCommand", StaticPrefs::tainting_sink_document_execCommand},
     {"document.write", StaticPrefs::tainting_sink_document_write},
     {"document.writeln", StaticPrefs::tainting_sink_document_writeln},
     {"element.after", StaticPrefs::tainting_sink_element_after},
     {"element.append", StaticPrefs::tainting_sink_element_append},
     {"element.appendChild", StaticPrefs::tainting_sink_element_appendChild},
     {"element.before", StaticPrefs::tainting_sink_element_before},
+    {"element.insertAdjacentElement",
+     StaticPrefs::tainting_sink_element_insertAdjacentElement},
     {"element.insertBefore", StaticPrefs::tainting_sink_element_insertBefore},
     {"element.prepend", StaticPrefs::tainting_sink_element_prepend},
     {"element.replaceChild", StaticPrefs::tainting_sink_element_replaceChild},
@@ -1570,6 +1576,16 @@ void FindUnreportedTaintInShadowRoots(
       FindUnreportedRunOrLoadTaintIn(*shadow, true, aInShadowRoots);
     }
   }
+}
+
+void CollectRunOrLoadTaint(nsINode& aRoot,
+                           nsTArray<nsCOMPtr<nsINode>>& aNodes) {
+  VisitShadowIncludingTree(aRoot, [&](nsINode& aNode) {
+    if (HoldsRunOrLoadTaint(aNode)) {
+      aNodes.AppendElement(&aNode);
+    }
+    return false;
+  });
 }
 
 void MarkRunOrLoadTaintReported(nsINode& aRoot) {

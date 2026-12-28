@@ -255,9 +255,10 @@ bool IsTaintReported(const nsINode& aNode);
 // token the canary fallback reports.
 bool HasRunOrLoadAttributeTaint(const mozilla::dom::Element& aElement);
 
-// Foxhound: while one lives, attributes that a parser sets report no sink: those
-// that the network HTML parse sets with Wave 4 reflection taint
-// (dom/tainting/InputReflection.h), and all of XML.
+// Foxhound: while one lives, attributes that a parser sets report no sink:
+// those that the network HTML parse sets with Wave 4 reflection taint
+// (dom/tainting/InputReflection.h), all of XML, and the one of a link that an
+// editor makes and throws away.
 class MOZ_RAII AutoSuppressParserAttrSinks final {
  public:
   explicit AutoSuppressParserAttrSinks(bool aActive);
@@ -289,6 +290,10 @@ bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
 // Foxhound: FindUnreportedRunOrLoadTaint for the shadow trees only.
 void FindUnreportedTaintInShadowRoots(
     nsINode& aRoot, nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots);
+
+// Foxhound: Appends every node in aRoot's tree, shadow trees included, that
+// holds run-or-load taint.
+void CollectRunOrLoadTaint(nsINode& aRoot, nsTArray<nsCOMPtr<nsINode>>& aNodes);
 
 // Foxhound: Marks every node in aRoot's tree, shadow trees included, that
 // holds run-or-load taint.

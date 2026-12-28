@@ -275,9 +275,22 @@ main thread has taken the call, that of `send()` before.
 
 **These report only an input that an attacker controls, or a token.** Libraries write rules by the thousand, and a text of a server says little about them. On 118 recorded pages there were 2,646 calls of `insertRule()` and 24 of `replace()` and `replaceSync()`. Three of these texts had marks, all of answers of the server.
 
-Most other ways into a `<style>` have a sink: `innerHTML`, and the insertion of the element or of its text by `appendChild()`, `append()` and the like. `range.insertNode()` and `insertAdjacentElement()` have none. These report marks of all sources. On the same pages this was so for 275 of the 278 marked texts. So a `<style>` outside of a document reports nothing until it is inserted, and no text is reported twice.
+Every other way into a `<style>` has a sink: `innerHTML`, and the insertion of the element or of its text by `appendChild()`, `append()`, `range.insertNode()` and the like. These report marks of all sources. On the same pages this was so for 275 of the 278 marked texts. So a `<style>` outside of a document reports nothing until it is inserted, and no text is reported twice.
 
 An `@import` has no sink of its own. Its address stands in one of these texts. `selectorText`, `media.mediaText`, `appendMedium()`, the name of keyframes and the source of a `FontFace` have no sink.
+
+## Editors and ranges
+
+| Sink | Reported string |
+|---|---|
+| `document.execCommand` | the markup of `insertHTML` in an editable element or a document in `designMode`, after the insertion and as the page wrote it, as `innerHTML`. The argument is `insertHTML` |
+| `Range.insertNode` | the markup of the node, as of `element.appendChild` |
+| `Range.surroundContents` | the markup of the new parent with what it surrounds |
+| `element.insertAdjacentElement` | the markup of the element |
+
+A command that finds nothing editable, or that goes into an element with `contenteditable=plaintext-only`, an `<option>`, a `<textarea>` or an `<iframe>`, reports nothing. The last three sinks have the rules of `element.appendChild`: they report what runs or loads something when it comes into a document, and only what no sink has told. Properties and methods that insert are told as the method of a node that they stand for: `table.caption`, `table.tHead` and `moveBefore()` as `element.insertBefore`, `table.tFoot` as `element.appendChild`, `document.body` as `element.replaceChild`, and `select.add()`, `options.add()` and an option that is set by its index as one of the three.
+
+The other commands have no sink of their own. `createLink` and `insertImage` are told once by `a.href` and `img.src`. `insertText` makes no markup, and what `foreColor`, `fontName` and `formatBlock` write runs nothing and loads nothing. `drop` and `paste` events of a script insert nothing, and `Document.parseHTMLUnsafe()` makes a document that runs nothing, whose nodes are told when they come into a page.
 
 ## Addresses that navigate or load
 

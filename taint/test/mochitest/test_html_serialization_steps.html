@@ -143,6 +143,11 @@
         is([...new Set(stepsOf(copy).split(","))].join(), SOURCE, "neither does cloneContents()");
       });
 
+      const rangeOver = node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range;
+      };
       const INSERTIONS = {
         "element.append": (parent, node) => parent.append(node),
         "element.prepend": (parent, node) => parent.prepend(node),
@@ -153,6 +158,9 @@
         "element.appendChild": (parent, node) => parent.appendChild(node),
         "element.insertBefore": (parent, node) => parent.insertBefore(node, parent.firstChild),
         "element.replaceChild": (parent, node) => parent.replaceChild(node, parent.firstChild),
+        "element.insertAdjacentElement": (parent, node) => parent.insertAdjacentElement("beforeend", node),
+        "Range.insertNode": (parent, node) => rangeOver(parent).insertNode(node),
+        "Range.surroundContents": (parent, node) => rangeOver(parent).surroundContents(node),
       };
 
       add_task(async function test_the_insertion_of_an_element() {

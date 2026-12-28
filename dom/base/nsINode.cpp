@@ -34,6 +34,7 @@
 #include "mozilla/Preferences.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/ProfilerLabels.h"
+#include "mozilla/ScopeExit.h"
 #include "mozilla/ServoBindings.h"
 #include "mozilla/StaticPrefs_layout.h"
 #include "mozilla/StaticPrefs_tainting.h"
@@ -65,6 +66,7 @@
 #include "mozilla/dom/HTMLMediaElement.h"
 #include "mozilla/dom/HTMLTemplateElement.h"
 #include "mozilla/dom/InputReport.h"
+#include "mozilla/dom/InsertionSink.h"
 #include "mozilla/dom/L10nOverlays.h"
 #include "mozilla/dom/LifecycleCallbackArgs.h"
 #include "mozilla/dom/Link.h"
@@ -2442,147 +2444,6 @@ static nsINode* FindViableNextSibling(
   return viableNextSibling;
 }
 
-namespace {
-
-// Foxhound: what an insertion of aNode puts into the tree, a node or the nodes
-// of a fragment.
-void AppendInsertedNodes(nsINode& aNode, nsTArray<nsCOMPtr<nsINode>>& aNodes) {
-  if (!aNode.IsDocumentFragment()) {
-    aNodes.AppendElement(&aNode);
-    return;
-  }
-  for (nsIContent* child = aNode.GetFirstChild(); child;
-       child = child->GetNextSibling()) {
-    aNodes.AppendElement(child);
-  }
-}
-
-void AppendMarkup(nsINode& aNode, nsAString& aMarkup) {
-  nsAutoString markup;
-  if (aNode.OwnerDoc()->IsHTMLDocument()) {
-    nsContentUtils::SerializeNodeToMarkup(&aNode, false, markup, false, {});
-  } else if (aNode.IsContent()) {
-    aNode.AsContent()->GetTextForTaintCheck(markup);
-  }
-  aMarkup.Append(markup);
-}
-
-// Foxhound: the sink of a script call that inserts aNode into aParent. It
-// applies when the insertion makes aNode live: when it connects aNode to a
-// document, adopts aNode from another document, or puts it into a connected
-// script or style element. Documents loaded as data, such as those of
-// DOMParser, never run anything, so insertions into them do not apply. After
-// a successful insertion, Report() reports the inserted nodes if they hold
-// run-or-load taint that no sink reported yet (see
-// FindUnreportedRunOrLoadTaint), and marks that taint as reported once the
-// report went out. The report holds the markup of the inserted nodes and of
-// each tainted node in their shadow roots. Nothing is scanned before the
-// insertion, so a throwing insertion costs nothing.
-class MOZ_STACK_CLASS InsertionSink final {
- public:
-  // Construct it before the insertion, which empties an inserted
-  // DocumentFragment.
-  InsertionSink(const char* aName, bool (*aIsSinkEnabled)(), nsINode& aNode,
-                const nsINode& aParent)
-      : mName(aName) {
-    if (Applies(aIsSinkEnabled, aNode, aParent)) {
-      AppendInsertedNodes(aNode, mInserted);
-    }
-  }
-
-  void Report(const ErrorResult& aRv) {
-    if (aRv.Failed() || mInserted.IsEmpty()) {
-      return;
-    }
-    bool found = false;
-    nsTArray<nsCOMPtr<nsINode>> inShadowRoots;
-    for (nsINode* node : mInserted) {
-      found |= FindUnreportedRunOrLoadTaint(*node, inShadowRoots);
-    }
-    if (!found) {
-      return;
-    }
-
-    nsAutoString markup;
-    for (nsINode* node : mInserted) {
-      AppendMarkup(*node, markup);
-    }
-    // Taint inside a shadow root is not part of the inserted markup.
-    for (nsINode* node : inShadowRoots) {
-      AppendMarkup(*node, markup);
-    }
-    if (!ReportedTaintSink(markup, mName, mInserted[0])) {
-      return;
-    }
-    for (nsINode* node : mInserted) {
-      MarkRunOrLoadTaintReported(*node);
-    }
-  }
-
- private:
-  static bool Applies(bool (*aIsSinkEnabled)(), const nsINode& aNode,
-                      const nsINode& aParent) {
-    if (aNode.OwnerDoc() == aParent.OwnerDoc() &&
-        (!aParent.IsInComposedDoc() ||
-         (aNode.GetComposedDoc() == aParent.GetComposedDoc() &&
-          !aParent.IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style) &&
-          !aParent.IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style)))) {
-      return false;
-    }
-    return !aParent.OwnerDoc()->IsLoadedAsData() &&
-           StaticPrefs::tainting_active() && aIsSinkEnabled();
-  }
-
-  const char* mName;
-  AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
-};
-
-// Foxhound: the sink of append, prepend, before and after, which reports the
-// markup of the inserted nodes with all of its taint, wherever they go, and
-// each node in their shadow roots with run-or-load taint that no sink reported
-// yet. The markup is left out when sinks have reported all of its taint.
-class MOZ_STACK_CLASS MarkupSink final {
- public:
-  // Construct it before the insertion, as InsertionSink.
-  MarkupSink(const char* aName, nsINode& aNode) : mName(aName) {
-    AppendInsertedNodes(aNode, mInserted);
-    if (aNode.IsContent()) {
-      aNode.AsContent()->GetTextForTaintCheck(mMarkup);
-    }
-    if (NeedsTaintSinkCheck(mMarkup) && !HoldsUnreportedTaint(aNode)) {
-      mMarkup.Truncate();
-    }
-  }
-
-  void Report() {
-    if (!IsTaintSinkActive(mName)) {
-      return;
-    }
-    nsTArray<nsCOMPtr<nsINode>> inShadowRoots;
-    for (nsINode* node : mInserted) {
-      if (!node->OwnerDoc()->IsLoadedAsData()) {
-        FindUnreportedTaintInShadowRoots(*node, inShadowRoots);
-      }
-    }
-    for (nsINode* node : inShadowRoots) {
-      AppendMarkup(*node, mMarkup);
-    }
-    if (!ReportedTaintSink(mMarkup, mName, mInserted.SafeElementAt(0))) {
-      return;
-    }
-    for (nsINode* node : mInserted) {
-      MarkRunOrLoadTaintReported(*node);
-    }
-  }
-
- private:
-  const char* mName;
-  AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
-  nsAutoString mMarkup;
-};
-
-}  // namespace
-
 nsINode* nsINode::InsertBeforeFromJS(nsINode& aNode, nsINode* aChild,
                                      ErrorResult& aError) {
   InsertionSink sink("element.insertBefore",
@@ -2888,6 +2749,13 @@ static bool IsDoctypeOrHasFollowingDoctype(nsINode* aNode) {
 
 // https://dom.spec.whatwg.org/#dom-parentnode-movebefore
 void nsINode::MoveBefore(nsINode& aNode, nsINode* aChild, ErrorResult& aRv) {
+  // Foxhound: a move makes nothing live but a text that comes into a script or
+  // style. The report has to wait for the end of the update batch.
+  InsertionSink sink("element.insertBefore",
+                     StaticPrefs::tainting_sink_element_insertBefore, aNode,
+                     *this);
+  const auto report = MakeScopeExit([&]() { sink.Report(aRv); });
+
   const auto ComputeReferenceChild = [&]() -> nsINode* {
     return &aNode == aChild ? aNode.GetNextSibling() : aChild;
   };

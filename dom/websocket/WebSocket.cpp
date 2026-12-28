@@ -1402,10 +1402,15 @@ already_AddRefed<WebSocket> WebSocket::ConstructorCommon(
       return nullptr;
     }
 
-    // Foxhound: WebSocket constructor sink
+    // Foxhound: WebSocket constructor sink. A listener of the report can end
+    // the window, which closes the socket at once and disconnects it later.
     nsString url;
     webSocket->GetUrl(url);
     ReportTaintSink(aUrl, "WebSocket", url);
+    if (!webSocket->mImpl || webSocket->ReadyState() != WebSocket::CONNECTING) {
+      aRv.Throw(NS_ERROR_FAILURE);
+      return nullptr;
+    }
 
     nsCOMPtr<Document> doc = webSocket->GetDocumentIfCurrent();
 

@@ -1,0 +1,192 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the sinks of what a transformation makes</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // XSLT sets attributes while it walks the source. Their sinks report behind the
+      // transformation, since a listener that changes the source ends the page within.
+
+      const input = text => String.tainted(text, "location.hash");
+      const XSL = "http://www.w3.org/1999/XSL/Transform";
+      const KINDS = ["transformToFragment", "transformToDocument"];
+
+      function processorOf(body) {
+        const processor = new XSLTProcessor();
+        processor.importStylesheet(new DOMParser().parseFromString(
+          `<xsl:stylesheet version="1.0" xmlns:xsl="${XSL}"><xsl:output method="html"/><xsl:param name="own"/>
+             <xsl:template match="/">${body}</xsl:template></xsl:stylesheet>`, "application/xml"));
+        return processor;
+      }
+
+      // A document with these attributes, whose writes tell nothing any more.
+      function sourceOf(attributes) {
+        const source = document.implementation.createDocument(null, "root");
+        for (const [name, value] of Object.entries(attributes)) {
+          source.documentElement.setAttribute(name, value);
+        }
+        return source;
+      }
+
+      function reportsOf(f) {
+        const reports = [];
+        const listener = ({detail}) => reports.push(detail);
+        addEventListener("__taintreport", listener);
+        f();
+        removeEventListener("__taintreport", listener);
+        return reports;
+      }
+      const sinksOf = f => reportsOf(f).map(({sink}) => sink).join();
+
+      add_task(async function test_each_attribute() {
+        for (const [body, sink, inserted = ""] of [
+          ['<a href="{root/@a}">1</a>', "a.href"],
+          ['<area href="{root/@a}"/>', "area.href"],
+          ['<img src="{root/@a}"/>', "img.src"],
+          ['<img srcset="{root/@a} 1x"/>', "img.srcset"],
+          ['<iframe src="{root/@a}"/>', "iframe.src"],
+          ['<iframe srcdoc="{root/@a}"/>', "iframe.srcdoc"],
+          ['<form action="{root/@a}"/>', "form.action"],
+          ['<button formaction="{root/@a}"/>', "button.formAction"],
+          ['<object data="{root/@a}"/>', "object.data"],
+          ['<embed src="{root/@a}"/>', "embed.src"],
+          ['<video src="{root/@a}"/>', "media.src"],
+          ['<p style="--own: {root/@a}">1</p>', "element.style"],
+          ['<a><xsl:attribute name="href"><xsl:value-of select="root/@a"/></xsl:attribute></a>', "a.href"],
+          ['<a href="{$own}">1</a>', "a.href"],
+          ['<a href="{root/@a}"><img src="{root/@a}"/></a>', "a.href,img.src"],
+          // These have no sink of their own. The insertion tells what names an element.
+          ['<p id="{root/@a}">1</p>', "", "element.appendChild"],
+          ['<p title="{root/@a}" class="{root/@a}" data-own="{root/@a}">1</p>', ""],
+          ['<p><xsl:value-of select="root/@a"/></p>', ""],
+          ['<style><xsl:value-of select="root/@a"/></style>', "", "element.appendChild"],
+          ['<a href="own">1</a>', ""],
+        ]) {
+          for (const kind of KINDS) {
+            const source = sourceOf({a: input("fxvalue")});
+            const processor = processorOf(body);
+            processor.setParameter(null, "own", input("fxvalue"));
+            let result;
+            is(sinksOf(() => { result = processor[kind](source, document); }), sink, `${kind}: ${body}`);
+            if (kind === "transformToFragment") {
+              const box = document.body.appendChild(document.createElement("div"));
+              is(sinksOf(() => box.appendChild(result)), inserted, `inserted: ${body}`);
+              box.remove();
+            }
+          }
+        }
+      });
+
+      add_task(async function test_an_event_handler() {
+        // Nobody inserts it, and it runs.
+        const ran = new Promise(resolve => { window.run = resolve; });
+        let fragment;
+        const source = sourceOf({a: input("window.run(1)")});
+        const reports = reportsOf(() => {
+          fragment = processorOf('<img src="/nothing" onerror="{root/@a}"/>').transformToFragment(source, document);
+        });
+        is(reports.map(({sink}) => sink).join(), "eventHandler", "the fragment tells its handler");
+        is(String(reports[0]?.str), "window.run(1)", "the text of the handler");
+        is(await ran, 1, "the handler runs without an insertion");
+        ok(fragment, "the fragment");
+        is(sinksOf(() => processorOf('<img onerror="{root/@a}"/>').transformToDocument(source)), "",
+           "a document that runs nothing");
+      });
+
+      // Each of them ended the page in the middle of the transformation.
+      add_task(async function test_a_listener_that_changes_the_source() {
+        const attributes = () => Object.fromEntries(Array.from({length: 6}, (_, i) => [`a${i}`, input(`fx${i}`)]));
+        for (const kind of KINDS) {
+          for (const [what, body] of [
+            ["an attribute", '<xsl:for-each select="root/@*"><a href="{.}">1</a></xsl:for-each>'],
+            ["xsl:attribute", '<xsl:for-each select="root/@*"><a><xsl:attribute name="href"><xsl:value-of select="."/></xsl:attribute></a></xsl:for-each>'],
+            ["sorted", '<xsl:for-each select="root/@*"><xsl:sort select="." order="descending"/><a href="{.}">1</a></xsl:for-each>'],
+          ]) {
+            for (const [act, change] of [
+              ["removes the attributes", root => { while (root.attributes.length) { root.removeAttribute(root.attributes[0].name); } }],
+              ["removes the source", root => root.remove()],
+              ["transforms again", (root, processor) => processor[kind](root.ownerDocument, document)],
+              ["resets the processor", (root, processor) => { processor.reset(); processor.clearParameters(); }],
+            ]) {
+              const processor = processorOf(body);
+              const source = sourceOf(attributes());
+              let count = 0;
+              const listener = () => {
+                if (!count++) {
+                  change(source.documentElement, processor);
+                }
+              };
+              addEventListener("__taintreport", listener);
+              let result, error = "";
+              try { result = processor[kind](source, document); } catch (e) { error = e.name; }
+              removeEventListener("__taintreport", listener);
+              ok(count >= 6, `${kind}, ${what}, a listener ${act}: ${count} reports ${error}`);
+              is(result.querySelectorAll("a").length, 6, `${kind}, ${what}, a listener ${act}: the result is whole`);
+              is(Array.from(result.querySelectorAll("a"), a => a.getAttribute("href")).sort().join(), "fx0,fx1,fx2,fx3,fx4,fx5",
+                 `${kind}, ${what}, a listener ${act}: its links`);
+            }
+          }
+        }
+      });
+
+      // Each report names its element as it was when the sink got the text, which has no
+      // place in the result yet. A place there would count the elements before it.
+      add_task(async function test_the_element_of_a_report() {
+        const source = sourceOf({a: input("fxa"), b: input("fxb")});
+        for (const kind of KINDS) {
+          const reports = reportsOf(() => processorOf(
+            '<div><xsl:for-each select="root/@*"><a class="own" href="{.}" title="behind it">1</a></xsl:for-each></div>')[kind](source, document));
+          is(reports.length, 2, `${kind}: two links`);
+          for (const {str} of reports) {
+            const element = str.taint[0].flow[0].arguments[0];
+            ok(/^a@\d+ class="own"$/.test(element), `${kind}: ${element} has no place yet`);
+          }
+        }
+      });
+
+      // The transformation of a page can load files, and other pages run meanwhile. What
+      // they do is told as at any time.
+      add_task(async function test_beside_a_page_that_transforms_itself() {
+        const WRITES = {
+          "innerHTML": () => { document.createElement("div").innerHTML = input("<b>1</b>"); },
+          "a.href": () => { document.createElement("a").href = input("/x"); },
+          "eventHandler": () => { document.createElement("b").onclick = null; document.createElement("b").setAttribute("onclick", input("1")); },
+          "document.cookie": () => { document.cookie = input("own=1"); },
+        };
+        const told = {};
+        const listener = ({detail}) => { told[detail.sink] = (told[detail.sink] ?? 0) + 1; };
+        addEventListener("__taintreport", listener);
+        let rounds = 0;
+        const frame = document.createElement("iframe");
+        frame.src = "xslt_that_loads.sjs?page";
+        let isDone = false;
+        const loaded = new Promise(resolve => {
+          frame.onload = () => {
+            isDone = frame.contentDocument.getElementById("loaded") !== null;
+            resolve();
+          };
+        });
+        const timer = setInterval(() => {
+          rounds++;
+          for (const write of Object.values(WRITES)) {
+            write();
+          }
+        }, 1);
+        document.body.appendChild(frame);
+        await loaded;
+        clearInterval(timer);
+        removeEventListener("__taintreport", listener);
+        is(isDone, true, "the page is transformed");
+        is(frame.contentDocument.getElementById("loaded")?.textContent.length, 200, "with all its files");
+        ok(rounds > 0, `this page ran ${rounds} times meanwhile`);
+        for (const sink of Object.keys(WRITES)) {
+          is(told[sink], rounds, `${sink}: each write is told`);
+        }
+        frame.remove();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

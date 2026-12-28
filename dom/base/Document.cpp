@@ -10756,8 +10756,13 @@ void Document::WriteCommon(const nsAString& aText, bool aNewlineTerminate,
     }
   }
 
-  // Foxhound: document.write and document.writeln sink.
-  ReportTaintSink(aText, aNewlineTerminate ? "document.writeln" : "document.write");
+  // Foxhound: document.write and document.writeln sink. A listener of the
+  // report can close the document or stop the page, which ends the parser.
+  if (ReportedTaintSink(
+          aText, aNewlineTerminate ? "document.writeln" : "document.write") &&
+      !mParser) {
+    return;
+  }
 
   static constexpr auto new_line = u"\n"_ns;
 

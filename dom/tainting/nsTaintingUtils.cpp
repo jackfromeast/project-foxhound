@@ -1045,6 +1045,40 @@ static nsString AttributeOfSink(const char* name) {
   return attr;
 }
 
+static AutoDelayAttrSinks* sDelayedAttrSinks = nullptr;
+
+static nsresult DispatchNodeSink(JSContext* cx,
+                                 const AutoDelayAttrSinks::Report& report,
+                                 bool* aReported) {
+  nsresult rv;
+  if (report.mAttribute.IsVoid()) {
+    rv = DispatchSinkString(cx, report.mText, report.mName,
+                            &report.mDescription, aReported);
+  } else {
+    const nsTArray<nsString> args = {report.mDescription, report.mAttribute};
+    rv = DispatchSinkString(cx, report.mText, report.mName, &args, aReported);
+  }
+  if (*aReported) {
+    MarkAttributeSinkReported(report.mName, report.mNode,
+                              report.mAttribute.IsVoid()
+                                  ? AttributeOfSink(report.mName)
+                                  : report.mAttribute);
+  }
+  return rv;
+}
+
+// Reports now, or when what delays the sinks goes. The report holds the node,
+// since it runs code of the page.
+static nsresult DispatchOrDelayNodeSink(JSContext* cx,
+                                        AutoDelayAttrSinks::Report&& report,
+                                        bool* aReported) {
+  if (sDelayedAttrSinks) {
+    sDelayedAttrSinks->Add(std::move(report));
+    return NS_OK;
+  }
+  return DispatchNodeSink(cx, report, aReported);
+}
+
 // Describes the element, an XPath, only once a report can go out.
 static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
                                       nsINode* node, bool* aReported) {
@@ -1063,18 +1097,12 @@ static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
     return rv;
   }
 
-  // The report runs code of the page.
-  const nsCOMPtr<nsINode> holdNode = node;
-  nsAutoString elementDesc;
+  nsString elementDesc;
   if (node) {
     DescribeElement(node, elementDesc);
   }
-
-  rv = DispatchSinkString(cx, str, name, &elementDesc, aReported);
-  if (*aReported) {
-    MarkAttributeSinkReported(name, node, AttributeOfSink(name));
-  }
-  return rv;
+  return DispatchOrDelayNodeSink(
+      cx, {nsString(str), name, node, elementDesc, VoidString()}, aReported);
 }
 
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
@@ -1106,16 +1134,11 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
     return rv;
   }
 
-  const nsCOMPtr<nsINode> holdElement = element;
-  nsTArray<nsString> args;
-  DescribeElement(element, *args.AppendElement());
-  args.AppendElement(attr);
-
-  rv = DispatchSinkString(cx, str, name, &args, reported);
-  if (*reported) {
-    MarkAttributeSinkReported(name, element, attr);
-  }
-  return rv;
+  nsString elementDesc;
+  DescribeElement(element, elementDesc);
+  return DispatchOrDelayNodeSink(
+      cx, {nsString(str), name, element, elementDesc, nsString(attr)},
+      reported);
 }
 
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node) {
@@ -1332,6 +1355,22 @@ static nsAtom* TaintReportedProperty() {
 }
 
 static uint32_t sParserAttrSinkSuppression = 0;
+
+AutoDelayAttrSinks::AutoDelayAttrSinks() : mOuter(sDelayedAttrSinks) {
+  MOZ_ASSERT(NS_IsMainThread());
+  sDelayedAttrSinks = this;
+}
+
+AutoDelayAttrSinks::~AutoDelayAttrSinks() {
+  sDelayedAttrSinks = mOuter;
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  for (const Report& report : mReports) {
+    bool reported = false;
+    if (NS_SUCCEEDED(CheckReportable(cx))) {
+      DispatchNodeSink(cx, report, &reported);
+    }
+  }
+}
 
 AutoSuppressParserAttrSinks::AutoSuppressParserAttrSinks(bool aActive)
     : mActive(aActive) {

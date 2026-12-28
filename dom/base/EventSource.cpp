@@ -592,8 +592,6 @@ void EventSourceImpl::Init(nsIGlobalObject* aWindowGlobal,
   MOZ_ASSERT(aPrincipal);
   MOZ_ASSERT(ReadyState() == CONNECTING);
   mPrincipal = aPrincipal;
-  // Foxhound: EventSource sink
-  ReportTaintSink(aURL, "EventSource");
   aRv = ParseURL(aURL);
   if (NS_WARN_IF(aRv.Failed())) {
     return;
@@ -1987,6 +1985,10 @@ already_AddRefed<EventSource> EventSource::Constructor(
     aRv.Throw(NS_ERROR_FAILURE);
     return nullptr;
   }
+
+  // Foxhound: EventSource sink. It comes first, since a listener of the report
+  // can remove the window, which closes an object that is made already.
+  ReportTaintSink(aURL, "EventSource");
 
   nsCOMPtr<nsICookieJarSettings> cookieJarSettings;
   nsCOMPtr<nsPIDOMWindowInner> ownerWindow = do_QueryInterface(global);

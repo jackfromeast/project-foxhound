@@ -1,0 +1,294 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a call goes on after its report whatever a listener did</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A report runs code of the page in the middle of a call. What the call checked
+      // before, such as the parser of a document or the window of a frame, can be gone
+      // when it goes on. The page may get another answer then, but nothing may end.
+
+      SimpleTest.requestFlakyTimeout("what a call has started has no event when its frame is gone");
+
+      const input = text => String.tainted(text, "location.hash");
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+      // Each sink, called in the window of a frame. |win.again| is the same call on the
+      // same object, and |win.end| ends the object.
+      const SINKS = {
+        "document.write": win => win.document.write(input("<b>1</b>")),
+        "document.writeln": win => win.document.writeln(input("<b>1</b>")),
+        "window.open": win => win.open(input("frame.html"), "_self"),
+        "window.open of a popup": win => win.open(input("frame.html"), "", "popup")?.close(),
+        "setTimeout": win => win.setTimeout(input("1"), 0),
+        "setInterval": win => win.clearInterval(win.setInterval(input("1"), 1000)),
+        "eval": win => win.eval(input("1 + 1")),
+        "Function.ctor": win => new win.Function(input("return 1"))(),
+        "import()": win => { win.eval("text => { import(text).catch(() => {}); }")(input("./nothing.js")); },
+        "window.postMessage": win => win.postMessage(input("message"), "*"),
+        "MessagePort.postMessage": win => {
+          const {port1, port2} = new win.MessageChannel();
+          win.again = () => port1.postMessage(input("message"));
+          win.end = () => { port1.close(); port2.close(); };
+          win.again();
+        },
+        "MessagePort.postMessage with a port": win => {
+          const {port1} = new win.MessageChannel();
+          const {port2} = new win.MessageChannel();
+          win.again = () => port1.postMessage(input("message"), [port2]);
+          win.end = () => port1.postMessage(null, [port2]);
+          win.again();
+        },
+        "BroadcastChannel.postMessage": win => {
+          const channel = new win.BroadcastChannel("state");
+          win.again = () => channel.postMessage(input("message"));
+          win.end = () => channel.close();
+          win.again();
+        },
+        "Worker": win => new win.Worker(input("worker.js")).terminate(),
+        "Blob": win => new win.Blob([input("text")]).size,
+        "EventSource": win => new win.EventSource(input("nothing")).close(),
+        "WebSocket": win => new win.WebSocket(input("ws://mochi.test:8888/nothing")).close(),
+        "fetch.url": win => { win.fetch(input("frame.html")).catch(() => {}); },
+        "fetch.url, keepalive": win => { win.fetch(input("frame.html"), {keepalive: true}).catch(() => {}); },
+        "fetch.body": win => { win.fetch("frame.html", {method: "POST", body: input("text")}).catch(() => {}); },
+        "fetch.header": win => { win.fetch("frame.html", {headers: {"x-own": input("text")}}).catch(() => {}); },
+        "XMLHttpRequest.open": win => {
+          const xhr = new win.XMLHttpRequest();
+          win.again = () => { xhr.open("GET", input("frame.html")); xhr.send(); };
+          win.end = () => { xhr.open("GET", "frame.html"); xhr.send(); xhr.abort(); };
+          win.again();
+        },
+        "XMLHttpRequest.open, synchronous": win => {
+          const xhr = new win.XMLHttpRequest();
+          win.again = () => { xhr.open("GET", input("frame.html"), false); xhr.send(); };
+          win.end = () => { xhr.open("GET", "frame.html", false); xhr.send(); };
+          win.again();
+        },
+        "XMLHttpRequest.setRequestHeader": win => {
+          const xhr = new win.XMLHttpRequest();
+          xhr.open("GET", "frame.html");
+          win.again = () => { xhr.setRequestHeader("x-own", input("text")); xhr.send(); };
+          win.end = () => { xhr.send(); xhr.abort(); };
+          win.again();
+        },
+        "navigator.sendBeacon": win => win.navigator.sendBeacon(input("frame.html"), input("text")),
+        "document.cookie": win => { win.document.cookie = input("state=1"); },
+        "localStorage.setItem": win => win.localStorage.setItem("state", input("text")),
+        "sessionStorage.setItem": win => win.sessionStorage.setItem("state", input("text")),
+        "history.pushState": win => win.history.pushState(null, "", input("?state")),
+        "history.replaceState": win => win.history.replaceState(null, "", input("?state")),
+        "navigation.navigate": win => { const {committed, finished} = win.navigation.navigate(input("#state")); committed.catch(() => {}); finished.catch(() => {}); },
+        "location.href": win => { win.location.href = input("frame.html"); },
+        "location.hash": win => { win.location.hash = input("state"); },
+        "location.search": win => { win.location.search = input("state"); },
+        "location.pathname": win => { win.location.pathname = win.location.pathname + input("?"); },
+        "location.host": win => { win.location.host = input(win.location.host); },
+        "location.port": win => { win.location.port = input(win.location.port); },
+        "location.protocol": win => { win.location.protocol = input("http:"); },
+        "location.assign": win => win.location.assign(input("frame.html")),
+        "location.replace": win => win.location.replace(input("frame.html")),
+        "innerHTML": win => { win.box.innerHTML = input("<b>1</b>"); },
+        "outerHTML": win => { win.box.outerHTML = input("<b>1</b>"); },
+        "innerHTML of a shadow root": win => { win.box.attachShadow({mode: "open"}).innerHTML = input("<b>1</b>"); },
+        "insertAdjacentHTML": win => win.box.insertAdjacentHTML("afterend", input("<b>1</b>")),
+        "insertAdjacentText": win => win.box.insertAdjacentText("afterend", input("1")),
+        "setHTMLUnsafe": win => win.box.setHTMLUnsafe(input("<b>1</b>")),
+        "createContextualFragment": win => {
+          const range = win.document.createRange();
+          range.selectNodeContents(win.box);
+          win.end = () => range.setStart(win.document, 0);
+          return range.createContextualFragment(input("<b>1</b>"));
+        },
+        "document.execCommand": win => { win.box.contentEditable = "true"; win.box.focus(); win.getSelection().selectAllChildren(win.box); return win.document.execCommand("insertHTML", false, input("<b>1</b>")); },
+        "script.text": win => { win.box.appendChild(win.document.createElement("script")).text = input("1"); },
+        "script.textContent": win => { win.box.appendChild(win.document.createElement("script")).textContent = input("1"); },
+        "script.innerHTML": win => { win.box.appendChild(win.document.createElement("script")).innerHTML = input("1"); },
+        "script.src": win => { win.box.appendChild(win.document.createElement("script")).src = input("nothing.js"); },
+        "style.textContent": win => { win.box.appendChild(win.document.createElement("style")).textContent = input("b {}"); },
+        "CSSStyleSheet.insertRule": win => {
+          const style = win.box.appendChild(win.document.createElement("style"));
+          const {sheet} = style;
+          win.again = () => sheet.insertRule(input("b {}"));
+          win.end = () => style.remove();
+          win.again();
+        },
+        "CSSStyleSheet.replaceSync": win => {
+          const sheet = new win.CSSStyleSheet();
+          win.again = () => sheet.replaceSync(input("b {}"));
+          win.end = () => { win.document.adoptedStyleSheets = [sheet]; sheet.replace("b {}"); };
+          win.again();
+        },
+        "element.style": win => { win.box.style.color = input("red"); },
+        "element.style.cssText": win => { win.box.style.cssText = input("color: red"); },
+        "img.src": win => { win.box.appendChild(new win.Image()).src = input("nothing.png"); },
+        "iframe.src": win => { win.box.appendChild(win.document.createElement("iframe")).src = input("frame.html"); },
+        "iframe.srcdoc": win => { win.box.appendChild(win.document.createElement("iframe")).srcdoc = input("1"); },
+        "object.data": win => { win.box.appendChild(win.document.createElement("object")).data = input("frame.html"); },
+        "embed.src": win => { win.box.appendChild(win.document.createElement("embed")).src = input("frame.html"); },
+        "media.src": win => { win.box.appendChild(win.document.createElement("video")).src = input("nothing.webm"); },
+        "track.src": win => { win.box.appendChild(win.document.createElement("track")).src = input("nothing.vtt"); },
+        "link.href": win => { const link = win.box.appendChild(win.document.createElement("link")); link.rel = "stylesheet"; link.href = input("nothing.css"); },
+        "form.action": win => { win.box.appendChild(win.document.createElement("form")).action = input("frame.html"); },
+        "a.href": win => { win.box.appendChild(win.document.createElement("a")).href = input("frame.html"); },
+        "eventHandler": win => win.box.setAttribute("onclick", input("1")),
+        "element.setAttribute": win => win.box.setAttribute("data-own-" + input("state"), input("text")),
+        "an attribute without its element": win => { const attr = win.document.createAttribute("title"); win.box.setAttributeNode(attr); attr.value = input("text"); },
+        "element.appendChild": win => { const child = win.document.createElement("b"); child.id = input("child"); win.box.appendChild(child); },
+        "element.append": win => { const child = win.document.createElement("b"); child.id = input("child"); win.box.append(child); },
+        "Range.insertNode": win => { const child = win.document.createElement("b"); child.id = input("child"); const range = win.document.createRange(); range.selectNodeContents(win.box); range.insertNode(child); },
+      };
+
+      // What the listener does in the middle of the call.
+      const ACTS = {
+        "the same call again": (frame, win, call) => (win.again ?? call)(win),
+        "the object is ended": (frame, win) => win.end?.(),
+        "the frame is removed": frame => frame.remove(),
+        "the document is opened again": (frame, win) => { win.document.open(); win.document.write("<div id=box></div>"); win.document.close(); },
+        "the document is closed": (frame, win) => win.document.close(),
+        "the page stops": (frame, win) => win.stop(),
+        "the frame goes to another page": (frame, win) => { win.location.href = "about:blank"; },
+        "the elements are gone": (frame, win) => win.document.documentElement?.remove(),
+        "the storage is empty": (frame, win) => { win.localStorage.clear(); win.sessionStorage.clear(); },
+      };
+
+      // Lets the browser clean up, as a page can by a synchronous request.
+      function collect() {
+        for (let i = 0; i < 2; i++) {
+          SpecialPowers.forceGC?.();
+          SpecialPowers.forceCC?.();
+        }
+        const request = new XMLHttpRequest();
+        request.open("GET", "frame.html", false);
+        request.send();
+      }
+
+      async function frameOf() {
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "frame.html";
+        document.body.appendChild(frame);
+        await loaded;
+        const win = frame.contentWindow;
+        win.document.body.innerHTML = "<div id=box><i>own</i></div>";
+        win.box = win.document.getElementById("box");
+        return frame;
+      }
+
+      async function check(sink, act) {
+        const frame = await frameOf();
+        const win = frame.contentWindow;
+        const call = SINKS[sink];
+        let reports = 0;
+        const listener = () => {
+          if (reports++) {
+            return;
+          }
+          try { ACTS[act](frame, win, call); } catch (e) { info(`${sink}, ${act}: the listener got ${e.name}`); }
+          collect();
+        };
+        win.addEventListener("__taintreport", listener);
+        let answer = "";
+        try { answer = String(call(win)); } catch (e) { answer = `threw ${e.name}`; }
+        await wait(0);
+        ok(reports > 0, `${sink}, ${act}: ${answer}`);
+        frame.remove();
+      }
+
+      // The same in a worker, whose crash would end the page too. test_worker_sinks.html
+      // has the timers, WebSocket and XMLHttpRequest.
+      function worker() {
+        const input = text => String.tainted(text, "WorkerLocation.hash");
+        const SINKS = {
+          "importScripts": () => importScripts(input("data:text/javascript,1")),
+          "eval": () => (0, eval)(input("1 + 1")),
+          "Function.ctor": () => new Function(input("return 1"))(),
+          "import()": () => { import(input("data:text/javascript,1")).catch(() => {}); },
+          "EventSource": () => new EventSource(input("nothing")).close(),
+          "fetch.url": () => { fetch(input("data:,1")).catch(() => {}); },
+          "Worker": () => new Worker(input("data:text/javascript,1")).terminate(),
+          "Blob": () => new Blob([input("text")]).size,
+          "MessagePort.postMessage": () => {
+            const {port1} = new MessageChannel();
+            self.again = () => port1.postMessage(input("message"));
+            self.end = () => port1.close();
+            self.again();
+          },
+          "BroadcastChannel.postMessage": () => {
+            const channel = new BroadcastChannel("state");
+            self.again = () => channel.postMessage(input("message"));
+            self.end = () => channel.close();
+            self.again();
+          },
+        };
+        const ACTS = {
+          "the same call again": call => (self.again ?? call)(),
+          "the object is ended": () => self.end?.(),
+          "the worker is closed": () => close(),
+          "a synchronous request": () => { const xhr = new XMLHttpRequest(); xhr.open("GET", "data:,1", false); xhr.send(); },
+        };
+        onmessage = ({data: {sink, act}}) => {
+          if (!sink) {
+            postMessage([Object.keys(SINKS), Object.keys(ACTS)]);
+            return;
+          }
+          let reports = 0;
+          const port = new BroadcastChannel("result");
+          addEventListener("__taintreport", () => {
+            if (!reports++) {
+              port.postMessage("told");
+              ACTS[act](SINKS[sink]);
+            }
+          });
+          try { SINKS[sink](); } catch (e) {}
+        };
+      }
+
+      const workerOf = () => new Worker(URL.createObjectURL(new Blob([`(${worker})()`])));
+
+      async function checkInWorker(sink, act) {
+        const channel = new BroadcastChannel("result");
+        const told = new Promise(resolve => { channel.onmessage = ({data}) => resolve(data); });
+        const running = workerOf();
+        running.postMessage({sink, act});
+        is(await Promise.race([told, wait(5000)]), "told", `in a worker, ${sink}, ${act}`);
+        await wait(50);
+        running.terminate();
+        channel.close();
+      }
+
+      const only = new URLSearchParams(location.search);
+      for (const sink of Object.keys(SINKS)) {
+        if (only.has("sink") && only.get("sink") !== sink) {
+          continue;
+        }
+        add_task(async function test_sink() {
+          for (const act of Object.keys(ACTS)) {
+            if (!only.has("act") || only.get("act") === act) {
+              await check(sink, act);
+            }
+          }
+        });
+      }
+
+      if (!only.has("sink") || only.get("sink") === "worker") {
+        add_task(async function test_in_a_worker() {
+          const first = workerOf();
+          const [sinks, acts] = await new Promise(resolve => {
+            first.onmessage = ({data}) => resolve(data);
+            first.postMessage({});
+          });
+          first.terminate();
+          for (const sink of sinks) {
+            for (const act of acts) {
+              await checkInWorker(sink, act);
+            }
+          }
+        });
+      }
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -43,7 +43,7 @@ class RemoteWorkerNonLifeCycleOpControllerChild final
   void TransistionStateToCanceled();
   void TransistionStateToKilled();
 
-  void ErrorPropagation(nsresult aError);
+  void ErrorPropagation(const ErrorValue& aError);
 
  private:
   void StartOp(RefPtr<RemoteWorkerOp>&& aOp);

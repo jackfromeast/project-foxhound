@@ -189,8 +189,34 @@ in the report. A text of the page never gets the step of a sink, since it would
 have one more after each use.
 
 There is no report for `postMessage` of a `MessagePort`, a `BroadcastChannel` or
-a worker, and a sink inside of a worker reports only to listeners in that
-worker.
+a worker.
+
+## Sinks in a worker
+
+A flow into a sink of a worker has a `__taintreport` in the worker, and one more
+outside of it:
+
+| Worker | Who hears of the flow |
+|---|---|
+| dedicated, also inside of another one | the worker, and the window that it belongs to |
+| shared | the worker, and each window that holds it, also in another process |
+| service, or a dedicated one inside of a shared one | the worker alone |
+
+The event of the window has the fields of any other report of this window, and
+`worker`, the address of the worker. `str` has the marks and steps that it has in
+the worker, `loc` is the address of the window, and `stack` is a text, since the
+frames of a stack stay in their thread. The event of a dedicated worker comes
+before what the worker posts after the sink. A window that was left hears
+nothing. One that made several objects of a shared worker hears once.
+
+Each report costs the page time, so a window gets at most 500 of a worker in a
+second. The next flow waits for a second, or until the worker ends, and its report
+tells of all others by then: `dropped` is the number of flows that have no report
+in the window, since the report before this one. In the worker nothing is left
+out.
+
+Whoever listens in the worker and in the window gets each flow twice, and leaves
+out those with `worker` in the window.
 
 ## Addresses that navigate or load
 
@@ -198,4 +224,4 @@ worker.
 |---|---|
 | `navigation.navigate` | the address, when the call was not refused. A page can still cancel the navigation in a `navigate` event |
 | `button.formAction` | the `formaction` of a `button` or an `input`, set as a property or as an attribute. The element is the argument |
-| `importScripts` | each address, to listeners in the worker |
+| `importScripts` | each address |

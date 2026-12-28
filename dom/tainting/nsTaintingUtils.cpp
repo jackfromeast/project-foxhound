@@ -828,11 +828,13 @@ static JSContext* TaintSinkContext() {
   return NS_IsMainThread() ? nullptr : mozilla::dom::danger::GetJSContext();
 }
 
+// A report runs code of the page. While that must not run, a parser or cloneNode
+// sets attributes, whose flow the sink of the markup or of the insertion tells.
+// Only the main thread blocks scripts, and a worker must not ask, since it would
+// lose its reports whenever its page changes the document.
 static nsresult CheckReportable(JSContext* cx) {
-  if (!cx) {
-    return NS_ERROR_FAILURE;
-  }
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
+  if (!cx || !JS::CurrentGlobalOrNull(cx) ||
+      (NS_IsMainThread() && !nsContentUtils::IsSafeToRunScript())) {
     return NS_ERROR_FAILURE;
   }
   return NS_OK;
@@ -1129,12 +1131,9 @@ nsresult ReportTaintSink(const nsACString &str, const char* name)
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name)
 {
-  if (!nsContentUtils::IsSafeToRunScript() || !JS::CurrentGlobalOrNull(cx)) {
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!isSinkActive(name)) {
-    return NS_OK;
+  nsresult rv = CheckReportable(cx);
+  if (NS_FAILED(rv) || !isSinkActive(name)) {
+    return rv;
   }
 
   JS_ReportTaintSink(cx, aValue, name);

@@ -21,6 +21,7 @@ using mozilla::StorageAccess from "mozilla/StorageAccess.h";
 using mozilla::OriginTrials from "mozilla/OriginTrialsIPCUtils.h";
 using mozilla::RFPTargetSet from "nsRFPService.h";
 
+[RefCounted] using class mozilla::dom::ipc::StructuredCloneData from "mozilla/dom/ipc/StructuredCloneData.h";
 [RefCounted] using class nsIPrincipal from "nsIPrincipal.h";
 
 namespace mozilla {
@@ -135,11 +136,19 @@ struct CSPViolation {
 
 struct ErrorMismatchOptions {};
 
+// Foxhound: a flow into a sink of a shared worker, see
+// dom/tainting/TaintReport.h.
+struct WorkerTaintReport {
+  StructuredCloneData report;
+  uint32_t dropped;
+};
+
 union ErrorValue {
   nsresult;
   ErrorData;
   CSPViolation;
   ErrorMismatchOptions;
+  WorkerTaintReport;
   void_t;
 };
 

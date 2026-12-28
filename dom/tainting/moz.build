@@ -19,6 +19,7 @@ EXPORTS.mozilla.dom += [
     "ReflectionMatcher.h",
     "ReflectionStore.h",
     "ReflectionTypes.h",
+    "TaintReport.h",
 ]
 
 UNIFIED_SOURCES += [

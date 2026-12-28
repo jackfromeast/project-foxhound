@@ -82,6 +82,7 @@
 #include "mozilla/dom/ServiceWorkerEvents.h"
 #include "mozilla/dom/ServiceWorkerManager.h"
 #include "mozilla/dom/SimpleGlobalObject.h"
+#include "mozilla/dom/TaintReport.h"
 #include "mozilla/dom/TimeoutHandler.h"
 #include "mozilla/dom/TimeoutManager.h"
 #include "mozilla/dom/UseCounterMetrics.h"
@@ -6000,6 +6001,10 @@ bool WorkerPrivate::NotifyInternal(WorkerStatus aStatus) {
     NotifyWorkerRefs(aStatus);
   }
 
+  if (aStatus == Canceling && data->mTaintReports) {
+    data->mTaintReports->End();
+  }
+
   if (aStatus == Canceling && mRemoteWorkerNonLifeCycleOpController) {
     mRemoteWorkerNonLifeCycleOpController->TransistionStateToCanceled();
   }
@@ -6720,6 +6725,29 @@ RemoteWorkerChild* WorkerPrivate::GetRemoteWorkerController() {
   AssertIsOnMainThread();
   MOZ_ASSERT(mRemoteWorkerController);
   return mRemoteWorkerController;
+}
+
+void WorkerPrivate::TellWindow(already_AddRefed<nsIRunnable> aRunnable) {
+  AssertIsOnWorkerThread();
+  (void)mMainThreadDebuggeeEventTarget->Dispatch(std::move(aRunnable),
+                                                 NS_DISPATCH_FALLIBLE);
+}
+
+WorkerTaintReports& WorkerPrivate::TaintReports() {
+  auto data = mWorkerThreadAccessible.Access();
+  if (!data->mTaintReports) {
+    data->mTaintReports = MakeUnique<WorkerTaintReports>(*this);
+  }
+  return *data->mTaintReports;
+}
+
+void WorkerPrivate::TellWindowsOfSharedWorker(
+    const WorkerTaintReport& aReport) {
+  AssertIsOnWorkerThread();
+  MOZ_ASSERT(IsSharedWorker());
+  if (mRemoteWorkerNonLifeCycleOpController) {
+    mRemoteWorkerNonLifeCycleOpController->ErrorPropagation(aReport);
+  }
 }
 
 RefPtr<GenericPromise> WorkerPrivate::SetServiceWorkerSkipWaitingFlag() {

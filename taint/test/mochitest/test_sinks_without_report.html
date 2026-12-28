@@ -100,7 +100,7 @@
         for (let [name, code] of Object.entries(SINKS)) {
           let {inWorker, inWindow} = await reportsOfWorker(code);
           is(inWorker, 1, `${name} in a worker: the worker gets the report`);
-          todo_is(inWindow, 1, `${name} in a worker: its window gets the report`);
+          is(inWindow, 1, `${name} in a worker: its window gets the report`);
         }
       });
     </script>

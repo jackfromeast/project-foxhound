@@ -1,0 +1,84 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a worker tells its flows while its page is busy</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // While the page changes its document, no script may run in its thread. That
+      // says nothing about a worker, which has no document.
+
+      SimpleTest.requestFlakyTimeout("the page writes markup until the worker is done");
+
+      // Writes an input into a sink again and again for |ms|, and says how often it
+      // did, and how many reports it heard.
+      const CODE = `
+        const SINKS = {
+          "fetch.body": input => new Request("https://a.test/", {method: "POST", body: input}),
+          "fetch.header(value)": input => new Request("https://a.test/", {headers: {a: input}}),
+          "a form as fetch.body": input => {
+            const form = new FormData();
+            form.append("a", input);
+            new Request("https://a.test/", {method: "POST", body: form});
+          },
+          "MessagePort.postMessage": input => new MessageChannel().port1.postMessage({input}),
+        };
+        let heard = 0;
+        addEventListener("__taintreport", () => heard++);
+        onmessage = ({data: {name, input, ms}}) => {
+          let sent = 0;
+          heard = 0;
+          for (const end = Date.now() + ms; Date.now() < end; sent++) {
+            SINKS[name](input);
+          }
+          postMessage({sent, heard});
+        };`;
+
+      add_task(async function test_a_busy_page() {
+        const url = URL.createObjectURL(new Blob([CODE]));
+        const worker = new Worker(url);
+        URL.revokeObjectURL(url);
+        const host = document.body.appendChild(document.createElement("div"));
+        const html = "<p title=own>text<b>bold</b></p>".repeat(20000);
+        // Reports of the worker that reach the window, and those that it counts.
+        let told = 0;
+        addEventListener("__taintreport", ({detail}) => {
+          if (detail.worker) { told += 1 + (detail.dropped ?? 0); }
+        });
+
+        const ask = async (name, isBusy) => {
+          let answer = null;
+          worker.onmessage = ({data}) => { answer = data; };
+          worker.postMessage({name, input: String.tainted("fxinput", "location.hash"), ms: 300});
+          while (!answer) {
+            if (isBusy) {
+              host.innerHTML = html;
+              host.textContent = "";
+            }
+            await new Promise(resolve => setTimeout(resolve, 0));
+          }
+          return answer;
+        };
+
+        let all = 0;
+        for (const name of ["fetch.body", "fetch.header(value)", "a form as fetch.body", "MessagePort.postMessage"]) {
+          for (const isBusy of [false, true]) {
+            const {sent, heard} = await ask(name, isBusy);
+            ok(sent > 20, `${name}: ${sent} flows`);
+            is(sent - heard, 0, `${name}, ${isBusy ? "the page writes markup" : "the page rests"}: flows without a report`);
+            all += sent;
+          }
+        }
+
+        // The window hears of a part of them, and how many the others are.
+        for (let i = 0; i < 100 && told < all; i++) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        is(told, all, "the window knows of every flow");
+        worker.terminate();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

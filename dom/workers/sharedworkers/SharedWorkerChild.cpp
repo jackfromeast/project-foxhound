@@ -12,6 +12,7 @@
 #include "mozilla/dom/SecurityPolicyViolationEvent.h"
 #include "mozilla/dom/SecurityPolicyViolationEventBinding.h"
 #include "mozilla/dom/SharedWorker.h"
+#include "mozilla/dom/TaintReport.h"
 #include "mozilla/dom/WebTransport.h"
 #include "mozilla/dom/WindowGlobalChild.h"
 #include "mozilla/dom/WorkerError.h"
@@ -112,6 +113,14 @@ IPCResult SharedWorkerChild::RecvError(const ErrorValue& aValue) {
     event->SetTrusted(true);
 
     eventTarget->DispatchEvent(*event);
+    return IPC_OK();
+  }
+
+  if (aValue.type() == ErrorValue::TWorkerTaintReport) {
+    const WorkerTaintReport& report = aValue.get_WorkerTaintReport();
+    SendTaintReportOfWorker(
+        window ? nsGlobalWindowInner::Cast(window) : nullptr, *report.report(),
+        report.dropped());
     return IPC_OK();
   }
 

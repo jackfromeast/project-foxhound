@@ -15,6 +15,7 @@
 #include "nsIConsoleReportCollector.h"
 #include "nsIPrincipal.h"
 #include "nsProxyRelease.h"
+#include "nsTHashSet.h"
 
 namespace mozilla::dom {
 
@@ -272,8 +273,14 @@ void SharedWorkerManager::CreationSucceeded() {
 void SharedWorkerManager::ErrorReceived(const ErrorValue& aValue) {
   ::mozilla::ipc::AssertIsOnBackgroundThread();
 
+  // Foxhound: a window that made several objects of the worker hears of a flow
+  // once.
+  const bool isTaintReport = aValue.type() == ErrorValue::TWorkerTaintReport;
+  nsTHashSet<uint64_t> told;
   for (SharedWorkerParent* actor : mActors) {
-    (void)actor->SendError(aValue);
+    if (!isTaintReport || told.EnsureInserted(actor->WindowID())) {
+      (void)actor->SendError(aValue);
+    }
   }
 }
 

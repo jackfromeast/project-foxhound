@@ -2919,7 +2919,9 @@ bool JSString::fillWithRepresentatives(JSContext* cx,
 
   static const char16_t twoByteChars[] =
       u"\u1234abc\0def\u5678ghijklmasdfa\0xyz0123456789";
-  static const Latin1Char latin1Chars[] = "abc\0defghijklmasdfa\0xyz0123456789";
+  // Foxhound: longer, since an inline string of ours has room for 32 of them.
+  static const Latin1Char latin1Chars[] =
+      "abc\0defghijklmasdfa\0xyz0123456789abcdef";
 
   // Create strings using both the default heap and forcing the tenured heap. If
   // nursery strings are available, this is a best effort at creating them in

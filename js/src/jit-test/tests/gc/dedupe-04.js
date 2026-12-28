@@ -131,7 +131,8 @@ function with_rope() {
 function atomref() {
     // Create a string too big to be inline if stored twoByte, but small enough
     // if stored latin1, and force it to be twoByte.
-    var inlineIfLatin1 = newString("0123456789", { tenured: false, twoByte: true });
+    // Foxhound: with "abc" it has 17 characters, and there is room for 16.
+    var inlineIfLatin1 = newString("01234567890123", { tenured: false, twoByte: true });
 
     // Make a tenured rope with a nursery child so it goes into the whole cell
     // buffer.

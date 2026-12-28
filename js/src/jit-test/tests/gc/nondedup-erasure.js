@@ -5,15 +5,17 @@ function address(s) {
 }
 
 // Create a nursery string to deduplicate the test string to.
-var dedup_to = newString("abcdefghijklmnopqrstuvwxyz01", {
+// Foxhound: the texts are longer, since an inline string of ours has room for 32
+// characters.
+var dedup_to = newString("abcdefghijklmnopqrstuvwxyz012345678901", {
   tenured: false,
-  capacity: 28,
+  capacity: 38,
 });
 
 // ...and make it be processed first during a minorgc by putting something in the store buffer that points to it.
 var look_at_me_first = newDependentString(dedup_to, 3, { tenured: true });
 
-var orig_owner = newString("abcdefghijklmnopqrstuvwxyz", {
+var orig_owner = newString("abcdefghijklmnopqrstuvwxyz0123456789", {
   capacity: 4000,
   tenured: true,
 });
@@ -25,4 +27,4 @@ var outer_rope = newRope(flattened_inner_rope, "1");
 var flattened_outer_rope = ensureLinearString(outer_rope);
 
 minorgc();
-assertEq(trouble_dep, "bcdefghijklmnopqrstuvwxyz");
+assertEq(trouble_dep, "bcdefghijklmnopqrstuvwxyz0123456789");

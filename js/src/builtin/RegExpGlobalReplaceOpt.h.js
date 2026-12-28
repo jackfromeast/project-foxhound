@@ -79,6 +79,8 @@ function FUNC_NAME(
       lastIndex = RegExpSearcherLastLimit(S);
       var matched = Substring(S, position, lastIndex - position);
       matchLength = matched.length;
+      // Foxhound: the step that RegExpMatcher notes below.
+      matched = AddTaintOperation(matched, null, originalSource, matched, 0);
 
       // Steps 15.g-l.
       replacement = ToString(

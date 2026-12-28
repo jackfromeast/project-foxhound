@@ -774,6 +774,53 @@ void js::RecordInputCompareSearchNative(JSContext* cx, const CallArgs& args,
                            fromPosition);
 }
 
+bool js::IsJoinOfStringMethod(JSContext* cx) {
+  // Optimized code tells which script a join is in.
+  if (cx->taintSite && !cx->taintSite->script->selfHosted()) {
+    return false;
+  }
+  bool found = false;
+  bool walked = WalkSelfHostedFrames(cx, [&found](PropertyName* name) {
+    found = found || StringEqualsLiteral(name, "String_replace") ||
+            StringEqualsLiteral(name, "String_replaceAll") ||
+            StringEqualsLiteral(name, "String_repeat") ||
+            StringEqualsLiteral(name, "String_pad_start") ||
+            StringEqualsLiteral(name, "String_pad_end");
+  });
+  return walked && found;
+}
+
+static bool IsStringMethod(const RegExpOp* op) {
+  return strncmp(op->frame, "String_", strlen("String_")) == 0;
+}
+
+const char* js::StringMethodOfRegExp(JSContext* cx) {
+  const RegExpOp* op = RegExpOperation(cx);
+  return op && IsStringMethod(op) ? op->operation : nullptr;
+}
+
+const char* js::StepOfRegExpMatch(JSContext* cx) {
+  const RegExpOp* called = nullptr;
+  bool isForFunction = false;
+  bool walked = WalkSelfHostedFrames(cx, [&](PropertyName* name) {
+    if (const RegExpOp* op = FindRegExpOp(name)) {
+      called = op;
+    }
+    // The function of a replace gets the match, which then may never come back
+    // into the result of the replace.
+    isForFunction = isForFunction ||
+                    StringEqualsLiteral(name, "RegExpLocalReplaceOptFunc") ||
+                    StringEqualsLiteral(name, "RegExpGlobalReplaceOptFunc") ||
+                    StringEqualsLiteral(name, "RegExpGlobalReplaceOptElemBase");
+  });
+  if (walked && called && IsStringMethod(called)) {
+    return isForFunction ? called->operation : nullptr;
+  }
+  return walked && called && strcmp(called->operation, "matchAll") == 0
+             ? called->operation
+             : "RegExp.prototype.exec";
+}
+
 void js::RecordInputCompareRegExp(JSContext* cx, HandleString input,
                                   Handle<RegExpObject*> regexp, bool matched,
                                   int32_t lastIndex) {

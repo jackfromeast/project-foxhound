@@ -1,4 +1,3 @@
-// |reftest| fails -- replace joins its result with +=, and each join adds a step to every range before it (RegExpGlobalReplaceOpt.h.js, ConcatStrings in StringType.cpp)
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */

@@ -63,7 +63,7 @@ for (const [how, join] of Object.entries(JOINED)) {
 }
 
 assertEq(steps(left.padEnd(92, '-').slice(3, 40)),
-         '0-37 slice<padEnd<concat<location.search');
+         '0-37 slice<padEnd<location.search');
 assertEq(steps(left.concat(right).replace(LETTERS, '')),
          '0-40 replace<concat<location.hash');
 assertEq([steps(left), steps(right)].join(), before);

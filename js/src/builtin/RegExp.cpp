@@ -137,6 +137,9 @@ bool js::CreateRegExpMatchResult(JSContext* cx, HandleRegExpShared re,
   Rooted<JSLinearString*> src(cx, re->getSource());
   RootedString srcStr(cx, EscapeRegExpPattern(cx, src));
 
+  // Foxhound: the step of the method that the page called.
+  const char* step = input->isTainted() ? StepOfRegExpMatch(cx) : nullptr;
+
   // Steps 28-29 and 33 a-d: Initialize the elements of the match result.
   // Store a Value for each match pair.
   for (size_t i = 0; i < numPairs; i++) {
@@ -156,8 +159,8 @@ bool js::CreateRegExpMatchResult(JSContext* cx, HandleRegExpShared re,
       }
       // Foxhound: taint propagated by NewDependentString, just need to add the
       // operation here. Build it first, it can GC and move str.
-      if (str->taint().hasTaint()) {
-        TaintOperation op("RegExp.prototype.exec", TaintLocationFromContext(cx),
+      if (step && str->taint().hasTaint()) {
+        TaintOperation op(step, TaintLocationFromContext(cx),
                           {taintarg_jsstring_full(cx, srcStr),
                            taintarg_jsstring(cx, str), taintarg(cx, i)});
         str->taint().extend(std::move(op));

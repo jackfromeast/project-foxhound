@@ -4855,6 +4855,21 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
   return splits;
 }
 
+// Foxhound: a split that finds nothing is an operation too. A copy has it, since
+// |str| is the page's own text. Not inlined, for the splits without taint.
+MOZ_NEVER_INLINE static ArrayObject* SplitTaintedWithoutMatch(
+    JSContext* cx, Handle<JSLinearString*> str, char16_t patCh) {
+  Rooted<JSLinearString*> copy(cx,
+                               NewDependentString(cx, str, 0, str->length()));
+  if (!copy) {
+    return nullptr;
+  }
+  TaintOperation op("split", TaintLocationFromContext(cx),
+                    {std::u16string(1, patCh)});
+  copy->taint().extend(std::move(op));
+  return SingleElementStringArray(cx, copy);
+}
+
 template <typename TextChar>
 static ArrayObject* SplitSingleCharHelper(JSContext* cx,
                                           Handle<JSLinearString*> str,
@@ -4872,7 +4887,8 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
 
   // Handle zero-occurrence case - return input string in an array.
   if (count == 0) {
-    return SingleElementStringArray(cx, str);
+    return str->isTainted() ? SplitTaintedWithoutMatch(cx, str, patCh)
+                            : SingleElementStringArray(cx, str);
   }
 
   // Create the result array for the substring values.

@@ -35,10 +35,8 @@ function String_match(regexp) {
         RegExpSymbolProtocolOnPrimitiveCounter();
       }
       var ret = callContentFunction(matcher, regexp, this);
-      // Foxhound: what a method of the page gives is the page's own array.
-      if (IsRegExpObject(regexp)) {
-        AddTaintOperationToElements(ret, "match", regexp);
-      }
+      // Foxhound: not for a method of the page, which gives the page's own array.
+      AddTaintOperationToElements(ret, "match", regexp, matcher);
       return ret;
     }
   }
@@ -168,10 +166,8 @@ function String_pad(maxLength, fillString, padEnd) {
   var fillLen = intMaxLength - strLen;
 
   // Step 10.
-  // Perform an int32 division to ensure String_repeat is not called with a
-  // double to avoid repeated bailouts in ToInteger.
-  var truncatedStringFiller = callFunction(
-    String_repeat,
+  // Foxhound: not by String_repeat, which notes a step.
+  var truncatedStringFiller = RepeatString(
     filler,
     (fillLen / filler.length) | 0
   );
@@ -529,10 +525,8 @@ function String_split(separator, limit) {
     // Step 2.b.
     if (splitter !== undefined) {
       var ret = callContentFunction(splitter, separator, this, limit);
-      // Foxhound: what a method of the page gives is the page's own array.
-      if (IsRegExpObject(separator)) {
-        AddTaintOperationToElements(ret, "split", separator);
-      }
+      // Foxhound: not for a method of the page, which gives the page's own array.
+      AddTaintOperationToElements(ret, "split", separator, splitter);
       return ret;
     }
   }
@@ -555,7 +549,7 @@ function String_split(separator, limit) {
 
     // Step 11.
     if (separator === undefined) {
-      return [S];
+      return [AddTaintOperation(S, "split", separator)];
     }
 
     // Steps 4, 8, 12-18.
@@ -567,7 +561,7 @@ function String_split(separator, limit) {
 
   // Step 11.
   if (separator === undefined) {
-    return [S];
+    return [AddTaintOperation(S, "split", separator)];
   }
 
   // Optimized path.
@@ -797,6 +791,11 @@ function String_repeat(count) {
   n = n & (MAX_STRING_LENGTH + 1);
 
   // Steps 6-7.
+  return AddTaintOperation(RepeatString(S, n), "repeat", count);
+}
+
+// Foxhound: steps 6-7 of String.prototype.repeat, also for padStart and padEnd.
+function RepeatString(S, n) {
   var T = "";
   for (;;) {
     if (n & 1) {
@@ -810,7 +809,7 @@ function String_repeat(count) {
     }
   }
 
-  return AddTaintOperation(T, "repeat", count);
+  return T;
 }
 
 // ES6 draft specification, section 21.1.3.27, version 2013-09-27.

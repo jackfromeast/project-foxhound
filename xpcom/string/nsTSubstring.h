@@ -443,7 +443,7 @@ class nsTSubstring : public mozilla::detail::nsTStringRepr<T> {
     Finalize();
     SetData(data, aLength,
             DataFlags::STRINGBUFFER | DataFlags::OWNED | DataFlags::TERMINATED);
-    SetTaint(buffer->Taint());
+    AssignTaint(buffer->Taint());
   }
 
 #if defined(MOZ_USE_CHAR16_WRAPPER)
@@ -1292,7 +1292,11 @@ class nsTSubstring : public mozilla::detail::nsTStringRepr<T> {
   // Foxhound: Helper function for Setting the Taint information
   void AssignTaint(const StringTaint& aTaint)
   {
+    // Whoever made a range that does not fit lost the place of its input.
+    MOZ_ASSERT(aTaint.fits(base_string_type::Length()),
+               "taint does not fit its text");
     base_string_type::mTaint = aTaint;
+    base_string_type::mTaint.fitTo(base_string_type::Length());
   }
 
  protected:
@@ -1352,10 +1356,6 @@ class nsTSubstring : public mozilla::detail::nsTStringRepr<T> {
     // Important to keep this here to avoid invalid taint field
     base_string_type::mTaint.clear();
     AssertValid();
-  }
-
-  void SetTaint(const StringTaint& aTaint) {
-    base_string_type::mTaint = aTaint;
   }
 
   static void ReleaseData(void* aData, DataFlags aFlags) {

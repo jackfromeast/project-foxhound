@@ -446,7 +446,10 @@ class JSString : public js::gc::CellWithLengthAndFlags {
 
   void setTaint(const StringTaint& taint) {
     if (length() > 0 && taint.hasTaint()) {
+      // Whoever made a range that does not fit lost the place of its input.
+      MOZ_ASSERT(taint.fits(length()), "taint does not fit its text");
       d.taint_ = taint;
+      d.taint_.fitTo(length());
     }
   }
 
@@ -460,6 +463,7 @@ class JSString : public js::gc::CellWithLengthAndFlags {
   void setTaint(StringTaint&& taint) {
     if (length() > 0 && taint.hasTaint()) {
       d.taint_ = std::move(taint);
+      d.taint_.fitTo(length());
     }
   }
 

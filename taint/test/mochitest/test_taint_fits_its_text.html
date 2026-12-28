@@ -1,0 +1,49 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a text of a document takes no ranges that are no places in it</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The setter of a text takes any range, as some operation could leave it.
+      function misplaced(chars, places) {
+        const [{flow}] = String.tainted("x", "location.hash").taint;
+        const text = `${chars}#`.slice(0, -1);
+        text.taint = places.map(([begin, end]) => ({begin, end, flow}));
+        return text;
+      }
+
+      const CASES = [
+        ["in its text", [[1, 3], [4, 6]], [[1, 3], [4, 6]]],
+        ["across the end", [[1, 50]], [[1, 6]]],
+        ["behind the end", [[1, 2], [6, 9]], [[1, 2]]],
+        ["empty", [[1, 1], [2, 3]], [[2, 3]]],
+        ["overlapping", [[0, 3], [1, 5]], [[0, 3], [3, 5]]],
+        ["out of order", [[2, 3], [0, 1], [4, 5]], [[2, 3], [4, 5]]],
+      ];
+
+      const placesOf = (text) => text.taint.map(({begin, end}) => [begin, end]);
+
+      add_task(function test_texts_of_the_engine() {
+        for (const [name, places, expected] of CASES) {
+          SimpleTest.isDeeply(placesOf(misplaced("abcdef", places).toLowerCase()), expected, `toLowerCase: ${name}`);
+        }
+      });
+
+      add_task(function test_texts_of_a_document() {
+        for (const [name, places, expected] of CASES) {
+          const element = document.createElement("div");
+          element.textContent = misplaced("abcdef", places);
+          SimpleTest.isDeeply(placesOf(element.textContent), expected, `textContent: ${name}`);
+          element.title = misplaced("abcdef", places);
+          // Reading an attribute is a source of its own, over all of the text.
+          const {taint} = element.title;
+          ok(taint.every(({begin, end}, i) => begin < end && end <= 6 && begin >= (taint[i - 1]?.end ?? 0)),
+            `title: ${name}: ${JSON.stringify(placesOf(element.title))}`);
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -8,8 +8,10 @@
 
 #include <memory>
 
+#include "mozilla/Encoding.h"
 #include "nsCOMPtr.h"
 #include "nsITaintawareInputStream.h"
+#include "nsNetUtil.h"
 #include "nsStringStream.h"
 
 static const char kText[] = "abcdefghij";
@@ -61,4 +63,40 @@ TEST(TestTaintStream, ReadInPieces)
     EXPECT_EQ((all.mTaint.end() - 1)->end(), 9u);
   }
   EXPECT_TRUE(operation.expired());
+}
+
+static void ExpectOneRange(const nsACString& aText, uint32_t aBegin,
+                           uint32_t aEnd) {
+  ASSERT_TRUE(aText.isTainted());
+  EXPECT_EQ(aText.Taint().begin()->begin(), aBegin);
+  EXPECT_EQ((aText.Taint().end() - 1)->end(), aEnd);
+}
+
+// The text comes before its taint, which has to lie in it.
+TEST(TestTaintStream, ReadToString)
+{
+  for (const int64_t count : {int64_t(-1), int64_t(kLength)}) {
+    nsCOMPtr<nsIInputStream> stream;
+    ASSERT_EQ(NS_NewByteInputStream(
+                  getter_AddRefs(stream), mozilla::Span(kText, kLength),
+                  NS_ASSIGNMENT_COPY,
+                  SafeStringTaint(2, 9, TaintOperation("source"))),
+              NS_OK);
+    nsAutoCString text;
+    ASSERT_EQ(NS_ReadInputStreamToString(stream, text, count), NS_OK);
+    EXPECT_TRUE(text.EqualsASCII(kText));
+    ExpectOneRange(text, 2, 9);
+  }
+}
+
+TEST(TestTaintStream, DecodeToString)
+{
+  for (const char* bytes : {"abcdef", "abc\xff" "ef"}) {
+    nsAutoCString source(bytes);
+    source.AssignTaint(SafeStringTaint(1, 6, TaintOperation("source")));
+    nsAutoCString text;
+    ASSERT_TRUE(NS_SUCCEEDED(
+        UTF_8_ENCODING->DecodeWithoutBOMHandling(source, text)));
+    ExpectOneRange(text, 1, 6);
+  }
 }

@@ -599,10 +599,43 @@ TEST(TaintSerialization, ParsesStrictJsonAndRejectsMalformedPayloads)
           .hasTaint());
 }
 
+// Ranges come from a server, so they can be anything.
+TEST(TaintSerialization, RejectsRangesThatAreNone)
+{
+  const auto parse = [](const char* aRanges) {
+    return RangesOf(SafeStringTaint(ParseStringTaintForE2E(aRanges)));
+  };
+  EXPECT_EQ(Ranges({}), parse("[{\"begin\": 2, \"end\": 2, \"source\": \"e2e\"}]"));
+  EXPECT_EQ(Ranges({}), parse("[{\"begin\": 5, \"end\": 2, \"source\": \"e2e\"}]"));
+  EXPECT_EQ(Ranges({}), parse("[{\"begin\": 1, \"end\": 3, \"source\": \"e2e\"}, "
+                              "{\"begin\": 2, \"end\": 4, \"source\": \"e2e\"}]"));
+}
+
 TEST(TaintSerialization, E2ERoundTrip)
 {
   SafeStringTaint taint = MultiRange(2, 4);
   SafeStringTaint parsed(
       ParseStringTaintForE2E(SerializeStringTaintForE2E(taint)));
   EXPECT_EQ(RangesOf(taint), RangesOf(parsed));
+}
+
+TEST(StringTaint, FitsItsText)
+{
+  SafeStringTaint taint = MultiRange(3, 4);
+  const uint32_t end = std::prev(taint.end())->end();
+  EXPECT_TRUE(taint.fits(end));
+  EXPECT_TRUE(taint.fits(end + 1));
+  EXPECT_FALSE(taint.fits(end - 1));
+  EXPECT_TRUE(SafeStringTaint().fits(0));
+
+  SafeStringTaint same(taint);
+  same.fitTo(end);
+  EXPECT_EQ(RangesOf(taint), RangesOf(same));
+
+  const auto [begin, secondEnd] = RangesOf(taint)[1];
+  taint.fitTo(begin + 1);
+  ExpectWellFormed(taint);
+  EXPECT_EQ(Ranges({RangesOf(same)[0], {begin, begin + 1}}), RangesOf(taint));
+  taint.fitTo(0);
+  EXPECT_FALSE(taint.hasTaint());
 }

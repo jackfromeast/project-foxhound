@@ -55,6 +55,10 @@ The document that an `XMLHttpRequest` makes of its answer, of HTML or of XML, ha
 
 Firefox also parses each answer of XML whose request has no `responseType` of its own, so that a page can read `responseXML`. **Such an answer costs its marks even when the page reads only `responseText`**: 83 in place of 30 ms for 1 MB, 270 in place of 94 ms for 3 MB. It is a known limit. Without marks there, the flows out of `responseXML` would be lost. A request with `responseType = "text"` pays nothing.
 
+## Marks lie in their text
+
+A text of a page or of a document takes only ranges that are places in it: each has characters, begins behind the one before and ends within the text. `JSString::setTaint()` and `nsTSubstring::AssignTaint()` cut off everything else. A range that does not fit comes from an operation that changed a text and not its ranges, so its other marks are on wrong characters as well. A build with assertions stops there, and the stack names the operation. The setter of `text.taint` takes any range, for tests.
+
 ## What a flow leaves out
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.

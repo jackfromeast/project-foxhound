@@ -11,6 +11,7 @@
 
 #include "js/friend/TaintInputReport.h"
 #include "jsapi-tests/tests.h"
+#include "vm/StringType.h"
 
 static size_t lastBegin;
 static size_t lastLength;
@@ -55,7 +56,8 @@ bool excerptOf(uint32_t begin) {
   CHECK(text);
   TaintOperation operation("location.hash");
   operation.setSource();
-  JS_SetStringTaint(cx, text, SafeStringTaint(begin, begin + 10, operation));
+  // JS_SetStringTaint takes no such range.
+  text->taint() = SafeStringTaint(begin, begin + 10, operation);
   CHECK(JS_DefineProperty(cx, global, "text", text, JSPROP_ENUMERATE));
   EXEC("text === 'another';");
   CHECK_EQUAL(records, 1u);

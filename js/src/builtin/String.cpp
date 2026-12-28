@@ -432,8 +432,9 @@ str_taint_setter(JSContext* cx, unsigned argc, Value* vp)
   bool valid;
   if (!read_taint_ranges(cx, args.get(0), taint, &valid))
     return false;
-  if (valid)
-    str->setTaint(cx, taint);
+  // Tests ask here for ranges that do not fit the text, which setTaint() cuts.
+  if (valid && taint.hasTaint() && str->length() > 0 && !str->isAtom())
+    str->taint() = taint;
 
   args.rval().setUndefined();
   return true;
@@ -1529,7 +1530,7 @@ static JSLinearString* ToLowerCase(JSContext* cx, JSLinearString* str) {
           });
     }
     taint.extend(TaintOperationFromContext(cx, "toLowerCase", rootedStr));
-    res->setTaint(taint);
+    res->setTaint(std::move(taint));
   }
   return res.get();
 }
@@ -2010,7 +2011,7 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
     // Foxhound: return the copy allocated above instead, as setting the taint
     // on the input would record the operation on it.
     if (i == length) {
-      unchangedResult->setTaint(cx, taint);
+      unchangedResult->setTaint(cx, std::move(taint));
       return unchangedResult.get();
     }
 
@@ -2077,7 +2078,7 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
                        : 1;
           });
     }
-    res->setTaint(cx, taint);
+    res->setTaint(cx, std::move(taint));
   }
 
   return res;

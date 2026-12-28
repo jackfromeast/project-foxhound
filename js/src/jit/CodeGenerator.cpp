@@ -16481,9 +16481,14 @@ void CodeGenerator::visitArrayJoin(LArrayJoin* lir) {
     Address elem0(temp, 0);
     masm.branchTestString(Assembler::NotEqual, elem0, &notSingleString);
 
-    // At this point, 'output' can be used as a scratch register, since we're
-    // guaranteed to succeed.
-    masm.unboxString(elem0, output);
+    // Foxhound: the VM gives a text with taint its step. 'output' can be one of
+    // the operands, which that call needs.
+    masm.unboxString(elem0, temp);
+    masm.branchPtr(Assembler::NotEqual,
+                   Address(temp, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                   &notSingleString);
+
+    masm.movePtr(temp, output);
     masm.jump(&skipCall);
     masm.bind(&notSingleString);
   }

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string_view>
 
 #include "builtin/Number.h"
 #include "js/friend/TaintInputReport.h"
@@ -781,11 +782,13 @@ bool js::IsJoinOfStringMethod(JSContext* cx) {
   }
   bool found = false;
   bool walked = WalkSelfHostedFrames(cx, [&found](PropertyName* name) {
-    found = found || StringEqualsLiteral(name, "String_replace") ||
-            StringEqualsLiteral(name, "String_replaceAll") ||
-            StringEqualsLiteral(name, "String_repeat") ||
-            StringEqualsLiteral(name, "String_pad_start") ||
-            StringEqualsLiteral(name, "String_pad_end");
+    JS::AutoCheckCannotGC nogc;
+    const std::string_view text(
+        reinterpret_cast<const char*>(name->latin1Chars(nogc)), name->length());
+    // For concat and String.raw the joins are what the page called them for.
+    found = found || text == "ArrayToLocaleString" ||
+            (text.starts_with("String_") && text != "String_concat" &&
+             text != "String_static_raw");
   });
   return walked && found;
 }

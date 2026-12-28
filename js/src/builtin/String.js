@@ -926,7 +926,7 @@ function String_big() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("big", this);
   }
-  return "<big>" + ToString(this) + "</big>";
+  return AddTaintOperation("<big>" + ToString(this) + "</big>", "big");
 }
 
 // ES6 draft 2014-04-27 B.2.3.4
@@ -934,7 +934,7 @@ function String_blink() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("blink", this);
   }
-  return "<blink>" + ToString(this) + "</blink>";
+  return AddTaintOperation("<blink>" + ToString(this) + "</blink>", "blink");
 }
 
 // ES6 draft 2014-04-27 B.2.3.5
@@ -942,7 +942,7 @@ function String_bold() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("bold", this);
   }
-  return "<b>" + ToString(this) + "</b>";
+  return AddTaintOperation("<b>" + ToString(this) + "</b>", "bold");
 }
 
 // ES6 draft 2014-04-27 B.2.3.6
@@ -950,7 +950,7 @@ function String_fixed() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("fixed", this);
   }
-  return "<tt>" + ToString(this) + "</tt>";
+  return AddTaintOperation("<tt>" + ToString(this) + "</tt>", "fixed");
 }
 
 // ES6 draft 2014-04-27 B.2.3.9
@@ -958,7 +958,7 @@ function String_italics() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("italics", this);
   }
-  return "<i>" + ToString(this) + "</i>";
+  return AddTaintOperation("<i>" + ToString(this) + "</i>", "italics");
 }
 
 // ES6 draft 2014-04-27 B.2.3.11
@@ -966,7 +966,7 @@ function String_small() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("small", this);
   }
-  return "<small>" + ToString(this) + "</small>";
+  return AddTaintOperation("<small>" + ToString(this) + "</small>", "small");
 }
 
 // ES6 draft 2014-04-27 B.2.3.12
@@ -974,7 +974,7 @@ function String_strike() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("strike", this);
   }
-  return "<strike>" + ToString(this) + "</strike>";
+  return AddTaintOperation("<strike>" + ToString(this) + "</strike>", "strike");
 }
 
 // ES6 draft 2014-04-27 B.2.3.13
@@ -982,7 +982,7 @@ function String_sub() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("sub", this);
   }
-  return "<sub>" + ToString(this) + "</sub>";
+  return AddTaintOperation("<sub>" + ToString(this) + "</sub>", "sub");
 }
 
 // ES6 draft 2014-04-27 B.2.3.14
@@ -990,13 +990,12 @@ function String_sup() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("sup", this);
   }
-  return "<sup>" + ToString(this) + "</sup>";
+  return AddTaintOperation("<sup>" + ToString(this) + "</sup>", "sup");
 }
 
 function EscapeAttributeValue(v) {
   var inputStr = ToString(v);
-  var ret = StringReplaceAllString(inputStr, '"', "&quot;");
-  return AddTaintOperationFull(ret, "replaceAll", '"', "&quot;");
+  return StringReplaceAllString(inputStr, '"', "&quot;");
 }
 
 // ES6 draft 2014-04-27 B.2.3.2
@@ -1005,7 +1004,8 @@ function String_anchor(name) {
     ThrowIncompatibleMethod("anchor", this);
   }
   var S = ToString(this);
-  return '<a name="' + EscapeAttributeValue(name) + '">' + S + "</a>";
+  var ret = '<a name="' + EscapeAttributeValue(name) + '">' + S + "</a>";
+  return AddTaintOperation(ret, "anchor", name);
 }
 
 // ES6 draft 2014-04-27 B.2.3.7
@@ -1014,7 +1014,8 @@ function String_fontcolor(color) {
     ThrowIncompatibleMethod("fontcolor", this);
   }
   var S = ToString(this);
-  return '<font color="' + EscapeAttributeValue(color) + '">' + S + "</font>";
+  var ret = '<font color="' + EscapeAttributeValue(color) + '">' + S + "</font>";
+  return AddTaintOperation(ret, "fontcolor", color);
 }
 
 // ES6 draft 2014-04-27 B.2.3.8
@@ -1023,7 +1024,8 @@ function String_fontsize(size) {
     ThrowIncompatibleMethod("fontsize", this);
   }
   var S = ToString(this);
-  return '<font size="' + EscapeAttributeValue(size) + '">' + S + "</font>";
+  var ret = '<font size="' + EscapeAttributeValue(size) + '">' + S + "</font>";
+  return AddTaintOperation(ret, "fontsize", size);
 }
 
 // ES6 draft 2014-04-27 B.2.3.10
@@ -1032,5 +1034,6 @@ function String_link(url) {
     ThrowIncompatibleMethod("link", this);
   }
   var S = ToString(this);
-  return '<a href="' + EscapeAttributeValue(url) + '">' + S + "</a>";
+  var ret = '<a href="' + EscapeAttributeValue(url) + '">' + S + "</a>";
+  return AddTaintOperation(ret, "link", url);
 }

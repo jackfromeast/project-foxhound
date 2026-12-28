@@ -2,9 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// padStart, padEnd, repeat and replace join their result, which are no joins of
-// the page. A join that the page makes is one, also in a function that replace
-// calls, and so is that of String.raw, which has no other step.
+// padStart, padEnd, repeat, replace, the methods for HTML such as link, and
+// toLocaleString of a list join their result, which are no joins of the page. A
+// join that the page makes is one, also in a function that replace calls, and so
+// is that of String.raw, which has no other step.
 
 const input = (text = 'fxvalue') => String.tainted(text, 'location.hash');
 const page = (text) => String.tainted(text, 'window.name');
@@ -43,7 +44,19 @@ const CASES = {
   'the same for a text': [() => 'a_b'.replace('_', () => input('x') + '!'), 'ax!b 1-2 location.hash>concat>replace'],
   'joins of the page around it': [() => 'a' + input('x').padEnd(3, '-') + 'b', 'ax--b 1-2 location.hash>padEnd>concat>concat'],
   'String.raw': [() => String.raw`a${input('x')}`, 'ax 1-2 location.hash>concat'],
+  'toLocaleString of a list': [() => [input(), page('own')].toLocaleString(),
+                               'fxvalue,own 0-7 location.hash>Array.join,8-11 window.name>Array.join'],
+  'toLocaleString of a list with one text': [() => [input()].toLocaleString(), 'fxvalue 0-7 location.hash>Array.join'],
+  // The sign that link() writes in the place of a quote is of the browser.
+  'link': [() => input().link(page('a"b')),
+           '<a href="a&quot;b">fxvalue</a> 9-10 window.name>link,16-17 window.name>link,19-26 location.hash>link'],
+  'a join behind bold': [() => input().bold() + '!', '<b>fxvalue</b>! 3-10 location.hash>bold>concat'],
 };
+for (const method of ['big', 'blink', 'bold', 'fixed', 'italics', 'small', 'strike', 'sub', 'sup', 'anchor',
+                      'fontcolor', 'fontsize', 'link']) {
+  const html = 'fxvalue'[method]('own'), begin = html.indexOf('fxvalue');
+  CASES[method + ' alone'] = [() => input()[method]('own'), `${html} ${begin}-${begin + 7} location.hash>${method}`];
+}
 const problems = [];
 for (const [name, [run, expected]] of Object.entries(CASES)) {
   // At first and when the code is optimized, which can move a join out of the

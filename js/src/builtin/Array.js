@@ -956,7 +956,7 @@ function ArrayToLocaleString(locales, options) {
   }
 
   // Step 10.
-  return R;
+  return AddTaintOperation(R, "Array.join", separator);
 }
 
 // ES 2016 draft Mar 25, 2016 22.1.2.5.

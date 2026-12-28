@@ -1430,6 +1430,20 @@ bool js::array_join(JSContext* cx, unsigned argc, Value* vp) {
     if (nobj->getDenseInitializedLength() == 1) {
       Value elem0 = nobj->getDenseElement(0);
       if (elem0.isString()) {
+        if (MOZ_UNLIKELY(elem0.toString()->isTainted())) {
+          // Foxhound: the join is a step. A copy has it, which shares the
+          // characters, since the list still holds the text.
+          RootedString text(cx, elem0.toString());
+          text = NewDependentString(cx, text, 0, text->length());
+          if (!text) {
+            return false;
+          }
+          TaintOperation op =
+              TaintOperationFromContext(cx, "Array.join", sepstr);
+          text->taint().extend(std::move(op));
+          args.rval().setString(text);
+          return true;
+        }
         args.rval().set(elem0);
         return true;
       }

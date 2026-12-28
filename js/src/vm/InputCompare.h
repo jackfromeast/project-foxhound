@@ -116,8 +116,9 @@ bool MayRecordInputCompareSearch(JSContext* cx, JSString* haystack,
 void RecordInputCompareSearchNative(JSContext* cx, const JS::CallArgs& args,
                                     InputSearch search);
 
-// Whether the engine makes a join for a String.prototype method that notes a step
-// of its own, such as replace or repeat, so that the page has joined nothing.
+// Whether the engine makes a join for a method that notes a step of its own, such
+// as replace, link or toLocaleString of an array, so that the page has joined
+// nothing.
 bool IsJoinOfStringMethod(JSContext* cx);
 
 // The String.prototype method that the page called and that runs a RegExp now, or

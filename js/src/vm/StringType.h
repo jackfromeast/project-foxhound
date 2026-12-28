@@ -746,6 +746,12 @@ class JSString : public js::gc::CellWithLengthAndFlags {
   [[nodiscard]] static inline bool registerNurseryString(JSContext* cx,
                                                          JSString* str);
 
+  // Foxhound: has to be asked before a string gets taint that somebody holds
+  // already. The nursery frees the taint of the strings that it knows, and compiled
+  // code makes some that it does not.
+  [[nodiscard]] static inline bool registerForTaint(JSContext* cx,
+                                                    JSString* str);
+
  private:
   // To help avoid writing Spectre-unsafe code, we only allow MacroAssembler
   // to call the method below.

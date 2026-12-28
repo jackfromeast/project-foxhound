@@ -5188,6 +5188,10 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
       if (v.isString()) {
         JSString* str = v.toString();
         if (!str->isAtom() && str->length() > 0) {
+          if (!JSString::registerForTaint(cx, str)) {
+            allocationFailed = true;
+            return false;
+          }
           str->taint().overlay(0, str->length(), source);
         }
       } else if (v.isObject() && IsTaintSourceContainer(&v.toObject())) {

@@ -43,6 +43,15 @@ static bool Mark(JSContext* cx, unsigned argc, JS::Value* vp) {
   return true;
 }
 
+// Taints the strings within an object where they are, as an event does with its
+// data.
+static bool MarkWithin(JSContext* cx, unsigned argc, JS::Value* vp) {
+  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+  JS_MarkTaintSource(cx, args[0], TaintOperation("test"));
+  args.rval().set(args[0]);
+  return true;
+}
+
 static const char kHelpers[] = R"js(
   const letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
   const long = "z".repeat(3000);
@@ -50,6 +59,11 @@ static const char kHelpers[] = R"js(
   const textOf = (i, length, wide) =>
     ((wide ? "\u0436" : "0") + String(i).padStart(3, "0") + letters).slice(0, length);
   const tainted = text => String.tainted(text, "test");
+
+  const joined = (left, right) => left + right;
+  for (let i = 0; i < 5000; i++) {
+    joined("a" + i, "b");
+  }
 
   // How a string that begins with |text| is made. What it is made of dies, if it
   // is not in |extra|.
@@ -92,6 +106,18 @@ static const char kHelpers[] = R"js(
     equal(text, extra) {
       extra.push(tainted(text + long).slice(0, text.length));
       return tainted(text + long).slice(0, text.length);
+    },
+    // Compiled code makes the joined string itself, and the nursery does not know it.
+    joinedAndMarked: text => markWithin({ value: joined(text.slice(0, 5), text.slice(5)) }).value,
+    joinedAndWritten(text) {
+      const string = joined(text.slice(0, 5), text.slice(5));
+      string.taint = tainted(text).taint;
+      return string;
+    },
+    joinedAndSet(text) {
+      const string = joined(text.slice(0, 5), text.slice(5));
+      setTaintRanges(string, [[0, text.length]], tainted(text));
+      return string;
     },
     stringBuffer: text => mark(newString(text + long, { newStringBuffer: true })),
     external: text => mark(newString(text, { external: true })),
@@ -138,6 +164,7 @@ BEGIN_TEST(testTaintIsFreed) {
   }
   CHECK(js::DefineTestingFunctions(cx, global, false, false));
   CHECK(JS_DefineFunction(cx, global, "mark", Mark, 1, 0));
+  CHECK(JS_DefineFunction(cx, global, "markWithin", MarkWithin, 1, 0));
   EXEC(kHelpers);
 
   JS::RootedValue names(cx);

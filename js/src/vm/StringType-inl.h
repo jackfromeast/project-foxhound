@@ -980,5 +980,10 @@ bool JSString::registerNurseryString(JSContext* cx, JSString* str) {
   return cx->nursery().addStringWithNurseryMemory(str);
 }
 
+/* static */
+bool JSString::registerForTaint(JSContext* cx, JSString* str) {
+  return str->isTainted() || registerNurseryString(cx, str);
+}
+
 
 #endif /* vm_StringType_inl_h */

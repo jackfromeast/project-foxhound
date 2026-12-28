@@ -65,23 +65,15 @@ using JS::AutoStableStringChars;
 /* ES5 15.12.3 Quote.
  * Requires that the destination has enough space allocated for src after
  * escaping (that is, `2 + 6 * (srcEnd - srcBegin)` characters).
+ *
+ * Foxhound: writes the part of the text from |srcPtr| to |partEnd|. The two
+ * halves of a surrogate pair can be in two parts.
  */
 template <typename SrcCharT, typename DstCharT>
-static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONString(
+static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONPart(
     RangedPtr<const SrcCharT> srcBegin, RangedPtr<const SrcCharT> srcEnd,
-    RangedPtr<DstCharT> dstPtr,
-    // Foxhound: need to propagate taint information here
-    const StringTaint& srcTaint, StringTaint& dstTaint) {
-  RangedPtr<const SrcCharT> srcPtr = srcBegin;
-  RangedPtr<DstCharT> dstBegin = dstPtr;
-
-  auto srcTaintIter = srcTaint.begin();
-  RangedPtr<const SrcCharT> srcRangeBegin = srcBegin;
-  RangedPtr<DstCharT> dstRangeBegin = dstBegin;
-
-  // Clear any existing taint information
-  dstTaint.clear();
-
+    RangedPtr<const SrcCharT> srcPtr, RangedPtr<const SrcCharT> partEnd,
+    RangedPtr<DstCharT> dstPtr) {
   // Maps characters < 256 to the value that must follow the '\\' in the quoted
   // string. Entries with 'u' are handled as \\u00xy, and entries with 0 are not
   // escaped in any way. Characters >= 256 are all assumed to be unescaped.
@@ -100,28 +92,13 @@ static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONString(
       // clang-format on
   };
 
-  /* Step 1. */
-  *dstPtr++ = '"';
-
   auto ToLowerHex = [](uint8_t u) {
     MOZ_ASSERT(u <= 0xF);
     return "0123456789abcdef"[u];
   };
 
   /* Step 2. */
-  while (srcPtr != srcEnd) {
-    uint32_t srcIndexInitial = srcPtr - srcBegin;
-    const TaintRange* srcRange =
-        srcTaintIter != srcTaint.end() ? &(*srcTaintIter) : nullptr;
-    if (srcRange && !srcRange->contains(srcIndexInitial)) {
-      srcRange = nullptr;
-    }
-
-    if (srcRange && srcIndexInitial == srcRange->begin()) {
-      srcRangeBegin = srcPtr;
-      dstRangeBegin = dstPtr;
-    }
-
+  while (srcPtr != partEnd) {
     const SrcCharT c = *srcPtr++;
 
     // Handle the Latin-1 cases.
@@ -131,7 +108,7 @@ static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONString(
       // Directly copy non-escaped code points.
       if (escaped == 0) {
         *dstPtr++ = c;
-        goto finally;
+        continue;
       }
 
       // Escape the rest, elaborating Unicode escapes when needed.
@@ -147,23 +124,23 @@ static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONString(
 
         *dstPtr++ = ToLowerHex(c & 0xF);
       }
-      goto finally;
+      continue;
     }
 
     // Non-ASCII non-surrogates are directly copied.
     if (!unicode::IsSurrogate(c)) {
       *dstPtr++ = c;
-      goto finally;
+      continue;
     }
 
     // So too for complete surrogate pairs.
-    // Foxhound: one half after the other, since a range can end between them.
+    // Foxhound: one half after the other, since a part can end between them.
     if (MOZ_LIKELY(unicode::IsLeadSurrogate(c)
                        ? srcPtr < srcEnd && unicode::IsTrailSurrogate(*srcPtr)
-                       : srcIndexInitial > 0 &&
+                       : srcPtr - srcBegin > 1 &&
                              unicode::IsLeadSurrogate(*(srcPtr - 2)))) {
       *dstPtr++ = c;
-      goto finally;
+      continue;
     }
 
     // But lone surrogates are Unicode-escaped.
@@ -176,18 +153,8 @@ static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONString(
       *dstPtr++ = ToLowerHex((as32 >> 4) & 0xF);
       *dstPtr++ = ToLowerHex(as32 & 0xF);
     }
-
-  finally:
-    uint32_t srcIndexFinal = srcPtr - srcBegin;
-    if (srcRange && srcIndexFinal == srcRange->end()) {
-      dstTaint.append(TaintRange(dstRangeBegin - dstBegin, dstPtr - dstBegin,
-                                 srcRange->flow()));
-      ++srcTaintIter;
-    }
   }
 
-  /* Steps 3-4. */
-  *dstPtr++ = '"';
   return dstPtr;
 }
 
@@ -196,18 +163,44 @@ static size_t QuoteJSONStringHelper(const JSLinearString& linear,
                                     StringBuilder& sb, size_t sbOffset) {
   size_t len = linear.length();
 
-  SafeStringTaint taint;
   JS::AutoCheckCannotGC nogc;
   RangedPtr<const SrcCharT> srcBegin{linear.chars<SrcCharT>(nogc), len};
   RangedPtr<DstCharT> dstBegin{sb.begin<DstCharT>(), sb.begin<DstCharT>(),
                                sb.end<DstCharT>()};
-  RangedPtr<DstCharT> dstEnd = InfallibleQuoteJSONString(
-      srcBegin, srcBegin + len, dstBegin + sbOffset, linear.taint(), taint);
+  RangedPtr<const SrcCharT> srcPtr = srcBegin;
+  RangedPtr<const SrcCharT> srcEnd = srcBegin + len;
+  RangedPtr<DstCharT> dstPtr = dstBegin + sbOffset;
 
-  // Foxhound: append the taint with the correct offset
-  sb.taint().concat(taint, sbOffset);
+  /* Step 1. */
+  *dstPtr++ = '"';
 
-  return dstEnd - dstBegin;
+  // Foxhound: each range is written as a part of its own, so that the loop over
+  // the characters never asks for taint. A script can set ranges that are no
+  // places in the text, and none may lead out of the buffers.
+  if (MOZ_UNLIKELY(linear.isTainted())) {
+    for (const TaintRange& range : linear.taint()) {
+      const size_t begin =
+          std::clamp<size_t>(range.begin(), srcPtr - srcBegin, len);
+      const size_t end = std::clamp<size_t>(range.end(), begin, len);
+      if (begin == end) {
+        continue;
+      }
+      dstPtr = InfallibleQuoteJSONPart(srcBegin, srcEnd, srcPtr,
+                                       srcBegin + begin, dstPtr);
+      const size_t dstRangeBegin = dstPtr - dstBegin;
+      srcPtr = srcBegin + end;
+      dstPtr = InfallibleQuoteJSONPart(srcBegin, srcEnd, srcBegin + begin,
+                                       srcPtr, dstPtr);
+      sb.taint().append(
+          TaintRange(dstRangeBegin, dstPtr - dstBegin, range.flow()));
+    }
+  }
+  dstPtr = InfallibleQuoteJSONPart(srcBegin, srcEnd, srcPtr, srcEnd, dstPtr);
+
+  /* Steps 3-4. */
+  *dstPtr++ = '"';
+
+  return dstPtr - dstBegin;
 }
 
 static bool QuoteJSONString(JSContext* cx, StringBuilder& sb, JSString* str) {

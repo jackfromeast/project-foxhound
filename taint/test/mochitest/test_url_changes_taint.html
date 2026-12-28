@@ -10,13 +10,14 @@
 
       // The inputs of this test in a flow. The URL of a link also has the
       // source of its attribute.
-      const inputsOf = flow => Array.from(flow, step => step.operation).filter(name => ["one", "two"].includes(name));
+      const inputsOf = (flow, inputs = ["one", "two"]) =>
+        Array.from(flow, step => step.operation).filter(name => inputs.includes(name));
 
       // A string with the characters that come from an input between « and ».
-      function marked(str) {
+      function marked(str, inputs) {
         const isMarked = Array(str.length).fill(false);
         for (const range of str.taint) {
-          if (!inputsOf(range.flow).length) {
+          if (!inputsOf(range.flow, inputs).length) {
             continue;
           }
           ok(range.begin < range.end && range.end <= str.length,
@@ -64,6 +65,24 @@
          "https://a.test/p?q=«in»&z=1#%F0%9F%98%80«x%F0%9F%98%80y»z"],
         [START, u => { u.pathname = "/é a/" + T("bé c") + ".d"; },
          "https://a.test/%C3%A9%20a/«b%C3%A9%20c».d?q=«in»&z=1#h«ash»"],
+
+        // Tabs and line breaks go away, also behind characters of several bytes.
+        [START, u => { u.search = "é\t" + T("e\nw") + "\r&m"; }, "https://a.test/p?%C3%A9«ew»&m#h«ash»"],
+        [START, u => { u.hash = "#\u{1F600}\t" + T("é\nx") + "\tz"; }, "https://a.test/p?q=«in»&z=1#%F0%9F%98%80«%C3%A9x»z"],
+        [START, u => { u.pathname = "/é\t/" + T("\tx.js") + "/y"; }, "https://a.test/%C3%A9/«x.js»/y?q=«in»&z=1#h«ash»"],
+
+        // The dot of a file name belongs to it, and a port to the host.
+        [START, u => { u.pathname = "/a." + T("b.c"); }, "https://a.test/a.«b.c»?q=«in»&z=1#h«ash»"],
+        [START, u => { u.host = "b.test:" + T("81"); }, "https://b.test:«81»/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.host = "é\t:0" + T("81"); }, "https://xn--9ca:«81»/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.port = T("81"); }, "https://a.test:«81»/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.port = "00" + T("8") + "1/x"; }, "https://a.test:«8»1/p?q=«in»&z=1#h«ash»"],
+        [START, u => { u.port = T("443"); }, "https://a.test/p?q=«in»&z=1#h«ash»"],
+        [() => "https://" + T("[::1]") + "/" + T("p"), u => { u.port = T("81"); }, "https://«[::1]»:«81»/«p»"],
+        [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.port = "82"; }, "https://a.test:82/«p»"],
+        [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.port = ""; }, "https://a.test/«p»"],
+        [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.host = "b.test:81"; }, "https://b.test:81/«p»"],
+        [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.host = "b.test"; }, "https://b.test:«81»/«p»"],
 
         // A part is removed.
         [START, u => { u.search = ""; }, "https://a.test/p#h«ash»"],
@@ -123,7 +142,7 @@
       // setters of location leave it, so nothing reads what they made.
       add_task(async function test_location_hash() {
         const frame = await openFrame();
-        const {history, location, navigation} = frame.contentWindow;
+        const {document, history, location, navigation} = frame.contentWindow;
         history.replaceState(null, "", "/f?q=" + T("in") + "#h");
         for (const [value, expected] of [
           ["n" + T("ew"), "#n«ew»"],
@@ -135,7 +154,15 @@
           location.hash = value;
           is(marked(location.hash), expected, `location.hash after ${value}`);
           is(marked(location.href), `${location.origin}/f?q=«in»${expected}`, `location.href after ${value}`);
-          todo_is(marked(await destination), `${location.origin}/f?q=«in»${expected}`, "destination.url of the navigate event");
+          is(marked(await destination), `${location.origin}/f?q=«in»${expected}`, `destination.url of the navigate event after ${value}`);
+          for (const [name, read] of Object.entries({
+            "document.URL": () => document.URL,
+            "document.documentURI": () => document.documentURI,
+            "document.baseURI": () => document.baseURI,
+            "navigation.currentEntry.url": () => navigation.currentEntry.url,
+          })) {
+            is(marked(read()), `${location.origin}/f?q=«in»${expected}`, `${name} after ${value}`);
+          }
         }
         frame.remove();
       });
@@ -199,7 +226,7 @@
       });
 
       add_task(function test_values_of_search_params() {
-        const values = init => Array.from(new URLSearchParams(init), pair => pair.map(marked).join("="));
+        const values = init => Array.from(new URLSearchParams(init), pair => pair.map(text => marked(text)).join("="));
         isDeeply(values("%C3%A9%F0%9F%98%80" + T("k") + "=a+b" + T("+%C3%A9") + "c&&n=" + T("v")),
                  ["é\u{1F600}«k»=a b« é»c", "n=«v»"], "escaped parameters");
         isDeeply(values("é\u{1F600}" + T("k") + "=é" + T("é") + "c&é&n=" + T("v")),
@@ -232,6 +259,20 @@
         [() => new URL("/é" + T("x"), "https://a.test/"), "https://a.test/%C3%A9«x»"],
         [() => link("https://a.test/é/" + T("xé") + "y?é=" + T("z")), "https://a.test/%C3%A9/«x%C3%A9»y?%C3%A9=«z»"],
 
+        [() => new URL("https://a.test/" + T("a.b/c.js") + "?x"), "https://a.test/«a.b/c.js»?x"],
+        [() => new URL("https://a.test/a" + T(".") + "js"), "https://a.test/a«.»js"],
+
+        // The port.
+        [() => new URL("https://a.test:" + T("81") + "/" + T("p")), "https://a.test:«81»/«p»"],
+        [() => new URL("https://u:p@[::1]:8" + T("1") + "/"), "https://u:p@[::1]:8«1»/"],
+        [() => new URL("https://a.test:000" + T("81") + "/"), "https://a.test:«81»/"],
+        [() => new URL("https://a.test:" + T("443") + "/" + T("p")), "https://a.test/«p»"],
+
+        // Tabs and line breaks go away.
+        [() => new URL("/é\t" + T("x"), "https://a.test/"), "https://a.test/%C3%A9«x»"],
+        [() => new URL("  https://a.test/é\t" + T("x\ny") + "\r?\u{1F600}" + T("z") + " "), "https://a.test/%C3%A9«xy»?%F0%9F%98%80«z»"],
+        [() => new URL("//é\t.test\n/" + T("x"), "https://a.test/"), "https://xn--9ca.test/«x»"],
+
         // Whitespace at the end goes away.
         [() => new URL("https://a.test/é" + T(" ")), "https://a.test/%C3%A9"],
         [() => new URL("https://a.test/p?é" + T("x\u0001")), "https://a.test/p?%C3%A9«x»"],
@@ -252,7 +293,7 @@
       add_task(function test_parts() {
         const href = "https://u:" + T("w") + "@" + T("Host") + ":81/é" + T("p") + "?q=" + T("é") + "#a b" + T("c");
         for (const u of [new URL(href), link(href)]) {
-          is([u.origin, u.password, u.host, u.hostname, u.pathname, u.search, u.hash].map(marked).join(" "),
+          is([u.origin, u.password, u.host, u.hostname, u.pathname, u.search, u.hash].map(text => marked(text)).join(" "),
              "https://«host»:81 «w» «host»:81 «host» /%C3%A9«p» ?q=«%C3%A9» #a%20b«c»", `the parts of a ${u.constructor.name}`);
         }
       });
@@ -275,6 +316,31 @@
           isDeeply([...new Set(inputsOf(flow))].sort(), ["one", "two"], `${what} has both inputs`);
           ok(flow.length <= 2 * longest + 10, `${what} has ${flow.length} steps, a character of it had at most ${longest}`);
         }
+      });
+
+      add_task(function test_port() {
+        is(marked(new URL("https://" + T("a.test:81") + "/").port), "«81»", "the port of a URL");
+        const link = document.createElement("a");
+        link.href = "https://a.test:" + T("81") + "/";
+        is(marked(link.port), "«81»", "the port of a link");
+        is(new URL("https://" + T("a.test") + ":81/").port.taint.length, 0, "a port of the page");
+        is(new URL("https://" + T("a.test:443") + "/").port, "", "a port that is the usual one");
+      });
+
+      // The offsets of these URLs count characters too.
+      add_task(function test_opaque_urls_with_characters_of_several_bytes() {
+        for (const [url, expected] of [
+          ["javascript:'é" + T("x é") + "'//" + T("y"), "javascript:'%C3%A9«x %C3%A9»'//«y»"],
+          ["data:text/html,\u{1F600}\t" + T("<b>é</b>") + "é#é" + T("z"), "data:text/html,%F0%9F%98%80«<b>%C3%A9</b>»%C3%A9#%C3%A9«z»"],
+          ["javascript:é" + T(" "), "javascript:%C3%A9"],
+          [" javascript:é" + T("x") + " ", "javascript:%C3%A9«x»"],
+        ]) {
+          is(marked(new URL(url).href), expected, `new URL(${JSON.stringify(url)})`);
+        }
+        const u = new URL("javascript:" + T("x"));
+        u.hash = "é\t" + T("é") + "b";
+        u.search = "é" + T("q");
+        is(marked(u.href), "javascript:«x»?%C3%A9«q»#%C3%A9«%C3%A9»b", "the setters of a javascript: URL");
       });
 
       add_task(function test_two_inputs() {
@@ -302,21 +368,55 @@
         is(u.href.taint.length, 0, "and has no taint");
       });
 
-      add_task(function test_known_failures() {
-        // A relative URL takes over no taint of its base, except with a new
-        // fragment alone. The page's own origin needs a source of its own
-        // first, or every URL that a page builds on location.href is tainted
-        // like an input.
-        const base = "https://" + T("host") + ".test/" + T("dir") + "/f?q=" + T("val");
-        todo_is(marked(new URL("", base).href), "https://«host».test/«dir»/f?q=«val»", "an empty URL and its base");
-        todo_is(marked(new URL("?n", base).href), "https://«host».test/«dir»/f?n", "a query and its base");
-        todo_is(marked(new URL("x", base).href), "https://«host».test/«dir»/x", "a file name and its base");
-        todo_is(marked(new URL("/p", base).href), "https://«host».test/p", "a path and its base");
-        todo_isnot(performance.getEntriesByType("navigation")[0].name.taint.length, 0, "the name of a performance entry");
-        todo_is(marked(new URL("https://a.test:" + T("81")).host), "a.test:«81»", "a port");
-        todo_is(marked(new URL("https://a.test/" + T("file.js")).href), "https://a.test/«file.js»", "the dot of a file name");
-        todo_is(marked(new URL("javascript:é" + T(" ")).href), "javascript:%C3%A9", "a space that goes away behind a character of two bytes");
-        todo_is(marked(new URL("/é\t" + T("x"), "https://a.test/").href), "https://a.test/%C3%A9«x»", "a tab behind a character of two bytes");
+      // A relative URL keeps the inputs in the characters that it takes over.
+      const BASE = () => ["https://", "host", ".test:81/", "dir", "/b/f?q=", "val", "#", "old"]
+        .map((part, i) => i % 2 ? T(part, "location.hash") : part).join("");
+      const ON_A_BASE = [
+        ["", "https://«host».test:81/«dir»/b/f?q=«val»"],
+        ["?n", "https://«host».test:81/«dir»/b/f?n"],
+        ["#n", "https://«host».test:81/«dir»/b/f?q=«val»#n"],
+        ["x", "https://«host».test:81/«dir»/b/x"],
+        ["../x/./y", "https://«host».test:81/«dir»/x/y"],
+        ["../../../x", "https://«host».test:81/x"],
+        ["/p", "https://«host».test:81/p"],
+        ["//b.test/p", "https://b.test/p"],
+        ["https:é", "https://«host».test:81/«dir»/b/%C3%A9"],
+        ["http://b.test/p", "http://b.test/p"],
+      ];
+
+      add_task(function test_relative_to_a_base() {
+        for (const [url, expected] of ON_A_BASE) {
+          is(marked(new URL(url, BASE()).href, ["location.hash"]), expected, `new URL(${JSON.stringify(url)}, base)`);
+          is(marked(URL.parse(url, BASE()).href, ["location.hash"]), expected, `URL.parse(${JSON.stringify(url)}, base)`);
+        }
+        const both = new URL("é/" + T("new") + "/../x?" + T("query"), BASE()).href;
+        is(marked(both, ["location.hash"]), "https://«host».test:81/«dir»/b/%C3%A9/x?query", "the inputs of the base");
+        is(marked(both), "https://host.test:81/dir/b/%C3%A9/x?«query»", "the inputs of the URL");
+      });
+
+      // The page's own origin is no input, nor is a text that only an element
+      // held, so they do not come along.
+      add_task(function test_relative_to_the_page() {
+        is(new URL("/p", location.href).href.taint.length, 0, "a path on the page's own origin");
+        const p = document.createElement("p");
+        p.title = "https://a.test/dir/f";
+        is(new URL("x", p.getAttribute("title")).href.taint.length, 0, "a base without an input");
+        const url = new URL("x", location.href).href;
+        is(marked(url, ["location.href"]), `${location.origin}«${location.pathname.replace(/[^/]*$/, "")}»x`, "the folder of the page");
+      });
+
+      // The address that a <base> gives has the source of the read, and the
+      // inputs of its text.
+      add_task(async function test_base_element() {
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        const doc = frame.contentDocument;
+        const base = doc.createElement("base");
+        base.setAttribute("href", "https://a.test/dir/");
+        doc.head.append(base);
+        const sourcesOf = str => Array.from(str.taint, ({flow}) => flow.filter(step => step.source).at(-1).operation);
+        is([...new Set(sourcesOf(doc.baseURI))].join(), "document.baseURI", "the source of a base that the page wrote");
+        frame.remove();
       });
     </script>
   </head>

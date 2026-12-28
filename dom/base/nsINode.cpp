@@ -1472,6 +1472,7 @@ void nsINode::GetBaseURIFromJS(nsAString& aURI, CallerType aCallerType,
     }
   }
   CopyUTF8toUTF16(spec, aURI);
+  aURI.AssignTaint(spec.Taint());
 
   // Foxhound: document.baseURI taint source.
   MarkTaintSourceAddress(aURI, "document.baseURI", baseURI, NodePrincipal());

@@ -1,0 +1,77 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the name of a performance entry keeps the taint of its address</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The text of each range of a string, with the sources in its flow.
+      function rangesOf(str) {
+        return Array.from(str.taint, ({begin, end, flow}) => [
+          str.slice(begin, end),
+          ...flow.filter(step => step.source).map(step => step.operation).reverse(),
+        ]);
+      }
+
+      async function openFrame(src) {
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = src;
+        document.body.append(frame);
+        await loaded;
+        return frame.contentWindow;
+      }
+
+      // It is the address of the page, as location.href is.
+      add_task(async function test_navigation() {
+        const {location, performance} = await openFrame("frame.html?q=in#h");
+        const [entry] = performance.getEntriesByType("navigation");
+        is(entry.name, location.href, "the name is the address of the page");
+        for (const [what, name] of [["name", entry.name], ["toJSON()", entry.toJSON().name]]) {
+          isDeeply(rangesOf(name), [
+            [location.origin, "location.origin"],
+            [name.slice(location.origin.length), "location.href"],
+          ], `the ranges of ${what}`);
+        }
+      });
+
+      add_task(async function test_request() {
+        const {performance, fetch} = await openFrame("frame.html");
+        const url = "frame.html?in=" + String.tainted("value", "location.hash") + "&own";
+        await (await fetch(url)).text();
+        await (await fetch("frame.html?own")).text();
+        const named = end => performance.getEntriesByType("resource").find(({name}) => name.endsWith(end));
+        await SimpleTest.promiseWaitForCondition(() => named("&own") && named("?own"), "the requests have entries");
+        isDeeply(rangesOf(named("&own").name), [["value", "location.hash"]], "the address of a request");
+        is(named("?own").name.taint.length, 0, "the address of a request that the page wrote");
+      });
+
+      // An element that loads marks its address as the text of an attribute.
+      add_task(async function test_element() {
+        const {document, performance} = await openFrame("frame.html");
+        const load = src => new Promise(resolve => {
+          const img = document.createElement("img");
+          img.onload = img.onerror = resolve;
+          img.src = src;
+          document.body.append(img);
+        });
+        await load("frame.html?img=" + String.tainted("value", "location.hash") + "&own");
+        await load("frame.html?img");
+        const named = end => performance.getEntriesByType("resource").find(({name}) => name.endsWith(end));
+        await SimpleTest.promiseWaitForCondition(() => named("&own") && named("?img"), "the images have entries");
+        isDeeply(rangesOf(named("&own").name).map(([text, source]) => [text, source]), [["value", "location.hash"]], "the address of an image");
+        is(named("?img").name.taint.length, 0, "the address of an image that the page wrote");
+      });
+
+      add_task(function test_mark() {
+        const name = "own " + String.tainted("value", "location.hash");
+        isDeeply(rangesOf(performance.mark(name).name), [["value", "location.hash"]], "the name of a mark");
+        is(performance.mark("own").name.taint.length, 0, "the name of a mark that the page wrote");
+        is(performance.getEntriesByName(name).length, 1, "the entry is found by its name");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

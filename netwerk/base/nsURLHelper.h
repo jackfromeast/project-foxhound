@@ -12,6 +12,7 @@
 #include <mozilla/CompactPair.h>
 
 class nsIFile;
+class nsIURI;
 class nsIURLParser;
 
 //----------------------------------------------------------------------------
@@ -46,19 +47,27 @@ nsresult net_ParseFileURL(const nsACString& inURL, nsACString& outDirectory,
 mozilla::Maybe<mozilla::CompactPair<uint32_t, uint32_t>> net_CoalesceDirs(
     char* path);
 
-// Foxhound: the number of UTF-16 characters that a byte of UTF-8 begins. The
-// taint of a UTF-8 string counts in them, as in the string that a page has.
-inline uint32_t net_UTF16Length(char aByte) {
-  const auto byte = static_cast<uint8_t>(aByte);
-  return (byte & 0xC0) == 0x80 ? 0 : byte >= 0xF0 ? 2 : 1;
-}
-inline uint32_t net_UTF16Length(mozilla::Span<const char> aText) {
-  uint32_t length = 0;
-  for (const char c : aText) {
-    length += net_UTF16Length(c);
-  }
-  return length;
-}
+// Foxhound: StripTaggedASCII for a UTF-8 string from a page, see TaintUTF8.h.
+void net_StripTaggedASCII(nsACString& aText, const ASCIIMaskArray& aToStrip);
+
+// Foxhound: the taint of the first |aLength| characters of |aURL|, as far as it
+// is that of an input. For a text that takes them over: left out is the taint
+// that each address has, such as that of the page's own origin or of an
+// attribute.
+SafeStringTaint net_InputTaint(const nsACString& aURL, uint32_t aLength);
+
+// Foxhound: takes the taint of inputs from the scheme and the host of |aURI|,
+// for an address that a page can only have with its own.
+void net_DropInputsOfOrigin(nsCOMPtr<nsIURI>& aURI);
+
+// Foxhound: the port of |aURI| as a text with its taint, or an empty one. The
+// number has none, but the text behind the host has.
+void net_GetPortText(nsIURI* aURI, nsACString& aPort);
+
+// Foxhound: sets the port of |aURI| to |aPort|, with the taint of |aText|, from
+// which that number was read.
+nsresult net_SetPort(nsCOMPtr<nsIURI>& aURI, int32_t aPort,
+                     const nsACString& aText);
 
 // Foxhound: |aLength| characters that all carry the inputs of |aTaint|, for a
 // text that was rewritten so that nothing tells the places. One flow for each

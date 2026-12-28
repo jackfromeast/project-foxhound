@@ -20,6 +20,7 @@
 #include "nsJSUtils.h"
 #include "nsNetUtil.h"
 #include "nsTaintingUtils.h"
+#include "nsURLHelper.h"
 
 namespace mozilla::dom {
 
@@ -35,6 +36,18 @@ NS_INTERFACE_MAP_END
 
 JSObject* URL::WrapObject(JSContext* aCx, JS::Handle<JSObject*> aGivenProto) {
   return URL_Binding::Wrap(aCx, this, aGivenProto);
+}
+
+// Foxhound: the taint of a base goes into the URLs on it, with the step that
+// makes them.
+static nsresult NewBaseURI(nsIURI** aResult, const nsACString& aBase,
+                           const char* aOperation) {
+  if (!aBase.isTainted()) {
+    return NS_NewURI(aResult, aBase);
+  }
+  nsAutoCString base(aBase);
+  MarkTaintOperation(base, aOperation);
+  return NS_NewURI(aResult, base);
 }
 
 /* static */
@@ -55,7 +68,7 @@ already_AddRefed<URL> URL::Constructor(nsISupports* aParent,
                                        const nsACString& aBase,
                                        ErrorResult& aRv) {
   nsCOMPtr<nsIURI> baseUri;
-  nsresult rv = NS_NewURI(getter_AddRefs(baseUri), aBase);
+  nsresult rv = NewBaseURI(getter_AddRefs(baseUri), aBase, "URL");
   if (NS_WARN_IF(NS_FAILED(rv))) {
     if (InputReportsEnabled()) {
       ReportInvalidURL(aBase);
@@ -134,7 +147,8 @@ already_AddRefed<nsIURI> URL::ParseURI(const nsACString& aURL,
   nsCOMPtr<nsIURI> uri;
 
   if (aBase.WasPassed()) {
-    nsresult rv = NS_NewURI(getter_AddRefs(baseUri), aBase.Value());
+    nsresult rv =
+        NewBaseURI(getter_AddRefs(baseUri), aBase.Value(), "URL.parse");
     if (NS_FAILED(rv)) {
       return nullptr;
     }
@@ -339,13 +353,7 @@ void URL::SetHostname(const nsACString& aHostname) {
 
 void URL::GetPort(nsACString& aPort) const {
   MOZ_ASSERT(mURI);
-  aPort.Truncate();
-
-  int32_t port;
-  nsresult rv = mURI->GetPort(&port);
-  if (NS_SUCCEEDED(rv) && port != -1) {
-    aPort.AppendInt(port, 10);
-  }
+  net_GetPortText(mURI, aPort);
   ReportRead("port", aPort);
 }
 
@@ -368,7 +376,7 @@ void URL::SetPort(const nsACString& aPort) {
     }
   }
 
-  (void)NS_MutateURI(mURI).SetPort(port).Finalize(mURI);
+  (void)net_SetPort(mURI, port, portStr);
 }
 
 void URL::GetPathname(nsACString& aPathname) const {

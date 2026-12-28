@@ -549,6 +549,41 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString 
   return NS_OK;
 }
 
+void MoveTaintOperationHere(nsACString &str, const char* name)
+{
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  if (!cx || !str.isTainted()) {
+    return;
+  }
+  const TaintLocation here = JS_GetTaintLocation(cx);
+  SafeStringTaint taint;
+  // Ranges of one step or one flow go on sharing it.
+  SharedTaintOperation oldStep, step;
+  const TaintNode* oldHead = nullptr;
+  TaintFlow flow;
+  for (const TaintRange& range : str.Taint()) {
+    TaintNode* head = range.flow().head();
+    if (strcmp(head->operation().name(), name) != 0) {
+      taint.append(range);
+      continue;
+    }
+    if (head->sharedOperation() != oldStep) {
+      oldStep = head->sharedOperation();
+      auto moved = std::make_shared<TaintOperation>(name, here, oldStep->arguments());
+      if (oldStep->isSource()) {
+        moved->setSource();
+      }
+      step = std::move(moved);
+    }
+    if (head != oldHead) {
+      oldHead = head;
+      flow = TaintFlow(new TaintNode(head->parent(), step, head->repeats()));
+    }
+    taint.append(TaintRange(range.begin(), range.end(), flow));
+  }
+  str.AssignTaint(taint);
+}
+
 static nsresult MarkTaintSource(nsAString &str, TaintOperation operation) {
   operation.setSource();
   str.Taint().overlay(0, str.Length(), operation);

@@ -11,12 +11,14 @@ Library('taint')
 EXPORTS += [
     'json.hpp',
     'md5_utils.h',
-    'Taint.h'
+    'Taint.h',
+    'TaintUTF8.h',
 ]
 
 SOURCES += [
     'md5_utils.c',
-    'Taint.cpp'
+    'Taint.cpp',
+    'TaintUTF8.cpp',
 ]
 
 TEST_DIRS += [

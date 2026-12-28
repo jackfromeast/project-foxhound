@@ -1,0 +1,66 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a text which a page reads, changes and writes back keeps a short flow and its input</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = (value, source = "document.referrer") => String.tainted(value, source);
+      const change = text => text.endsWith("z") ? text.slice(0, -1) : text + "z";
+      const element = document.createElement("p");
+      const link = document.createElement("a");
+      const field = document.createElement("input");
+      const area = document.createElement("textarea");
+      const params = new URLSearchParams();
+      let bytes;
+
+      const nextMessage = data => new Promise(resolve => {
+        addEventListener("message", ({data: received}) => resolve(received), {once: true});
+        postMessage(data, "*");
+      });
+      let message;
+
+      // Each keeper of a text: how the input gets in, how it is read, and a round.
+      const KEEPERS = {
+        "localStorage": [v => { localStorage.text = v; }, () => localStorage.text, () => { localStorage.text = change(localStorage.text); }],
+        "sessionStorage": [v => { sessionStorage.text = v; }, () => sessionStorage.text, () => { sessionStorage.text = change(sessionStorage.text); }],
+        "location.href": [v => history.replaceState(null, "", `?q=${v}`), () => location.href, () => history.replaceState(null, "", change(location.href))],
+        "location.hash": [v => { location.hash = v; }, () => location.hash, () => { location.hash = change(location.hash.slice(1)); }],
+        "window.name": [v => { window.name = v; }, () => window.name, () => { window.name = change(window.name); }],
+        "a link": [v => { link.href = `/a?q=${v}`; }, () => link.href, () => { link.href = change(link.href); }],
+        "an attribute": [v => element.setAttribute("data-text", v), () => element.getAttribute("data-text"), () => element.setAttribute("data-text", change(element.getAttribute("data-text")))],
+        "className": [v => { element.className = v; }, () => element.className, () => { element.className = change(element.className); }],
+        "a field": [v => { field.value = v; }, () => field.value, () => { field.value = change(field.value); }],
+        "a text area": [v => { area.value = v; }, () => area.value, () => { area.value = change(area.value); }],
+        "innerHTML": [v => { element.innerHTML = `<b>${v}</b>`; }, () => element.innerHTML, () => { element.innerHTML = change(element.innerHTML); }],
+        "innerHTML with more behind it": [v => { element.innerHTML = `<b>${v}</b>`; }, () => element.innerHTML, () => { element.innerHTML += "."; }],
+        "a style": [v => { element.style.cssText = `--text: ${v}`; }, () => element.style.cssText, () => { element.style.cssText = change(element.style.cssText.replace(";", "")); }],
+        "URLSearchParams": [v => { params.set("text", v); }, () => params.get("text"), () => params.set("text", change(params.get("text")))],
+        "bytes": [v => { bytes = new TextEncoder().encode(v); }, () => new TextDecoder().decode(bytes), () => { bytes = new TextEncoder().encode(change(new TextDecoder().decode(bytes))); }],
+        "a message": [v => { message = {text: v}; }, () => message.text, async () => { message = await nextMessage({text: change(message.text)}); }],
+      };
+
+      add_task(async function test_keepers() {
+        for (const [name, [write, read, round]] of Object.entries(KEEPERS)) {
+          write(T("value"));
+          let most = 0;
+          for (let i = 0; i < 120; i++) {
+            await round();
+            most = Math.max(most, ...Array.from(read().taint, ({flow}) => flow.length));
+          }
+          ok(most > 16 && most < 64, `${name}: ${most} steps in the longest flow`);
+          const marked = Array.from(read().taint)
+            .filter(({flow}) => flow.some(({operation}) => operation == "document.referrer"))
+            .map(({begin, end}) => read().slice(begin, end)).join("");
+          is(marked, "value", `${name}: the input is still there`);
+        }
+        history.replaceState(null, "", location.pathname);
+        localStorage.clear();
+        sessionStorage.clear();
+        window.name = "";
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

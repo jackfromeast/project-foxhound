@@ -118,7 +118,10 @@ function sharedFlowTest() {
 // structured-clone-limits.js. A string inside the record is cut at 2^20
 // characters.
 function largeTaintTest() {
-    let long = withOperations(taint("payload"), 5000);
+    // Each operation has a line of its own, since a flow keeps only some rounds of
+    // a loop.
+    let lines = "text = text.trim();\n".repeat(5000);
+    let long = new Function("text", `${lines}return text;`)(taint("payload"));
     assertEq(long.taint[0].flow.length > 5000, true, "long flow");
     assertSameTaint({actual: roundTrip({long}, "DifferentProcess").long, expected: long}, "long flow");
 
@@ -220,7 +223,7 @@ function malformedRecordTest() {
     assertReadFails(edit(parentIndex, 2), "taint", "parent that was not read");
     assertReadFails(edit(nameLength, 0x7fffffff), "taint", "name too long");
     assertReadFails(edit(nameLength + 1, 1), "taint", "name length over 32 bits");
-    assertReadFails(edit(sourceFlag, 4), "taint", "a flag other than source and repeats");
+    assertReadFails(edit(sourceFlag, 8), "taint", "a flag other than source and the marks of a node");
     assertReadFails(edit(argumentLength, 0x100001), "taint", "argument too long");
     assertReadFails(edit(scriptStartLine + 1, 1), "taint", "start line over 32 bits");
     assertReadFails(edit(stringIndex, SCTAG_STRING_TAINT), "taint", "no string after the taint");

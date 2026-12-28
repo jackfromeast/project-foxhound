@@ -1554,8 +1554,8 @@ bool JSStructuredCloneWriter::writeSourceTaint(HandleObject obj) {
 //   <SCTAG_STRING_TAINT, number of ranges>
 //   number of new taint nodes
 //   for each new node: the index of its parent plus one, or zero for a node
-//     without parent, then its operation: name, whether it is a source (1)
-//     and whether the node repeats (2), arguments and location
+//     without parent, then its operation: name, whether it is a source (1),
+//     the marks of the node (2 and 4), arguments and location
 //   for each range: begin and end, then the index of the newest node of its
 //     flow
 // A node is written once per clone buffer, parents first, and takes the next
@@ -1670,7 +1670,7 @@ bool JSStructuredCloneWriter::writeTaintNode(const TaintNode& node) {
   size_t nargs = TaintRecordArgumentCount(operation);
   if (!out.write(name.length()) ||
       !out.writeBytes(name.data(), name.length()) ||
-      !out.write((operation.isSource() ? 1 : 0) | (node.repeats() ? 2 : 0)) ||
+      !out.write((operation.isSource() ? 1 : 0) | node.marks() << 1) ||
       !out.write(nargs)) {
     return false;
   }
@@ -3197,7 +3197,7 @@ bool JSStructuredCloneReader::readTaintNode(TaintFlow& flow) {
   if (!readTaintName() || !in.read(&flags) || !in.read(&nargs)) {
     return false;
   }
-  if (flags > 3 || nargs > kMaxTaintArguments) {
+  if (flags > 7 || nargs > kMaxTaintArguments) {
     return reportBadTaint();
   }
   if (!chargeTaint(nargs * kTaintArgumentCost)) {
@@ -3234,7 +3234,7 @@ bool JSStructuredCloneReader::readTaintNode(TaintFlow& flow) {
     operation.setSource();
   }
   flow.addNode(std::make_shared<const TaintOperation>(std::move(operation)),
-               flags & 2);
+               flags >> 1);
   return true;
 }
 

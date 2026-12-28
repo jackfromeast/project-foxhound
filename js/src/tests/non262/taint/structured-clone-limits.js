@@ -121,6 +121,14 @@ function argumentChargeTest() {
                     `${most + 1} nodes of 1024 arguments`);
 }
 
+// Each operation has a line of its own, since a flow keeps only some rounds of a
+// loop. The text comes in an object, since a call would be a step as well.
+function with130Operations(texts) {
+    let lines = Array.from({length: 130}, (_, i) => `o.text = o.text.replace("z${i}", o.big);\n`);
+    new Function("o", lines.join(""))(texts);
+    return texts.text;
+}
+
 // A flow whose operations hold an argument of 2^20 characters each fills the
 // 256 MiB after about 127 of them. The writer keeps the oldest operations of
 // that flow, so the flow keeps its source, and leaves out the range of a
@@ -128,10 +136,7 @@ function argumentChargeTest() {
 function writerLimitTest() {
     const LIMIT = 1 << 20;
     let big = "x".repeat(LIMIT);
-    let s = String.tainted("abc", "big source");
-    for (let i = 0; i < 130; i++) {
-        s = s.replace("z" + i, big);
-    }
+    let s = with130Operations({text: String.tainted("abc", "big source"), big});
     let late = String.tainted("late", "late source", big);
     let buffer = serialize({s, late}, [], {scope: "DifferentProcess"});
     s = late = null;
@@ -170,9 +175,7 @@ function writerSharedCutTest() {
     // filler's fit after the root, and what remains, less than 2 MiB, takes
     // neither the node of |cut| nor that of |huge|, only small nodes and ranges.
     let filler = String.tainted("fill", "filler source");
-    for (let i = 0; i < 130; i++) {
-        filler = filler.replace("z" + i, big);
-    }
+    filler = with130Operations({text: filler, big});
     let cut = root.replace("z", big);
     let s = cut;
     let along = [];

@@ -185,6 +185,50 @@ TEST(TaintNode, AStepOfNamesKeepsTheMaskOfACookie)
   EXPECT_TRUE(IsRangeOfNames(TaintRange(0, 1, brace)));
 }
 
+// The keys of a cache can be texts of JSON, so that a flow has such a step for
+// each round of a loop.
+TEST(TaintFlow, ACutKeepsTheStepsOfNamesAndTellsOfTheGap)
+{
+  const auto step = [](const char* name, uint32_t line, uint32_t round) {
+    return TaintOperation(
+        name, TaintLocation(u"a.js", line, 1, line, 2, 1, TaintMd5(), u""),
+        {std::u16string(1, char16_t(u'a' + round))});
+  };
+  // More than the newest steps, which stay anyway. The first cut comes at another
+  // step of the round each time.
+  constexpr uint32_t kRound = 20;
+  for (uint32_t before = 0; before < kRound; before++) {
+    for (const bool isSameRound : {true, false}) {
+      TaintFlow flow(Source("document.cookie"));
+      size_t taken = 1;
+      for (; taken <= before; taken++) {
+        flow.extend(step("trim", 100 + taken, 0));
+      }
+      for (uint32_t i = 0; i < 25; i++) {
+        for (uint32_t line = 0; line < kRound; line++) {
+          const char* name =
+              line == 2 ? kNamesOperation.data() : "normalize";
+          flow.extend(line == 2 ? TaintOperation(name)
+                                : step(name, line, isSameRound ? 0 : i));
+          taken++;
+          size_t left = 0;
+          bool tells = false;
+          for (TaintNode* node = flow.head(); node; node = node->parent()) {
+            left++;
+            tells |= node->isAfterGap() && !node->operation().isOfNames();
+          }
+          EXPECT_EQ(left < taken, tells);
+        }
+        // The names of the cache are texts with names, and still hide them.
+        if (i > 0) {
+          EXPECT_TRUE(IsRangeOfNames(TaintRange(0, 1, flow.flowOfNames())));
+        }
+      }
+      EXPECT_LT(flow.steps(), isSameRound ? 110u : 135u);
+    }
+  }
+}
+
 TEST(StringTaint, EmptyByDefault)
 {
   SafeStringTaint taint;

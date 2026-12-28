@@ -129,11 +129,15 @@ int TaintOperation::quotes() const {
   return canComeBack() ? kUnchangedTexts[kind_].quotes : 0;
 }
 
+bool TaintOperation::isAtSamePlaceAs(const TaintOperation& other) const {
+  return location_.line() == other.location_.line() &&
+         location_.pos() == other.location_.pos() && name_ == other.name_ &&
+         location_.scriptHash() == other.location_.scriptHash() &&
+         location_.filename() == other.location_.filename();
+}
+
 bool TaintOperation::isSameStepAs(const TaintOperation& other) const {
-  if (location_.line() != other.location_.line() ||
-      location_.pos() != other.location_.pos() || name_ != other.name_ ||
-      location_.scriptHash() != other.location_.scriptHash() ||
-      location_.filename() != other.location_.filename()) {
+  if (!isAtSamePlaceAs(other)) {
     return false;
   }
   const size_t most =
@@ -201,13 +205,21 @@ uint32_t ComputeSourceMask(uint32_t mask,
 
 }  // namespace
 
+// A flow with fewer steps is left as it is.
+static constexpr uint16_t kFirstCut = 49;
+// What stays of a longer one in any case.
+static constexpr size_t kFirstSteps = 8;
+static constexpr size_t kNewestSteps = 16;
+
 TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation,
-                     bool repeats)
+                     uint8_t marks)
     : parent_(parent),
       refcount_(1),
       sourceMask_(
           ComputeSourceMask(parent ? parent->sourceMask_ : 0u, *operation)),
-      repeats_(repeats),
+      marks_(marks),
+      steps_(parent ? std::min<int>(parent->steps_ + 1, kMostSteps) : 1),
+      nextCut_(parent ? parent->nextCut_.load() : kFirstCut),
       operation_(std::move(operation)) {
   COUNT_CTOR(TaintNode);
   if (parent_) {
@@ -492,8 +504,11 @@ TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
         rounds++;
       }
     }
-  } else if (operation->endsRound()) {
-    TaintNode* last = stepOfLastRound(*operation, &rounds);
+  } else {
+    shorten();
+    TaintNode* last = operation->endsRound()
+                          ? stepOfLastRound(*operation, &rounds)
+                          : nullptr;
     if (rounds > kRounds) {
       // The flow goes back to this step of the last round, so it still ends
       // with the step that the text took last.
@@ -502,7 +517,137 @@ TaintFlow& TaintFlow::extend(SharedTaintOperation operation) {
       return *this;
     }
   }
-  return addNode(std::move(operation), rounds == kRounds);
+  return addNode(std::move(operation),
+                 rounds == kRounds ? TaintNode::kRepeats : 0);
+}
+
+// The number of steps at which a flow of |steps| steps is looked at again: not in
+// each round of a loop, and seldom when its steps all differ.
+static uint16_t NextCut(size_t steps) {
+  return uint16_t(std::min<size_t>(
+      steps + std::max<size_t>(steps / 2,
+                               kFirstCut - kFirstSteps - kNewestSteps),
+      UINT16_MAX));
+}
+
+// Whether a flow is a loop, of which about half of the steps go. Any other one is
+// not worth a copy.
+static bool IsWorthACut(size_t gone, size_t steps) {
+  return gone * 5 >= steps * 2;
+}
+
+void TaintFlow::shorten() {
+  // Behind a step of kNamesOperation nobody would see the gap. The next step
+  // looks again.
+  if (!head_ || head_->steps_ < head_->nextCut_ ||
+      head_->operation().isOfNames()) {
+    return;
+  }
+  // The newest nodes are the first here. An iterator would end at a step of
+  // kNamesOperation, and the flow of the names is behind it.
+  std::vector<TaintNode*> nodes;
+  nodes.reserve(head_->steps_);
+  for (TaintNode* node = head_; node; node = node->parent()) {
+    nodes.push_back(node);
+  }
+  if (!goBackOverRounds(nodes) && !leaveOutWhatComesAgain(nodes)) {
+    // The texts that share the flow do not ask again.
+    head_->nextCut_ = NextCut(nodes.size());
+  }
+}
+
+bool TaintFlow::goBackOverRounds(const std::vector<TaintNode*>& nodes) {
+  const size_t first = nodes.size() - std::min(nodes.size(), kFirstSteps);
+  for (size_t round = 1; round <= kSteps; round++) {
+    // How many of the newest steps are the same as those of a round before.
+    size_t same = 0;
+    while (same + round < first &&
+           nodes[same]->sourceMask() == nodes[same + round]->sourceMask() &&
+           nodes[same]->operation().isSameStepAs(
+               nodes[same + round]->operation())) {
+      same++;
+    }
+    if (same < kNewestSteps) {
+      continue;
+    }
+    // Each step that goes and each of the newest has its like among those that
+    // stay.
+    const size_t back =
+        std::min((same - kNewestSteps) / round + 1, (same - 1) / round) * round;
+    if (!IsWorthACut(back, nodes.size())) {
+      return false;
+    }
+    TaintNode* last = nodes[back + 1];
+    last->addref();
+    TaintFlow flow(last);
+    flow.addNode(head_->sharedOperation(),
+                 head_->marks() | TaintNode::kAfterGap);
+    flow.head_->nextCut_ = NextCut(flow.head_->steps_);
+    *this = flow;
+    return true;
+  }
+  return false;
+}
+
+bool TaintFlow::leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes) {
+  // A loop with more steps in a round is not found.
+  constexpr size_t kLongestRound = 1024;
+  std::vector<uint64_t> places;
+  places.reserve(nodes.size());
+  for (const TaintNode* node : nodes) {
+    const TaintLocation& location = node->operation().location();
+    places.push_back(uint64_t(location.line()) << 32 | location.pos());
+  }
+  const auto comesAgain = [&](size_t i) {
+    const TaintOperation& operation = nodes[i]->operation();
+    const size_t last = i > kLongestRound ? i - kLongestRound : 0;
+    for (size_t newer = i; newer-- > last;) {
+      // A helper reads all keys of a store at one place, and an escaper splits
+      // by all of its characters there.
+      if (places[newer] == places[i] &&
+          (operation.canComeBack()
+               ? nodes[newer]->operation().isSameStepAs(operation)
+               : nodes[newer]->operation().isAtSamePlaceAs(operation))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const size_t first = nodes.size() - std::min(nodes.size(), kFirstSteps);
+  std::vector<bool> goes(nodes.size());
+  size_t gone = 0;
+  for (size_t i = kNewestSteps; i < first; i++) {
+    // A read that brings a further input stays, and so does what hides the names
+    // of an object, also when the text of that object is a name itself.
+    goes[i] = nodes[i]->sourceMask() == nodes[i + 1]->sourceMask() &&
+              !nodes[i]->operation().isOfNames() && comesAgain(i);
+    gone += goes[i];
+  }
+  if (!IsWorthACut(gone, nodes.size())) {
+    return false;
+  }
+  // All up to the first one that goes are shared with the flow as it was.
+  size_t i = first;
+  while (!goes[i - 1]) {
+    i--;
+  }
+  nodes[i]->addref();
+  TaintFlow flow(nodes[i]);
+  uint8_t gap = 0;
+  while (i-- > 0) {
+    if (goes[i]) {
+      gap = TaintNode::kAfterGap;
+    } else if (nodes[i]->operation().isOfNames()) {
+      // The names leave this step out, so the next one tells of the gap.
+      flow.addNode(nodes[i]->sharedOperation(), nodes[i]->marks());
+    } else {
+      flow.addNode(nodes[i]->sharedOperation(), nodes[i]->marks() | gap);
+      gap = 0;
+    }
+  }
+  flow.head_->nextCut_ = NextCut(flow.head_->steps_);
+  *this = flow;
+  return true;
 }
 
 TaintNode* TaintFlow::stepOfLastRound(const TaintOperation& operation,
@@ -544,7 +689,7 @@ const TaintFlow& SharedSteps::extend(const TaintFlow& flow,
         (before == head ||
          (before && head && before->parent() == head->parent() &&
           before->sharedOperation() == head->sharedOperation() &&
-          before->repeats() == head->repeats()))) {
+          before->marks() == head->marks()))) {
       step.wasUsed = true;
       return step.after;
     }
@@ -561,8 +706,8 @@ const TaintFlow& SharedSteps::extend(const TaintFlow& flow,
   return step.after.extend(operation);
 }
 
-TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, bool repeats) {
-  TaintNode* newhead = new TaintNode(head_, std::move(operation), repeats);
+TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, uint8_t marks) {
+  TaintNode* newhead = new TaintNode(head_, std::move(operation), marks);
   if (head_) {
     head_->release();
   }
@@ -571,8 +716,8 @@ TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, bool repeats) {
 }
 
 void TaintFlow::addStepOf(const TaintNode& node) {
-  if (node.repeats()) {
-    addNode(node.sharedOperation(), true);
+  if (node.marks()) {
+    addNode(node.sharedOperation(), node.marks());
   } else {
     extend(node.sharedOperation());
   }
@@ -623,6 +768,7 @@ TaintFlow TaintFlow::flowOfNames() const {
 
 TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
   TaintFlow outFlow(first);
+  outFlow.shorten();
 
   // A vector rather than a std::stack: the latter is deque backed and
   // allocates a full chunk even for very short flows.

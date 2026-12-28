@@ -164,7 +164,7 @@ SafeStringTaint LiteralTaints::instantiate(uint32_t number) const {
     taint.append(TaintRange(
         range.begin(), range.end(),
         TaintFlow(new TaintNode(head->parent(), head->sharedOperation(),
-                                head->repeats()))));
+                                head->marks()))));
   }
   return taint;
 }

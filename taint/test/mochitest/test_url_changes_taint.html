@@ -169,7 +169,6 @@
       });
 
       // A page that reads its URL, changes it and writes it back, as routers do.
-      // Known failure: every round adds its steps to the flow, without a bound.
       // A browser allows 1,000 such changes in 10 seconds, so 900 do not wait.
       const LOOPS = {
         "searchParams and replaceState": ({history, location}, round) => {
@@ -196,8 +195,7 @@
           }
           const after = marked(win.location.href);
           ok(after.includes("?q=«in»") && after.includes("#«hash"), `${name}: the inputs are still there: ${after}`);
-          // Whatever a bound is, the flow has reached it after 600 rounds.
-          todo_is(steps[900], steps[600], `${name}: steps after 900 and after 600 rounds, ${steps[300]} after 300`);
+          ok(Object.values(steps).every(count => count < 64), `${name}: steps after 300, 600 and 900 rounds: ${Object.values(steps)}`);
           frame.remove();
         }
       });

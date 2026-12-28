@@ -5001,11 +5001,22 @@ void HTMLInputElement::SanitizeValue(nsAString& aValue,
         nsAutoString oldValue(aValue);
         HTMLSplitOnSpacesTokenizer tokenizer(oldValue, ',');
         aValue.Truncate(0);
-        aValue.Append(tokenizer.nextToken());
+        // Foxhound: by their places, since a token has no taint.
+        uint32_t end = 0;
+        const auto append = [&](uint32_t aBegin, uint32_t aLength) {
+          aValue.Append(Substring(oldValue, aBegin, aLength));
+          end = aBegin + aLength;
+        };
+        const auto appendToken = [&] {
+          const auto& token = tokenizer.nextToken();
+          append(token.BeginReading() - oldValue.BeginReading(),
+                 token.Length());
+        };
+        appendToken();
         while (tokenizer.hasMoreTokens() ||
                tokenizer.separatorAfterCurrentToken()) {
-          aValue.Append(',');
-          aValue.Append(tokenizer.nextToken());
+          append(oldValue.FindChar(',', end), 1);
+          appendToken();
         }
       }
     } break;

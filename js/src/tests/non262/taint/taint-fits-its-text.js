@@ -1,3 +1,4 @@
+// |reftest| skip-if(!xulRuntime.shell) -- needs setTaintRanges
 // An operation that hands on ranges which are no places in its text makes a
 // text without them. A build with assertions stops there and is not asked.
 

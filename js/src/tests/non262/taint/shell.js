@@ -12,6 +12,10 @@ var STR_END = -1;
 // some operations of the browser change a text without its ranges. A build with
 // assertions takes only those that are in order.
 var misplacedTaints = function(chars, source = 'location.hash') {
+    // Only the shell can make them.
+    if (typeof setTaintRanges !== 'function') {
+        return [];
+    }
     const {length} = chars;
     const places = {
         'at the end': [[length, length + 3]],

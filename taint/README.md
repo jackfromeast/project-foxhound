@@ -275,6 +275,18 @@ tainting.skipChromeSources is set, so a read by it, or one while
 tainting.source.MessageEvent is off, marks nothing and leaves the marking to
 the next read.
 
+Messages between a page and a dedicated worker that it started are no source, in
+neither direction, because nobody else can send them. Their strings keep the
+taint that they have, so an address that a worker sends back is still an
+address. A worker can also send an input that lost its taint there: read out of
+the answer to a request, decoded from bytes or a Blob, built from character
+codes, or as part of an error message. The page then gets it without taint.
+
+An event that a script made with the MessageEvent constructor stays a source, as
+it is a way to test a listener. When its data is a text, the event gets a marked
+copy, and the text that the script holds stays as it is. The strings in an
+object are marked where they are.
+
 ## Modified string classes
 
 This is a hopefully complete list of all the different string classes that where patched throughout the engine.

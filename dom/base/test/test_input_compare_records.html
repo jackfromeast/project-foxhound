@@ -386,8 +386,8 @@ add_task(async function test_frames_and_workers() {
     ok(relayed, "a dedicated worker's comparison reaches the window");
     if (relayed) {
       ok(typeof relayed.worker === "number", "the record names its worker");
-      ok(relayed.taint_sources.includes("MessageEvent"),
-         "a message carries its source into the worker");
+      is(relayed.taint_sources.join(), "location.search",
+         "a message carries the source of its text into the worker");
     }
     worker.terminate();
     URL.revokeObjectURL(url);

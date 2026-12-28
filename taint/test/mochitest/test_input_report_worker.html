@@ -72,7 +72,7 @@
         let detail = state.events.find(d => d.records.some(r => r.key === "wk1"));
         is(detail?.workers[records[0]?.worker]?.worker_url, state.win.workerUrls.closeInTask,
            "the record names its worker");
-        ok(records[0]?.taint_sources.includes("MessageEvent"), "the worker's object carries MessageEvent");
+        is(records[0]?.taint_sources.join(), "location.search", "the worker's object carries the source of the text");
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();
       });

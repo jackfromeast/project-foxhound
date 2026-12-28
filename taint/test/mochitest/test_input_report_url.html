@@ -131,7 +131,7 @@
         let search = findRecords(state, {source: "URL", operation: "search"});
         is(search.length, 1, "worker: URL.search reported to the owner window");
         is(search[0]?.present, true, "worker: present");
-        ok(search[0]?.taint_sources.includes("MessageEvent"), "worker: attributed to the message");
+        is(search[0]?.taint_sources.join(), "location.href", "worker: attributed to the source of the message");
         ok("worker" in search[0], "worker: the record names its worker");
         is(findRecords(state, {source: "URL", operation: "hash"})[0]?.present, false, "worker: absent");
         runInFrame(state, `urlWorker.terminate();`);

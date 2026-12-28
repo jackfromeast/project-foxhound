@@ -25,6 +25,9 @@ namespace JS {
 
 struct InputReadSite;
 
+// Whether the argument of a taint operation is only the start of its string.
+bool IsCutTaintArgument(const std::u16string& arg);
+
 // Converts a char into the argument type for a taint operation.
 std::u16string taintarg_char(JSContext* cx, const char16_t str);
 

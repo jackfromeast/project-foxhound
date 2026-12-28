@@ -1,0 +1,174 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that messages between a page and its own worker are no source, and that an event of the page leaves its text alone</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const TEXT = "<b>a text of the page</b>";
+
+      // Strings travel inside objects, since a call adds an operation to the
+      // flow of a tainted argument.
+      function sourcesOf({s}) {
+        return Array.from(s.taint, range =>
+          range.flow.filter(op => op.source).map(op => op.operation).join("<")).join();
+      }
+
+      function startWorker(code) {
+        let url = URL.createObjectURL(new Blob([code]));
+        let worker = new Worker(url);
+        URL.revokeObjectURL(url);
+        return worker;
+      }
+
+      // Sends |message| to a worker of |code| and gives the data of its answer.
+      async function answerOf(code, message) {
+        let worker = startWorker(code);
+        let event = await new Promise(resolve => {
+          worker.onmessage = resolve;
+          worker.postMessage(message);
+        });
+        let {data} = event;
+        is(event.data, data, "a second read gives the same data");
+        worker.terminate();
+        return data;
+      }
+
+      function nextMessage(target) {
+        return new Promise(resolve => {
+          target.addEventListener("message", resolve, {once: true});
+        });
+      }
+
+      add_task(async function test_own_worker() {
+        let s = await answerOf(`onmessage = () => postMessage(${JSON.stringify(TEXT)});`, null);
+        is(s, TEXT, "the text arrives");
+        is(sourcesOf({s}), "", "a text of the page's own worker");
+
+        let data = await answerOf(`onmessage = () => postMessage({deep: [${JSON.stringify(TEXT)}]});`, null);
+        is(sourcesOf({s: data.deep[0]}), "", "a text inside of an object");
+      });
+
+      // The worker says itself what it got, as its answer adds no source.
+      add_task(async function test_message_to_own_worker() {
+        const code = `onmessage = ({data}) => postMessage(
+          [data, data.deep?.[0] ?? ""].map(s => (s.taint ?? []).flatMap(({flow}) =>
+            flow.filter(op => op.source).map(op => op.operation)).join("<")).join());`;
+        let input = String.tainted("payload", "location.hash");
+        is(await answerOf(code, TEXT), ",", "a text of the page");
+        is(await answerOf(code, {deep: [TEXT]}), ",", "a text inside of an object");
+        is(await answerOf(code, input), "location.hash,", "an input");
+        is(await answerOf(code, {deep: [input]}), ",location.hash", "an input inside of an object");
+      });
+
+      // Taint that the data has stays.
+      add_task(async function test_own_worker_sends_back() {
+        let {data} = await answerOf("onmessage = e => postMessage({data: 'x' + e.data.s + 'y'});",
+                                    {s: String.tainted("payload", "location.hash")});
+        is(sourcesOf({s: data}), "location.hash", "an input that the worker sends back");
+        is(data.taint[0].begin, 1, "begins on its own characters");
+        is(data.taint[0].end, 8, "ends on its own characters");
+      });
+
+      // An event that a script made stays a source, since a listener is tested
+      // with one, but the text of the script gets no mark by it.
+      add_task(async function test_event_of_the_page() {
+        let s = `${TEXT}, of the event`;
+        let event = new MessageEvent("message", {data: s});
+        is(event.data, s, "the text arrives");
+        is(sourcesOf({s: event.data}), "MessageEvent", "the constructor");
+        is(sourcesOf({s: event.data}), "MessageEvent", "a second read");
+        is(sourcesOf({s}), "", "the text of the page itself");
+        is(sourcesOf({s: new MessageEvent("message", {data: "literal"}).data}), "MessageEvent",
+           "a literal of the page");
+
+        let received = nextMessage(window);
+        dispatchEvent(new MessageEvent("message", {data: s}));
+        is(sourcesOf({s: (await received).data}), "MessageEvent", "an event that the page dispatched");
+        is(sourcesOf({s}), "", "the text of the page itself, after the listener");
+
+        let input = String.tainted("payload", "location.hash");
+        is(sourcesOf({s: new MessageEvent("message", {data: input}).data}), "MessageEvent<location.hash",
+           "an input in an event of the page");
+        is(sourcesOf({s: input}), "location.hash", "the input itself");
+
+        event = document.createEvent("MessageEvent");
+        event.initMessageEvent("message", false, false, s, "https://a.test", "", null, []);
+        is(sourcesOf({s: event.data}), "MessageEvent", "initMessageEvent");
+        is(sourcesOf({s}), "", "the text of the page itself, after initMessageEvent");
+      });
+
+      // The strings inside of an object are marked where they are.
+      add_task(async function test_object_in_an_event_of_the_page() {
+        let data = {s: `${TEXT}, of the object`};
+        is(sourcesOf(new MessageEvent("message", {data}).data), "MessageEvent", "a text of the event");
+        todo_is(sourcesOf(data), "", "the object of the page itself");
+      });
+
+      // Everything that somebody else can send to stays a source.
+      add_task(async function test_messages_from_outside() {
+        let received = nextMessage(window);
+        postMessage(TEXT, "*");
+        is(sourcesOf({s: (await received).data}), "MessageEvent", "a window");
+
+        let {port1, port2} = new MessageChannel();
+        received = nextMessage(port2);
+        port2.start();
+        port1.postMessage(TEXT);
+        is(sourcesOf({s: (await received).data}), "MessageEvent", "a port");
+
+        let [from, to] = [new BroadcastChannel("fxown"), new BroadcastChannel("fxown")];
+        received = nextMessage(to);
+        from.postMessage(TEXT);
+        is(sourcesOf({s: (await received).data}), "MessageEvent", "a broadcast channel");
+        from.close();
+        to.close();
+
+        // A port that the worker sent can have gone through other hands.
+        let worker = startWorker(
+          `const {port1, port2} = new MessageChannel();
+           postMessage(null, [port2]);
+           port1.postMessage(${JSON.stringify(TEXT)});`);
+        let {ports: [port]} = await nextMessage(worker);
+        received = nextMessage(port);
+        port.start();
+        is(sourcesOf({s: (await received).data}), "MessageEvent", "a port of the worker");
+        worker.terminate();
+
+        let shared = new SharedWorker("mock_worker.js");
+        received = nextMessage(shared.port);
+        shared.port.start();
+        shared.port.postMessage("test");
+        // It sends back the text that it got, with a source of its own.
+        is(sourcesOf({s: (await received).data}), "MessageEvent<MessageEvent", "a shared worker");
+      });
+
+      // What the rule for workers loses: an input that loses its taint in the
+      // worker. |x| is the input, and |echo| an address that answers with it.
+      const WAYS_OUT = {
+        "fetch, text()": "fetch(echo + x).then(r => r.text()).then(t => postMessage(t))",
+        "fetch, json()": "fetch(echo + x).then(r => r.json()).then(o => postMessage(o.v))",
+        "XMLHttpRequest": `{ const r = new XMLHttpRequest(); r.open("GET", echo + x, false);
+          r.send(); postMessage(r.responseText); }`,
+        "TextDecoder": "postMessage(new TextDecoder().decode(new TextEncoder().encode(x)))",
+        "Blob.text()": "new Blob([x]).text().then(t => postMessage(t))",
+        "a data: address": "fetch('data:text/plain,' + x).then(r => r.text()).then(t => postMessage(t))",
+        "FileReaderSync": "postMessage(new FileReaderSync().readAsText(new Blob([x])))",
+        "character codes": "postMessage(Array.from(x, c => String.fromCharCode(c.charCodeAt(0))).join(''))",
+        "the text of an error": "try { null[x]; } catch (e) { postMessage(e.message); }",
+      };
+
+      add_task(async function test_input_without_taint() {
+        const echo = new URL("canary_echo.sjs?v=", location.href).href;
+        for (let [way, code] of Object.entries(WAYS_OUT)) {
+          let s = await answerOf(`onmessage = ({data: {x, echo}}) => { ${code} };`,
+                                 {x: String.tainted("payload", "location.hash"), echo});
+          ok(s.includes("payload"), `${way}: the input arrives`);
+          todo(sourcesOf({s}).includes("location.hash"), `${way}: and is still an input`);
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -49,6 +49,7 @@ UNIFIED_SOURCES += [
     "LSObject.cpp",
     "LSObserver.cpp",
     "LSSnapshot.cpp",
+    "LSStoredInputs.cpp",
     "LSValue.cpp",
     "LSWriteOptimizer.cpp",
     "NotifyUtils.cpp",

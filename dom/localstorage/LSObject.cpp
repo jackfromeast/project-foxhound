@@ -8,6 +8,7 @@
 #include "ActorsChild.h"
 #include "LSDatabase.h"
 #include "LSObserver.h"
+#include "LSStoredInputs.h"
 
 // Global includes
 #include <utility>
@@ -26,6 +27,7 @@
 #include "mozilla/StorageAccess.h"
 #include "mozilla/dom/ClientInfo.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/LocalStorageCommon.h"
 #include "mozilla/dom/PBackgroundLSRequest.h"
 #include "mozilla/dom/PBackgroundLSSharedTypes.h"
@@ -568,6 +570,7 @@ void LSObject::GetItem(const nsAString& aKey, nsAString& aResult,
     return;
   }
 
+  StoredInputs::Restore(mOrigin, aKey, result);
   aResult = result;
 
   // Foxhound: localStorage.getItem source
@@ -604,15 +607,16 @@ void LSObject::SetItem(const nsAString& aKey, const nsAString& aValue,
     return;
   }
 
+  // Foxhound: localStorage.setItem sink. It comes before the database is looked
+  // up, which can close while a listener of the report waits.
+  ReportTaintSink(aValue, "localStorage.setItem", aKey);
+  ReportTaintSink(aKey, "localStorage.setItem(key)", aValue);
+
   nsresult rv = EnsureDatabase();
   if (NS_WARN_IF(NS_FAILED(rv))) {
     aError.Throw(rv);
     return;
   }
-
-  // Foxhound: localStorage.setItem sink.
-  ReportTaintSink(aValue, "localStorage.setItem", aKey);
-  ReportTaintSink(aKey, "localStorage.setItem(key)", aValue);
 
   LSNotifyInfo info;
   rv = mDatabase->SetItem(this, aKey, aValue, info);
@@ -624,10 +628,14 @@ void LSObject::SetItem(const nsAString& aKey, const nsAString& aValue,
     return;
   }
 
+  const uint32_t forgotten = StoredInputs::Store(mOrigin, aKey, aValue);
+  if (nsPIDOMWindowInner* window = GetParentObject()) {
+    AddStoredInputDrops(window->AsGlobal(), forgotten);
+  }
+
   if (info.changed()) {
     OnChange(aKey, info.oldValue(), aValue);
   }
-
 }
 
 void LSObject::RemoveItem(const nsAString& aKey,
@@ -652,6 +660,8 @@ void LSObject::RemoveItem(const nsAString& aKey,
     aError.Throw(rv);
     return;
   }
+
+  StoredInputs::Store(mOrigin, aKey, VoidString());
 
   if (info.changed()) {
     OnChange(aKey, info.oldValue(), VoidString());
@@ -678,6 +688,8 @@ void LSObject::Clear(nsIPrincipal& aSubjectPrincipal, ErrorResult& aError) {
     aError.Throw(rv);
     return;
   }
+
+  StoredInputs::Clear(mOrigin);
 
   if (info.changed()) {
     OnChange(VoidString(), VoidString(), VoidString());

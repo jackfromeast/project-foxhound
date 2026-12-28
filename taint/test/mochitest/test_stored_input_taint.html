@@ -1,0 +1,231 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that an item of localStorage keeps the taint of its value after the store gave it to the parent process</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("Waits until a snapshot of the store ends.");
+
+      const T = (value, source = "window.name") => String.tainted(value, source);
+      const KEY = "stored input";
+
+      // The parts with an input, with the source of each.
+      const inputs = str => Array.from(str.taint, ({begin, end, flow}) => {
+        const source = flow.find(({operation}) => ["window.name", "document.referrer"].includes(operation));
+        return source && `${str.slice(begin, end)}@${begin}:${source.operation}`;
+      }).filter(Boolean).join();
+
+      // A window works on a snapshot of the store, which has the taint, and gives
+      // it back when it has not used it for a while.
+      const snapshotEnds = () => new Promise(resolve => { setTimeout(resolve, 300); });
+
+      async function openFrame() {
+        const frame = document.createElement("iframe");
+        frame.src = "frame.html";
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.append(frame);
+        await loaded;
+        return frame;
+      }
+
+      add_setup(async function() {
+        await SpecialPowers.pushPrefEnv({set: [
+          ["dom.storage.snapshot_idle_timeout_ms", 10],
+          // Else the parent process gives no store without a window.
+          ["dom.storage.client_validation", false],
+        ]});
+        localStorage.clear();
+      });
+
+      add_task(async function test_the_last_value() {
+        for (const [what, writes, expected] of [
+          ["an input", [() => localStorage.setItem(KEY, "a" + T("bc"))], "bc@1:window.name"],
+          ["a property", [() => { localStorage[KEY] = "a" + T("bc"); }], "bc@1:window.name"],
+          ["none", [() => localStorage.setItem(KEY, "abc")], ""],
+          ["another text", [() => localStorage.setItem(KEY, T("abd")), () => localStorage.setItem(KEY, "abc")], ""],
+          ["an equal text without an input", [() => localStorage.setItem(KEY, T("abc")), () => localStorage.setItem(KEY, "abc")], ""],
+          ["an equal text with one", [() => localStorage.setItem(KEY, "abc"), () => localStorage.setItem(KEY, T("abc"))], "abc@0:window.name"],
+          ["an equal text with another one", [() => localStorage.setItem(KEY, T("abc")), () => localStorage.setItem(KEY, T("abc", "document.referrer"))], "abc@0:document.referrer"],
+          ["an item that was removed", [() => localStorage.setItem(KEY, T("abc")), () => localStorage.removeItem(KEY), () => localStorage.setItem(KEY, "abc")], ""],
+          ["a store that was cleared", [() => localStorage.setItem(KEY, T("abc")), () => localStorage.clear(), () => localStorage.setItem(KEY, "abc")], ""],
+        ]) {
+          for (const isAtOnce of [true, false]) {
+            for (const write of writes) {
+              write();
+              if (!isAtOnce) {
+                await snapshotEnds();
+              }
+            }
+            await snapshotEnds();
+            is(localStorage.getItem(KEY), "abc", `the value, ${what}`);
+            is(inputs(localStorage.getItem(KEY)), expected, `${what}, ${isAtOnce ? "at once" : "one after the other"}`);
+            localStorage.clear();
+          }
+        }
+      });
+
+      add_task(async function test_the_next_page() {
+        const writer = await openFrame();
+        writer.contentWindow.localStorage.setItem(KEY, "a" + T("bc"));
+        writer.remove();
+        await snapshotEnds();
+        const reader = await openFrame();
+        const store = reader.contentWindow.localStorage;
+        is(inputs(store.getItem(KEY)), "bc@1:window.name", "a page that comes later");
+        ok(store.getItem(KEY).taint.every(({flow}) => flow.some(({operation}) => operation == "localStorage.getItem")), "the read is in the flow");
+        store.removeItem(KEY);
+        store.setItem(KEY, "abc");
+        reader.remove();
+        await snapshotEnds();
+        is(inputs(localStorage.getItem(KEY)), "", "a later page has removed the input");
+        localStorage.clear();
+      });
+
+      add_task(async function test_a_value_that_is_written_back() {
+        localStorage.setItem(KEY, "a" + T("bc"));
+        await snapshotEnds();
+        const steps = () => Math.max(...Array.from(localStorage.getItem(KEY).taint, ({flow}) => flow.length));
+        const before = steps();
+        for (let i = 0; i < 10; i++) {
+          localStorage.setItem(KEY, localStorage.getItem(KEY));
+          if (i % 3 == 2) {
+            await snapshotEnds();
+          }
+        }
+        await snapshotEnds();
+        is(steps(), before, "the steps after 10 rounds");
+        localStorage.clear();
+      });
+
+      const longest = value => Math.max(...Array.from(value.taint, ({flow}) => flow.length));
+
+      // Reads the state, changes it and writes it back.
+      async function changeState(rounds, areInOneSnapshot, change = () => {}) {
+        let most = 0;
+        for (let i = 0; i < rounds; i++) {
+          const text = localStorage.getItem(KEY);
+          most = Math.max(most, longest(text));
+          const state = JSON.parse(text);
+          state.count++;
+          change(state);
+          localStorage.setItem(KEY, JSON.stringify(state));
+          if (!areInOneSnapshot && i % 10 == 9) {
+            await snapshotEnds();
+          }
+        }
+        await snapshotEnds();
+        return most;
+      }
+
+      add_task(async function test_a_state_that_is_changed_in_each_round() {
+        const steps = () => {
+          const {flow} = Array.from(localStorage.getItem(KEY).taint).find(range => range.flow.some(({operation}) => operation == "window.name"));
+          return flow.map(({operation}) => operation).filter(operation => operation != "function").reverse();
+        };
+        for (const areInOneSnapshot of [true, false]) {
+          const how = areInOneSnapshot ? "in one snapshot" : "in several snapshots";
+          localStorage.setItem(KEY, JSON.stringify({count: 0, input: T(" Value").trim().toLowerCase()}));
+          const most = await changeState(200, areInOneSnapshot);
+          ok(most < 60, `the steps after 200 rounds ${how}: ${most}`);
+          SimpleTest.isDeeply(steps().slice(0, 4), ["window.name", "trim", "toLowerCase", "JSON.stringify"], `the first steps ${how}`);
+          is(steps().at(-1), "localStorage.getItem", `the newest step ${how}`);
+          await changeState(1, areInOneSnapshot, state => { state.input = String.tainted(state.input, "document.referrer"); });
+          await changeState(100, areInOneSnapshot);
+          ok(steps().includes("document.referrer"), `a second input ${how}`);
+          is(steps()[0], "window.name", `the first one beside it ${how}`);
+          is(JSON.parse(localStorage.getItem(KEY)).input, "value", `the text ${how}`);
+          localStorage.clear();
+        }
+      });
+
+      add_task(async function test_the_end_of_the_last_private_window() {
+        localStorage.setItem(KEY, T("abc"));
+        await snapshotEnds();
+        SpecialPowers.Services.obs.notifyObservers(null, "last-pb-context-exited");
+        is(inputs(localStorage.getItem(KEY)), "abc@0:window.name", "a value of a normal window keeps its input");
+        localStorage.clear();
+      });
+
+      // Writes to the store in the parent process, which has no input of this one.
+      const writeElsewhere = value => SpecialPowers.spawnChrome([location.origin, KEY, value], async (origin, key, text) => {
+        const principal = Services.scriptSecurityManager.createContentPrincipalFromOrigin(origin);
+        const store = Services.domStorageManager.createStorage(null, principal, principal, "");
+        if (text === null) {
+          store.removeItem(key);
+        } else {
+          store.setItem(key, text);
+        }
+        await new Promise(resolve => { ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs").setTimeout(resolve, 300); });
+      });
+
+      add_task(async function test_a_write_of_another_process() {
+        for (const [what, value] of [["another text", "abd"], ["no item", null]]) {
+          localStorage.setItem(KEY, T("abc"));
+          await snapshotEnds();
+          await writeElsewhere(value);
+          is(localStorage.getItem(KEY), value, `the read gives ${what}`);
+          await snapshotEnds();
+          await writeElsewhere("abc");
+          is(localStorage.getItem(KEY), "abc", `the first text after ${what}`);
+          is(inputs(localStorage.getItem(KEY)), "", `it has no input after ${what}`);
+          localStorage.clear();
+          await snapshotEnds();
+        }
+      });
+
+      // The table is bounded. The oldest value goes first, and each one is counted.
+      add_task(async function test_limits() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        let forgotten = 0;
+        window.addEventListener("__inputreport", ({detail}) => { forgotten = detail.dropped.stored_inputs ?? 0; });
+        const marked = key => localStorage.getItem(key).taint.filter(({flow}) => flow.some(({operation}) => operation == "window.name")).length;
+        // Each range has 22 steps with the join, at 512 bytes for each.
+        const text = ranges => Array.from({length: ranges}, (_, i) => {
+          let part = T(`part ${i}`);
+          for (let step = 0; step < 20; step++) {
+            part = part.toLowerCase();
+          }
+          return part;
+        }).join("");
+
+        localStorage.setItem("small", T("abc"));
+        localStorage.setItem("below", text(2900));
+        await snapshotEnds();
+        is(marked("below"), 2900, "a value just below the limit of size");
+        is(marked("small"), 1, "an older one beside it");
+        is(forgotten, 0, "nothing is forgotten");
+
+        localStorage.setItem("above", text(3100));
+        await snapshotEnds();
+        is(marked("above"), 0, "a value above it");
+        is(marked("below"), 2900, "it takes the place of no other");
+        is(forgotten, 1, "it is counted");
+
+        localStorage.setItem("next", text(300));
+        await snapshotEnds();
+        is(marked("next"), 300, "a value that has no room any more");
+        SimpleTest.isDeeply([marked("small"), marked("below")], [0, 0], "the oldest ones make room");
+        is(forgotten, 3, "they are counted");
+        localStorage.clear();
+
+        for (let i = 0; i < 1010; i++) {
+          localStorage.setItem(`item ${i}`, T("abc"));
+          if (i == 500) {
+            localStorage.setItem("item 0", T("abc"));
+          }
+        }
+        await snapshotEnds();
+        const kept = Array.from({length: 1010}, (_, i) => marked(`item ${i}`) == 1);
+        is(kept.filter(Boolean).length, 1000, "1,000 values keep their inputs");
+        SimpleTest.isDeeply(kept.flatMap((isKept, i) => isKept ? [] : [i]), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "the ones that were written first do not");
+        is(forgotten, 13, "they are counted too");
+        localStorage.clear();
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

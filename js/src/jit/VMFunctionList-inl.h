@@ -127,6 +127,7 @@ namespace jit {
   _(CloneRegExpObject, js::CloneRegExpObject)                                  \
   _(CloseIterOperation, js::CloseIterOperation)                                \
   _(CodePointAt, js::jit::CodePointAt)                                         \
+  _(CompareWindows, js::jit::CompareWindows)                                   \
   _(ConcatStrings, js::ConcatStrings<js::CanGC>)                               \
   _(ConcatStringsAt, js::jit::ConcatStringsAt)                                 \
   _(CreateAsyncFromSyncIterator, js::CreateAsyncFromSyncIterator)              \

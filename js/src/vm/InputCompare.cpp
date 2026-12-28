@@ -12,6 +12,9 @@
 
 #include "builtin/Number.h"
 #include "js/friend/TaintInputReport.h"
+#include "js/friend/WindowProxy.h"
+#include "js/Wrapper.h"
+#include "proxy/DOMProxy.h"
 #include "util/Unicode.h"
 #include "vm/BytecodeUtil.h"
 #include "vm/FrameIter.h"
@@ -20,6 +23,7 @@
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/NativeObject.h"
+#include "vm/ProxyObject.h"
 #include "vm/Realm.h"
 #include "vm/RegExpObject.h"
 #include "vm/SelfHosting.h"
@@ -36,7 +40,7 @@ namespace {
 // storage or cookie code knows, so they are not recorded, except cookie values
 // while InputCompareCookies() holds.
 constexpr uint32_t kCompareSourceMask =
-    kValidAttackerSourceMask & ~kStoredSourceMask;
+    kValidAttackerSourceMask & ~kStoredAttackerSourceMask;
 
 // A string is an input when it carries one of these sources.
 constexpr uint32_t kInputSourceMask =
@@ -643,6 +647,45 @@ void js::RecordInputCompareValues(JSContext* cx, HandleValue lhs,
     RootedString input(cx, rhs.toString());
     RecordInputCompareNumber(cx, input, lhs.toNumber(), equal, op);
   }
+}
+
+bool js::MayBeWindowProxy(JSObject* obj) {
+  return obj->is<ProxyObject>() &&
+         (IsWindowProxy(obj) || IsWrapper(obj) || IsDOMRemoteProxyObject(obj));
+}
+
+void js::RecordInputCompareWindows(JSContext* cx, HandleValue lhs,
+                                   HandleValue rhs, bool equal,
+                                   InputCompareOp op) {
+  if (cx->realm()->realmFuses.noMessageSourceReadFuse.intact()) {
+    return;
+  }
+  RootedObject left(cx, &lhs.toObject());
+  RootedObject right(cx, &rhs.toObject());
+  RecordInputCompareWindows(cx, left, right, equal, op, 0);
+}
+
+void js::RecordInputCompareWindows(JSContext* cx, HandleObject lhs,
+                                   HandleObject rhs, bool equal,
+                                   InputCompareOp op, uint64_t place) {
+  if ((!MayBeWindowProxy(lhs) && !MayBeWindowProxy(rhs)) ||
+      !RecordGateOpen(cx) || (place == 0 && !IsPageLevel(cx))) {
+    return;
+  }
+  JS::InputRecord record;
+  record.kind = "compare";
+  record.source = "window";
+  record.operation = InfoOf(op).operation;
+  record.leftObject = lhs.address();
+  record.rightObject = rhs.address();
+  record.place = place;
+  record.present = equal;
+  JS::ReportInputRecord(cx, record);
+}
+
+JS_PUBLIC_API void JS::NoteMessageSourceRead(JSContext* cx, Realm* realm) {
+  RealmFuses& fuses = realm->realmFuses;
+  fuses.noMessageSourceReadFuse.popFuse(cx, fuses);
 }
 
 void js::RecordInputCompareArrayElement(JSContext* cx, HandleValue element,

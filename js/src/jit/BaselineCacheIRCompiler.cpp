@@ -899,6 +899,38 @@ bool BaselineCacheIRCompiler::emitCompareStringResult(JSOp op,
   return true;
 }
 
+// Foxhound: see CompareIRGenerator::tryAttachWindows.
+bool BaselineCacheIRCompiler::emitCompareWindowsResult(JSOp op,
+                                                       ObjOperandId lhsId,
+                                                       ObjOperandId rhsId,
+                                                       uint32_t placeOffset) {
+  JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
+
+  AutoOutputRegister output(*this);
+  Register left = allocator.useRegister(masm, lhsId);
+  Register right = allocator.useRegister(masm, rhsId);
+  AutoScratchRegisterMaybeOutput scratch(allocator, masm, output);
+
+  allocator.discardStack(masm);
+
+  AutoStubFrame stubFrame(*this);
+  stubFrame.enter(masm, scratch);
+
+  masm.loadPtr(stubAddress(placeOffset), scratch);
+  masm.Push(scratch);
+  masm.Push(Imm32(int32_t(op)));
+  masm.Push(right);
+  masm.Push(left);
+  using Fn = bool (*)(JSContext*, HandleObject, HandleObject, int32_t,
+                      const void*, bool*);
+  callVM<Fn, jit::CompareWindows>(masm);
+
+  stubFrame.leave(masm);
+  masm.storeCallBoolResult(scratch);
+  masm.tagValue(JSVAL_TYPE_BOOLEAN, scratch, output.valueReg());
+  return true;
+}
+
 bool BaselineCacheIRCompiler::emitSameValueResult(ValOperandId lhsId,
                                                   ValOperandId rhsId) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);

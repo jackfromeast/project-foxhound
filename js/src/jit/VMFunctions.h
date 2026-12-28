@@ -374,6 +374,9 @@ bool StringsEqual(JSContext* cx, HandleString lhs, HandleString rhs, bool* res);
 
 // Foxhound: the equality op |op| (a JSOp) of page code on two strings, which
 // records the comparison (vm/InputCompare.h).
+bool CompareWindows(JSContext* cx, HandleObject lhs, HandleObject rhs,
+                    int32_t op, const void* place, bool* res);
+
 bool StringsEqualAndRecord(JSContext* cx, HandleString lhs, HandleString rhs,
                            int32_t op, bool* res);
 

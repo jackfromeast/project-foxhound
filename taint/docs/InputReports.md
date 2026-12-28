@@ -38,11 +38,12 @@ Records still pending when a document is hidden, as when its frame is removed, a
 | `other_values` | `[seq, n]` for places with reads of values that have no record, when `n` grew. `seq` is the first record of the place. A build without this list has one record for all values of a place |
 | `other_keys` | `[seq, n]` for places that compared an input with needles that have no record, when the number `n` of these comparisons grew. `seq` is the first record of the input at the place ([Comparisons](#comparisons)). Only in an event that has some |
 | `other_inputs` | `[seq, n]` for places that compared more inputs than they tell apart, when the number `n` of comparisons of the further inputs that have no record grew. `seq` is the first record of a further input, and `n` counts those that have its sources. Only in an event that has some |
-| `dropped` | cumulative counts per reason, of which `reflection_values` and `compared_inputs_budget` are only there when they are not 0: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `compare_site_cap`, `lookup_site_cap`, `lookup_budget`, `reflection_values` (values of an address that the answer was not searched for, see [Reflections](#reflections)), `compared_inputs_budget` (comparisons of [two inputs](#two-inputs) behind their budget), `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
+| `dropped` | cumulative counts per reason, of which `reflection_values`, `compared_inputs_budget` and `senders` are only there when they are not 0: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `compare_site_cap`, `lookup_site_cap`, `lookup_budget`, `reflection_values` (values of an address that the answer was not searched for, see [Reflections](#reflections)), `compared_inputs_budget` (comparisons of [two inputs](#two-inputs) behind their budget), `senders` (senders of messages that were forgotten, see [Senders of messages](#senders-of-messages)), `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
 | `frame_url` | the reading document's URL |
 | `page_url` | the top document's URL when its principal covers the reader's, else null |
 | `workers` | the `worker_url` of each dedicated worker with records in this batch. A record's `worker` indexes this batch's list |
+| `sender_checks` | the new records of comparisons of `event.source`, in `seq` order ([Senders of messages](#senders-of-messages)). Only in an event that has some |
 | `subframe` | true on the copy dispatched on the parent |
 
 A record holds `kind` (`read`, `enumerate`, `property`, `compare`, `lookup`, `reflection` or `throw`), `source`, `operation`, `key` (null for a whole-value read), `names` (the names that an enumeration lists or that the table of a lookup has), `names_cut` (true when one of them was cut, and for an enumeration also when names were left out), `present`, `count` (the number of values of a read that returns several, such as `getAll`, where `present` means at least one), `value_match` (for `URLSearchParams.has(name, value)`), `taint_sources` (the attacker sources of the value or object, and for a compare or lookup record of a message origin the compare-only source `MessageEvent.origin`), `excerpt` (an untainted copy of at most 128 characters of a string value), `excerpt_at` (where the excerpt begins, absent when that is the start of the value: the excerpt of a compare or lookup record whose first input character is the 65th or a later one begins 32 characters before it, and none ends within a character of two units), `site` (`filename`, `line`, `pos`, `function`, `scripthash`, `scriptline`), `tier`, `input_url` (when the input belongs to another document), `worker` (an index into this batch's `workers`) and `seq`. A `property` record also holds `mark` (a numeric marked-object identifier), `via` (how the object received its mark) and `input_names` (true when an attacker can have chosen a key of the object, by the rule in [Sources](#sources), and false when the object only holds an input as a value, so that its names are words of the page). For a `property` record, `excerpt` is null whenever `taint_sources` includes `document.cookie` or `cookieStore.get`, even if the object has other attacker sources. A `compare` record is described in [Comparisons](#comparisons), a `lookup` record in [Lookups](#lookups), a `reflection` record in [Reflections](#reflections), and a `throw` record in [Errors](#errors).
@@ -188,6 +189,34 @@ Parsing reports no sink for an element with a reflected attribute or for reflect
 While reflections are on, scripts are fetched as source, so the disk cache never hands back a compiled script in place of its text, and a script whose text carries taint is never cached for another document.
 
 Not scanned: workers and their `fetch`, `XMLHttpRequest` and `importScripts()`, responses a service worker answers, `keepalive` fetches, request bodies, the paths of requests other than documents and frames, fragments and headers, HTML comments and `<style>`, `document.write()` and `innerHTML`, standalone XML, SVG and XHTML documents, `view-source:`, `XMLHttpRequest` `document`, `blob` and `arraybuffer` responses, `fetch()` bodies read as streams, blobs or buffers, `204` responses and network error pages, and the headers of cached responses.
+
+## Senders of messages
+
+A handler that compares the `source` of a message event with a window tells who may send to it. Each such comparison with `===`, `!==`, `==`, `!=` or a `case` label has a record. These records come in `sender_checks`, not in `records`, because a reader that does not know them would take their `key` for a constant of the page.
+
+| Field | Meaning |
+|---|---|
+| `kind`, `source`, `operation` | `compare`, `window`, and `StrictEq`, `StrictNe`, `Eq` or `Ne` |
+| `key` | what the page compared the sender with |
+| `excerpt` | what the sender was, in the same words |
+| `present` | whether both are the same window, also for `!==` and `!=` |
+| `key_frame` | when `key` is `frame`: the attributes `name` and `src` of its element, at most 256 characters each. One that came out of a cookie is empty |
+| `later_task` | true when the comparison ran in a later task than the last read of this sender's `source`, else absent |
+| `needle_type`, `taint_sources` | `window`, and `MessageEvent.source`, which is no taint source |
+
+The words say what a window is to the page that compares. The first one that fits counts, so in a page that nobody frames `parent` and `top` are `self`:
+
+| Word | Window |
+|---|---|
+| `self`, `parent`, `opener`, `top` | the page itself, its parent, its opener and the topmost page |
+| `frame` | a frame of the page |
+| `other` | any other window, such as a frame inside of a frame, and an object that is no window |
+
+So a handler with `if (e.source !== parent) return;` in a page that another site opened has a record with `key` `self`, `excerpt` `opener` and `present` false: framing the page would pass the check.
+
+A window is told by the messages whose `source` the page has read, since the object is the same wherever it comes from. So a comparison of two other places counts too: `window !== parent`, with which a page asks whether it is framed, has a record once the page has read the `source` of a message of its parent, and looks like a check of the sender against `self`. Mostly such a question comes in another task, and then the record has `later_task`. So has that of a handler that waits for a timer or an answer before it compares, but not after an `await` that ends in the same task. When both windows sent a message, the sender is the one whose message was read last. A document remembers the last 64 senders and counts those that it forgets as `senders` in `dropped`. A place that compares with many frames records five at once, always records the one that matched, and counts the others in `other_values`. There is no record for a comparison with `null` or `undefined`, for `Object.is`, for a search such as `[parent, opener].includes(e.source)`, for a lookup in a `Map`, a `Set` or a `WeakMap`, when code of another frame compares what the page read, for a source that is a port or a service worker, and in a worker, whose messages have no window as their source.
+
+Until code of a realm reads the `source` of a message, compiled comparisons of two objects only ask a fuse, and those of Ion ask nothing. From then on a comparison with a window, or with an object of another compartment, leaves compiled code, and one of other objects checks that none of the two is a window.
 
 ## Values
 

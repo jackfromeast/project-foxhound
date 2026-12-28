@@ -32,19 +32,6 @@ class JSTracer;
 
 namespace js {
 
-// The sources of values that the page keeps itself.
-inline constexpr uint32_t kStoredSourceMask =
-    AttackerSourceBit("StorageEvent") | AttackerSourceBit("cookieStore.get") |
-    AttackerSourceBit("document.cookie") |
-    AttackerSourceBit("localStorage.getItem") |
-    AttackerSourceBit("sessionStorage.getItem");
-static_assert(AttackerSourceBit("StorageEvent") != 0u &&
-                  AttackerSourceBit("cookieStore.get") != 0u &&
-                  AttackerSourceBit("document.cookie") != 0u &&
-                  AttackerSourceBit("localStorage.getItem") != 0u &&
-                  AttackerSourceBit("sessionStorage.getItem") != 0u,
-              "stored sources must be in kAttackerSources");
-
 // AttackerSourceBit searches a list of names when it is called at run time, so
 // code that runs often compares with constants.
 inline constexpr uint32_t kReflectionSourceMask =

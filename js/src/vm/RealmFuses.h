@@ -322,6 +322,14 @@ struct OptimizeWeakSetPrototypeAddFuse final : public RealmFuse {
   virtual bool checkInvariant(JSContext* cx) override;
 };
 
+// Foxhound: intact while no code of the realm has read the source of a message.
+// Once it is popped, by JS::NoteMessageSourceRead, comparisons with a window are
+// recorded (vm/InputCompare.h).
+struct NoMessageSourceReadFuse final : public InvalidatingRealmFuse {
+  virtual const char* name() override { return "NoMessageSourceReadFuse"; }
+  virtual bool checkInvariant(JSContext* cx) override { return true; }
+};
+
 #define FOR_EACH_REALM_FUSE(FUSE)                                              \
   FUSE(OptimizeGetIteratorFuse, optimizeGetIteratorFuse)                       \
   FUSE(OptimizeGetIteratorBytecodeFuse, optimizeGetIteratorBytecodeFuse)       \
@@ -348,7 +356,8 @@ struct OptimizeWeakSetPrototypeAddFuse final : public RealmFuse {
   FUSE(OptimizeMapPrototypeSetFuse, optimizeMapPrototypeSetFuse)               \
   FUSE(OptimizeSetPrototypeAddFuse, optimizeSetPrototypeAddFuse)               \
   FUSE(OptimizeWeakMapPrototypeSetFuse, optimizeWeakMapPrototypeSetFuse)       \
-  FUSE(OptimizeWeakSetPrototypeAddFuse, optimizeWeakSetPrototypeAddFuse)
+  FUSE(OptimizeWeakSetPrototypeAddFuse, optimizeWeakSetPrototypeAddFuse)       \
+  FUSE(NoMessageSourceReadFuse, noMessageSourceReadFuse)
 
 struct RealmFuses {
   RealmFuses() = default;

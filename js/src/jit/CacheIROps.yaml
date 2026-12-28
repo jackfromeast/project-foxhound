@@ -3497,6 +3497,19 @@
     # Part of the stub's bytes, so shared stub code follows the pref.
     recordInput: BoolImm
 
+# Foxhound: a comparison with a window, which the VM records
+# (vm/InputCompare.h). |place| tells the code that compares apart. Ion code keeps
+# an IC for it.
+- name: CompareWindowsResult
+  shared: false
+  transpile: false
+  cost_estimate: 5
+  args:
+    op: JSOpImm
+    lhs: ObjId
+    rhs: ObjId
+    place: RawPointerField
+
 - name: CompareObjectResult
   shared: true
   transpile: true

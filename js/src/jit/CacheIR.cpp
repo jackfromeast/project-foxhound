@@ -14810,6 +14810,44 @@ AttachDecision CompareIRGenerator::tryAttachString(ValOperandId lhsId,
   return AttachDecision::Attach;
 }
 
+// Foxhound: once code of the realm has read the source of a message, a
+// comparison with a window is recorded (vm/InputCompare.h). Until then the fuse
+// is all that a stub asks for, and Ion code asks for nothing.
+AttachDecision CompareIRGenerator::tryAttachWindows(ValOperandId lhsId,
+                                                    ValOperandId rhsId) {
+  if (!recordsInputComparisons() ||
+      cx_->realm()->realmFuses.noMessageSourceReadFuse.intact() ||
+      !lhsVal_.isObject() || !rhsVal_.isObject()) {
+    return AttachDecision::NoAction;
+  }
+  const bool isLhsWindow = MayBeWindowProxy(&lhsVal_.toObject());
+  if (!isLhsWindow && !MayBeWindowProxy(&rhsVal_.toObject())) {
+    return AttachDecision::NoAction;
+  }
+
+  ObjOperandId lhsObjId = writer.guardToObject(lhsId);
+  ObjOperandId rhsObjId = writer.guardToObject(rhsId);
+  // The VM tells which proxies are windows. All else keeps to its own stub.
+  writer.guardIsProxy(isLhsWindow ? lhsObjId : rhsObjId);
+  const uint64_t place =
+      uint64_t(script_->scriptSource()->id()) << 32 |
+      mozilla::HashGeneric(script_->sourceStart(), script_->pcToOffset(pc_));
+  writer.compareWindowsResult(op_, lhsObjId, rhsObjId,
+                              reinterpret_cast<const void*>(uintptr_t(place)));
+
+  trackAttached("Compare.Windows");
+  return AttachDecision::Attach;
+}
+
+void CompareIRGenerator::guardNoWindow(ObjOperandId objId, JSObject* obj) {
+  MOZ_ASSERT(!MayBeWindowProxy(obj));
+  if (obj->is<ProxyObject>()) {
+    writer.guardHasProxyHandler(objId, GetProxyHandler(obj));
+  } else {
+    writer.guardIsNotProxy(objId);
+  }
+}
+
 AttachDecision CompareIRGenerator::tryAttachObject(ValOperandId lhsId,
                                                    ValOperandId rhsId) {
   MOZ_ASSERT(IsEqualityOp(op_));
@@ -14820,6 +14858,14 @@ AttachDecision CompareIRGenerator::tryAttachObject(ValOperandId lhsId,
 
   ObjOperandId lhsObjId = writer.guardToObject(lhsId);
   ObjOperandId rhsObjId = writer.guardToObject(rhsId);
+  if (recordsInputComparisons()) {
+    if (cx_->realm()->realmFuses.noMessageSourceReadFuse.intact()) {
+      writer.guardFuse(RealmFuses::FuseIndex::NoMessageSourceReadFuse);
+    } else {
+      guardNoWindow(lhsObjId, &lhsVal_.toObject());
+      guardNoWindow(rhsObjId, &rhsVal_.toObject());
+    }
+  }
   writer.compareObjectResult(op_, lhsObjId, rhsObjId);
 
   trackAttached("Compare.Object");
@@ -15232,6 +15278,7 @@ AttachDecision CompareIRGenerator::tryAttachStub() {
   // already present.)
 
   if (IsEqualityOp(op_)) {
+    TRY_ATTACH(tryAttachWindows(lhsId, rhsId));
     TRY_ATTACH(tryAttachObject(lhsId, rhsId));
     TRY_ATTACH(tryAttachSymbol(lhsId, rhsId));
 

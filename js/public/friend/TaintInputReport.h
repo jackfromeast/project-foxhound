@@ -107,6 +107,12 @@ struct InputRecord {
   const char* kind = nullptr;
   const char* source = nullptr;
   const char* operation = nullptr;
+  // Of a comparison of two objects, one of which can be a window: both, as
+  // rooted locations. It has none of the fields of a text.
+  JSObject* const* leftObject = nullptr;
+  JSObject* const* rightObject = nullptr;
+  // A number for the code that compares them, or 0 when it is not at hand.
+  uint64_t place = 0;
   const char16_t* key = nullptr;
   size_t keyLength = 0;
   bool hasKey = false;
@@ -178,6 +184,11 @@ extern JS_PUBLIC_API const InputReportCallbacks* GetInputReportCallbacks(
 // Hands a record to the context's callbacks, if any.
 extern JS_PUBLIC_API void ReportInputRecord(JSContext* cx,
                                             const InputRecord& record);
+
+// Says that code of |realm| has read the source of a message. From then on its
+// comparisons of two objects, one of which can be a window, are reported. Before
+// that they cost compiled code nothing.
+extern JS_PUBLIC_API void NoteMessageSourceRead(JSContext* cx, Realm* realm);
 
 // Whether a taint or input report is being dispatched on this context. Reads
 // made meanwhile, by a listener, are not recorded, so that a report never feeds

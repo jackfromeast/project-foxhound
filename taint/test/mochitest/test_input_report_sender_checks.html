@@ -1,0 +1,381 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the records of comparisons of event.source</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A handler that compares the sender of a message with a window tells who
+      // may send to it: the page itself, its parent, its opener, a frame. Such a
+      // comparison has a record in |sender_checks|, a list of its own.
+
+      SimpleTest.requestFlakyTimeout("messages and frames are asynchronous");
+
+      const checksOf = state => state.events.flatMap(detail => detail.sender_checks ?? []);
+
+      // The sender_checks of one function, each as a line.
+      const linesOf = (state, name) => checksOf(state).filter(r => r.site.function === name)
+        .map(r => `${r.operation} ${r.key} ${r.present} from ${r.excerpt}`).join();
+
+      async function heard(state, message = "fxcanary", ms = 100) {
+        state.win.postMessage(message, "*");
+        await settle(ms);
+      }
+
+      add_task(async function test_what_the_sender_is_compared_with() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const child = document.createElement("iframe");
+          child.name = "fxchild";
+          child.src = "frame.html?inner";
+          document.body.appendChild(child);
+          function fxSelf(e) { return e.source === window; }
+          function fxParent(e) { return e.source === parent; }
+          function fxNotParent(e) { return parent !== e.source; }
+          function fxChild(e) { return e.source == child.contentWindow; }
+          function fxNotChild({source}) { return source != child.contentWindow; }
+          function fxElement(e) { return e.source === child; }
+          function fxVariable(e) { const sender = e.source; const wanted = window.parent; return sender === wanted; }
+          function fxSwitch(e) { switch (e.source) { case parent: return true; } return false; }
+          addEventListener("message", e => {
+            window.results = [fxSelf, fxParent, fxNotParent, fxChild, fxNotChild, fxElement, fxVariable,
+                              fxSwitch].map(check => check(e)).join();
+          });
+        `);
+        await heard(state);
+        is(state.win.results, "false,true,false,false,true,false,true,true", "the message came from the parent");
+        is(linesOf(state, "fxSelf"), "StrictEq self false from parent", "window");
+        is(linesOf(state, "fxParent"), "StrictEq parent true from parent", "parent");
+        is(linesOf(state, "fxNotParent"), "StrictNe parent true from parent", "!== and the sender on the right");
+        is(linesOf(state, "fxChild"), "Eq frame false from parent", "a frame");
+        is(linesOf(state, "fxNotChild"), "Ne frame false from parent", "!= and a frame");
+        is(linesOf(state, "fxElement"), "StrictEq other false from parent", "an object that is no window");
+        is(linesOf(state, "fxVariable"), "StrictEq parent true from parent", "both in variables");
+        is(linesOf(state, "fxSwitch"), "StrictEq parent true from parent", "a case label");
+
+        let [check] = checksOf(state).filter(r => r.site.function === "fxChild");
+        is([check.kind, check.source, check.needle_type].join(), "compare,window,window", "the kind");
+        is(check.taint_sources.join(), "MessageEvent.source", "the source");
+        is([check.key_frame.name, check.key_frame.src].join(), "fxchild,frame.html?inner", "which frame it is");
+        ok(!("key_frame" in checksOf(state).find(r => r.key === "parent")), "only for a frame");
+        ok(check.seq > 0 && check.site.line > 0 && check.tier, "its number, place and tier");
+        is(recordsOf(state).filter(r => r.source === "window").length, 0, "nothing in |records|");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_who_sent_it() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const [one, two] = ["fxone", "fxtwo"].map(name => {
+            const frame = document.createElement("iframe");
+            frame.name = name;
+            frame.srcdoc = "<script>onmessage = () => parent.postMessage('fxanswer', '*');<\\/script>";
+            document.body.appendChild(frame);
+            return frame;
+          });
+          window.fxLoaded = Promise.all([one, two].map(frame => new Promise(resolve => { frame.onload = resolve; })));
+          function fxKnown(e) { return [one, two].some(frame => frame.contentWindow === e.source); }
+          function fxParent(e) { return e.source === parent; }
+          addEventListener("message", e => { fxParent(e); fxKnown(e); });
+        `);
+        await state.win.fxLoaded;
+        await heard(state);
+        is(linesOf(state, "fxParent"), "StrictEq parent true from parent", "the parent sent it");
+        state.events.length = 0;
+        state.win.frames[1].postMessage("fxgo", "*");
+        await settle(200);
+        is(linesOf(state, "fxParent"), "StrictEq parent false from frame",
+           "a frame sent it, though the parent sent one before");
+        // The callback of some() has no name.
+        let known = checksOf(state).filter(r => r.site.function !== "fxParent");
+        is(known.map(r => `${r.key_frame?.name} ${r.present} from ${r.excerpt}`).join(),
+           "fxone false from frame,fxtwo true from frame", "each frame that it was compared with");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A place records five frames at once and counts further ones, but always
+      // records the frame that matched.
+      add_task(async function test_a_search_through_many_frames() {
+        for (let [count, others] of [[6, 0], [9, 3]]) {
+          await setInputPrefs();
+          let state = await openInputFrame("?fxdecoy=1");
+          runInFrame(state, `
+            window.fxLoaded = Promise.all(Array.from({length: ${count}}, (_, i) => {
+              const frame = document.createElement("iframe");
+              frame.name = "fx" + i;
+              frame.srcdoc = "<script>onmessage = () => parent.postMessage('fxanswer', '*');<\\/script>";
+              document.body.appendChild(frame);
+              return new Promise(resolve => { frame.onload = resolve; });
+            }));
+            addEventListener("message", function fxSearch(e) {
+              if (e.data !== "fxanswer") return;
+              for (let i = 0; i < ${count}; i++) { if (frames[i] === e.source) { window.result = i; } }
+            });
+          `);
+          await state.win.fxLoaded;
+          state.win.frames[count - 1].postMessage("fxgo", "*");
+          await settle(200);
+          is(state.win.result, count - 1, `${count} frames: the last one sent the message`);
+          let checks = checksOf(state).filter(r => r.site.function === "fxSearch");
+          is(checks.filter(r => !r.present).length, count - 1 - others, `${count} frames: those that did not match`);
+          is(checks.filter(r => r.present).map(r => r.key_frame.name).join(), `fx${count - 1}`,
+             `${count} frames: the one that matched`);
+          let left = new Map(state.events.flatMap(detail => detail.other_values));
+          is(checks.reduce((sum, r) => sum + (left.get(r.seq) ?? 0), 0), others, `${count} frames: the others are counted`);
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
+      // Compiled code tells a repeat by its place. It is counted, and what is new at
+      // the place still has its record.
+      add_task(async function test_repeats() {
+        const FRAMES = 12, ROUNDS = 40;
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          for (let i = 0; i < ${FRAMES}; i++) {
+            document.body.appendChild(document.createElement("iframe")).name = "fx" + i;
+          }
+          function fxSame(a, b) { return a === b; }
+          function fxHot(a, b) { return a === b; }
+          addEventListener("message", ({source, data}) => {
+            for (let i = 0; i < 5000; i++) { fxHot(source, parent); }
+            for (let round = 0; round < ${ROUNDS}; round++) {
+              for (let i = 0; i < ${FRAMES}; i++) { fxSame(frames[i], source); }
+            }
+            if (data.last) { fxHot(source, frames[0]); }
+          });
+        `);
+        const told = name => {
+          const counts = new Map(state.events.flatMap(detail => detail.counts));
+          const others = new Map(state.events.flatMap(detail => detail.other_values));
+          return checksOf(state).filter(r => r.site.function === name)
+            .reduce((sum, r) => sum + (counts.get(r.seq) ?? 1) + (others.get(r.seq) ?? 0), 0);
+        };
+        await heard(state, {last: false});
+        await heard(state, {last: false});
+        is(told("fxHot"), 10000, "each comparison is counted");
+        is(checksOf(state).filter(r => r.site.function === "fxHot").length, 1, "in one record");
+        await heard(state, {last: true});
+        is(told("fxHot"), 15001, "also those of the next message");
+        is(linesOf(state, "fxHot"), "StrictEq parent true from parent,StrictEq frame false from parent",
+           "another window with another answer at the same place has a record");
+        is(told("fxSame"), 3 * FRAMES * ROUNDS, "a search through many frames");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A frame keeps its window when the page gives it another address or name, and
+      // the record tells which one it was. So the next one is no repeat.
+      add_task(async function test_a_frame_that_changes() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const frame = document.createElement("iframe");
+          function fxCheck(a, b) { return a === b; }
+          function fxLong(a, b) { return a === b; }
+          addEventListener("message", ({source}) => {
+            const check = frame.name.length > 1000 ? fxLong : fxCheck;
+            for (let i = 0; i < 500; i++) { check(source, frame.contentWindow); }
+          });
+          window.fxLoad = src => new Promise(resolve => {
+            frame.onload = resolve;
+            frame.src = src;
+            if (!frame.isConnected) { document.body.appendChild(frame); }
+          });
+          window.fxName = name => { frame.name = name; };
+          window.fxSend = () => frame.contentWindow.eval("parent.postMessage('hello', '*')");
+        `);
+        const send = async () => {
+          for (let i = 0; i < 2; i++) { state.win.fxSend(); await settle(100); }
+        };
+        const checks = (name = "fxCheck") => checksOf(state).filter(r => r.site.function === name);
+        const count = name => {
+          const counts = new Map(state.events.flatMap(detail => detail.counts));
+          return checks(name).reduce((sum, r) => sum + (counts.get(r.seq) ?? 1), 0);
+        };
+        for (const src of ["frame.html?one", "frame.html?two", "frame.html?three"]) {
+          await state.win.fxLoad(src);
+          await send();
+        }
+        is(checks().map(r => r.key_frame.src).join(), "frame.html?one,frame.html?two,frame.html?three",
+           "a record for each address");
+        is(count(), 3000, "all are counted");
+        for (const name of ["first", "second"]) {
+          state.win.fxName(name);
+          await send();
+        }
+        is(checks().slice(3).map(r => r.key_frame.name).join(), "first,second", "a record for each name");
+        is(count(), 5000, "all are counted, also with the names");
+        for (const middle of ["x", "y", "y"]) {
+          state.win.fxName("a".repeat(1000) + middle + "b".repeat(1000));
+          await send();
+        }
+        is(checks("fxLong").length, 2, "two long names that differ in the middle, the second one given twice");
+        is(count("fxLong"), 3000, "all are counted, also with the long names");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A frame whose name or address holds a cookie.
+      add_task(async function test_a_frame_from_a_cookie() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const frames = [["name", "src"], ["src"], ["name"], []].map((ofCookie, i) => {
+            const frame = document.createElement("iframe");
+            for (const [name, value] of [["name", "fx" + i], ["src", "frame.html?fx" + i]]) {
+              frame.setAttribute(name, ofCookie.includes(name) ? String.tainted(value, "document.cookie") : value);
+            }
+            return document.body.appendChild(frame);
+          });
+          addEventListener("message", function fxCheck(e) {
+            window.results = frames.map(frame => e.source === frame.contentWindow).join();
+          });
+        `);
+        await heard(state);
+        is(state.win.results, "false,false,false,false", "the page compares");
+        is(checksOf(state).map(r => `${r.key_frame?.name}|${r.key_frame?.src}`).join(),
+           "|,fx1|,|frame.html?fx2,fx3|frame.html?fx3", "each record hides what came out of a cookie");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A place that compares in the task of a message and in a later one.
+      add_task(async function test_one_place_in_two_tasks() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          function fxSame(sender) { return sender === parent; }
+          addEventListener("message", ({source}) => { fxSame(source); setTimeout(() => fxSame(source)); });
+        `);
+        await heard(state);
+        is(checksOf(state).map(r => r.later_task ?? false).join(), "false,true", "a record for each");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // A document remembers 64 senders and counts further ones.
+      add_task(async function test_many_senders() {
+        for (let [count, forgotten] of [[64, 0], [65, 1]]) {
+          await setInputPrefs();
+          let state = await openInputFrame("?fxdecoy=1");
+          runInFrame(state, `
+            for (let i = 0; i < ${count}; i++) { document.body.appendChild(document.createElement("iframe")); }
+            for (let i = 0; i < ${count}; i++) { new MessageEvent("message", {source: frames[i]}).source; }
+            function fxFirst() { return frames[0] === window; }
+            function fxSecond() { return frames[1] === window; }
+            fxFirst();
+            fxSecond();
+          `);
+          await settle(100);
+          is(linesOf(state, "fxFirst"), forgotten ? "" : "StrictEq self false from frame", `${count} senders: the first one`);
+          is(linesOf(state, "fxSecond"), "StrictEq self false from frame", `${count} senders: the second one`);
+          is(state.events.at(-1)?.dropped.senders ?? 0, forgotten, `${count} senders: the count`);
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
+      add_task(async function test_the_opener() {
+        await setInputPrefs([["dom.disable_open_during_load", false]]);
+        let popup = window.open("frame.html");
+        await new Promise(resolve => { popup.onload = resolve; });
+        let state = listenForInputReports(popup);
+        runInFrame(state, `
+          function fxOpener(e) { return e.source === opener; }
+          function fxFramed(e) { return e.source === parent; }
+          addEventListener("message", e => { window.results = [fxOpener(e), fxFramed(e)].join(); });
+        `);
+        await heard(state);
+        is(popup.results, "true,false", "the message came from the opener");
+        is(linesOf(state, "fxOpener"), "StrictEq opener true from opener", "opener");
+        is(linesOf(state, "fxFramed"), "StrictEq self false from opener", "a page that nobody frames is its own parent");
+        popup.close();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Only the sender of a message makes a record, and only after code of the
+      // page read it.
+      add_task(async function test_other_windows() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const child = document.body.appendChild(document.createElement("iframe"));
+          function fxFramed() { return parent === window; }
+          function fxOther() { return child.contentWindow === window; }
+          fxFramed();
+          addEventListener("message", e => {
+            if (e.data.read) { window.sender = e.source; }
+            fxFramed();
+            fxOther();
+            setTimeout(function fxLater() { window.later = [parent !== window, window.sender === parent].join(); });
+            (async function fxAwait() { await null; return window.sender === parent; })();
+          });
+        `);
+        await heard(state, {read: false});
+        is(checksOf(state).length, 0, "a message whose sender nobody read");
+        await heard(state, {read: true});
+        is(linesOf(state, "fxOther"), "", "two windows that sent nothing");
+        is(linesOf(state, "fxFramed"), "StrictEq self false from parent",
+           "a window that sent a message is told wherever the task compares it");
+        is(linesOf(state, "fxAwait"), "StrictEq parent true from parent", "after an await in the same task");
+        is(state.win.later, "true,true", "a later task compares too");
+        let later = checksOf(state).filter(r => r.site.function === "fxLater");
+        is(later.map(r => `${r.key} ${r.present} from ${r.excerpt}`).join(),
+           "self false from parent,parent true from parent", "and has its records");
+        is(checksOf(state).filter(r => r.later_task).length, later.length, "which say that the task is a later one");
+        is(later.filter(r => r.later_task).length, 2, "both of them");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_every_tier() {
+        await setInputPrefs([["tainting.input_report.tier_in_key", true]]);
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const objects = [{}, {}];
+          // One function is compiled before a sender is read, and one has not run.
+          function fxCompiled(a, b) { return a === b; }
+          function fxNew(a, b) { return a === b; }
+          for (let i = 0; i < 20000; i++) { fxCompiled(objects[i % 2], objects[0]); }
+          addEventListener("message", ({source}) => {
+            for (const compare of [fxCompiled, fxNew]) {
+              for (let i = 0; i < 20000; i++) { compare(source, parent); compare(objects[i % 2], objects[0]); }
+            }
+          });
+        `);
+        await heard(state, "fxcanary", 500);
+        const recordsIn = name => checksOf(state).filter(r => r.site.function === name);
+        checkEveryTier(recordsIn("fxNew"), "in a function that has not run");
+        const compiled = recordsIn("fxCompiled");
+        is(compiled.map(r => r.tier).sort().join(), "baseline,ion", "the tiers of a function that was compiled before");
+        is(new Set(compiled.map(r => `${r.site.line}:${r.site.pos}:${r.present}`)).size, 1, "and its one site and presence");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_prefs_off() {
+        for (let pref of ["tainting.input_report.enabled", "tainting.input_comparisons.enabled"]) {
+          await setInputPrefs([[pref, false]]);
+          let state = await openInputFrame("?fxdecoy=1");
+          runInFrame(state, `addEventListener("message", e => { window.result = e.source === parent; });`);
+          await heard(state);
+          is(state.win.result, true, `${pref} off: the comparison`);
+          is(checksOf(state).length, 0, `${pref} off: no record`);
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

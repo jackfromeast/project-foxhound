@@ -11,7 +11,7 @@ interface nsITaintableInputStream;
     #include "Taint.h"
 %}
 
-native StringTaint(StringTaint);
+[ref] native StringTaintRef(StringTaint);
 
 /**
  * Foxhound: nsITaintableInputStream
@@ -27,5 +27,5 @@ interface nsITaintableInputStream : nsISupports
 
        * @param aTaint The taint for the input stream
     */
-    [noscript] void SetTaint(in StringTaint aTaint);
+    [noscript] void SetTaint([const] in StringTaintRef aTaint);
 };

@@ -664,7 +664,17 @@ TEST(TaintSerialization, RejectsRangesThatAreNone)
   EXPECT_EQ(Ranges({}), parse("[{\"begin\": 5, \"end\": 2, \"source\": \"e2e\"}]"));
   EXPECT_EQ(Ranges({}), parse("[{\"begin\": 1, \"end\": 3, \"source\": \"e2e\"}, "
                               "{\"begin\": 2, \"end\": 4, \"source\": \"e2e\"}]"));
+  // 2^32 + 1 is not 1.
+  EXPECT_EQ(Ranges({}), parse("[{\"begin\": 4294967297, \"end\": 4294967299, "
+                              "\"source\": \"e2e\"}]"));
+  EXPECT_EQ(Ranges({}), parse("[{\"begin\": 1, \"end\": 4294967299, "
+                              "\"source\": \"e2e\"}]"));
 }
+
+// The one who asks for the taint of a header only copies it, so the taint that it
+// gets has to free itself.
+static_assert(std::is_same_v<decltype(ParseStringTaintForE2E(std::string())),
+                             SafeStringTaint>);
 
 TEST(TaintSerialization, E2ERoundTrip)
 {

@@ -164,9 +164,6 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
 
   size_t len = length();
 
-  // Foxhound: propagate taint
-  SafeStringTaint taint = this->taint().safeCopy();
-
   // Foxhound: Disable static string return
   // if (JSAtom* staticStr = cx->staticStrings().lookup(begin<CharT>(), len)) {
   //   return staticStr;
@@ -180,7 +177,7 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
     }
 
     // Foxhound: Propagate taint to newly created string.
-    str->setTaint(cx, taint);
+    str->setTaint(cx, std::move(taint()));
     // Foxhound: clear the stringbuffer taint information
     clearTaint();
 
@@ -206,7 +203,7 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
     }
 
     // Foxhound: Propagate taint to newly created string.
-    str->setTaint(cx, taint);
+    str->setTaint(cx, std::move(taint()));
     // Foxhound: clear the stringbuffer taint information
     clearTaint();
 
@@ -248,7 +245,7 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
   }
 
   // Foxhound: Propagate taint to newly created string.
-  str->setTaint(cx, taint);
+  str->setTaint(cx, std::move(taint()));
   // Foxhound: clear the stringbuffer taint information
   clearTaint();
 

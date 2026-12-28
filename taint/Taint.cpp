@@ -369,6 +369,11 @@ TaintFlow& TaintFlow::operator=(const TaintFlow& other) {
   return *this;
 }
 
+TaintFlow& TaintFlow::operator=(TaintFlow&& other) noexcept {
+  std::swap(head_, other.head_);
+  return *this;
+}
+
 const TaintFlow& TaintFlow::getEmptyTaintFlow() {
   // Immortal singleton: avoids MOZ_COUNT_CTOR/DTOR and static destruction so
   // teardown after NS_ShutdownXPCOM cannot lock nsTraceRefcnt's destroyed mutex
@@ -470,12 +475,25 @@ TaintRange::TaintRange(const TaintRange& other)
   MOZ_COUNT_CTOR(TaintRange);
 }
 
+TaintRange::TaintRange(TaintRange&& other) noexcept
+    : begin_(other.begin_), end_(other.end_), flow_(std::move(other.flow_)) {
+  MOZ_COUNT_CTOR(TaintRange);
+}
+
 TaintRange::~TaintRange() { MOZ_COUNT_DTOR(TaintRange); }
 
 TaintRange& TaintRange::operator=(const TaintRange& other) {
   begin_ = other.begin_;
   end_ = other.end_;
   flow_ = other.flow_;
+
+  return *this;
+}
+
+TaintRange& TaintRange::operator=(TaintRange&& other) noexcept {
+  begin_ = other.begin_;
+  end_ = other.end_;
+  flow_ = std::move(other.flow_);
 
   return *this;
 }

@@ -441,6 +441,7 @@ class TaintFlow {
 
   // Similar to copying, this is an O(1) operation.
   TaintFlow& operator=(const TaintFlow& other);
+  TaintFlow& operator=(TaintFlow&& other) noexcept;
 
   // Returns the head of this flow, i.e. the newest node in the path.
   TaintNode* head() const { return head_; }
@@ -516,10 +517,13 @@ class TaintRange {
   TaintRange(uint32_t begin, uint32_t end, TaintFlow flow);
 
   TaintRange(const TaintRange& other);
+  // Without these a list of ranges that grows would copy each of them.
+  TaintRange(TaintRange&& other) noexcept;
 
   ~TaintRange();
 
   TaintRange& operator=(const TaintRange& other);
+  TaintRange& operator=(TaintRange&& other) noexcept;
 
   // Comparison Operators for searches
   bool operator<(const TaintRange& other) const;

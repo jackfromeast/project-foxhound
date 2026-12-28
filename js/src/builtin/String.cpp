@@ -1039,8 +1039,6 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
 
   uint32_t begin = beginInt;
   uint32_t len = lengthInt;
-  // Foxhound: cache the taint up here to prevent GC issues
-  SafeStringTaint newTaint = str->taint().safeSubTaint(begin, begin + len);
 
   /*
    * Optimization for one level deep ropes.
@@ -1060,15 +1058,26 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
       return rope;
     }
 
+    // Foxhound: the operations of the whole stand only on the rope. The taint is
+    // taken here, since each part below can collect garbage.
+    SafeStringTaint newTaint = str->taint().safeSubTaint(begin, begin + len);
+    auto substringOf = [&](JSString* child) {
+      JSString* res = NewDependentString(cx, child, begin, len);
+      if (res) {
+        res->setTaint(cx, std::move(newTaint));
+      }
+      return res;
+    };
+
     if (begin + len <= rope->leftChild()->length()) {
       // Substring is fully contained within the rope's left child.
-      return NewDependentString(cx, rope->leftChild(), begin, len);
+      return substringOf(rope->leftChild());
     }
 
     if (begin >= rope->leftChild()->length()) {
       // Substring is fully contained within the rope's right child.
       begin -= rope->leftChild()->length();
-      return NewDependentString(cx, rope->rightChild(), begin, len);
+      return substringOf(rope->rightChild());
     }
 
     // The substring spans both children. Avoid flattening the rope if the
@@ -1101,11 +1110,7 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
     }
   }
 
-  JSString* res = NewDependentString(cx, str, begin, len);
-  if (res) {
-    res->setTaint(cx, newTaint);
-  }
-  return res;
+  return NewDependentString(cx, str, begin, len);
 }
 
 // Foxhound: |taint| as places in a text of |length| characters, in order. Some
@@ -4296,7 +4301,8 @@ JSString* js::str_replace_string_raw(JSContext* cx, HandleString string,
     if (!repl) {
       return nullptr;
     }
-  } else if (string->isRope()) {
+  } else if (string->isRope() && !string->isTainted()) {
+    // Foxhound: the parts of a tainted rope lack the operations of the whole.
     return BuildFlatRopeReplacement(cx, string, repl, match, patternLength);
   }
   return BuildFlatReplacement(cx, string, repl, match, patternLength);

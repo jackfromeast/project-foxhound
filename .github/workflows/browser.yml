@@ -12,6 +12,12 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+# A push ends the older run of the same pull request or branch, since only the last
+# state counts. A run that was started by hand is alone in its group and stays.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
 
   # Test complete build on Ubuntu
@@ -76,7 +82,7 @@ jobs:
 
       - name: Tainting Tests
         run: |
-          ./mach test --log-xunit=taint_test_output.xml --headless taint
+          ./mach test --log-xunit=taint_test_output.xml --headless taint dom/base/test/test_input_*
 
       - name: Upload Test Results
         if: always()

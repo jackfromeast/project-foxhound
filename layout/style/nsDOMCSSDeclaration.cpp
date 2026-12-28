@@ -7,6 +7,7 @@
 #include "nsDOMCSSDeclaration.h"
 
 #include "mozAutoDocUpdate.h"
+#include "mozilla/CSSPropertyId.h"
 #include "mozilla/DeclarationBlock.h"
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/StyleSheetInlines.h"
@@ -29,6 +30,16 @@ JSObject* nsDOMCSSDeclaration::WrapObject(JSContext* aCx,
 }
 
 NS_IMPL_QUERY_INTERFACE(nsDOMCSSDeclaration, nsICSSDeclaration)
+
+// Foxhound: the style attribute of an element gets the taint, so an insertion of
+// the element must not report it again.
+static void ReportStyleSink(const nsACString& aText, nsINode* aNode) {
+  if (aNode && aNode->IsElement() && NeedsTaintSinkCheck(aText)) {
+    ReportTaintSink(NS_ConvertUTF8toUTF16(aText), "element.style", aNode);
+  } else {
+    ReportTaintSink(aText, "element.style");
+  }
+}
 
 void nsDOMCSSDeclaration::GetPropertyValue(const NonCustomCSSPropertyId aPropId,
                                            nsACString& aValue) {
@@ -57,7 +68,7 @@ void nsDOMCSSDeclaration::SetPropertyValue(const NonCustomCSSPropertyId aPropId,
   }
 
   // Foxhound: Sink: a style value can load a URL (url(), image-set()).
-  ReportTaintSink(aValue, "element.style");
+  ReportStyleSink(aValue, GetAssociatedNode());
   aRv = ParsePropertyValue(aPropId, aValue, false, aSubjectPrincipal);
 }
 
@@ -96,7 +107,7 @@ void nsDOMCSSDeclaration::SetCssText(const nsACString& aCssText,
   }
 
   // Foxhound: Sink: style text can load a URL (url(), image-set()).
-  ReportTaintSink(aCssText, "element.style");
+  ReportStyleSink(aCssText, GetAssociatedNode());
 
   // We don't need to *do* anything with the old declaration, but we need
   // to ensure that it exists, or else SetCSSDeclaration may crash.
@@ -117,6 +128,7 @@ void nsDOMCSSDeclaration::SetCssText(const nsACString& aCssText,
   DeclarationBlockMutationClosure closure = {};
   MutationClosureData closureData;
   GetPropertyChangeClosure(&closure, &closureData);
+  closureData.mCssText = &aCssText;
 
   ParsingEnvironment servoEnv = GetParsingEnvironment(aSubjectPrincipal);
   if (!servoEnv.mUrlExtraData) {
@@ -197,7 +209,7 @@ void nsDOMCSSDeclaration::SetProperty(const nsACString& aPropertyName,
   }
 
   // Foxhound: Sink: a style value can load a URL (url(), image-set()).
-  ReportTaintSink(aValue, "element.style");
+  ReportStyleSink(aValue, GetAssociatedNode());
 
   // In the common (and fast) cases we can use the property id
   NonCustomCSSPropertyId propId = nsCSSProps::LookupProperty(aPropertyName);
@@ -305,6 +317,8 @@ nsresult nsDOMCSSDeclaration::ParsePropertyValue(
   DeclarationBlockMutationClosure closure = {};
   MutationClosureData closureData;
   GetPropertyChangeClosure(&closure, &closureData);
+  closureData.mPropertyId = aPropId;
+  closureData.mPropertyValue = &aPropValue;
 
   return ModifyDeclaration(aSubjectPrincipal, &closureData,
                            [&](Block* decl, ParsingEnvironment& env) {
@@ -330,6 +344,8 @@ nsresult nsDOMCSSDeclaration::ParseCustomPropertyValue(
   DeclarationBlockMutationClosure closure = {};
   MutationClosureData closureData;
   GetPropertyChangeClosure(&closure, &closureData);
+  closureData.mPropertyName = &aPropertyName;
+  closureData.mPropertyValue = &aPropValue;
 
   return ModifyDeclaration(aSubjectPrincipal, &closureData,
                            [&](Block* decl, ParsingEnvironment& env) {
@@ -353,6 +369,13 @@ nsresult nsDOMCSSDeclaration::SetPropertyTypedValue(
   DeclarationBlockMutationClosure closure = {};
   MutationClosureData closureData;
   GetPropertyChangeClosure(&closure, &closureData);
+  nsAutoCString name;
+  if (aPropId.IsCustom()) {
+    aPropId.ToString(name);
+    closureData.mPropertyName = &name;
+  }
+  closureData.mPropertyId = aPropId.mId;
+  closureData.mPropertyValue = &aPropValue;
 
   return ModifyDeclaration(
       nullptr, &closureData,
@@ -386,6 +409,7 @@ void nsDOMCSSDeclaration::RemovePropertyInternal(NonCustomCSSPropertyId aPropId,
   DeclarationBlockMutationClosure closure = {};
   MutationClosureData closureData;
   GetPropertyChangeClosure(&closure, &closureData);
+  closureData.mPropertyId = aPropId;
 
   RefPtr<Block> decl = EnsureBlockMutable(olddecl);
   if (!Servo_DeclarationBlock_RemovePropertyById(decl, aPropId, closure)) {
@@ -424,6 +448,7 @@ void nsDOMCSSDeclaration::RemovePropertyInternal(
   DeclarationBlockMutationClosure closure = {};
   MutationClosureData closureData;
   GetPropertyChangeClosure(&closure, &closureData);
+  closureData.mPropertyName = &aPropertyName;
 
   RefPtr<Block> decl = EnsureBlockMutable(olddecl);
   if (!Servo_DeclarationBlock_RemoveProperty(decl, &aPropertyName, closure)) {

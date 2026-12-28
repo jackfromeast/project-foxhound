@@ -46,6 +46,17 @@ struct MutationClosureData {
   AttrModType mModType{0};  // NOTE: The initial value is invalid value.
   bool mWasCalled = false;
   bool mShouldBeCalled = false;
+
+  // Foxhound: what the page writes, for the taint of the style attribute: the
+  // whole style, or a property by its name or id, with its value unless it is
+  // removed. Without these the attribute gets no taint.
+  const nsACString* mCssText = nullptr;
+  const nsACString* mPropertyName = nullptr;
+  NonCustomCSSPropertyId mPropertyId = eCSSProperty_UNKNOWN;
+  const nsACString* mPropertyValue = nullptr;
+  // Foxhound: the style before the change, when it has an input. The change is
+  // made in place, so it cannot be read later.
+  Maybe<nsString> mTaintedStyle;
 };
 
 }  // namespace mozilla

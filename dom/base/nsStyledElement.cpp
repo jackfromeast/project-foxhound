@@ -16,10 +16,12 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/ElementInlines.h"
 #include "mozilla/dom/MutationObservers.h"
+#include "mozilla/dom/StyleTaint.h"
 #include "mozilla/dom/StylePropertyMap.h"
 #include "nsAttrValue.h"
 #include "nsAttrValueInlines.h"
 #include "nsAttrValueOrString.h"
+#include "nsCSSProps.h"
 #include "nsContentUtils.h"
 #include "nsDOMCSSAttrDeclaration.h"
 #include "nsDOMCSSDeclaration.h"
@@ -81,6 +83,12 @@ void nsStyledElement::InlineStyleDeclarationWillChange(
   MOZ_ASSERT(OwnerDoc()->UpdateNestingLevel() > 0,
              "Should be inside document update!");
   bool modification = false;
+  // Foxhound: see MutationClosureData.
+  if (const nsAttrValue* style = GetParsedAttr(nsGkAtoms::style);
+      style && HasStyleTaint(style->GetAtomTaint())) {
+    aData.mTaintedStyle.emplace();
+    style->ToString(*aData.mTaintedStyle);
+  }
   if (MayHaveStyle()) {
     CustomElementDefinition* definition = GetCustomElementDefinition();
     if (definition && definition->IsInObservedAttributeList(nsGkAtoms::style)) {
@@ -106,6 +114,38 @@ void nsStyledElement::InlineStyleDeclarationWillChange(
   //         Handling of mozAutoDocUpdate may require changes in that case.
 }
 
+// Foxhound: the taint of a style that a page has changed through its properties.
+static void AssignStyleTaint(nsStyledElement& aElement,
+                             const MutationClosureData& aData,
+                             nsAttrValue& aStyle) {
+  const nsACString* written =
+      aData.mCssText ? aData.mCssText : aData.mPropertyValue;
+  if (!aData.mTaintedStyle && !(written && HasStyleTaint(written->Taint()))) {
+    return;
+  }
+  const StyleParsing parsing{aElement.GetURLDataForStyleAttr(),
+                             aElement.OwnerDoc()->GetCompatibilityMode()};
+  nsAutoString text;
+  aStyle.ToString(text);
+  if (aData.mCssText) {
+    CopyStyleTaint(parsing, NS_ConvertUTF8toUTF16(*aData.mCssText), text);
+  } else if (aData.mPropertyName ||
+             aData.mPropertyId != eCSSProperty_UNKNOWN) {
+    const nsCString name =
+        aData.mPropertyName
+            ? nsCString(*aData.mPropertyName)
+            : nsCString(nsCSSProps::GetStringValue(aData.mPropertyId));
+    const NS_ConvertUTF8toUTF16 value(written ? *written : ""_ns);
+    StyleInputsOf(aElement).CopyTaint(
+        parsing, aData.mTaintedStyle ? *aData.mTaintedStyle : EmptyString(),
+        name, value, text);
+  } else if (aData.mTaintedStyle) {
+    // An animation that is committed does not tell which properties it wrote.
+    CopyStyleTaint(parsing, *aData.mTaintedStyle, text);
+  }
+  aStyle.SetAtomTaint(text.Taint());
+}
+
 nsresult nsStyledElement::SetInlineStyleDeclaration(
     StyleLockedDeclarationBlock& aDeclaration, MutationClosureData& aData) {
   MOZ_ASSERT(OwnerDoc()->UpdateNestingLevel(),
@@ -113,6 +153,7 @@ nsresult nsStyledElement::SetInlineStyleDeclaration(
 
   nsAttrValue attrValue(
       MakeAndAddRef<DeclarationBlock>(do_AddRef(&aDeclaration)), nullptr);
+  AssignStyleTaint(*this, aData, attrValue);
   SetMayHaveStyle();
 
   Document* document = GetComposedDoc();

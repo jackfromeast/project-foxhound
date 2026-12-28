@@ -13,7 +13,11 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/SVGElement.h"
+#include "mozilla/dom/StyleTaint.h"
 #include "mozilla/layers/ScrollLinkedEffectDetector.h"
+#include "nsAttrValueInlines.h"
+#include "nsCSSProps.h"
+#include "nsGkAtoms.h"
 #include "nsIFrame.h"
 #include "nsWrapperCacheInlines.h"
 
@@ -78,6 +82,55 @@ nsresult nsDOMCSSAttributeDeclaration::SetCSSDeclaration(
     return NS_OK;
   }
   return mElement->SetInlineStyleDeclaration(*aDecl, *aClosureData);
+}
+
+// Foxhound: the text of the style attribute, when it has an input.
+static bool GetTaintedStyle(const Element* aElement, nsAString& aStyle) {
+  const nsAttrValue* attr =
+      aElement ? aElement->GetParsedAttr(nsGkAtoms::style) : nullptr;
+  if (!attr || !HasStyleTaint(attr->GetAtomTaint())) {
+    return false;
+  }
+  attr->ToString(aStyle);
+  return true;
+}
+
+static StyleParsing ParsingOf(const Element& aElement) {
+  return {aElement.GetURLDataForStyleAttr(),
+          aElement.OwnerDoc()->GetCompatibilityMode()};
+}
+
+void nsDOMCSSAttributeDeclaration::GetCssText(nsACString& aCssText) {
+  nsDOMCSSDeclaration::GetCssText(aCssText);
+  nsAutoString style;
+  if (!mIsSMILOverride && GetTaintedStyle(mElement, style)) {
+    NS_ConvertUTF8toUTF16 text(aCssText);
+    CopyStyleTaint(ParsingOf(*mElement), style, text);
+    aCssText.AssignTaint(text.Taint());
+  }
+}
+
+void nsDOMCSSAttributeDeclaration::GetPropertyValue(
+    const NonCustomCSSPropertyId aPropId, nsACString& aValue) {
+  nsDOMCSSDeclaration::GetPropertyValue(aPropId, aValue);
+  AssignTaintOfProperty(nsCSSProps::GetStringValue(aPropId), aValue);
+}
+
+void nsDOMCSSAttributeDeclaration::GetPropertyValue(
+    const nsACString& aPropertyName, nsACString& aValue) {
+  nsDOMCSSDeclaration::GetPropertyValue(aPropertyName, aValue);
+  AssignTaintOfProperty(aPropertyName, aValue);
+}
+
+void nsDOMCSSAttributeDeclaration::AssignTaintOfProperty(
+    const nsACString& aPropertyName, nsACString& aValue) const {
+  nsString style;
+  if (!mIsSMILOverride && GetTaintedStyle(mElement, style)) {
+    NS_ConvertUTF8toUTF16 value(aValue);
+    StyleInputsOf(*mElement).CopyValueTaint(ParsingOf(*mElement), style,
+                                            aPropertyName, value);
+    aValue.AssignTaint(value.Taint());
+  }
 }
 
 Document* nsDOMCSSAttributeDeclaration::DocToUpdate() {

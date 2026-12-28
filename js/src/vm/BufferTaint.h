@@ -148,6 +148,10 @@ MOZ_ALWAYS_INLINE bool EitherHasTaintEntry(const Target& target,
   return MOZ_UNLIKELY(target->hasTaintEntry() || source->hasTaintEntry());
 }
 
+// A function of its own, so that a copy of plain bytes needs no room for taint.
+void CopyTaintOfBytesSlow(JSObject* target, size_t targetOffset,
+                          JSObject* source, size_t sourceOffset, size_t length);
+
 // To be called behind each copy of |length| bytes into another buffer.
 template <typename Target, typename Source>
 MOZ_ALWAYS_INLINE void CopyTaintOfBytes(const Target& target,
@@ -155,7 +159,7 @@ MOZ_ALWAYS_INLINE void CopyTaintOfBytes(const Target& target,
                                         const Source& source,
                                         size_t sourceOffset, size_t length) {
   if (EitherHasTaintEntry(target, source)) {
-    TaintOfCopy(source, sourceOffset, length).giveTo(target, targetOffset);
+    CopyTaintOfBytesSlow(target, targetOffset, source, sourceOffset, length);
   }
 }
 

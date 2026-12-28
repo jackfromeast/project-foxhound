@@ -439,6 +439,12 @@ void TaintOfCopy::giveTo(JSObject* target, size_t offset) {
   }
 }
 
+void js::CopyTaintOfBytesSlow(JSObject* target, size_t targetOffset,
+                              JSObject* source, size_t sourceOffset,
+                              size_t length) {
+  TaintOfCopy(source, sourceOffset, length).giveTo(target, targetOffset);
+}
+
 JSObject* js::OwnerOfBytes(JSObject* obj) { return FindOwnedBytes(obj).owner; }
 
 BufferTaint::Bytes js::SpanOfBytes(JSObject* obj) {

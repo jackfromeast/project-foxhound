@@ -1496,9 +1496,10 @@ template <typename T>
           "setFromTypedArray can only fail for overlapping buffers");
       return nullptr;
     }
-    if (CanUseBitwiseCopy(obj->type(), srcArray->type())) {
-      CopyTaintOfBytes(obj, 0, srcArray, 0,
-                       elementLength * obj->bytesPerElement());
+    if (EitherHasTaintEntry(obj, srcArray) &&
+        CanUseBitwiseCopy(obj->type(), srcArray->type())) {
+      CopyTaintOfBytesSlow(obj, 0, srcArray, 0,
+                           elementLength * obj->bytesPerElement());
     }
   }
 
@@ -2205,6 +2206,16 @@ void js::TypedArraySetFromSubarrayInfallible(TypedArrayObject* target,
                                               sourceOffset, sourceLength));
 }
 
+// Foxhound: takes the taint before the move writes over the bytes that have it.
+static MOZ_NEVER_INLINE void MoveBytesWithTaint(TypedArrayObject* array,
+                                                size_t to, size_t from,
+                                                size_t length) {
+  TaintOfCopy taint(array, from, length);
+  auto data = UnsharedOps::extract(array).cast<uint8_t*>();
+  UnsharedOps::memmove(data + to, data + from, length);
+  taint.giveTo(array, to);
+}
+
 // ES2020 draft rev dc1e21c454bd316810be1c0e7af0131a2d7f38e9
 // 22.2.3.5 %TypedArray%.prototype.copyWithin ( target, start [ , end ] )
 static bool TypedArray_copyWithin(JSContext* cx, const CallArgs& args) {
@@ -2328,15 +2339,11 @@ static bool TypedArray_copyWithin(JSContext* cx, const CallArgs& args) {
   if (tarray->isSharedMemory()) {
     auto data = SharedOps::extract(tarray).cast<uint8_t*>();
     SharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
+  } else if (MOZ_UNLIKELY(tarray->hasTaintEntry())) {
+    MoveBytesWithTaint(tarray, byteDest, byteSrc, byteSize);
   } else {
     auto data = UnsharedOps::extract(tarray).cast<uint8_t*>();
-    if (MOZ_UNLIKELY(tarray->hasTaintEntry())) {
-      TaintOfCopy taint(tarray, byteSrc, byteSize);
-      UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
-      taint.giveTo(tarray, byteDest);
-    } else {
-      UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
-    }
+    UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
   }
 
   args.rval().setObject(*tarray);

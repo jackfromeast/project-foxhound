@@ -1087,6 +1087,7 @@ void nsHtml5Tokenizer::loadState(nsHtml5Tokenizer* other) {
     strBuf = jArray<char16_t, int32_t>::newJArray(strBufLen);
   }
   nsHtml5ArrayCopy::arraycopy(other->strBuf, strBuf, strBufLen);
+  strBufTaint = other->strBufTaint;
   charRefBufLen = other->charRefBufLen;
   nsHtml5ArrayCopy::arraycopy(other->charRefBuf, charRefBuf, charRefBufLen);
   charRefTaint = other->charRefTaint;

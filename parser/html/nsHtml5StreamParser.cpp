@@ -1360,6 +1360,10 @@ void nsHtml5StreamParser::DoStopRequest() {
       mHasHadErrors = true;
     }
     MOZ_ASSERT(read == 0, "How come an empty span was read form?");
+    // Foxhound: what stands for a character that the text cuts has no taint. The
+    // buffer can still have that of a text before it.
+    mLastBuffer->setTaint(
+        mLastBuffer->getTaint().safeSubTaint(0, mLastBuffer->getEnd()));
     mLastBuffer->AdvanceEnd(written);
     if (result == kOutputFull) {
       RefPtr<nsHtml5OwningUTF16Buffer> newBuf =

@@ -11,21 +11,35 @@ const flowsOf = text => new Set(text.taint.map(({flow}) => flow));
 
 setInputObjectsEnabled(true);
 
-const text = '[' + Array(50).fill('{"a":1,"b":"c","d":[2]}').join() + ']';
-let state = JSON.parse(String.tainted(text, "location.search"));
-const written = JSON.stringify(state);
-assertEq(written.taint.length > 150, true);
-
 // Each value has a path and so a flow of its own, the names have one together.
+// The brace of each object has a hidden mark with another one. So behind a value
+// at the end of an object there are two flows before the next name.
 const VALUES = 50;
-for (const [way, made] of Object.entries({
-  "JSON.stringify": written,
-  "a source": String.tainted(written, "localStorage.getItem"),
-  "a step of the whole": written.toUpperCase(),
-  "a join": written + "x",
-})) {
-  assertEq(flowsOf(made).size <= VALUES + 3, true, `${way}: ${flowsOf(made).size}`);
-  assertEq(made.taint.every(({flow}) => flow.some(({source}) => source)), true, way);
+const call = text => text;
+for (const row of ['{"a":1,"b":"c","d":[2]}', '{"a":1,"b":"c"}']) {
+  const text = `[${Array(VALUES).fill(row)}]`;
+  const written = JSON.stringify(JSON.parse(String.tainted(text, "location.search")));
+  assertEq(written.taint.length >= 3 * VALUES, true);
+
+  const reports = [];
+  globalThis.dispatchEvent = ({info}) => reports.push(info);
+  eval(written);
+  delete globalThis.dispatchEvent;
+  assertEq(reports.map(({sink}) => sink).join(), "eval");
+
+  for (const [name, made] of Object.entries({
+    "JSON.stringify": written,
+    "a source": String.tainted(written, "localStorage.getItem"),
+    "the report of a sink": reports[0].str,
+    "a step of the whole": written.toUpperCase(),
+    "a join": written + "x",
+    "two steps": written.toUpperCase().toLowerCase(),
+    "two calls": call(call(written)),
+  })) {
+    const way = `${name} of ${row}`;
+    assertEq(flowsOf(made).size <= VALUES + 3, true, `${way}: ${flowsOf(made).size}`);
+    assertEq(made.taint.every(({flow}) => flow.some(({source}) => source)), true, way);
+  }
 }
 
 // Ranges of two flows do not get the steps of each other.

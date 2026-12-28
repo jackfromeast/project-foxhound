@@ -550,9 +550,10 @@ class TaintFlow {
 };
 
 /*
- * Foxhound: the flows of a text that takes a step as a whole. Its ranges often
- * share a few flows, such as the names in a text of JSON, and share them after
- * the step too.
+ * Foxhound: the flows of ranges that take a step at the source of a read or in
+ * JSON.parse. They often share a few flows, such as the names in a text of
+ * JSON, and share them after the step too. A flow can be made for the moment
+ * here, so this keeps each one alive (compare StringTaint::extendPerRange).
  */
 class SharedSteps {
  public:
@@ -831,7 +832,8 @@ class StringTaint {
   //
   // This exists for operations whose recorded arguments depend on where in the
   // result a range sits, which a single shared operation cannot express: concat
-  // uses it to record which operand a range came from.
+  // uses it to record which operand a range came from. An operation of several
+  // ranges has to stay alive between them.
   template <typename OpForRange>
   StringTaint& extendPerRange(OpForRange&& opForRange) {
     if (!ranges_) {
@@ -841,9 +843,40 @@ class StringTaint {
       ranges_->front().flow().extend(opForRange(ranges_->front()));
       return *this;
     }
-    SharedSteps steps;
-    for (auto& range : *ranges_) {
-      range.flow() = steps.extend(range.flow(), opForRange(range));
+    // Ranges with one flow share it after the step too. In a list of objects in
+    // a text of JSON the braces, the names and the values take turns, each with
+    // flows of their own, so a range is compared with the last four. It holds
+    // its flow until its turn. So an equal address is the same flow, and no
+    // reference has to be counted, which would take longer than the step in a
+    // loop that builds a text.
+    struct Step {
+      const TaintNode* before = nullptr;
+      const TaintOperation* operation = nullptr;
+      const TaintRange* taken = nullptr;
+      bool wasUsed = false;
+    };
+    Step known[4];
+    // The next one to go, unless it was used since the last time.
+    uint32_t next = 0;
+    for (TaintRange& range : *ranges_) {
+      const TaintNode* before = range.flow().head();
+      SharedTaintOperation operation = opForRange(range);
+      Step* same = std::find_if(
+          std::begin(known), std::end(known), [&](const Step& step) {
+            return step.before == before && step.operation == operation.get();
+          });
+      if (same != std::end(known)) {
+        same->wasUsed = true;
+        range.flow() = same->taken->flow();
+        continue;
+      }
+      while (known[next].wasUsed) {
+        known[next].wasUsed = false;
+        next = (next + 1) % std::size(known);
+      }
+      known[next] = {before, operation.get(), &range};
+      next = (next + 1) % std::size(known);
+      range.flow().extend(std::move(operation));
     }
     return *this;
   }

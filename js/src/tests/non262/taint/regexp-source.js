@@ -176,7 +176,9 @@ function clones() {
 
 sources();
 escapes();
-clones();
+if (typeof serialize === "function") {
+  clones();
+}
 uses();
 garbage();
 elsewhere();

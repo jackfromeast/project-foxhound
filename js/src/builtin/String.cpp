@@ -4600,7 +4600,6 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
   // own.
   const bool tainted = str->isTainted();
   for (size_t i = 0; i < resultlen; ++i) {
-    // Foxhound: rooted because TaintLocationFromContext can trigger a GC.
     JS::Rooted<JSString*> sub(
         cx, tainted ? NewDependentString(cx, str, i, 1)
                     : staticStrings.getUnitStringForElement(cx, str, i));

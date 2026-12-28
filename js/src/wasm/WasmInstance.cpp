@@ -4199,19 +4199,20 @@ WasmArrayObject* Instance::constantArrayNewDefault(JSContext* cx,
                                             gc::Heap::Tenured, numElements);
 }
 
-JSAtom* Instance::getFuncDisplayAtom(JSContext* cx, uint32_t funcIndex) const {
+bool Instance::getFuncDisplayName(uint32_t funcIndex, UTF8Bytes* name) const {
   // The "display name" of a function is primarily shown in Error.stack which
   // also includes location, so use getFuncNameBeforeLocation.
-  UTF8Bytes name;
-  bool ok;
   if (codeMetaForAsmJS()) {
-    ok = codeMetaForAsmJS()->getFuncNameForAsmJS(funcIndex, &name);
-  } else {
-    ok = codeMeta().getFuncNameForWasm(NameContext::BeforeLocation, funcIndex,
-                                       codeTailMeta().nameSectionPayload.get(),
-                                       &name);
+    return codeMetaForAsmJS()->getFuncNameForAsmJS(funcIndex, name);
   }
-  if (!ok) {
+  return codeMeta().getFuncNameForWasm(NameContext::BeforeLocation, funcIndex,
+                                       codeTailMeta().nameSectionPayload.get(),
+                                       name);
+}
+
+JSAtom* Instance::getFuncDisplayAtom(JSContext* cx, uint32_t funcIndex) const {
+  UTF8Bytes name;
+  if (!getFuncDisplayName(funcIndex, &name)) {
     return nullptr;
   }
 

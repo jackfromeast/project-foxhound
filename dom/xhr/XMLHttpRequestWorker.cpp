@@ -33,6 +33,7 @@
 #include "nsContentUtils.h"
 #include "nsIDOMEventListener.h"
 #include "nsJSUtils.h"
+#include "nsNetUtil.h"
 #include "nsThreadUtils.h"
 
 extern mozilla::LazyLogModule gXMLHttpRequestLog;
@@ -1881,6 +1882,29 @@ void XMLHttpRequestWorker::Open(const nsACString& aMethod,
 
   --mProxy->mOpenCount;
   mProxy->mIsSyncXHR = !aAsync;
+
+  mRequestAddress = aUrl;
+  mRequestURL = nullptr;
+  const nsCString user(aUser.WasPassed() ? aUser.Value() : VoidCString());
+  const nsCString password(aPassword.WasPassed() ? aPassword.Value()
+                                                 : VoidCString());
+  // An address without taint can still take over some of the worker's own.
+  nsAutoCString base;
+  if (nsIURI* uri = workerPrivate->GetBaseURI()) {
+    uri->GetSpec(base);
+  }
+  const bool hasTaint = aUrl.isTainted() || base.isTainted() ||
+                        user.isTainted() || password.isTainted();
+  const nsCOMPtr<nsIURI> url = hasTaint ? RequestURL() : nullptr;
+  ReportOpen(url, user, password);
+}
+
+nsIURI* XMLHttpRequestWorker::RequestURL() {
+  if (!mRequestURL) {
+    NS_NewURI(getter_AddRefs(mRequestURL), mRequestAddress, UTF_8_ENCODING,
+              GetCurrentThreadWorkerPrivate()->GetBaseURI());
+  }
+  return mRequestURL;
 }
 
 void XMLHttpRequestWorker::SetRequestHeader(const nsACString& aHeader,
@@ -1903,6 +1927,14 @@ void XMLHttpRequestWorker::SetRequestHeader(const nsACString& aHeader,
   RefPtr<SetRequestHeaderRunnable> runnable =
       new SetRequestHeaderRunnable(workerPrivate, mProxy, aHeader, aValue);
   runnable->Dispatch(workerPrivate, Canceling, aRv);
+
+  if (!aRv.Failed()) {
+    nsAutoCString value;
+    NS_TrimHTTPWhitespace(aValue, value);
+    const nsCOMPtr<nsIURI> url =
+        aHeader.isTainted() || value.isTainted() ? RequestURL() : nullptr;
+    ReportRequestHeader(aHeader, value, url);
+  }
 }
 
 void XMLHttpRequestWorker::SetTimeout(uint32_t aTimeout, ErrorResult& aRv) {
@@ -1992,6 +2024,25 @@ XMLHttpRequestUpload* XMLHttpRequestWorker::GetUpload(ErrorResult& aRv) {
   return mUpload;
 }
 
+bool XMLHttpRequestWorker::CanSend(ErrorResult& aRv) const {
+  if (mCanceled) {
+    aRv.ThrowUncatchableException();
+    return false;
+  }
+
+  if (mStateData->mReadyState != XMLHttpRequest_Binding::OPENED) {
+    aRv.ThrowInvalidStateError("XMLHttpRequest state must be OPENED.");
+    return false;
+  }
+
+  if (!mProxy || !mProxy->mXMLHttpRequestPrivate || mFlagSend) {
+    aRv.Throw(NS_ERROR_DOM_INVALID_STATE_ERR);
+    return false;
+  }
+
+  return true;
+}
+
 void XMLHttpRequestWorker::Send(
     const Nullable<
         DocumentOrBlobOrArrayBufferViewOrArrayBufferOrFormDataOrURLSearchParamsOrUSVString>&
@@ -2012,23 +2063,21 @@ void XMLHttpRequestWorker::Send(
     mFlagSendActive = false;
   });
 
-  if (mCanceled) {
-    aRv.ThrowUncatchableException();
-    return;
-  }
-
-  if (mStateData->mReadyState != XMLHttpRequest_Binding::OPENED) {
-    aRv.ThrowInvalidStateError("XMLHttpRequest state must be OPENED.");
-    return;
-  }
-
-  if (!mProxy || !mProxy->mXMLHttpRequestPrivate || mFlagSend) {
-    aRv.Throw(NS_ERROR_DOM_INVALID_STATE_ERR);
+  if (!CanSend(aRv)) {
     return;
   }
 
   if (aData.IsNull()) {
     SendInternal(nullptr, aRv);
+    return;
+  }
+
+  // Foxhound: a listener of the report can abort the request or end the worker.
+  const bool isPlainText = aData.Value().IsUSVString() &&
+                           !aData.Value().GetAsUSVString().isTainted();
+  const nsCOMPtr<nsIURI> url = isPlainText ? nullptr : RequestURL();
+  ReportBody(aData.Value(), url);
+  if (!CanSend(aRv)) {
     return;
   }
 

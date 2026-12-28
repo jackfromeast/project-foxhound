@@ -89,6 +89,12 @@ class XMLHttpRequestWorker final : public SupportsWeakPtr,
 
   nsString mMimeTypeOverride;
 
+  // Foxhound: the address that open() got, for the reports of the sinks. Most
+  // requests have none, so it is resolved by the first one.
+  nsIURI* RequestURL();
+  nsCString mRequestAddress;
+  nsCOMPtr<nsIURI> mRequestURL;
+
  public:
   NS_DECL_ISUPPORTS_INHERITED
   NS_DECL_CYCLE_COLLECTION_SCRIPT_HOLDER_CLASS_INHERITED(XMLHttpRequestWorker,
@@ -252,6 +258,8 @@ class XMLHttpRequestWorker final : public SupportsWeakPtr,
                  bool aUploadTarget, ErrorResult& aRv);
 
   void Send(JSContext* aCx, JS::Handle<JSObject*> aBody, ErrorResult& aRv);
+
+  bool CanSend(ErrorResult& aRv) const;
 
   void SendInternal(const BodyExtractorBase* aBody, ErrorResult& aRv);
 

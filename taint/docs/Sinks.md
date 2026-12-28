@@ -225,13 +225,39 @@ before what the worker posts after the sink. A window that was left hears
 nothing. One that made several objects of a shared worker hears once.
 
 Each report costs the page time, so a window gets at most 500 of a worker in a
-second. The next flow waits for a second, or until the worker ends, and its report
-tells of all others by then: `dropped` is the number of flows that have no report
-in the window, since the report before this one. In the worker nothing is left
-out.
+second, and beside them the first five of each sink. So many flows of one sink do
+not hide another. The next flow waits for a second, or until the worker ends, and
+its report tells of all others by then: `dropped` is the number of flows that have
+no report in the window, since the report before this one. In the worker nothing is
+left out.
 
 Whoever listens in the worker and in the window gets each flow twice, and leaves
 out those with `worker` in the window.
+
+Each sink of a page that a worker has as well tells the same there, with the same
+name, argument and preference:
+
+| Sinks | dedicated | shared | service |
+|---|---|---|---|
+| `eval`, `Function.ctor`, `setTimeout` and `setInterval` with a text, `import()` | yes | yes | yes |
+| `importScripts`, which only workers have. A module and a service worker that runs refuse it, but it has told by then | yes | yes | yes |
+| `fetch.url`, `fetch.body`, `fetch.header`, also of a `Request` and of `cache.add()` | yes | yes | yes |
+| `XMLHttpRequest.open`, `.setRequestHeader`, `.send` | yes | yes | none there |
+| `WebSocket`, `WebSocket.send`, `EventSource` | yes | yes | yes |
+| `Worker` | yes | yes | none there |
+| `MessagePort.postMessage`, `BroadcastChannel.postMessage`, `Blob` | yes | yes | yes |
+
+A worker has no document, `location` to write, `window.open`, `localStorage`,
+`sessionStorage`, `document.cookie` or `navigator.sendBeacon`. `postMessage()` of a
+`Worker` and that of the dedicated worker itself have none on purpose, as said
+above, neither in a page nor in a worker. These have no sink
+in a page and none in a worker: `WebTransport`, IndexedDB, `cache.put()`, the
+cookie store and notifications. `clients.openWindow()` and `client.navigate()`,
+which only a service worker has, open an address and have none either.
+
+The request of a worker is made in the main thread, where no script runs. So its
+sinks are asked in the worker: those of `open()` and `setRequestHeader()` once the
+main thread has taken the call, that of `send()` before.
 
 ## Style sheets
 

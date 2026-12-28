@@ -762,6 +762,10 @@ int32_t WorkerGlobalScope::SetTimeoutOrInterval(
     return 0;
   }
 
+  // Foxhound: setInterval and setTimeout taint sinks.
+  ReportTaintSink(aCx, *compliantString,
+                  aIsInterval ? "setInterval" : "setTimeout");
+
   bool allowEval = false;
   aRv = CSPEvalChecker::CheckForWorker(aCx, mWorkerPrivate, *compliantString,
                                        &allowEval);

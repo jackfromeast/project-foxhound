@@ -215,7 +215,7 @@ void SendToWindows(JSContext* aCx, WorkerPrivate* aWorker,
     return;
   }
   WorkerTaintReports& reports = aWorker->TaintReports();
-  if (!reports.WantsNext()) {
+  if (!reports.WantsNext(aReport.sink)) {
     return;
   }
   auto drop = MakeScopeExit([&] { reports.Drop(); });
@@ -252,7 +252,7 @@ void SendToWindows(JSContext* aCx, WorkerPrivate* aWorker,
     return;
   }
   drop.release();
-  reports.Add(*report);
+  reports.Add(*report, aReport.sink);
 }
 
 bool SendFromWorker(JSContext* aCx, const JS::TaintReport& aReport,
@@ -343,29 +343,39 @@ void SendTaintReportOfWorker(nsGlobalWindowInner* aWindow,
 // 20 us each in a window that listens, and up to 300 us with a long stack and a
 // listener that reads all of it.
 constexpr uint32_t kMaxReportsPerSecond = 500;
+constexpr uint32_t kFirstReportsOfSink = 5;
 
 WorkerTaintReports::WorkerTaintReports(WorkerPrivate& aWorker)
     : mWorker(aWorker) {}
 WorkerTaintReports::~WorkerTaintReports() = default;
 
-bool WorkerTaintReports::WantsNext() {
+bool WorkerTaintReports::HasRoomFor(const char* aSink) const {
+  return mSent < kMaxReportsPerSecond ||
+         mSentOfSink.MaybeGet(nsDependentCString(aSink)).valueOr(0) <
+             kFirstReportsOfSink;
+}
+
+bool WorkerTaintReports::WantsNext(const char* aSink) {
   const TimeStamp now = TimeStamp::Now();
   if (mStartOfSecond.IsNull() ||
       now - mStartOfSecond >= TimeDuration::FromSeconds(1)) {
     SendWaiting();
     mStartOfSecond = now;
     mSent = 0;
+    mSentOfSink.Clear();
   }
-  if (!mHasEnded && (mSent < kMaxReportsPerSecond || !mWaiting)) {
+  if (!mHasEnded && (HasRoomFor(aSink) || !mWaiting)) {
     return true;
   }
   Drop();
   return false;
 }
 
-void WorkerTaintReports::Add(ipc::StructuredCloneData& aReport) {
-  if (mSent < kMaxReportsPerSecond) {
+void WorkerTaintReports::Add(ipc::StructuredCloneData& aReport,
+                             const char* aSink) {
+  if (HasRoomFor(aSink)) {
     mSent++;
+    mSentOfSink.LookupOrInsert(nsDependentCString(aSink), 0)++;
     Send(aReport);
     return;
   }

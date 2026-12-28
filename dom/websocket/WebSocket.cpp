@@ -1441,6 +1441,13 @@ already_AddRefed<WebSocket> WebSocket::ConstructorCommon(
       return nullptr;
     }
 
+    // Foxhound: WebSocket constructor sink. A listener of the report can
+    // terminate the worker, which the next step finds. After its close() the
+    // socket is made as after any other.
+    nsString url;
+    webSocket->GetUrl(url);
+    ReportTaintSink(aUrl, "WebSocket", url);
+
     if (NS_WARN_IF(!webSocketImpl->RegisterWorkerRef(workerPrivate))) {
       // The worker is shutting down.
       aRv.Throw(NS_ERROR_FAILURE);

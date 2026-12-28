@@ -14,11 +14,13 @@
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/TextUtils.h"
 #include "mozilla/Utf8.h"
+#include "mozilla/dom/RemoteType.h"
 #include "mozilla/net/NeckoChannelParams.h"
 #include "nsIEffectiveTLDService.h"
 #include "nsIPrincipal.h"
 #include "nsIURI.h"
 #include "nsIURIMutator.h"
+#include "nsIXULRuntime.h"
 #include "nsNetUtil.h"
 #include "nsReadableUtils.h"
 #include "mozilla/Base64.h"
@@ -633,16 +635,60 @@ void ReflectionSiteKey(nsIURI* aURI, nsACString& aOut) {
   if (!aURI) {
     return;
   }
+  aURI->GetScheme(aOut);
+  aOut.AppendLiteral("://");
+  nsAutoCString host;
   nsCOMPtr<nsIEffectiveTLDService> etld = components::EffectiveTLD::Service();
-  if (etld && NS_SUCCEEDED(etld->GetBaseDomain(aURI, 0, aOut)) &&
-      !aOut.IsEmpty()) {
+  if (etld && NS_SUCCEEDED(etld->GetBaseDomain(aURI, 0, host)) &&
+      !host.IsEmpty()) {
+    aOut.Append(host);
     return;
   }
-  nsAutoCString host;
   aURI->GetAsciiHost(host);
-  aOut.Assign(host);
+  aOut.Append(host);
   aOut.Append(':');
   aOut.AppendInt(NS_GetRealPort(aURI));
+}
+
+bool ReflectionProcessCanHold(const nsACString& aRemoteType,
+                              nsIPrincipal* aPrincipal,
+                              const OriginAttributes& aAttrs) {
+  // The parent, and processes that hold no pages of the web.
+  if (!StringBeginsWith(aRemoteType, WEB_REMOTE_TYPE)) {
+    return true;
+  }
+  // As IsolationOptionsForNavigation() writes it: "webIsolated=", the site and
+  // the attributes, or "web" and the attributes for a process of many sites.
+  const int32_t equals = aRemoteType.FindChar('=');
+  const nsDependentCSubstring place(
+      aRemoteType, equals < 0 ? aRemoteType.Length() : equals + 1);
+  const int32_t suffix = place.RFindChar('^');
+  OriginAttributes held;
+  if (suffix >= 0 && !held.PopulateFromSuffix(Substring(place, suffix))) {
+    return false;
+  }
+  OriginAttributes asked(aAttrs);
+  asked.StripAttributes(OriginAttributes::STRIP_FIRST_PARTY_DOMAIN |
+                        OriginAttributes::STRIP_PARITION_KEY);
+  const nsDependentCSubstring heldSite(place, 0,
+                                       suffix < 0 ? place.Length() : suffix);
+  if (held != asked) {
+    return false;
+  }
+  // Without site isolation the frames of a cross-origin isolated page are in
+  // its process, whatever their site is.
+  const bool holdsManySites =
+      heldSite.IsEmpty() ||
+      (!FissionAutostart() &&
+       StringBeginsWith(aRemoteType, WITH_COOP_COEP_REMOTE_TYPE_PREFIX));
+  // Any process can hold a page without an origin of its own.
+  if (holdsManySites ||
+      !(aPrincipal->SchemeIs("https") || aPrincipal->SchemeIs("http"))) {
+    return true;
+  }
+  nsAutoCString site;
+  return NS_SUCCEEDED(aPrincipal->GetSiteOriginNoSuffix(site)) &&
+         site == heldSite;
 }
 
 }  // namespace mozilla::dom

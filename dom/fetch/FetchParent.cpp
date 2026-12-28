@@ -124,6 +124,10 @@ IPCResult FetchParent::RecvFetchOp(FetchOpArgs&& aArgs) {
                       "RecvFetchOp principal not allowed for remote type");
     }
   }
+  mMayGetInputs =
+      !contentHandle ||
+      ReflectionProcessCanHold(contentHandle->GetRemoteType(), principal,
+                               principal->OriginAttributesRef());
 
   if (contentHandle &&
       aArgs.request().contentPolicyType() ==
@@ -358,10 +362,12 @@ void FetchParent::OnResponseAvailableInternal(
 
   ParentToChildInternalResponse response =
       aResponse->ToParentToChildInternalResponse();
-  if (Maybe<net::ReflectionLoadData>& inputs = response.reflections();
-      mIsWorkerFetch && inputs) {
-    KeepReflectionsWithTaint(*inputs);
-    if (inputs->candidates().IsEmpty()) {
+  if (Maybe<net::ReflectionLoadData>& inputs = response.reflections()) {
+    if (mIsWorkerFetch) {
+      KeepReflectionsWithTaint(*inputs);
+    }
+    // Without values a document still counts what was dropped.
+    if (!mMayGetInputs || (mIsWorkerFetch && inputs->candidates().IsEmpty())) {
       inputs.reset();
     }
   }

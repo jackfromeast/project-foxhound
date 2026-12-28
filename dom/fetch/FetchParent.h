@@ -100,6 +100,8 @@ class FetchParent final : public PFetchParent {
   uint64_t mAssociatedBrowsingContextID{0};
   bool mIsThirdPartyContext{true};
   bool mIsWorkerFetch{false};
+  // Whether the process can hold the one for whom it asks.
+  bool mMayGetInputs{true};
   bool mIsOn3PCBExceptionList{false};
 
   Atomic<bool> mIsDone{false};

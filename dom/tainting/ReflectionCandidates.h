@@ -14,6 +14,7 @@
 
 #include <utility>
 
+#include "mozilla/OriginAttributes.h"
 #include "mozilla/Span.h"
 #include "nsString.h"
 #include "nsTArray.h"
@@ -95,9 +96,18 @@ void ReflectionUrlFor(const nsACString& aUrl, nsIPrincipal* aPrincipal,
 bool ReflectionSameOrigin(nsIURI* aA, nsIURI* aB);
 bool ReflectionSameOrigin(const nsACString& aA, nsIURI* aB);
 
-// The eTLD+1 of aURI, or host:port for IP literals and hosts without a public
-// suffix.
+// The scheme and the eTLD+1 of aURI, or host:port in place of that for IP
+// literals and hosts without a public suffix. Pages of one key can share a
+// process. So can those of two ports of one such host, whose keys differ.
 void ReflectionSiteKey(nsIURI* aURI, nsACString& aOut);
+
+// Whether a process of the kind aRemoteType can hold a page of aPrincipal in
+// the container and the private or normal window of aAttrs. A process tells for
+// whom it asks, and only its kind is known without it. The kind names no site
+// when many share the process.
+bool ReflectionProcessCanHold(const nsACString& aRemoteType,
+                              nsIPrincipal* aPrincipal,
+                              const OriginAttributes& aAttrs);
 
 // Leaves of the inputs that a response is searched for only those that give
 // taint, and their URLs. A worker makes no records, so all others, such as the

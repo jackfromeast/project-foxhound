@@ -5301,6 +5301,12 @@ void CodeGenerator::visitGuardNotTaintedString(LGuardNotTaintedString* guard) {
   bailoutFrom(&bail, guard->snapshot());
 }
 
+void CodeGenerator::visitGuardUntaintedString(LGuardUntaintedString* guard) {
+  Register str = ToRegister(guard->str());
+  bailoutCmpPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                ImmPtr(nullptr), guard->snapshot());
+}
+
 void CodeGenerator::visitRecordInputSwitch(LRecordInputSwitch* lir) {
   ValueOperand value = ToValue(lir->value());
 

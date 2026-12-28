@@ -683,43 +683,50 @@ static bool IsIntroducedByDebugger(js::ScriptSource* ss) {
          strncmp(introducer, kDebuggerEval, sizeof(kDebuggerEval) - 1) == 0;
 }
 
+bool js::ReadSiteOfFrame(AllFramesIter& frame, JS::InputReadSite* site) {
+  const char* filename = frame.hasScript()
+                             ? JS_GetScriptFilename(frame.script())
+                             : frame.filename();
+  // The same frame TaintLocationFromContext records.
+  if (!filename || strcmp(filename, "self-hosted") == 0) {
+    return false;
+  }
+  site->filename = filename;
+  site->realm = frame.realm();
+  if (!frame.hasScript()) {
+    JS::TaggedColumnNumberOneOrigin column;
+    site->sourceId = 0;
+    site->sourceStart = frame.computeLine(&column);
+    site->pcOffset = column.oneOriginValue();
+    site->tier = JS::InputReadTier::Wasm;
+    site->introducedByDebugger = false;
+    return true;
+  }
+  JSScript* script = frame.script();
+  ScriptSource* ss = script->scriptSource();
+  site->sourceId = ss ? ss->id() : 0;
+  site->sourceStart = script->sourceStart();
+  site->pcOffset = uint32_t(script->pcToOffset(frame.pc()));
+  site->introducedByDebugger = IsIntroducedByDebugger(ss);
+  if (frame.isIon()) {
+    site->tier = JS::InputReadTier::Ion;
+  } else if (frame.isBaseline()) {
+    site->tier =
+        frame.abstractFramePtr().asBaselineFrame()->runningInInterpreter()
+            ? JS::InputReadTier::BaselineInterpreter
+            : JS::InputReadTier::Baseline;
+  } else {
+    site->tier = JS::InputReadTier::Interpreter;
+  }
+  return true;
+}
+
 bool JS::GetInputReadSite(JSContext* cx, InputReadSite* site) {
   JS::AutoSuppressGCAnalysis nogc(cx);
   for (js::AllFramesIter i(cx); !i.done(); ++i) {
-    const char* filename =
-        i.hasScript() ? JS_GetScriptFilename(i.script()) : i.filename();
-    // The same frame TaintLocationFromContext records.
-    if (!filename || strcmp(filename, "self-hosted") == 0) {
-      continue;
-    }
-    site->filename = filename;
-    site->realm = i.realm();
-    if (!i.hasScript()) {
-      JS::TaggedColumnNumberOneOrigin column;
-      site->sourceId = 0;
-      site->sourceStart = i.computeLine(&column);
-      site->pcOffset = column.oneOriginValue();
-      site->tier = InputReadTier::Wasm;
-      site->introducedByDebugger = false;
+    if (js::ReadSiteOfFrame(i, site)) {
       return true;
     }
-    JSScript* script = i.script();
-    js::ScriptSource* ss = script->scriptSource();
-    site->sourceId = ss ? ss->id() : 0;
-    site->sourceStart = script->sourceStart();
-    site->pcOffset = uint32_t(script->pcToOffset(i.pc()));
-    site->introducedByDebugger = IsIntroducedByDebugger(ss);
-    if (i.isIon()) {
-      site->tier = InputReadTier::Ion;
-    } else if (i.isBaseline()) {
-      site->tier =
-          i.abstractFramePtr().asBaselineFrame()->runningInInterpreter()
-              ? InputReadTier::BaselineInterpreter
-              : InputReadTier::Baseline;
-    } else {
-      site->tier = InputReadTier::Interpreter;
-    }
-    return true;
   }
   return false;
 }
@@ -1038,6 +1045,14 @@ void JS::SetInputComparisonsEnabled(bool enabled) {
 }
 
 bool JS::GetInputComparisonsEnabled() { return js::gInputComparisonsEnabled; }
+
+mozilla::Atomic<bool, mozilla::Relaxed> js::gInputLookupsEnabled(false);
+
+void JS::SetInputLookupsEnabled(bool enabled) {
+  js::gInputLookupsEnabled = enabled;
+}
+
+bool JS::GetInputLookupsEnabled() { return js::gInputLookupsEnabled; }
 
 mozilla::Atomic<bool, mozilla::Relaxed> js::gInputCompareCookies(false);
 

@@ -6,6 +6,7 @@
 
 #include "mozilla/dom/InputReport.h"
 
+#include <array>
 #include <type_traits>
 
 #include "Taint.h"
@@ -33,6 +34,7 @@
 #include "mozilla/dom/WorkerPrivate.h"
 #include "mozilla/dom/WorkerScope.h"
 #include "mozilla/dom/workerinternals/RuntimeService.h"
+#include "nsClassHashtable.h"
 #include "nsContentUtils.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIGlobalObject.h"
@@ -60,6 +62,13 @@ constexpr uint32_t kMaxNeedlesPerCompareSite = 32;
 // An Array search site compares one input with a whole allowlist, which a
 // reader needs in full.
 constexpr uint32_t kMaxNeedlesPerArraySearchSite = 96;
+// The tables of lookup records, which hold many names, have a budget of their
+// own: so many at one place, so many records of a document, and so many bytes
+// between two events.
+constexpr uint32_t kMaxTablesPerLookupSite = 32;
+constexpr uint32_t kLookupRecords = 4096;
+constexpr size_t kLookupBytes = 1024 * 1024;
+constexpr uint32_t kTableNameCut = 64;
 // One place records so many different values at once, and then one more for
 // each second, so that a page's own traffic never fills a place for good. A
 // document records so many values beside the first of each place, with so many
@@ -139,6 +148,8 @@ struct Dropped {
   uint32_t mDedupTable = 0;
   uint32_t mZoneMarkCap = 0;
   uint32_t mCompareSiteCap = 0;
+  uint32_t mLookupSiteCap = 0;
+  uint32_t mLookupBudget = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -153,6 +164,8 @@ struct Dropped {
     mDedupTable += aOther.mDedupTable;
     mZoneMarkCap += aOther.mZoneMarkCap;
     mCompareSiteCap += aOther.mCompareSiteCap;
+    mLookupSiteCap += aOther.mLookupSiteCap;
+    mLookupBudget += aOther.mLookupBudget;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -187,6 +200,8 @@ const char* KindName(InputReportKind aKind) {
       return "property";
     case InputReportKind::Compare:
       return "compare";
+    case InputReportKind::Lookup:
+      return "lookup";
     case InputReportKind::Reflection:
       return "reflection";
     case InputReportKind::Throw:
@@ -241,6 +256,8 @@ struct InputReportRecord {
   nsCString mFlags;
   const char* mNeedleType = nullptr;
   nsString mError;
+  nsString mTable;
+  uint32_t mNamesTotal = 0;
   Maybe<uint32_t> mCount;
   Maybe<bool> mValueMatch;
   nsTArray<nsCString> mTaintSources;
@@ -270,12 +287,12 @@ struct InputReportRecord {
   bool mIsLaterValue = false;
 
   size_t Bytes() const {
-    size_t bytes =
-        sizeof(*this) +
-        2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
-             mFunction.Length() + mOrigin.Length() + mInputUrl.Length() +
-             mWorkerUrl.Length() + mCanary.Length() + mError.Length()) +
-        mScriptHash.Length() + mFlags.Length();
+    size_t bytes = sizeof(*this) +
+                   2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
+                        mFunction.Length() + mOrigin.Length() +
+                        mInputUrl.Length() + mWorkerUrl.Length() +
+                        mCanary.Length() + mError.Length() + mTable.Length()) +
+                   mScriptHash.Length() + mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
     }
@@ -305,17 +322,32 @@ struct ReadPlace {
   uint32_t mRoom = kValuesAtOnce;
   TimeStamp mRoomTime = TimeStamp::Now();
 
-  // Takes room for one value, if there is any.
-  bool TakeRoom() {
+  bool HasRoom() {
     const auto seconds = uint32_t((TimeStamp::Now() - mRoomTime).ToSeconds());
     mRoomTime += TimeDuration::FromSeconds(seconds);
     mRoom = std::min(kValuesAtOnce, mRoom + seconds);
-    if (mRoom == 0) {
-      return false;
-    }
-    mRoom--;
-    return true;
+    return mRoom > 0;
   }
+
+  // Takes room for one value, if there is any.
+  void TakeRoom() {
+    if (HasRoom()) {
+      mRoom--;
+    }
+  }
+};
+
+// What tells the places of lookups apart.
+struct LookupPlace {
+  const char* mOperation = nullptr;
+  uint32_t mSourceId = 0;
+  uint32_t mSourceStart = 0;
+  uint32_t mPcOffset = 0;
+  uint32_t mTable = 0;
+  bool mPresent = false;
+  bool mCookieInput = false;
+
+  bool operator==(const LookupPlace&) const = default;
 };
 
 // Pairs of a record's sequence number and a number of reads.
@@ -347,6 +379,10 @@ class InputReportBuffer final {
   void Add(JSContext* aCx, const InputRead& aRead,
            const JS::InputReadSite& aSite, const nsAString* aInputUrl,
            const TaintLocation* aLocation = nullptr);
+  // Counts a lookup whose place is among the last ones. Returns false, with
+  // nothing counted, for one that Add() has to take.
+  bool CountRecentLookup(const JS::InputRecord& aLookup,
+                         const JS::InputReadSite& aSite);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
   void AddReflectionDrops(uint32_t aCount);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
@@ -362,15 +398,21 @@ class InputReportBuffer final {
     Distinct,
     Repeat,
     CompareRepeat,
+    Lookup,
     LaterValue
   };
   Maybe<Admission> Admit(const InputReportRecord& aRecord,
                          const nsCString& aDistinctKey, bool aKeyless,
                          const nsCString& aCompareSite);
+  Maybe<Admission> AdmitLookup(uint32_t aTable, const nsCString& aSite);
+  Nothing Drop(uint32_t& aCounter);
   bool NoteCompareNeedle(const nsCString& aSite, const nsString& aKey);
-  bool CountRepeat(ReadPlace& aPlace, const nsCString& aKey, HashNumber aValue,
-                   uint32_t aReads);
+  bool CountRepeat(ReadPlace& aPlace, HashNumber aValue, uint32_t aReads,
+                   InputReportKind aKind);
+  bool HasRoomForValue(InputReportKind aKind) const;
   GrownCounts TakeGrownCounts();
+  void NoteRecentLookup(const JS::InputRecord& aLookup,
+                        const JS::InputReadSite& aSite, ReadPlace* aReads);
   void Count(Admission aAdmission, const char* aSource);
   void Store(InputReportRecord&& aRecord);
   nsTArray<InputReportRecord> TakePending();
@@ -388,22 +430,30 @@ class InputReportBuffer final {
   uint64_t mNextSeq = 1;
 
   nsTArray<InputReportRecord> mPending;
-  nsTHashMap<nsCStringHashKey, ReadPlace> mPlaces;
-  nsTArray<nsCString> mGrownPlaces;
+  nsClassHashtable<nsCStringHashKey, ReadPlace> mPlaces;
+  nsTArray<ReadPlace*> mGrownPlaces;
   uint32_t mLaterValues = 0;
   nsTHashSet<nsCStringHashKey> mDistinct;
-  uint32_t mDistinctPerKind[6] = {0, 0, 0, 0, 0, 0};
+  uint32_t mDistinctPerKind[uint8_t(InputReportKind::Throw) + 1] = {};
   uint32_t mRepeats = 0;
   uint32_t mCompareRepeats = 0;
   // The distinct keys of compare records per site (vm/InputCompare.h).
   nsTHashMap<nsCStringHashKey, nsTHashSet<nsStringHashKey>>
       mCompareSiteNeedles;
+  // The hashes of the tables of lookup records per site.
+  nsTHashMap<nsCStringHashKey, nsTArray<uint32_t>> mLookupSiteTables;
+  uint32_t mLookups = 0;
+  // The places of the last lookups. A decoder looks each character of a text up
+  // in one table, and finds its place here without the strings of its key.
+  std::array<std::pair<LookupPlace, ReadPlace*>, 16> mRecentLookups;
   uint32_t mEnumerates = 0;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
   size_t mBytes = 0;
-  // The bytes of the pending later values, which mBytes leaves out.
+  // The bytes of the pending later values and of the pending lookups, which
+  // mBytes leaves out.
   size_t mLaterBytes = 0;
+  size_t mLookupBytes = 0;
   Dropped mDropped;
   bool mDroppedChanged = false;
   bool mFlushQueued = false;
@@ -581,6 +631,12 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
       !DefineString(aCx, obj, "error", aRecord.mError)) {
     return false;
   }
+  if (aRecord.mKind == InputReportKind::Lookup &&
+      (!DefineString(aCx, obj, "table", aRecord.mTable) ||
+       !JS_DefineProperty(aCx, obj, "names_total", aRecord.mNamesTotal,
+                          JSPROP_ENUMERATE))) {
+    return false;
+  }
   if (aRecord.mValueMatch &&
       !DefineBool(aCx, obj, "value_match", *aRecord.mValueMatch)) {
     return false;
@@ -654,6 +710,10 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "compare_site_cap",
                          aDropped.mCompareSiteCap, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "lookup_site_cap", aDropped.mLookupSiteCap,
+                         JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "lookup_budget", aDropped.mLookupBudget,
+                         JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -722,6 +782,48 @@ HashNumber HashOfValue(const InputRead& aRead) {
   return hash;
 }
 
+// Whether a record is of a comparison or a lookup whose input carries no
+// attacker source but cookie and storage ones.
+bool IsCookieInput(const JS::InputRecord& aRecord) {
+  return (aRecord.taintSourceMask & kSecretAttackerSourceMask) != 0u &&
+         (aRecord.taintSourceMask & ~kCookieAndStorageSourceMask) == 0u;
+}
+
+bool AppendName(JSContext* aCx, JS::Handle<JS::PropertyKey> aId,
+                InputReportRecord& aRecord) {
+  nsAutoJSString text;
+  if (!text.init(aCx, aId)) {
+    return false;
+  }
+  nsString name;
+  CopyUntainted(text, name);
+  CutTo(name, kTableNameCut, &aRecord.mNamesCut);
+  aRecord.mNames.AppendElement(std::move(name));
+  return true;
+}
+
+// Copies what a lookup says of its table, as far as there is memory.
+bool CopyTable(JSContext* aCx, const JS::InputTable& aTable,
+               InputReportRecord& aRecord) {
+  aRecord.mNamesTotal = aTable.total();
+  aRecord.mHasNames = true;
+  JS::Rooted<JSString*> constructor(aCx);
+  JS::RootedVector<JS::PropertyKey> names(aCx);
+  nsAutoJSString text;
+  if (!aTable.describe(aCx, &constructor, &names) ||
+      !text.init(aCx, constructor)) {
+    return false;
+  }
+  CopyUntainted(text, aRecord.mTable);
+  CutTo(aRecord.mTable, kTableNameCut);
+  for (size_t i = 0; i < names.length(); i++) {
+    if (!AppendName(aCx, names[i], aRecord)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
@@ -757,8 +859,12 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
                            record.mHasKey);
   AppendUTF16toUTF8(record.mKey, distinctKey);
+  if (aRead.mLookup) {
+    distinctKey.AppendInt(aRead.mLookup->table->hash());
+  }
   if (record.mKind == InputReportKind::Property ||
-      record.mKind == InputReportKind::Compare) {
+      record.mKind == InputReportKind::Compare ||
+      record.mKind == InputReportKind::Lookup) {
     distinctKey.AppendPrintf("|%d", record.mPresent);
   }
   if (record.mHasFlags) {
@@ -783,17 +889,21 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   const HashNumber value = HashOfValue(aRead);
   bool isLaterValue = false;
-  if (auto place = mPlaces.Lookup(dedupKey)) {
-    if (CountRepeat(place.Data(), dedupKey, value, 1)) {
+  if (ReadPlace* place = mPlaces.Get(dedupKey)) {
+    if (aRead.mLookup) {
+      NoteRecentLookup(*aRead.mLookup, aSite, place);
+    }
+    if (CountRepeat(*place, value, 1, record.mKind)) {
       return;
     }
     isLaterValue = true;
   }
 
   bool keyless = !record.mHasKey && record.mKind == InputReportKind::Read;
-  // A compare site is the reading frame's pc, whatever the tier.
+  // The site of a comparison or a lookup is the reading frame's pc, whatever
+  // the tier.
   nsAutoCString compareSite;
-  if (record.mKind == InputReportKind::Compare) {
+  if (record.mKind == InputReportKind::Compare || aRead.mLookup) {
     compareSite.AppendPrintf("%u:%u:%u", aSite.sourceId, aSite.sourceStart,
                              aSite.pcOffset);
     if (aSite.sourceId == 0 && aSite.filename) {
@@ -805,8 +915,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   // A later value is of a place that was admitted with its first.
   Maybe<Admission> admission =
-      isLaterValue ? Some(Admission::LaterValue)
-                   : Admit(record, distinctKey, keyless, compareSite);
+      isLaterValue
+          ? Some(aRead.mLookup ? Admission::Lookup : Admission::LaterValue)
+      : aRead.mLookup ? AdmitLookup(aRead.mLookup->table->hash(), compareSite)
+                      : Admit(record, distinctKey, keyless, compareSite);
   if (!admission) {
     return;
   }
@@ -828,6 +940,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     if (count > kNamesMax) {
       record.mNamesCut = true;
     }
+  }
+  if (aRead.mLookup && !CopyTable(aCx, *aRead.mLookup->table, record)) {
+    JS_ClearPendingException(aCx);
   }
   record.mCount = aRead.mCount;
   record.mValueMatch = aRead.mValueMatch;
@@ -884,8 +999,10 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mTier = aSite.tier;
 
   size_t bytes = 0;
-  if (isLaterValue) {
-    record.mIsLaterValue = true;
+  record.mIsLaterValue = isLaterValue;
+  if (aRead.mLookup) {
+    mLookupBytes += record.Bytes();
+  } else if (isLaterValue) {
     mLaterBytes += record.Bytes();
   } else {
     bytes = record.Bytes() + 2 * (kEntryOverhead + dedupKey.Length());
@@ -910,11 +1027,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     mRepeatsPerObject.LookupOrInsert(record.mMarkId, 0)++;
   }
   record.mSeq = mNextSeq++;
-  ReadPlace& place = mPlaces.LookupOrInsert(dedupKey);
-  if (!isLaterValue) {
-    place.TakeRoom();
-  }
-  place.mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq)});
+  ReadPlace* place = mPlaces.GetOrInsertNew(dedupKey);
+  place->TakeRoom();
+  place->mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq)});
   if (!mDistinct.Contains(distinctKey)) {
     mDistinct.Insert(distinctKey);
     mDistinctPerKind[uint8_t(record.mKind)]++;
@@ -927,12 +1042,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
 Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
     const InputReportRecord& aRecord, const nsCString& aDistinctKey,
     bool aKeyless, const nsCString& aCompareSite) {
-  auto drop = [this](uint32_t& aCounter) {
-    aCounter++;
-    mDroppedChanged = true;
-    QueueFlush();
-    return Nothing();
-  };
+  auto drop = [this](uint32_t& aCounter) { return Drop(aCounter); };
   if (mPlaces.Count() >= kDedupEntries) {
     return drop(mDropped.mDedupTable);
   }
@@ -985,6 +1095,32 @@ Maybe<InputReportBuffer::Admission> InputReportBuffer::Admit(
   return Some(compare ? Admission::CompareRepeat : Admission::Repeat);
 }
 
+Nothing InputReportBuffer::Drop(uint32_t& aCounter) {
+  aCounter++;
+  mDroppedChanged = true;
+  QueueFlush();
+  return Nothing();
+}
+
+// Checks the budgets of lookup records and notes the table at its site.
+Maybe<InputReportBuffer::Admission> InputReportBuffer::AdmitLookup(
+    uint32_t aTable, const nsCString& aSite) {
+  if (mPlaces.Count() >= kDedupEntries) {
+    return Drop(mDropped.mDedupTable);
+  }
+  if (mLookups >= kLookupRecords || mLookupBytes >= kLookupBytes) {
+    return Drop(mDropped.mLookupBudget);
+  }
+  nsTArray<uint32_t>& tables = mLookupSiteTables.LookupOrInsert(aSite);
+  if (!tables.Contains(aTable)) {
+    if (tables.Length() >= kMaxTablesPerLookupSite) {
+      return Drop(mDropped.mLookupSiteCap);
+    }
+    tables.AppendElement(aTable);
+  }
+  return Some(Admission::Lookup);
+}
+
 // Notes the key of a compare record at its site. Returns false on OOM, with
 // nothing changed.
 bool InputReportBuffer::NoteCompareNeedle(const nsCString& aSite,
@@ -1017,16 +1153,30 @@ void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
     case Admission::CompareRepeat:
       mCompareRepeats++;
       break;
+    case Admission::Lookup:
+      mLookups++;
+      break;
     case Admission::LaterValue:
       mLaterValues++;
       break;
   }
 }
 
+// Whether the budgets allow a record for a further value of a known place.
+bool InputReportBuffer::HasRoomForValue(InputReportKind aKind) const {
+  if (mBytes > kByteCap / 2) {
+    return false;
+  }
+  return aKind == InputReportKind::Lookup
+             ? mLookups < kLookupRecords && mLookupBytes < kLookupBytes
+             : mLaterValues < kLaterValueRecords &&
+                   mLaterBytes < kLaterValueBytes;
+}
+
 // Counts reads of a value at a known place. Returns false, with nothing
 // counted, when the value is new there and gets a record of its own.
-bool InputReportBuffer::CountRepeat(ReadPlace& aPlace, const nsCString& aKey,
-                                    HashNumber aValue, uint32_t aReads) {
+bool InputReportBuffer::CountRepeat(ReadPlace& aPlace, HashNumber aValue,
+                                    uint32_t aReads, InputReportKind aKind) {
   bool isKnown = false;
   for (ReadPlace::Value& known : aPlace.mValues) {
     if (known.mHash == aValue) {
@@ -1036,8 +1186,7 @@ bool InputReportBuffer::CountRepeat(ReadPlace& aPlace, const nsCString& aKey,
     }
   }
   if (!isKnown) {
-    if (mLaterValues < kLaterValueRecords && mLaterBytes < kLaterValueBytes &&
-        mBytes <= kByteCap / 2 && aPlace.TakeRoom()) {
+    if (HasRoomForValue(aKind) && aPlace.HasRoom()) {
       return false;
     }
     aPlace.mOtherReads += aReads;
@@ -1045,33 +1194,71 @@ bool InputReportBuffer::CountRepeat(ReadPlace& aPlace, const nsCString& aKey,
   }
   if (!aPlace.mGrew) {
     aPlace.mGrew = true;
-    mGrownPlaces.AppendElement(aKey);
+    mGrownPlaces.AppendElement(&aPlace);
   }
   QueueFlush();
   return true;
 }
 
+namespace {
+
+LookupPlace PlaceOf(const JS::InputRecord& aLookup,
+                    const JS::InputReadSite& aSite) {
+  return {aLookup.operation,     aSite.sourceId,        aSite.sourceStart,
+          aSite.pcOffset,        aLookup.table->hash(), aLookup.present,
+          IsCookieInput(aLookup)};
+}
+
+size_t RecentIndex(const LookupPlace& aPlace, size_t aSize) {
+  return HashGeneric(aPlace.mPcOffset, aPlace.mTable, aPlace.mPresent) % aSize;
+}
+
+}  // namespace
+
+void InputReportBuffer::NoteRecentLookup(const JS::InputRecord& aLookup,
+                                         const JS::InputReadSite& aSite,
+                                         ReadPlace* aReads) {
+  // The key of a place of wasm has its file name and one of a test its tier.
+  if (aSite.sourceId != 0 &&
+      !StaticPrefs::tainting_input_report_tier_in_key()) {
+    const LookupPlace place = PlaceOf(aLookup, aSite);
+    mRecentLookups[RecentIndex(place, mRecentLookups.size())] = {place, aReads};
+  }
+}
+
+bool InputReportBuffer::CountRecentLookup(const JS::InputRecord& aLookup,
+                                          const JS::InputReadSite& aSite) {
+  const LookupPlace place = PlaceOf(aLookup, aSite);
+  const auto& [known, reads] =
+      mRecentLookups[RecentIndex(place, mRecentLookups.size())];
+  if (!reads || known != place) {
+    return false;
+  }
+  // As Add() has them.
+  InputRead read;
+  read.mPresent = aLookup.present;
+  if ((aLookup.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
+    read.mValueHash = Some(aLookup.valueHash);
+  }
+  return CountRepeat(*reads, HashOfValue(read), 1, InputReportKind::Lookup);
+}
+
 // The counts that grew since the last call.
 GrownCounts InputReportBuffer::TakeGrownCounts() {
   GrownCounts grown;
-  for (const nsCString& key : mGrownPlaces) {
-    auto entry = mPlaces.Lookup(key);
-    if (!entry) {
-      continue;
-    }
-    ReadPlace& place = entry.Data();
-    for (ReadPlace::Value& value : place.mValues) {
+  for (ReadPlace* place : mGrownPlaces) {
+    for (ReadPlace::Value& value : place->mValues) {
       if (value.mGrew) {
         grown.mCounts.AppendElement(std::make_pair(value.mSeq, value.mReads));
         value.mGrew = false;
       }
     }
-    if (place.mOthersGrew) {
+    if (place->mOthersGrew) {
       grown.mOthers.AppendElement(
-          std::make_pair(place.mValues[0].mSeq, place.mOtherReads));
-      place.mOthersGrew = false;
+          std::make_pair(place->mValues[0].mSeq, place->mOtherReads));
+      place->mOthersGrew = false;
     }
-    place.mGrew = false;
+    place->mGrew = false;
   }
   mGrownPlaces.Clear();
   return grown;
@@ -1088,11 +1275,12 @@ void InputReportBuffer::Store(InputReportRecord&& aRecord) {
 nsTArray<InputReportRecord> InputReportBuffer::TakePending() {
   nsTArray<InputReportRecord> records = std::move(mPending);
   for (const InputReportRecord& record : records) {
-    if (!record.mIsLaterValue) {
+    if (!record.mIsLaterValue && record.mKind != InputReportKind::Lookup) {
       mBytes -= std::min(mBytes, record.Bytes());
     }
   }
   mLaterBytes = 0;
+  mLookupBytes = 0;
   return records;
 }
 
@@ -1107,9 +1295,11 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
   for (InputReportRecord& record : aRecords) {
     record.mWorkerUrl = url;
     record.mIsLaterValue = false;
+    const bool isLookup = record.mKind == InputReportKind::Lookup;
+    size_t& pending = isLookup ? mLookupBytes : mBytes;
     size_t bytes = record.Bytes();
-    if (mBytes + bytes > kByteCap) {
-      mDropped.mBytes++;
+    if (pending + bytes > (isLookup ? kLookupBytes : kByteCap)) {
+      (isLookup ? mDropped.mLookupBudget : mDropped.mBytes)++;
       continue;
     }
     record.mSeq = mNextSeq++;
@@ -1117,7 +1307,7 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
       mDropped.mOom++;
       continue;
     }
-    mBytes += bytes;
+    pending += bytes;
   }
   QueueFlush();
 }
@@ -1158,8 +1348,8 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
     key.AppendLiteral("|url_echo");
   }
 
-  if (auto place = mPlaces.Lookup(key)) {
-    CountRepeat(place.Data(), key, 0, aCount);
+  if (ReadPlace* place = mPlaces.Get(key)) {
+    CountRepeat(*place, 0, aCount, record.mKind);
     return;
   }
   Maybe<Admission> admission = Admit(record, key, false, EmptyCString());
@@ -1176,10 +1366,10 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   mBytes += bytes;
   Count(*admission, record.mSource);
   record.mSeq = mNextSeq++;
-  ReadPlace& place = mPlaces.LookupOrInsert(key);
-  place.mValues.AppendElement(ReadPlace::Value{0, double(record.mSeq)});
+  ReadPlace* place = mPlaces.GetOrInsertNew(key);
+  place->mValues.AppendElement(ReadPlace::Value{0, double(record.mSeq)});
   if (aCount > 1) {
-    CountRepeat(place, key, 0, aCount - 1);
+    CountRepeat(*place, 0, aCount - 1, record.mKind);
   }
   if (!mDistinct.Contains(key)) {
     mDistinct.Insert(key);
@@ -1311,6 +1501,7 @@ void InputReportBuffer::Flush() {
     TakeGrownCounts();
     mBytes = 0;
     mLaterBytes = 0;
+    mLookupBytes = 0;
     return;
   }
   if (!nsContentUtils::IsSafeToRunScript()) {
@@ -1442,15 +1633,20 @@ struct Reader {
   nsString mInputUrl;
 };
 
-Maybe<Reader> FindReader(JSContext* aCx) {
+Maybe<Reader> FindReader(JSContext* aCx,
+                         const JS::InputReadSite* aSite = nullptr) {
   if (!StaticPrefs::tainting_active() || !aCx ||
       JS::IsInTaintReportDispatch(aCx)) {
     return Nothing();
   }
   Reader reader;
   JS::InputReadSite& site = reader.mSite;
-  if (!JS::GetInputReadSite(aCx, &site) || site.introducedByDebugger ||
-      !site.realm) {
+  if (aSite) {
+    site = *aSite;
+  } else if (!JS::GetInputReadSite(aCx, &site)) {
+    return Nothing();
+  }
+  if (site.introducedByDebugger || !site.realm) {
     return Nothing();
   }
   if (site.filename && strcmp(site.filename, "taint_reporting.js") == 0) {
@@ -1730,6 +1926,13 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (!InputReportsEnabled()) {
     return;
   }
+  if (aRecord.table) {
+    Maybe<Reader> reader = FindReader(aCx, aRecord.site);
+    if (!reader || reader->mGlobal->EnsureInputReports().CountRecentLookup(
+                       aRecord, reader->mSite)) {
+      return;
+    }
+  }
   InputRead read;
   if (aRecord.kind && strcmp(aRecord.kind, "property") == 0) {
     read.mKind = InputReportKind::Property;
@@ -1737,6 +1940,9 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
     read.mKind = InputReportKind::Enumerate;
   } else if (aRecord.kind && strcmp(aRecord.kind, "compare") == 0) {
     read.mKind = InputReportKind::Compare;
+  } else if (aRecord.kind && strcmp(aRecord.kind, "lookup") == 0) {
+    read.mKind = InputReportKind::Lookup;
+    read.mLookup = &aRecord;
   } else if (aRecord.kind && strcmp(aRecord.kind, "throw") == 0) {
     read.mKind = InputReportKind::Throw;
   }
@@ -1756,21 +1962,19 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (aRecord.error) {
     read.mError = &error;
   }
-  // A compare record of a compare-only input lists that source, so that it
-  // does not count as lacking an attacker source.
+  // A compare or lookup record of a compare-only input lists that source, so
+  // that it does not count as lacking an attacker source.
   nsTArray<nsCString> sources;
   AppendSourceNames(aRecord.taintSourceMask | aRecord.compareOnlySourceMask,
                     sources);
   read.mTaintSources = &sources;
-  read.mNeedsAttackerSource = read.mKind == InputReportKind::Property ||
-                              read.mKind == InputReportKind::Compare;
-  read.mCookieInput =
-      read.mKind == InputReportKind::Compare &&
-      (aRecord.taintSourceMask & kSecretAttackerSourceMask) != 0u &&
-      (aRecord.taintSourceMask & ~kCookieAndStorageSourceMask) == 0u;
+  const bool isOfInput = read.mKind == InputReportKind::Compare || read.mLookup;
+  read.mNeedsAttackerSource =
+      isOfInput || read.mKind == InputReportKind::Property;
+  read.mCookieInput = isOfInput && IsCookieInput(aRecord);
   nsString value;
-  // A compare record's excerpt is the input it compared, found or not.
-  if ((aRecord.present || read.mKind == InputReportKind::Compare) &&
+  // The excerpt of a compare or lookup record is the input, found or not.
+  if ((aRecord.present || isOfInput) &&
       (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {
     if (aRecord.value) {
       value.Assign(aRecord.value, aRecord.valueLength);
@@ -1783,7 +1987,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (LacksAttackerSource(read)) {
     return;
   }
-  Maybe<Reader> reader = FindReader(aCx);
+  Maybe<Reader> reader = FindReader(aCx, aRecord.site);
   if (!reader) {
     return;
   }
@@ -1822,6 +2026,7 @@ constexpr const char* kInputObjectsPrefs[] = {
     "tainting.input_objects.enabled",
     "tainting.input_comparisons.enabled",
     "tainting.input_comparisons.cookies",
+    "tainting.input_lookups.enabled",
 };
 
 bool EffectiveInputObjectsEnabled() {
@@ -1836,7 +2041,13 @@ bool EffectiveInputComparisonsEnabled() {
          StaticPrefs::tainting_input_comparisons_enabled();
 }
 
-// Turning either on discards JIT code compiled without its checks.
+bool EffectiveInputLookupsEnabled() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_input_report_enabled() &&
+         StaticPrefs::tainting_input_lookups_enabled();
+}
+
+// Turning one of them on discards JIT code compiled without its checks.
 void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   MOZ_ASSERT(NS_IsMainThread());
   bool wasEnabled = JS::GetInputObjectsEnabled();
@@ -1845,8 +2056,12 @@ void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   bool wasComparing = JS::GetInputComparisonsEnabled();
   bool nowComparing = EffectiveInputComparisonsEnabled();
   JS::SetInputComparisonsEnabled(nowComparing);
+  bool wasLookingUp = JS::GetInputLookupsEnabled();
+  bool nowLookingUp = EffectiveInputLookupsEnabled();
+  JS::SetInputLookupsEnabled(nowLookingUp);
   JS::SetInputCompareCookies(StaticPrefs::tainting_input_comparisons_cookies());
-  if ((!wasEnabled && nowEnabled) || (!wasComparing && nowComparing)) {
+  if ((!wasEnabled && nowEnabled) || (!wasComparing && nowComparing) ||
+      (!wasLookingUp && nowLookingUp)) {
     if (auto* cx = static_cast<JSContext*>(aClosure)) {
       JS::FlushJITAndCachesForInputObjects(cx);
     }
@@ -1873,6 +2088,7 @@ void InstallInputReportCallbacks(JSContext* aCx) {
   if (NS_IsMainThread()) {
     JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
     JS::SetInputComparisonsEnabled(EffectiveInputComparisonsEnabled());
+    JS::SetInputLookupsEnabled(EffectiveInputLookupsEnabled());
     JS::SetInputCompareCookies(
         StaticPrefs::tainting_input_comparisons_cookies());
     for (const char* pref : kInputObjectsPrefs) {

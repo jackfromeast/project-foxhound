@@ -77,6 +77,27 @@ uint32_t HashInputText(const CharT* chars, size_t length) {
       mozilla::HashBytes(chars + length - kEnd, kEnd * sizeof(CharT)), length);
 }
 
+// The object, Map or Set of a lookup record. Two of them with the same name,
+// first names and number of names have the same hash.
+class InputTable {
+ public:
+  uint32_t total() const { return total_; }
+  uint32_t hash() const { return hash_; }
+
+  // Gives the name of the table's constructor and its first names, each a
+  // string or an index. An embedder asks only when it keeps the record. Runs no
+  // code of the page. Returns false with an exception pending when it finds no
+  // memory.
+  virtual bool describe(JSContext* cx, JS::MutableHandle<JSString*> constructor,
+                        JS::MutableHandleIdVector names) const = 0;
+
+ protected:
+  ~InputTable() = default;
+
+  uint32_t total_ = 0;
+  uint32_t hash_ = 0;
+};
+
 // A record made inside the engine. Gecko's own sources build their records
 // directly. The strings are static, the key is copied by the callback.
 struct InputRecord {
@@ -104,6 +125,10 @@ struct InputRecord {
   const char* needleType = nullptr;
   // The error of a throw record as String(error) gives it, in UTF-8.
   const char* error = nullptr;
+  // Of a lookup record.
+  const InputTable* table = nullptr;
+  // What GetInputReadSite gives, when the engine has read it already.
+  const InputReadSite* site = nullptr;
 };
 
 // What a taint report needs to know from the embedder while input reports are
@@ -161,9 +186,16 @@ extern JS_PUBLIC_API bool GetInputObjectsEnabled();
 extern JS_PUBLIC_API void SetInputComparisonsEnabled(bool enabled);
 extern JS_PUBLIC_API bool GetInputComparisonsEnabled();
 
-// Mirrors tainting.input_comparisons.cookies: a comparison or string search
-// whose input carries only cookie taint is recorded too. A RegExp run is not,
-// because its source carries no taint.
+// Mirrors tainting.active && tainting.input_report.enabled &&
+// tainting.input_lookups.enabled: a lookup of an attacker-tainted string in an
+// object, a Map or a Set is recorded as kind "lookup". Turning it on needs
+// FlushJITAndCachesForInputObjects, as for comparisons.
+extern JS_PUBLIC_API void SetInputLookupsEnabled(bool enabled);
+extern JS_PUBLIC_API bool GetInputLookupsEnabled();
+
+// Mirrors tainting.input_comparisons.cookies: a comparison, a string search or
+// a lookup whose input carries only cookie taint is recorded too. A RegExp run
+// is not, because its source carries no taint.
 extern JS_PUBLIC_API void SetInputCompareCookies(bool enabled);
 extern JS_PUBLIC_API bool GetInputCompareCookies();
 

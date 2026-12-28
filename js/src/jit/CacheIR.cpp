@@ -48,6 +48,7 @@
 #include "vm/BytecodeUtil.h"
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
+#include "vm/InputCompare.h"
 #include "vm/InputObject.h"
 #include "vm/Iteration.h"
 #include "vm/PlainObject.h"  // js::PlainObject
@@ -472,6 +473,10 @@ AttachDecision GetPropIRGenerator::tryAttachStub() {
     TRY_ATTACH(tryAttachTypedArrayElement(obj, objId));
 
     if (nameOrSymbol) {
+      if (isElement() && MayRecordInputLookup(idVal_)) {
+        trackAttached(IRGenerator::NotAttached);
+        return AttachDecision::NoAction;
+      }
       TRY_ATTACH(tryAttachObjectLength(obj, objId, id));
       TRY_ATTACH(tryAttachNative(obj, objId, id, receiverId));
       TRY_ATTACH(tryAttachModuleNamespace(obj, objId, id));
@@ -1228,8 +1233,8 @@ void GetPropIRGenerator::attachMegamorphicNativeSlot(ObjOperandId objId,
       cacheKind_ == CacheKind::GetPropSuper) {
     writer.megamorphicLoadSlotResult(objId, id);
   } else {
-    MOZ_ASSERT(cacheKind_ == CacheKind::GetElem ||
-               cacheKind_ == CacheKind::GetElemSuper);
+    MOZ_ASSERT(isElement());
+    guardKeyOfNoRecord(getElemKeyValueId());
     writer.megamorphicLoadSlotByValueResult(objId, getElemKeyValueId());
   }
 
@@ -1251,6 +1256,7 @@ void GetPropIRGenerator::attachMegamorphicNativeSlotPermissive(
     writer.megamorphicLoadSlotPermissiveResult(objId, id);
   } else {
     MOZ_ASSERT(cacheKind_ == CacheKind::GetElem);
+    guardKeyOfNoRecord(getElemKeyValueId());
     writer.megamorphicLoadSlotByValuePermissiveResult(objId,
                                                       getElemKeyValueId());
   }
@@ -1754,6 +1760,7 @@ AttachDecision GetPropIRGenerator::tryAttachScriptedProxy(
     if (cacheKind_ == CacheKind::GetProp) {
       writer.megamorphicLoadSlotResult(targetObjId, id);
     } else {
+      guardKeyOfNoRecord(getElemKeyValueId());
       writer.megamorphicLoadSlotByValueResult(targetObjId, getElemKeyValueId());
     }
   } else {
@@ -1774,6 +1781,7 @@ AttachDecision GetPropIRGenerator::tryAttachScriptedProxy(
                                         fnObjId, trapFn, id);
     } else {
       ValOperandId idId = getElemKeyValueId();
+      guardKeyOfNoRecord(idId);
       ValOperandId stringIdId = writer.idToStringOrSymbol(idId);
       writer.callScriptedProxyGetByValueResult(targetValId, objId, handlerObjId,
                                                stringIdId, fnObjId, trapFn);
@@ -1810,6 +1818,7 @@ AttachDecision GetPropIRGenerator::tryAttachGenericProxy(
     MOZ_ASSERT(cacheKind_ == CacheKind::GetElem);
     MOZ_ASSERT(mode_ == ICState::Mode::Megamorphic || isKeyOfTrap);
     MOZ_ASSERT(!isSuper());
+    guardKeyOfNoRecord(getElemKeyValueId());
     writer.proxyGetByValueResult(objId, getElemKeyValueId());
   }
 
@@ -3238,7 +3247,7 @@ AttachDecision GetPropIRGenerator::tryAttachGenericElement(
 
 AttachDecision GetPropIRGenerator::tryAttachProxyElement(HandleObject obj,
                                                          ObjOperandId objId) {
-  if (!obj->is<ProxyObject>()) {
+  if (!obj->is<ProxyObject>() || MayRecordInputLookup(idVal_)) {
     return AttachDecision::NoAction;
   }
 
@@ -3263,6 +3272,7 @@ AttachDecision GetPropIRGenerator::tryAttachProxyElement(HandleObject obj,
   // so we don't attach a new stub for every id.
   MOZ_ASSERT(cacheKind_ == CacheKind::GetElem);
   MOZ_ASSERT(!isSuper());
+  guardKeyOfNoRecord(getElemKeyValueId());
   writer.proxyGetByValueResult(objId, getElemKeyValueId());
 
   trackAttached("GetProp.ProxyElement");
@@ -3317,6 +3327,24 @@ void IRGenerator::emitIdGuard(ValOperandId valId, const Value& idVal, jsid id) {
   }
 }
 
+// Foxhound: a tainted string that page code looks up in an object, a Map or a
+// Set goes to the VM, which records it (vm/InputCompare.h).
+void IRGenerator::guardKeyOfNoRecord(ValOperandId keyId) {
+  if (InputLookupsEnabled()) {
+    writer.guardNotTaintedString(keyId);
+  }
+}
+
+void IRGenerator::emitLookupIdGuard(ValOperandId keyId, const Value& idVal,
+                                    jsid id) {
+  if (InputLookupsEnabled() && idVal.isString()) {
+    StringOperandId strId = writer.guardToString(keyId);
+    writer.guardSpecificUntaintedAtom(strId, id.toAtom());
+    return;
+  }
+  emitIdGuard(keyId, idVal, id);
+}
+
 void GetPropIRGenerator::maybeEmitIdGuard(jsid id) {
   if (cacheKind_ == CacheKind::GetProp ||
       cacheKind_ == CacheKind::GetPropSuper) {
@@ -3325,9 +3353,12 @@ void GetPropIRGenerator::maybeEmitIdGuard(jsid id) {
     return;
   }
 
-  MOZ_ASSERT(cacheKind_ == CacheKind::GetElem ||
-             cacheKind_ == CacheKind::GetElemSuper);
-  emitIdGuard(getElemKeyValueId(), idVal_, id);
+  MOZ_ASSERT(isElement());
+  if (val_.isObject()) {
+    emitLookupIdGuard(getElemKeyValueId(), idVal_, id);
+  } else {
+    emitIdGuard(getElemKeyValueId(), idVal_, id);
+  }
 }
 
 void SetPropIRGenerator::maybeEmitIdGuard(jsid id) {
@@ -4066,6 +4097,7 @@ AttachDecision HasPropIRGenerator::tryAttachSmallObjectVariableKey(
   writer.guardShape(objId, obj->shape());
   writer.guardNoDenseElements(objId);
   StringOperandId keyStrId = writer.guardToString(keyId);
+  guardKeyOfNoRecord(keyId);
   StringOperandId keyAtomId = writer.stringToAtom(keyStrId);
   writer.smallObjectVariableKeyHasOwnResult(keyAtomId, keyListObj,
                                             obj->shape());
@@ -4081,6 +4113,7 @@ AttachDecision HasPropIRGenerator::tryAttachMegamorphic(ObjOperandId objId,
     return AttachDecision::NoAction;
   }
 
+  guardKeyOfNoRecord(keyId);
   writer.megamorphicHasPropResult(objId, keyId, hasOwn);
   trackAttached("HasProp.Megamorphic");
   return AttachDecision::Attach;
@@ -4097,7 +4130,7 @@ AttachDecision HasPropIRGenerator::tryAttachNative(NativeObject* obj,
     return AttachDecision::NoAction;
   }
 
-  emitIdGuard(keyId, idVal_, key);
+  emitLookupIdGuard(keyId, idVal_, key);
   EmitReadSlotGuard(writer, obj, holder, objId);
   writer.loadBooleanResult(true);
 
@@ -4142,7 +4175,7 @@ AttachDecision HasPropIRGenerator::tryAttachSlotDoesNotExist(
     NativeObject* obj, ObjOperandId objId, jsid key, ValOperandId keyId) {
   bool hasOwn = (cacheKind_ == CacheKind::HasOwn);
 
-  emitIdGuard(keyId, idVal_, key);
+  emitLookupIdGuard(keyId, idVal_, key);
   if (hasOwn) {
     TestMatchingNativeReceiver(writer, obj, objId);
   } else {
@@ -4186,11 +4219,12 @@ AttachDecision HasPropIRGenerator::tryAttachProxyElement(HandleObject obj,
                                                          ValOperandId keyId) {
   bool hasOwn = (cacheKind_ == CacheKind::HasOwn);
 
-  if (!obj->is<ProxyObject>()) {
+  if (!obj->is<ProxyObject>() || MayRecordInputLookup(idVal_)) {
     return AttachDecision::NoAction;
   }
 
   writer.guardIsProxy(objId);
+  guardKeyOfNoRecord(keyId);
   writer.proxyHasPropResult(objId, keyId, hasOwn);
 
   trackAttached("HasProp.ProxyElement");
@@ -4235,6 +4269,10 @@ AttachDecision HasPropIRGenerator::tryAttachStub() {
   TRY_ATTACH(tryAttachTypedArray(obj, objId, keyId));
 
   if (nameOrSymbol) {
+    if (MayRecordInputLookup(idVal_)) {
+      trackAttached(IRGenerator::NotAttached);
+      return AttachDecision::NoAction;
+    }
     TRY_ATTACH(tryAttachNamedProp(obj, objId, id, keyId));
     TRY_ATTACH(tryAttachDoesNotExist(obj, objId, id, keyId));
 
@@ -10569,6 +10607,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
     return AttachDecision::NoAction;
   }
 
+  if (MayRecordInputLookup(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10603,6 +10645,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
       }
       case ValueType::String: {
         StringOperandId strId = writer.guardToString(argId);
+        guardKeyOfNoRecord(argId);
         writer.setHasStringResult(objId, strId);
         break;
       }
@@ -10632,10 +10675,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
         MOZ_CRASH("Unexpected type");
     }
   } else {
+    guardKeyOfNoRecord(argId);
     writer.setHasResult(objId, argId);
   }
 #else
   // The optimized versions require too many registers on x86.
+  guardKeyOfNoRecord(argId);
   writer.setHasResult(objId, argId);
 #endif
 
@@ -10746,6 +10791,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
     return AttachDecision::NoAction;
   }
 
+  if (MayRecordInputLookup(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10780,6 +10829,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
       }
       case ValueType::String: {
         StringOperandId strId = writer.guardToString(argId);
+        guardKeyOfNoRecord(argId);
         writer.mapHasStringResult(objId, strId);
         break;
       }
@@ -10809,10 +10859,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
         MOZ_CRASH("Unexpected type");
     }
   } else {
+    guardKeyOfNoRecord(argId);
     writer.mapHasResult(objId, argId);
   }
 #else
   // The optimized versions require too many registers on x86.
+  guardKeyOfNoRecord(argId);
   writer.mapHasResult(objId, argId);
 #endif
 
@@ -10834,6 +10886,10 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
 
   // Need a single argument.
   if (argsLength() != 1) {
+    return AttachDecision::NoAction;
+  }
+
+  if (MayRecordInputLookup(arg(0))) {
     return AttachDecision::NoAction;
   }
 
@@ -10871,6 +10927,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
       }
       case ValueType::String: {
         StringOperandId strId = writer.guardToString(argId);
+        guardKeyOfNoRecord(argId);
         writer.mapGetStringResult(objId, strId);
         break;
       }
@@ -10900,10 +10957,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
         MOZ_CRASH("Unexpected type");
     }
   } else {
+    guardKeyOfNoRecord(argId);
     writer.mapGetResult(objId, argId);
   }
 #else
   // The optimized versions require too many registers on x86.
+  guardKeyOfNoRecord(argId);
   writer.mapGetResult(objId, argId);
 #endif
 

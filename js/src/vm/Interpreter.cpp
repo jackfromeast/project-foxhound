@@ -2341,6 +2341,11 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
         if (!HasProperty(cx, obj, id, &found)) {
           goto error;
         }
+        HandleValue key = REGS.stackHandleAt(-2);
+        if (MayRecordInputLookup(key)) {
+          RecordInputLookup(cx, obj, key, mozilla::Some(found),
+                            InputLookupOp::In);
+        }
       }
       TRY_BRANCH_AFTER_COND(found, 2);
       REGS.sp--;

@@ -16,6 +16,7 @@
 #include "util/PortableMath.h"
 #include "vm/BigIntType.h"
 #include "vm/BytecodeUtil.h"  // JSDVG_SEARCH_STACK
+#include "vm/InputCompare.h"
 #include "vm/JSAtomUtils.h"   // AtomizeString
 #include "vm/Realm.h"
 #include "vm/StaticStrings.h"
@@ -175,6 +176,7 @@ inline bool HasOwnProperty(JSContext* cx, HandleValue val, HandleValue idValue,
     PropertyResult prop;
     if (obj->is<NativeObject>() &&
         (!InputObjectsEnabled() || !obj->hasFlag(ObjectFlag::IsInputObject)) &&
+        !MayRecordInputLookup(idValue) &&
         NativeLookupOwnProperty<NoGC>(cx, &obj->as<NativeObject>(), id,
                                       &prop)) {
       *result = prop.isFound();
@@ -195,7 +197,14 @@ inline bool HasOwnProperty(JSContext* cx, HandleValue val, HandleValue idValue,
   }
 
   // Step 3.
-  return HasOwnProperty(cx, obj, key, result);
+  if (!HasOwnProperty(cx, obj, key, result)) {
+    return false;
+  }
+  if (MayRecordInputLookup(idValue)) {
+    RecordInputLookup(cx, obj, idValue, mozilla::Some(*result),
+                      InputLookupOp::HasOwn);
+  }
+  return true;
 }
 
 inline bool GetIntrinsicOperation(JSContext* cx, HandleScript script,
@@ -355,7 +364,7 @@ static MOZ_ALWAYS_INLINE bool ToPropertyKeyOperation(JSContext* cx,
   }
 
   RootedValue primitive(cx, idval);
-  if (MOZ_UNLIKELY(InputObjectsEnabled())) {
+  if (MOZ_UNLIKELY(InputObjectsEnabled() || InputLookupsEnabled())) {
     if (primitive.isObject() &&
         !ToPrimitiveSlow(cx, JSTYPE_STRING, &primitive)) {
       return false;
@@ -427,6 +436,12 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
     }
   } while (false);
 
+  if (MayRecordInputLookup(key)) {
+    RecordInputLookup(
+        cx, obj, key,
+        res.isUndefined() ? mozilla::Nothing() : mozilla::Some(true),
+        InputLookupOp::GetElem);
+  }
   cx->debugOnlyCheck(res);
   return true;
 }

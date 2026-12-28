@@ -265,8 +265,11 @@ nsresult NS_GetURIWithNewRef(nsIURI* aInput, const nsACString& aRef,
   //
   // Note that aRef contains the hash, but ref doesn't, so need to account for
   // that in the equality check.
+  //
+  // Foxhound: an equal ref can have other taint.
   if (NS_FAILED(rv) || (!hasRef && aRef.IsEmpty()) ||
-      (!aRef.IsEmpty() && hasRef && Substring(aRef, 1) == ref)) {
+      (!aRef.IsEmpty() && hasRef && Substring(aRef, 1) == ref &&
+       !aRef.isTainted() && !ref.isTainted())) {
     nsCOMPtr<nsIURI> uri = aInput;
     uri.forget(aOutput);
     return NS_OK;

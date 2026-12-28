@@ -54,6 +54,13 @@ void MoveTaintOperationHere(nsACString &str, const char* name);
 nsresult MarkTaintSource(nsAString &str, const char* name);
 nsresult MarkTaintSource(nsACString &str, const char* name);
 
+// Foxhound: whether the same inputs are at the same places of two equal texts.
+// |aIgnoredSources| are bits of kValidAttackerSourceMask that count for none. A
+// write of an equal text takes the taint over only when they are not, so that a
+// text that is written again and again keeps one flow, which does not grow.
+bool HaveSameInputs(const StringTaint& aOne, const StringTaint& aOther,
+                    uint32_t aIgnoredSources = 0);
+
 // Foxhound: Add taint source information to the address of a page, which is
 // the text of uri. Who makes a link to a page chooses its path, query and
 // fragment, but not its origin. So the origin of page at the start of the

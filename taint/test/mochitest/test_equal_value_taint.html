@@ -1,0 +1,173 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a field and a store have the taint of the last value that was written, also when the values are equal</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("Counts what does not happen.");
+
+      const T = (value, source = "window.name") => String.tainted(value, source);
+
+      // The inputs of a text, with the source of each.
+      const inputs = str => Array.from(str.taint, ({begin, end, flow}) => {
+        const source = flow.find(({operation}) => ["window.name", "document.referrer"].includes(operation));
+        return source && `${str.slice(begin, end)}@${begin}:${source.operation}`;
+      }).filter(Boolean).join();
+
+      const settle = () => new Promise(resolve => { setTimeout(resolve, 100); });
+
+      function field(tag, attributes = {}, isInDocument = true) {
+        const element = Object.assign(document.createElement(tag), attributes);
+        if (isInDocument) {
+          document.body.append(element);
+          // A field that was laid out keeps its text in its editor.
+          element.getBoundingClientRect();
+          element.select();
+        }
+        return element;
+      }
+
+      const setValue = (element, value) => { element.value = value; };
+      const FIELDS = {
+        "a field": [() => field("input"), setValue],
+        "a text area": [() => field("textarea"), setValue],
+        "a password": [() => field("input", {type: "password"}), setValue],
+        "a hidden field": [() => field("input", {type: "hidden"}), setValue],
+        "a field that is not shown": [() => field("input", {style: "display: none"}), setValue],
+        "a text area that is not shown": [() => field("textarea", {style: "display: none"}), setValue],
+        "a field outside of the document": [() => field("input", {}, false), setValue],
+        "a text area outside of the document": [() => field("textarea", {}, false), setValue],
+        "setRangeText": [() => field("input"), (element, value) => element.setRangeText(value, 0, element.value.length)],
+      };
+
+      const ORDERS = [
+        ["an input after none", () => "abc", () => "a" + T("bc"), "bc@1:window.name"],
+        ["none after an input", () => "a" + T("bc"), () => "abc", ""],
+        ["an input at another place", () => T("a") + "bc", () => "a" + T("bc"), "bc@1:window.name"],
+        ["another input", () => T("abc"), () => T("abc", "document.referrer"), "abc@0:document.referrer"],
+        ["the same input", () => T("abc"), () => T("abc"), "abc@0:window.name"],
+      ];
+
+      add_task(async function test_fields() {
+        for (const [what, [make, write]] of Object.entries(FIELDS)) {
+          for (const [order, before, after, expected] of ORDERS) {
+            const element = make();
+            write(element, before());
+            write(element, after());
+            is(inputs(element.value), expected, `${what}: ${order}`);
+            element.style.display = "none";
+            document.body.getBoundingClientRect();
+            is(inputs(element.value), expected, `${what}, then hidden: ${order}`);
+            element.remove();
+          }
+        }
+      });
+
+      add_task(async function test_a_value_that_is_written_back() {
+        for (const [what, [make, write]] of Object.entries(FIELDS)) {
+          const element = make();
+          write(element, "a" + T("bc"));
+          const steps = () => Math.max(...Array.from(element.value.taint, ({flow}) => flow.length));
+          const before = steps();
+          for (let i = 0; i < 20; i++) {
+            write(element, element.value);
+          }
+          is(steps(), before, `${what}: the steps after 20 rounds`);
+          element.remove();
+        }
+      });
+
+      const STORES = {
+        "localStorage.setItem": [() => localStorage, (key, value) => localStorage.setItem(key, value)],
+        "a property of localStorage": [() => localStorage, (key, value) => { localStorage[key] = value; }],
+        "sessionStorage.setItem": [() => sessionStorage, (key, value) => sessionStorage.setItem(key, value)],
+        "a property of sessionStorage": [() => sessionStorage, (key, value) => { sessionStorage[key] = value; }],
+      };
+
+      add_task(async function test_stores() {
+        for (const [what, [store, write]] of Object.entries(STORES)) {
+          for (const [order, before, after, expected] of ORDERS) {
+            write("equal", before());
+            await settle();
+            write("equal", after());
+            is(inputs(store().getItem("equal")), expected, `${what}: ${order}`);
+            await settle();
+            is(inputs(store().getItem("equal")), expected, `${what}, later: ${order}`);
+            store().removeItem("equal");
+          }
+        }
+      });
+
+      // What a page sees of a field that gets the same value three times.
+      const EVENTS = ["beforeinput", "input", "change", "select", "selectionchange", "invalid", "focus", "blur", "scroll"];
+
+      async function whatIsSeen(make, write, values) {
+        const seen = [];
+        const element = make();
+        write(element, "abc");
+        const isShown = element.isConnected && element.type != "hidden";
+        if (isShown) {
+          element.focus();
+          element.setSelectionRange(1, 2, "backward");
+        }
+        await settle();
+        for (const event of EVENTS) {
+          element.addEventListener(event, () => seen.push(event));
+        }
+        new MutationObserver(records => seen.push(`${records.length} records`)).observe(element, {attributes: true, childList: true, subtree: true, characterData: true});
+        for (const value of values) {
+          write(element, value);
+          seen.push([element.value, element.defaultValue, element.selectionStart, element.selectionEnd, element.selectionDirection,
+                     element.matches(":user-valid"), document.activeElement == element, document.queryCommandEnabled("undo")].join());
+          await settle();
+        }
+        // The value of a field that was written does not follow its default.
+        element.defaultValue = "other";
+        seen.push(element.value);
+        element.blur();
+        await settle();
+        element.remove();
+        return seen.join(" ");
+      }
+
+      add_task(async function test_what_a_page_sees_of_a_field() {
+        for (const [what, [make, write]] of Object.entries(FIELDS)) {
+          const control = await whatIsSeen(make, write, ["abc", "abc"]);
+          is(await whatIsSeen(make, write, [T("abc"), "abc"]), control, `${what}: the page sees the same with an input and without`);
+        }
+      });
+
+      add_task(async function test_what_a_page_sees_of_a_store() {
+        const frame = document.createElement("iframe");
+        frame.src = "frame.html";
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.append(frame);
+        await loaded;
+        for (const [what, [store, write]] of Object.entries(STORES)) {
+          const events = [];
+          for (const values of [["abc", "abc", "abc"], ["abc", T("abc"), "abc"], [T("abc"), T("abc"), T("abc", "document.referrer")]]) {
+            const seen = [];
+            const note = ({key, oldValue, newValue}) => seen.push([key, oldValue, newValue].join());
+            frame.contentWindow.addEventListener("storage", note);
+            for (const value of values) {
+              write("equal", value);
+              await settle();
+            }
+            store().removeItem("equal");
+            await settle();
+            frame.contentWindow.removeEventListener("storage", note);
+            events.push(seen.join(" "));
+          }
+          is(events[0], "equal,,abc equal,abc,", `${what}: the events of a value that is written three times`);
+          is(events[1], events[0], `${what}: the same with an input after none`);
+          is(events[2], events[0], `${what}: the same with an input from the beginning`);
+        }
+        frame.remove();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

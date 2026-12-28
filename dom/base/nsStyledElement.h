@@ -47,6 +47,10 @@ class nsStyledElement : public nsStyledElementBase {
       mozilla::MutationClosureData& aData) override;
   virtual nsresult BindToTree(BindContext& aContext, nsINode& aParent) override;
 
+  // Foxhound: a property got a value that changed nothing. When it is equal,
+  // the style takes its inputs over, which no notice tells.
+  void TakeInputsOfEqualStyle(mozilla::MutationClosureData& aData);
+
   nsDOMCSSDeclaration* Style();
 
   mozilla::dom::StylePropertyMap* AttributeStyleMap();

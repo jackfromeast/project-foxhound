@@ -114,6 +114,12 @@ void nsStyledElement::InlineStyleDeclarationWillChange(
   //         Handling of mozAutoDocUpdate may require changes in that case.
 }
 
+static nsCString PropertyNameOf(const MutationClosureData& aData) {
+  return aData.mPropertyName
+             ? nsCString(*aData.mPropertyName)
+             : nsCString(nsCSSProps::GetStringValue(aData.mPropertyId));
+}
+
 // Foxhound: the taint of a style that a page has changed through its properties.
 static void AssignStyleTaint(nsStyledElement& aElement,
                              const MutationClosureData& aData,
@@ -123,27 +129,57 @@ static void AssignStyleTaint(nsStyledElement& aElement,
   if (!aData.mTaintedStyle && !(written && HasStyleTaint(written->Taint()))) {
     return;
   }
-  const StyleParsing parsing{aElement.GetURLDataForStyleAttr(),
-                             aElement.OwnerDoc()->GetCompatibilityMode()};
+  const StyleParsing parsing = StyleParsingOf(aElement);
   nsAutoString text;
   aStyle.ToString(text);
   if (aData.mCssText) {
     CopyStyleTaint(parsing, NS_ConvertUTF8toUTF16(*aData.mCssText), text);
   } else if (aData.mPropertyName ||
              aData.mPropertyId != eCSSProperty_UNKNOWN) {
-    const nsCString name =
-        aData.mPropertyName
-            ? nsCString(*aData.mPropertyName)
-            : nsCString(nsCSSProps::GetStringValue(aData.mPropertyId));
     const NS_ConvertUTF8toUTF16 value(written ? *written : ""_ns);
     StyleInputsOf(aElement).CopyTaint(
         parsing, aData.mTaintedStyle ? *aData.mTaintedStyle : EmptyString(),
-        name, value, text);
+        PropertyNameOf(aData), value, text);
   } else if (aData.mTaintedStyle) {
     // An animation that is committed does not tell which properties it wrote.
     CopyStyleTaint(parsing, *aData.mTaintedStyle, text);
   }
   aStyle.SetAtomTaint(text.Taint());
+}
+
+void nsStyledElement::TakeInputsOfEqualStyle(MutationClosureData& aData) {
+  const nsAttrValue* style = GetParsedAttr(nsGkAtoms::style);
+  if (!style || style->Type() != nsAttrValue::eCSSDeclaration) {
+    return;
+  }
+  const bool hasInput = HasStyleTaint(style->GetAtomTaint());
+  if (!hasInput && !HasStyleTaint(aData.mPropertyValue->Taint())) {
+    return;
+  }
+  const nsCString name = PropertyNameOf(aData);
+  nsAutoCString value;
+  style->GetCSSDeclarationValue()->GetPropertyValue(name, value);
+  if (value.IsEmpty()) {
+    return;
+  }
+  // A value that the parser refuses leaves the style as it is as well. An equal
+  // one is mostly written in another way than the style system keeps it.
+  const StyleParsing parsing = StyleParsingOf(*this);
+  if (*aData.mPropertyValue != value &&
+      KeptStyleValue(parsing, name, *aData.mPropertyValue) != value) {
+    return;
+  }
+  const NS_ConvertUTF8toUTF16 written(*aData.mPropertyValue);
+  NS_ConvertUTF8toUTF16 old(value);
+  if (hasInput) {
+    aData.mTaintedStyle.emplace();
+    style->ToString(*aData.mTaintedStyle);
+    StyleInputsOf(*this).CopyValueTaint(parsing, *aData.mTaintedStyle, name,
+                                        old);
+  }
+  if (!HaveSameInputs(written.Taint(), old.Taint())) {
+    AssignStyleTaint(*this, aData, const_cast<nsAttrValue&>(*style));
+  }
 }
 
 nsresult nsStyledElement::SetInlineStyleDeclaration(

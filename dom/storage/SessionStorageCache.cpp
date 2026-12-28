@@ -136,13 +136,13 @@ nsresult SessionStorageCache::SetItem(const nsAString& aKey,
   delta += static_cast<int64_t>(aValue.Length()) -
            static_cast<int64_t>(aOldValue.Length());
 
-  // Foxhound: if aValue and aOld are the same the taint will not be
-  // copied (the string comparison will be the same but taint is not compared).
-  // taint will be lost if trying to write a tainted string to a key which
-  // is not tainted.
   if (aValue == aOldValue &&
-      DOMStringIsNull(aValue) == DOMStringIsNull(aOldValue) &&
-      !aValue.isTainted()) {
+      DOMStringIsNull(aValue) == DOMStringIsNull(aOldValue)) {
+    // Foxhound: an equal value brings its taint, or has none any more. It is no
+    // change that a page is told of.
+    if (aValue.isTainted() || aOldValue.isTainted()) {
+      mDataSet.mKeys.InsertOrUpdate(aKey, nsString(aValue));
+    }
     return NS_SUCCESS_DOM_NO_OPERATION;
   }
 

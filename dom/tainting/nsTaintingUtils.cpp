@@ -669,6 +669,39 @@ nsresult MarkTaintSource(nsACString &str, const char* name)
   return NS_OK;
 }
 
+struct InputPart {
+  uint32_t mBegin;
+  uint32_t mEnd;
+  uint32_t mSources;
+  bool operator==(const InputPart&) const = default;
+};
+
+static nsTArray<InputPart> InputParts(const StringTaint& aTaint,
+                                      uint32_t aIgnoredSources) {
+  nsTArray<InputPart> parts;
+  for (const TaintRange& range : aTaint) {
+    const TaintNode* head = range.flow().head();
+    const uint32_t sources =
+        head ? head->attackerSourceMask() & ~aIgnoredSources : 0;
+    if (!sources) {
+      continue;
+    }
+    if (!parts.IsEmpty() && parts.LastElement().mEnd == range.begin() &&
+        parts.LastElement().mSources == sources) {
+      parts.LastElement().mEnd = range.end();
+    } else {
+      parts.AppendElement(InputPart{range.begin(), range.end(), sources});
+    }
+  }
+  return parts;
+}
+
+bool HaveSameInputs(const StringTaint& aOne, const StringTaint& aOther,
+                    uint32_t aIgnoredSources) {
+  return InputParts(aOne, aIgnoredSources) ==
+         InputParts(aOther, aIgnoredSources);
+}
+
 // The length of the origin that the text of uri begins with, when it is the
 // one of page, else 0. A page in a sandbox has the origin that it had without.
 static uint32_t OwnOriginLength(nsIURI* uri, nsIPrincipal* page) {

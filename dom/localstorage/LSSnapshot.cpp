@@ -340,12 +340,9 @@ nsresult LSSnapshot::SetItem(const nsAString& aKey, const nsAString& aValue,
 
   bool changed;
 
-  // Foxhound: if aValue and oldValue are the same the taint will not be
-  // copied (the string comparison will be the same but taint is not compared).
-  // taint will be lost if trying to write a tainted string to a key which
-  // is not tainted.
-  if (oldValue == aValue && oldValue.IsVoid() == aValue.IsVoid()
-      && !aValue.isTainted()) {
+  // Foxhound: GetItemInternal() has stored the value with its taint. An equal
+  // one is no change that a page is told of.
+  if (oldValue == aValue && oldValue.IsVoid() == aValue.IsVoid()) {
     changed = false;
   } else {
     changed = true;

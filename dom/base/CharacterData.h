@@ -122,6 +122,12 @@ class CharacterData : public nsIContent {
   }
   uint32_t TextLength() const final { return TextDataLength(); }
 
+  // Foxhound: |aText| is equal to the text of this node. Only the taint
+  // changes.
+  void TakeTaintOf(const nsAString& aText) {
+    mBuffer.AssignTaint(aText.Taint());
+  }
+
   // Foxhound: Wave 4 overlays reflection taint on network-parsed text.
   void OverlayTaint(uint32_t aBegin, uint32_t aEnd, const TaintFlow& aFlow) {
     mBuffer.Taint().overlay(aBegin, aEnd, aFlow);

@@ -227,7 +227,16 @@ void Location::SetHash(const nsACString& aHash, nsIPrincipal& aSubjectPrincipal,
   // location.hash on scroll. https://github.com/whatwg/html/issues/7386
   nsAutoCString newHash;
   aRv = uri->GetRef(newHash);
-  if (NS_WARN_IF(aRv.Failed()) || newHash == currentHash) {
+  if (NS_WARN_IF(aRv.Failed())) {
+    return;
+  }
+  if (newHash == currentHash) {
+    // Foxhound: the address takes the inputs over, without a navigation.
+    if (newHash.isTainted() || currentHash.isTainted()) {
+      if (RefPtr<nsDocShell> docShell = nsDocShell::Cast(GetDocShell())) {
+        docShell->TakeInputsOfEqualURI(uri);
+      }
+    }
     return;
   }
 

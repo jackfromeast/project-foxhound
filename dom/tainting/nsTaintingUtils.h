@@ -212,13 +212,15 @@ void MarkParsedTaintReported(nsINode& aParent);
 
 // Foxhound: bytes carry no taint, so text that becomes bytes (atob's binary
 // string, TextEncoder.encode) is remembered with its taint, and
-// TextDecoder.decode gives decoded text that taint when its input is, or lies
-// within, such remembered bytes. Main thread only, a few recent entries.
-void RememberTaintedBytes(mozilla::Span<const uint8_t> aBytes,
-                          const StringTaint& aTaint);
+// TextDecoder.decode gives decoded text the taint of its characters when at
+// least four bytes of its input are, or lie within, such remembered bytes. The
+// characters are known of UTF-8 and of the encodings of single bytes. Another
+// text is tainted as a whole. Main thread only, a few recent entries.
+void RememberTaintedUtf8(const nsACString& aText);
 void RememberTaintedBinaryString(const nsAString& aBinary);
-bool RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
-                        uint32_t aDecodedLength, StringTaint& aOut);
+SafeStringTaint RecallTaintedBytes(mozilla::Span<const uint8_t> aBytes,
+                                   const mozilla::Encoding& aEncoding,
+                                   bool aStream, uint32_t aDecodedLength);
 
 // Foxhound: an empty location.search can hold no taint, so a
 // URLSearchParams built from it would report no source. Location notes each

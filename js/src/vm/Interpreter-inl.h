@@ -12,6 +12,7 @@
 #include "builtin/Math.h"
 #include "builtin/Number.h"
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+#include "proxy/Proxy.h"
 #include "util/PortableMath.h"
 #include "vm/BigIntType.h"
 #include "vm/BytecodeUtil.h"  // JSDVG_SEARCH_STACK
@@ -381,6 +382,13 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
   MOZ_ASSERT_IF(op == JSOp::GetElem, obj == &receiver.toObject());
 
   do {
+    if (IsTaintedKeyOfTrap(obj, key)) {
+      if (!ProxyGetPropertyByTaintedKey(cx, obj, receiver, key, res)) {
+        return false;
+      }
+      break;
+    }
+
     uint32_t index;
     if (IsDefinitelyIndex(key, &index)) {
       if (GetElementNoGC(cx, obj, receiver, index, res.address())) {

@@ -655,20 +655,18 @@ static bool Unescape(StringBuilder& sb,
     k += 1;
     ni += 1;
 
-    // Foxhound: Build new taint ranges.
-    if (current != inTaint.end()) {
-      // Need to use <= and >= here since k can increase by more than 1 per iteration
-      // Note: if just the '%' of an escaped sequence is tainted, then this will still mark
-      // the resulting character as tainted.
-      if (k >= current->end()) {
+    // Foxhound: Build new taint ranges. k can pass the ends of several ranges
+    // in one escape, whose character then takes the first of them, also when
+    // only its '%' is tainted.
+    while (current != inTaint.end() && k >= current->end()) {
+      if (ti < ni) {
         outTaint->append(TaintRange(ti, ni, current->flow()));
-        current++;
+        ti = ni;
       }
-      if (current != inTaint.end()) {
-        if (k <= current->begin()) {
-          ti = ni;
-        }
-      }
+      current++;
+    }
+    if (current != inTaint.end() && k <= current->begin()) {
+      ti = ni;
     }
   }
 

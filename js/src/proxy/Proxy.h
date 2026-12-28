@@ -5,10 +5,13 @@
 #ifndef proxy_Proxy_h
 #define proxy_Proxy_h
 
+#include "js/Proxy.h"  // js::IsScriptedProxy
+
 #include "NamespaceImports.h"
 
 #include "js/Array.h"  // JS::IsArrayAnswer
 #include "js/Class.h"
+#include "vm/StringType.h"
 
 namespace js {
 
@@ -99,6 +102,17 @@ bool ProxyGetProperty(JSContext* cx, HandleObject proxy, HandleId id,
 
 bool ProxyGetPropertyByValue(JSContext* cx, HandleObject proxy,
                              HandleValue idVal, MutableHandleValue vp);
+
+// Foxhound: whether a read of |key| of |obj| runs a trap that is to get the
+// taint of the key, by ProxyGetPropertyByTaintedKey.
+inline bool IsTaintedKeyOfTrap(JSObject* obj, const JS::Value& key) {
+  return MOZ_UNLIKELY(key.isString() && key.toString()->isTainted()) &&
+         IsScriptedProxy(obj);
+}
+
+bool ProxyGetPropertyByTaintedKey(JSContext* cx, HandleObject proxy,
+                                  HandleValue receiver, HandleValue key,
+                                  MutableHandleValue vp);
 
 bool ProxySetProperty(JSContext* cx, HandleObject proxy, HandleId id,
                       HandleValue val, bool strict);

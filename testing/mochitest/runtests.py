@@ -4085,6 +4085,13 @@ toolbar#nav-bar {
                         mozinfo.info.get("socketprocess_e10s", False)
                     )
                 )
+                # Foxhound: each scheme has a browser of its own, and its main process
+                # begins this file anew. Under another name the leaks of the browser
+                # before it are read as well.
+                if os.path.exists(self.leak_report_file):
+                    name, extension = os.path.splitext(self.leak_report_file)
+                    os.rename(self.leak_report_file, f"{name}_before_{scheme}{extension}")
+
                 self.log.info(f"runtests.py | Running {scheme} tests: start.\n")
                 ret, _ = self.runApp(
                     testURL,

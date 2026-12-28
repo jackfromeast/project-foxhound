@@ -1,0 +1,26 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Fail an assertion when asked to</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The workflow of the browser with assertions turns this on, to see that a
+      // failed one fails the tests.
+      const isAsked = SpecialPowers.getBoolPref("tainting.test.failed_assertion", false);
+
+      add_task(async function test_a_range_that_ends_before_it_begins() {
+        const length = await SpecialPowers.spawn(window, [isAsked], shouldFail => {
+          const text = "abc#".slice(0, -1);
+          if (shouldFail) {
+            Cu.getJSTestingFunctions().setTaintRanges(text, [[2, 1]], String.tainted("x", "location.hash"));
+          }
+          return text.length;
+        });
+        is(length, 3, "the process runs on");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

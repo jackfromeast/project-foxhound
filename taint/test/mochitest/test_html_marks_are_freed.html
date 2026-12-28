@@ -1,0 +1,67 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that reading and parsing the HTML of marked texts keeps no memory</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Each task would keep about 50 MB if the marks of its texts were not freed.
+      const MOST_MB = 16;
+
+      async function heapMegabytes() {
+        await new Promise((resolve) => SpecialPowers.exactGC(resolve));
+        return SpecialPowers.Cc["@mozilla.org/memory-reporter-manager;1"]
+          .getService(SpecialPowers.Ci.nsIMemoryReporterManager).heapAllocated / 2 ** 20;
+      }
+
+      // The memory that is in use after many rounds and was not after a few.
+      async function keptMegabytes(rounds, work) {
+        const run = async (count) => {
+          for (let i = 0; i < count; i++) {
+            await work();
+          }
+        };
+        await run(rounds / 10);
+        const before = await heapMegabytes();
+        await run(rounds);
+        return await heapMegabytes() - before;
+      }
+
+      function boxOf(count, setValue) {
+        const box = document.createElement("div");
+        for (let i = 0; i < count; i++) {
+          setValue(box.appendChild(document.createElement("b")));
+        }
+        return box;
+      }
+
+      add_task(async function test_escaped_characters_of_texts() {
+        const box = boxOf(100, (element) => { element.textContent = String.tainted("&".repeat(50)); });
+        const kept = await keptMegabytes(200, () => box.innerHTML);
+        ok(kept < MOST_MB, `200 readings of 5,000 escaped characters keep ${kept} MB`);
+      });
+
+      add_task(async function test_attribute_values_kept_as_atoms() {
+        const box = boxOf(1000, (element) => { element.id = String.tainted("input"); });
+        const kept = await keptMegabytes(1000, () => box.innerHTML);
+        ok(kept < MOST_MB, `1,000 readings of 1,000 ids keep ${kept} MB`);
+      });
+
+      for (const [name, start, end] of [["texts", "<b>", "</b>"], ["comments", "<!--", "-->"]]) {
+        add_task(async function test_what_the_parser_of_a_document_adds() {
+          const text = Array.from({length: 2000}, () => String.tainted("ab")).join("");
+          const {contentDocument} = document.body.appendChild(document.createElement("iframe"));
+          const kept = await keptMegabytes(20, async () => {
+            contentDocument.open();
+            contentDocument.write((start + text + end).repeat(10));
+            contentDocument.close();
+            await new Promise((resolve) => setTimeout(resolve));
+          });
+          ok(kept < MOST_MB, `20 documents with ${name} of 20,000 marks keep ${kept} MB`);
+        });
+      }
+    </script>
+  </head>
+  <body></body>
+</html>

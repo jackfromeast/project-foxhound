@@ -203,16 +203,17 @@ bool IsReflectionPathValue(const nsACString& aValue, nsIURI* aRequest,
 
 }  // namespace
 
-void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
-                          nsTArray<net::ReflectionCandidate>& aOut) {
+uint32_t AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
+                              nsTArray<net::ReflectionCandidate>& aOut) {
   nsAutoCString path;
   if (!aURI || NS_FAILED(aURI->GetFilePath(path)) ||
       !StringBeginsWith(path, "/"_ns)) {
-    return;
+    return 0;
   }
   uint32_t max = std::min(aMax, kReflectionMaxPathCandidatesPerUrl);
   uint32_t minLength = ReflectionMinLength();
   uint32_t added = 0;
+  uint32_t leftOut = 0;
   uint32_t index = 0;
   nsAutoCString prevRaw;
   nsAutoCString prevDecoded;
@@ -226,8 +227,11 @@ void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
     }
     nsAutoCString decoded;
     DecodeComponent(raw, false, decoded);
-    if (added < max && !decoded.IsEmpty() &&
-        IsReflectionPathValue(decoded, aURI, minLength)) {
+    const bool isCandidate = !decoded.IsEmpty() &&
+                             IsReflectionPathValue(decoded, aURI, minLength);
+    if (isCandidate && added == max) {
+      leftOut++;
+    } else if (isCandidate) {
       nsAutoCString key;
       key.AppendPrintf("path:%u", index);
       nsAutoCString subToken;
@@ -243,6 +247,7 @@ void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
     KeepTail(prevDecoded);
     index++;
   }
+  return leftOut;
 }
 
 void ReflectionSubToken(const nsACString& aValue, nsACString& aOut) {
@@ -393,11 +398,11 @@ bool NestedJson(const nsACString& aValue, nsACString& aOut) {
 
 }  // namespace
 
-void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
-                           nsTArray<net::ReflectionCandidate>& aOut) {
+uint32_t AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
+                               nsTArray<net::ReflectionCandidate>& aOut) {
   nsAutoCString query;
   if (!aURI || NS_FAILED(aURI->GetQuery(query)) || query.IsEmpty()) {
-    return;
+    return 0;
   }
   nsTArray<std::pair<nsCString, nsCString>> pairs;
   ParseReflectionQuery(query, pairs);
@@ -405,9 +410,12 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
   uint32_t added = 0;
   uint32_t examined = std::min<uint32_t>(pairs.Length(),
                                          kReflectionMaxPairsPerUrl);
+  uint32_t leftOut = pairs.Length() - examined;
   for (uint32_t i = 0; i < examined; i++) {
     auto& [key, value] = pairs[i];
-    if (key.IsEmpty() || !IsReflectionCandidateValue(value, aURI, minLength)) {
+    const bool isTooLong = value.Length() > kReflectionMaxValueBytes;
+    if (key.IsEmpty() ||
+        (!isTooLong && !IsReflectionCandidateValue(value, aURI, minLength))) {
       continue;
     }
     bool duplicate = false;
@@ -417,8 +425,9 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
     if (duplicate) {
       continue;
     }
-    if (added == kReflectionMaxCandidatesPerUrl) {
-      return;
+    if (isTooLong || added == kReflectionMaxCandidatesPerUrl) {
+      leftOut++;
+      continue;
     }
     bool keyCut = NS_ConvertUTF8toUTF16(key).Length() > kReflectionKeyCut16;
     CutUTF8(key, kReflectionKeyCutBytes);
@@ -436,10 +445,11 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
     nsTArray<std::pair<nsCString, nsCString>> fields;
     JsonStringFields(json, fields);
     for (auto& [name, field] : fields) {
-      if (added == kReflectionMaxCandidatesPerUrl) {
-        return;
-      }
       if (!IsReflectionCandidateValue(field, aURI, minLength)) {
+        continue;
+      }
+      if (added == kReflectionMaxCandidatesPerUrl) {
+        leftOut++;
         continue;
       }
       nsAutoCString nestedKey(key);
@@ -455,6 +465,7 @@ void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
       added++;
     }
   }
+  return leftOut;
 }
 
 namespace {

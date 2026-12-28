@@ -978,40 +978,6 @@ static_assert(sizeof(TaintableString) == sizeof(StringTaint),
               "Class TaintableString must be binary compatible with a "
               "StringTaint instance.");
 
-/*
- * An iterable list of TaintFlows
- *
- * Simpler than the StringTaint, for cases where a vector of TaintFlows is
- * sufficient
- *
- */
-class TaintList {
- public:
-  // Constructs an empty instance without any taint flows.
-  explicit constexpr TaintList() : flows_(nullptr) {}
-
-  ~TaintList() { clear(); }
-
-  // Returns true if any characters are tainted.
-  bool hasTaint() const { return !!flows_; }
-
-  // Removes all taint information.
-  void clear();
-
-  // Appends a taint flow
-  TaintList& append(TaintFlow range);
-
-  // Iterate over the taint ranges.
-  std::vector<TaintFlow>::iterator begin();
-  std::vector<TaintFlow>::iterator end();
-  std::vector<TaintFlow>::const_iterator begin() const;
-  std::vector<TaintFlow>::const_iterator end() const;
-
- private:
-  // As with StringTaint, just keep a pointer to a vector to save overhead
-  std::vector<TaintFlow>* flows_;
-};
-
 // Set to true to enable various debug outputs regarding end2end tainting
 // throughout the engine.
 // #define DEBUG_E2E_TAINTING (TAINT_DEBUG)

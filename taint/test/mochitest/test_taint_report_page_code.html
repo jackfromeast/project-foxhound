@@ -1,0 +1,128 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a taint report runs no code of the page</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The event is made and sent in C++, so it calls nothing that the page
+      // has put in place of a method or getter. A flow that a listener makes is
+      // reported, but not within two reports (kMaxNestedTaintReports in
+      // jsapi.cpp), so that no listener can go on without an end.
+
+      // Replaces a method or getter by one that also writes its name into calls.
+      function watch(calls, target, key) {
+        const old = Object.getOwnPropertyDescriptor(target, key);
+        const watched = f => function (...args) {
+          calls.push(key);
+          return f.apply(this, args);
+        };
+        Object.defineProperty(target, key, old.value ? {...old, value: watched(old.value)} :
+          {...old, get: watched(old.get)});
+        return () => Object.defineProperty(target, key, old);
+      }
+
+      const WATCHED = [
+        [Date, "now"], [Document.prototype, "createEvent"], [Document.prototype, "referrer"],
+        [CustomEvent.prototype, "initCustomEvent"], [EventTarget.prototype, "dispatchEvent"],
+        [window, "parent"], [window, "CustomEvent"],
+      ];
+
+      function callsDuring(run) {
+        const calls = [];
+        const restore = WATCHED.map(([target, key]) => watch(calls, target, key));
+        try {
+          run();
+        } finally {
+          restore.forEach(undo => undo());
+        }
+        return calls;
+      }
+
+      add_task(function test_page_code() {
+        const element = document.createElement("p");
+        is(callsDuring(() => { element.innerHTML = "<b>x</b>"; }).join(), "", "no taint, no report");
+        const calls = callsDuring(() => { element.innerHTML = String.tainted("<b>x</b>"); });
+        for (const [, key] of WATCHED) {
+          is(calls.filter(call => call === key).length, 0, `a report does not call the page's ${key}`);
+        }
+      });
+
+      add_task(function test_page_values() {
+        const {now} = Date;
+        Date.now = () => 5;
+        let timestamp;
+        const listener = event => { timestamp = event.detail.timestamp; };
+        window.addEventListener("__taintreport", listener);
+        document.createElement("p").innerHTML = String.tainted("<b>x</b>");
+        window.removeEventListener("__taintreport", listener);
+        Date.now = now;
+        ok(timestamp > 5, "the time of a report is the browser's, not that of a replaced clock");
+      });
+
+      add_task(function test_report_inside_a_report() {
+        const seen = [];
+        let depth = 0;
+        const write = text => { document.createElement("p").innerHTML = String.tainted(text); };
+        const listener = event => {
+          depth++;
+          seen.push(`${depth} ${event.detail.str}`);
+          if (seen.length < 50) {
+            write("of the listener");
+          }
+          depth--;
+        };
+        window.addEventListener("__taintreport", listener);
+        write("one");
+        write("two");
+        window.removeEventListener("__taintreport", listener);
+        is(seen.join(), "1 one,2 of the listener,1 two,2 of the listener",
+           "a listener's own flow is reported once and does not go on");
+      });
+
+      add_task(async function test_report_inside_an_input_report() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        if (SpecialPowers.getBoolPref("tainting.input_report.enabled")) {
+          let reports = 0;
+          const listener = () => { reports++; };
+          window.addEventListener("__taintreport", listener);
+          const input = new Promise(resolve => {
+            window.addEventListener("__inputreport", () => {
+              document.createElement("p").innerHTML = String.tainted("<b>x</b>");
+              resolve();
+            }, {once: true});
+          });
+          is(typeof location.search, "string", "the page reads an input");
+          await input;
+          is(reports, 1, "a flow of a listener of an input report is reported");
+          window.removeEventListener("__taintreport", listener);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_worker() {
+        const code = `
+          const calls = [];
+          let reports = 0;
+          addEventListener("__taintreport", () => { reports++; });
+          const {dispatchEvent} = EventTarget.prototype;
+          EventTarget.prototype.dispatchEvent = function (event) {
+            calls.push("dispatchEvent");
+            return dispatchEvent.call(this, event);
+          };
+          Date.now = () => { calls.push("now"); return 5; };
+          CustomEvent = new Proxy(CustomEvent, {
+            construct(...args) { calls.push("CustomEvent"); return Reflect.construct(...args); },
+          });
+          eval(String.tainted("1"));
+          postMessage([reports, ...calls].join());`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const {data} = await new Promise(resolve => { worker.onmessage = resolve; });
+        is(data, "1", "a report in a worker calls nothing of the page");
+        worker.terminate();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

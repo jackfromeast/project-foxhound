@@ -1,0 +1,79 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that taint takes no room that a page can measure</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A structured clone also holds the flows of tainted strings
+      // (StructuredClone.cpp). They do not count for the size of a history
+      // state. Known failure: IndexedDB stores all of a clone, so there they
+      // take room.
+
+      const LIMIT = 100000;
+      const TEXTS = 1000;
+
+      const listOf = (text, length) => Array.from({length}, (_, i) => text.slice(0, 3) + i);
+
+      function errorOf(text, length = TEXTS) {
+        const list = {[text]: 1, list: listOf(text, length)};
+        try {
+          history.replaceState(list, "");
+          return "";
+        } catch (e) {
+          return e.name;
+        } finally {
+          history.replaceState(null, "");
+        }
+      }
+
+      add_task(async function test_history_state() {
+        await SpecialPowers.pushPrefEnv({set: [["browser.history.maxStateObjectSize", LIMIT]]});
+        is(errorOf("abcd"), "", "the state is below the limit");
+        is(errorOf(String.tainted("abcd")), "", "the same state with taint is below the limit too");
+        // The largest state that fits is the same with and without taint.
+        let [fits, fails] = [TEXTS, 20 * TEXTS];
+        while (fails - fits > 1) {
+          const middle = (fits + fails) >> 1;
+          if (errorOf("abcd", middle)) {
+            fails = middle;
+          } else {
+            fits = middle;
+          }
+        }
+        is(errorOf(String.tainted("abcd", "location.search"), fits), "", `${fits} texts with taint are below the limit`);
+        isnot(errorOf(String.tainted("abcd", "location.search"), fails), "", `${fails} texts with taint are above it`);
+        history.replaceState(listOf(String.tainted("abcd"), TEXTS), "");
+        is(history.state[7].taint.length, 1, "the state keeps its taint");
+        history.replaceState(null, "");
+      });
+
+      async function roomFor(text) {
+        const before = (await navigator.storage.estimate()).usage;
+        const name = `room ${text.taint.length}`;
+        await new Promise((resolve, reject) => {
+          const open = indexedDB.open(name);
+          open.onerror = reject;
+          open.onupgradeneeded = () => open.result.createObjectStore("lists");
+          open.onsuccess = () => {
+            const transaction = open.result.transaction("lists", "readwrite");
+            transaction.objectStore("lists").put(listOf(text, 20 * TEXTS), 1);
+            transaction.oncomplete = () => { open.result.close(); resolve(); };
+            transaction.onabort = reject;
+          };
+        });
+        const {usage} = await navigator.storage.estimate();
+        await new Promise(resolve => { indexedDB.deleteDatabase(name).onsuccess = resolve; });
+        return usage - before;
+      }
+
+      add_task(async function test_indexeddb() {
+        const plain = await roomFor("abcd");
+        ok(plain > 0, "the list takes room");
+        todo(await roomFor(String.tainted("abcd")) < 1.5 * plain, "the same list with taint takes as much");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

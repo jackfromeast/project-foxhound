@@ -68,9 +68,8 @@
         checkMessageTaint({copy: copy.object.valueOf(), original: s}, hops, `${what} String object`);
         checkMessageTaint({copy: copy.error.message, original: s}, hops, `${what} Error message`);
         ok(copy.self === copy, `${what}: cycle`);
-        let untainted = copy.list[1].taint;
-        ok(untainted.length === 1 && untainted[0].flow.length === hops &&
-           untainted[0].flow.every(op => op.operation === "MessageEvent"),
+        let steps = Array.from(copy.list[1].taint).flatMap(range => range.flow);
+        ok(steps.length === hops && steps.every(op => op.operation === "MessageEvent"),
            `${what}: an untainted string gets ${hops} MessageEvent source`);
       }
 
@@ -123,8 +122,8 @@
         });
         worker.terminate();
         URL.revokeObjectURL(url);
-        // One MessageEvent source from the worker, one from the page.
-        checkMessageValue(data, value, 2, "worker round trip");
+        // No MessageEvent source, neither in the worker nor for its answer.
+        checkMessageValue(data, value, 0, "worker round trip");
       });
 
       function request(r) {

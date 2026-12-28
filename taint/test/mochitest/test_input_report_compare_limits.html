@@ -1,0 +1,271 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check which needles a place that compares many inputs keeps, and that it counts the others</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("records arrive in a later task");
+
+      // One place that compares for the whole page.
+      const HELPER = `
+        const input = new URLSearchParams(location.search);
+        const isSame = (a, b) => a === b;
+        const isIn = (list, item) => list.includes(item);
+        const words = n => Array.from({length: n}, (_, i) => "word" + i);
+      `;
+
+      async function comparesOf(query, code, message) {
+        await setInputPrefs();
+        let state = await openInputFrame(query);
+        runInFrame(state, `{ ${HELPER} ${code} }`);
+        if (message) {
+          state.win.postMessage(message, "*");
+        }
+        await settle(message ? 100 : 0);
+        let records = findRecords(state, {kind: "compare"});
+        let {dropped} = state.events.at(-1);
+        let numbers = name => new Map(state.events.flatMap(d => d[name] ?? []));
+        let [otherKeys, otherInputs, otherValues] =
+          ["other_keys", "other_inputs", "other_values"].map(numbers);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+        return {
+          records,
+          dropped: dropped.compare_site_cap,
+          // The first record of each input that has more needles, and how often
+          // it was compared with these.
+          left: records.filter(r => otherKeys.has(r.seq)).map(r => `${r.excerpt} ${otherKeys.get(r.seq)}`).join(),
+          other: otherKeys.size,
+          // The first record of the inputs that a place does not tell apart.
+          leftInputs: records.filter(r => otherInputs.has(r.seq)).map(r => `${r.excerpt} ${otherInputs.get(r.seq)}`).join(),
+          // The comparisons whose further texts are counted in the way of a read. A
+          // read of the input has such counts of its own.
+          otherValues: records.filter(r => otherValues.has(r.seq)).length,
+        };
+      }
+
+      function has(records, key, excerpt, present) {
+        return records.some(r => r.key === key && r.excerpt === excerpt && r.present === present);
+      }
+
+      add_task(async function test_at_the_limit() {
+        let {records, dropped, other} = await comparesOf("?q=fxvalue",
+          `for (let word of words(32)) isSame(input.get("q"), word);`);
+        is(records.length, 32, "32 needles");
+        is(dropped, 0, "none is left out");
+        is(other, 0, "and none is counted for the place");
+      });
+
+      add_task(async function test_above_the_limit() {
+        let {records, dropped, left, other} = await comparesOf("?q=fxvalue", `
+          for (let word of words(33)) isSame(input.get("q"), word);
+          for (let i = 0; i < 5; i++) isSame(input.get("q"), "word32");
+        `);
+        is(records.length, 32, "32 needles");
+        ok(has(records, "word31", "fxvalue", false), "the first ones");
+        is(dropped, 6, "six comparisons are left out");
+        is(left, "fxvalue 6", "and counted for the place");
+        is(other, 1, "with one record");
+      });
+
+      add_task(async function test_match_at_a_full_place() {
+        let {records, dropped} = await comparesOf("?q=fxvalue", `
+          for (let word of words(40)) isSame(input.get("q"), word);
+          isSame(input.get("q"), ["fx", "value"].join(""));
+        `);
+        ok(has(records, "fxvalue", "fxvalue", true), "the needle that matched");
+        is(dropped, 8, "the others are left out");
+      });
+
+      // A place tells 32 matches of an input beyond its needles, so that it leaves
+      // room for others.
+      add_task(async function test_many_matches() {
+        const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let {records, dropped, left} = await comparesOf(`?q=${letters}`, `
+          const hasPart = (text, part) => text.includes(part);
+          for (let i = 0; i < 100; i++) hasPart(input.get("q"), "${letters}".slice(i % 50, i % 50 + 2 + (i >= 50)));
+          isSame(input.get("q"), "admin");
+        `);
+        is(records.filter(r => r.present).length, 64, "64 matches of one place");
+        ok(has(records, "admin", letters, false), "a constant at another place");
+        is(dropped, 100 - 64, "the others are left out");
+        is(left, `${letters} ${100 - 64}`, "and counted for the place");
+      });
+
+      // The same with a match for each of many inputs. 16 have their own needles,
+      // and the others share 32 and as many matches.
+      add_task(async function test_many_inputs_that_match() {
+        let {records, dropped, left, leftInputs} = await comparesOf("?q=fxvalue", `
+          for (let i = 0; i < 5000; i++) isSame(input.get("q") + i, "fxvalue" + i);
+          (() => input.get("q") === "admin")();
+        `);
+        is(records.filter(r => r.present).length, 16 + 64, "80 matches of one place");
+        ok(has(records, "admin", "fxvalue", false), "a constant at another place");
+        is(dropped, 5000 - 80, "the others are left out");
+        is(left, "", "none for an input that lost nothing");
+        is(leftInputs, `fxvalue16 ${5000 - 80}`, "but for the further ones, by their first record");
+      });
+
+      add_task(async function test_match_in_a_long_list() {
+        for (let [length, at] of [[120, 119], [400, 399]]) {
+          let {records} = await comparesOf("?q=fxvalue", `
+            let list = words(${length});
+            list[${at}] = ["fx", "value"].join("");
+            isIn(list, input.get("q"));
+          `);
+          is(records.length, 97, `${length} items: 96 of them and the one that matched`);
+          ok(has(records, "fxvalue", "fxvalue", true), `item ${at} matched`);
+        }
+      });
+
+      add_task(async function test_each_parameter_has_needles() {
+        let {records, left} = await comparesOf("?q=fxvalue&redirect=fxother", `
+          for (let word of words(40)) isSame(input.get("q"), word);
+          isSame(input.get("redirect"), "admin");
+          for (let [, value] of input) isSame(value, "iterated");
+        `);
+        ok(has(records, "admin", "fxother", false), "another parameter at the full place");
+        ok(has(records, "iterated", "fxother", false), "also one that a loop gave");
+        ok(!has(records, "iterated", "fxvalue", false), "the first one has its needles");
+        is(left, "fxvalue 9", "whose others are counted");
+      });
+
+      add_task(async function test_each_source_has_needles() {
+        let {records} = await comparesOf("?fxvalue", `
+          for (let word of words(40)) isSame(location.search.slice(1), word);
+          window.name = "fxvalue";
+          isSame(window.name, "admin");
+          isSame(window.name, "word0");
+        `);
+        ok(has(records, "admin", "fxvalue", false), "another source at the full place");
+        is(records.filter(r => r.key === "word0").map(r => r.taint_sources.join()).join(" "),
+           "location.search window.name", "the same text of another source is another value");
+      });
+
+      // One constant that a helper compares with seven parameters.
+      add_task(async function test_one_constant() {
+        let {records, otherValues} = await comparesOf(
+          "?a=fx1&b=fx2&c=fx3&d=fx4&e=fx5&f=fx6&redirect=fx7",
+          `for (let [, value] of input) isSame(value, "true");`);
+        is(records.map(r => r.excerpt).join(), "fx1,fx2,fx3,fx4,fx5,fx6,fx7", "a record for each");
+        is(otherValues, 0, "none is counted as another value of the first");
+      });
+
+      // Every way to an input, with two names each. The first one fills the place,
+      // and the second one still has needles there. Most of these ways leave no
+      // name in the flow.
+      const QUERY = "?q=fxone&redirect=fxtwo";
+      const WAYS = {
+        "get()": `[input.get("q"), input.get("redirect")]`,
+        "get() of an address": `["q", "redirect"].map(name => new URL(location.href).searchParams.get(name))`,
+        "getAll()": `[input.getAll("q")[0], input.getAll("redirect")[0]]`,
+        "a loop": `Array.from(input, ([, value]) => value)`,
+        "Object.fromEntries()": `Object.values(Object.fromEntries(input))`,
+        "a parser with split()": `location.search.slice(1).split("&").map(pair => pair.split("=")[1])`,
+        "a parser with a pattern": `["q", "redirect"].map(name => new RegExp(name + "=([^&]*)").exec(location.search)[1])`,
+        "a parser that decodes": `location.search.slice(1).split("&").map(pair => decodeURIComponent(pair.split("=")[1]))`,
+        "fields of JSON in a parameter": `Object.values(JSON.parse(new URLSearchParams("j=" + JSON.stringify({a: input.get("q"), b: input.get("redirect")})).get("j")))`,
+      };
+
+      async function checkTwoInputs(way, setup, two = ["fxone", "fxtwo"], message) {
+        let {records, left} = await comparesOf(QUERY, setup, message);
+        ok(has(records, "admin", two[1], false), `${way}: the second input at the full place`);
+        is(records.filter(r => r.excerpt === two[0]).length, 32, `${way}: the first one has 32 needles`);
+        is(left, `${two[0]} 8`, `${way}: and its others are counted`);
+      }
+
+      const COMPARE = `for (let word of words(40)) isSame(one, word); isSame(two, "admin");`;
+
+      add_task(async function test_each_way_to_a_parameter() {
+        for (let [way, code] of Object.entries(WAYS)) {
+          await checkTwoInputs(way, `const [one, two] = ${code}; ${COMPARE}`);
+        }
+      });
+
+      add_task(async function test_fields_of_a_message() {
+        for (let [way, data] of [["fields of a message", "data"], ["fields of a JSON text", "JSON.parse(data)"]]) {
+          let message = {type: "fxone", action: "fxtwo"};
+          await checkTwoInputs(way, `addEventListener("message", ({data}) => {
+            const {type: one, action: two} = ${data}; ${COMPARE} });`,
+            undefined, data === "data" ? message : JSON.stringify(message));
+        }
+      });
+
+      // The storage and cookies are the page's own. A cookie counts when a pref asks
+      // for it, and no record shows its text.
+      add_task(async function test_two_cookies() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_comparisons.cookies", true]]});
+        let {records, dropped} = await comparesOf("", `
+          document.cookie = "fxa=fxone";
+          document.cookie = "fxb=fxtwo";
+          const [one, two] = ["fxa", "fxb"].map(name => document.cookie.split(name + "=")[1].split(";")[0]);
+          document.cookie = "fxa=; max-age=0";
+          document.cookie = "fxb=; max-age=0";
+          ${COMPARE}`);
+        is(records.filter(r => r.key.startsWith("word")).length, 32, "the first cookie has 32 needles");
+        is(records.filter(r => r.key === "admin").length, 1, "the second cookie at the full place");
+        is(dropped, 8, "the others are counted");
+        ok(!JSON.stringify(records).includes("fxone"), "no record shows a cookie");
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Beside the 16 inputs that a place tells apart there is room for more, and
+      // what they lose is counted.
+      add_task(async function test_many_inputs() {
+        let names = Array.from({length: 60}, (_, i) => i);
+        let {records, dropped, left, leftInputs} = await comparesOf(`?${names.map(i => `p${i}=fxvalue${i}`).join("&")}`,
+          `for (let i = 0; i < 60; i++) isSame(input.get("p" + i), "word" + i);`);
+        is(records.length, 16 + 32, "16 inputs of their own, and 32 needles for the others");
+        is(dropped, 12, "the rest is left out");
+        is(left, "", "none is counted for an input that lost nothing");
+        is(leftInputs, "fxvalue16 12", "but for the further ones, by their first record");
+      });
+
+      // A scanner, a search box or a feed gives a place a new text at each call. The
+      // texts of its source take all 16 entries, and another source still has its
+      // own needles and matches.
+      add_task(async function test_another_source_behind_many_texts() {
+        let {records, leftInputs, otherValues} = await comparesOf("?redirect=fxother", `
+          for (let i = 0; i < 20; i++) {
+            window.name = "fxname" + i;
+            isSame(window.name, "true");
+          }
+          isSame(input.get("redirect"), "true");
+          isSame(input.get("redirect"), "fxother");
+        `);
+        is(records.length, 17 + 2, "17 texts of the first source, and both of the second");
+        ok(has(records, "true", "fxother", false), "a constant that the place has seen");
+        ok(has(records, "fxother", "fxother", true), "and one that matches");
+        is(leftInputs, "fxname16 3", "the count stands for the first source");
+        is(otherValues, 0, "and is not counted for the place as well");
+      });
+
+      add_task(async function test_another_source_behind_many_matches() {
+        let {records, leftInputs} = await comparesOf("?redirect=fxother", `
+          for (let i = 0; i < 100; i++) {
+            window.name = "fxname" + i;
+            isSame(window.name, "fxname" + i);
+          }
+          isSame(input.get("redirect"), "fxother");
+        `);
+        is(records.filter(r => r.present).length, 16 + 64 + 1, "80 matches of the first source");
+        ok(has(records, "fxother", "fxother", true), "and that of the second");
+        is(leftInputs, "fxname16 20", "the others are counted for the first source");
+      });
+
+      // An input that is looked for in a text of the storage or a cookie.
+      add_task(async function test_input_in_a_stored_text() {
+        let {records} = await comparesOf("?q=fxvalue", `
+          localStorage.fxseen = "one,two";
+          localStorage.fxseen.includes(input.get("q"));
+          localStorage.removeItem("fxseen");
+        `);
+        todo(records.length > 0, "a record of the search");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

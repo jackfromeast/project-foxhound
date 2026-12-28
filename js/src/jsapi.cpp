@@ -38,6 +38,7 @@
 #include "jstypes.h"
 
 #include "builtin/AtomicsObject.h"
+#include "builtin/Date.h"  // js::DateNow
 #include "builtin/Eval.h"
 #include "builtin/JSON.h"
 #include "builtin/MapObject.h"
@@ -67,7 +68,7 @@
 #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
 #include "js/friend/StackLimits.h"    // js::AutoCheckRecursionLimit
 #include "js/friend/TaintCanary.h"
-#include "js/friend/TaintInputReport.h"  // JS::TaintReportTargets
+#include "js/friend/TaintInputReport.h"  // JS::TaintReport
 #include "js/GlobalObject.h"
 #include "js/Initialization.h"
 #include "js/Interrupt.h"
@@ -5148,7 +5149,7 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
   TaintFlow source(op);
   uint32_t attackerMask =
       InputObjectsEnabled() && op.isSource() ? AttackerSourceBit(op.name()) : 0;
-  static constexpr size_t kMaxMarkedObjectsPerMessage = 256;
+  static constexpr size_t kMaxMarkedObjectsPerMessage = 1024;
   JS::RootedVector<JSObject*> toMark(cx);
   bool allocationFailed = false;
   {
@@ -5175,11 +5176,13 @@ JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
           allocationFailed = true;
           return false;
         }
-        if (isNew && attackerMask != 0 && IsMarkableInputObject(obj) &&
-            toMark.length() < kMaxMarkedObjectsPerMessage &&
-            !toMark.append(obj)) {
-          allocationFailed = true;
-          return false;
+        if (isNew && attackerMask != 0 && IsMarkableInputObject(obj)) {
+          if (toMark.length() >= kMaxMarkedObjectsPerMessage) {
+            obj->zone()->noteDroppedZoneMark();
+          } else if (!toMark.append(obj)) {
+            allocationFailed = true;
+            return false;
+          }
         }
       }
       return true;
@@ -5578,11 +5581,43 @@ static bool HoldsCanary(JSContext* cx, JS::HandleString str) {
                    mozilla::Span(linear->twoByteChars(nogc), linear->length()));
 }
 
+// Foxhound: A recorder of a worker cannot listen to the events of the worker.
+// It finds this function by the name of its script and stops at its end, where
+// |winfo| is the detail of a report (external/foxhound/patch-coverage.py in
+// foxtrot-cov).
+static bool ShowReportToDebugger(JSContext* cx, JS::HandleValue detail) {
+  const unsigned TAINT_REPORT_FUNCTION_SLOT = 5;
+  RootedObject global(cx, cx->global());
+  RootedValue report(cx,
+                     JS::GetReservedSlot(global, TAINT_REPORT_FUNCTION_SLOT));
+  if (report.isUndefined()) {
+    const char* argname = "winfo";
+    const char* funbody = "return winfo;\n";
+    CompileOptions options(cx);
+    options.setFile("taint_reporting.js");
+    JS::EnvironmentChain emptyChain(cx, JS::SupportUnscopables::No);
+    JSFunction* fun =
+        CompileFunctionUtf8(cx, emptyChain, options, "ReportTaintSink", 1,
+                            &argname, funbody, strlen(funbody));
+    if (!fun) {
+      return false;
+    }
+    report.setObject(*JS_GetFunctionObject(fun));
+    JS_SetReservedSlot(global, TAINT_REPORT_FUNCTION_SLOT, report);
+  }
+  RootedValue ignored(cx);
+  return JS_CallFunctionValue(cx, nullptr, report,
+                              JS::HandleValueArray(detail), &ignored);
+}
+
+// Foxhound: A flow that a listener of a report makes is reported too, but not
+// one within so many reports. A listener that writes into a sink for each
+// report would go on without an end.
+static constexpr uint32_t kMaxNestedTaintReports = 2;
+
 JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
 {
-  const unsigned TAINT_REPORT_FUNCTION_SLOT = 5;
-
   MOZ_ASSERT(!cx->isExceptionPending());
   if (!sink || !str) {
     return false;
@@ -5659,8 +5694,12 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   // DumpBacktrace(cx);
 
   // Report a warning to show up on the web console
-  JS_ReportWarningUTF8(cx, "Tainted flow from %s into %s!", sourceName.c_str(),
-                       sink);
+  bool tooDeep = cx->taintReportDispatchDepth >= kMaxNestedTaintReports;
+  JS_ReportWarningUTF8(cx, "Tainted flow from %s into %s!%s",
+                       sourceName.c_str(), sink,
+                       tooDeep ? " It sent no report, because a listener of a "
+                                 "report within a report made it."
+                               : "");
   if (cx->isExceptionPending()) {
     return dropReport();
   }
@@ -5673,167 +5712,26 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
   if (reportStr != str) {
     reportStr->taint().extend(sinkOperation);
   }
-
-  // Trigger a custom event that can be caught by an extension.
-  // Foxhound: the report and its parent copy are object literals with a null
-  // prototype, which define their fields, so a page's setters or values on
-  // Object.prototype can neither change nor drop a field.
-  // To simplify things, this part is implemented in JavaScript. Since we don't want to recompile
-  // this code everytime we detect a tainted flow, we store the compiled function into a reserved
-  // slot of the current global object.
-  RootedFunction report(cx);
-
-  JS::Rooted<JSObject*> global(cx, cx->global());
-
-  // Foxhound: while input reports are on, the report carries the document id
-  // and the sequence number its sink takes in the global's document, and goes
-  // to the own window (mode 1) or to the own and the parent window (mode 2).
-  // Mode 0 keeps the targets the report always had.
-  JS::TaintReportTargets targets;
-  int32_t mode = 0;
-  if (cx->inputReportCallbacks &&
-      cx->inputReportCallbacks->taintReportTargets &&
-      cx->inputReportCallbacks->taintReportTargets(cx, global, &targets)) {
-    mode = targets.toParent ? 2 : 1;
+  if (tooDeep) {
+    return false;
   }
 
-  RootedValue slot(cx, JS::GetReservedSlot(global, TAINT_REPORT_FUNCTION_SLOT));
-  if (slot.isUndefined()) {
-    // Need to compile.
-    const char* argnames[6] = {"str", "sink", "stack", "mode", "doc", "seq"};
-    const char* funbody =
-      "if (typeof window !== 'undefined' && typeof document !== 'undefined') {\n"
-      "    var t = window;\n"
-      "    if (mode === 0 && (location.protocol == 'javascript:' || location.protocol == 'data:' || location.protocol == 'about:')) {\n"
-      "        t = parent.window;\n"
-      "    }\n"
-      "    var pl;\n"
-      "    try {\n"
-      "        pl = parent.location.href;\n"
-      "    } catch (e) {\n"
-      "        pl = 'different origin';\n"
-      "    }\n"  
-      "    var timestamp = -1;\n"
-      "    try {\n"
-      "        timestamp = Date.now();\n"
-      "    } catch (e) {\n"
-      "        timestamp = -2;\n"
-      "    }\n"  
-      "    var e = document.createEvent('CustomEvent');\n"
-      "    var info = {\n"
-      "        __proto__: null,\n"
-      "        subframe: t !== window,\n"
-      "        loc: location.href,\n"
-      "        parentloc: pl,\n"
-      "        referrer: document.referrer,\n"
-      "        str: str,\n"
-      "        sink: sink,\n"
-      "        stack: stack,\n"
-      "        timestamp: timestamp\n"
-      "    }\n"
-      "    if (mode !== 0) {\n"
-      "        info = {\n"
-      "            __proto__: null,\n"
-      "            subframe: info.subframe,\n"
-      "            loc: info.loc,\n"
-      "            parentloc: pl,\n"
-      "            referrer: info.referrer,\n"
-      "            str: str,\n"
-      "            sink: sink,\n"
-      "            stack: stack,\n"
-      "            timestamp: timestamp,\n"
-      "            doc: doc,\n"
-      "            seq: seq\n"
-      "        }\n"
-      "    }\n"
-      "    e.initCustomEvent('__taintreport', true, false, info);\n"
-      "    t.dispatchEvent(e);\n"
-      "    if (mode === 2) {\n"
-      "        var copy = {\n"
-      "            __proto__: null,\n"
-      "            subframe: true,\n"
-      "            loc: info.loc,\n"
-      "            parentloc: pl,\n"
-      "            referrer: info.referrer,\n"
-      "            str: str,\n"
-      "            sink: sink,\n"
-      "            stack: stack,\n"
-      "            timestamp: timestamp,\n"
-      "            doc: doc,\n"
-      "            seq: seq\n"
-      "        }\n"
-      "        var pe = document.createEvent('CustomEvent');\n"
-      "        pe.initCustomEvent('__taintreport', true, false, copy);\n"
-      "        parent.window.dispatchEvent(pe);\n"
-      "    }\n"
-      "    return info;\n"
-      "} else if (typeof self !== 'undefined' && typeof CustomEvent === 'function') {\n"
-      "    var winfo = {\n"
-      "        __proto__: null,\n"
-      "        loc: typeof location !== 'undefined' ? location.href : '',\n"
-      "        str: str,\n"
-      "        sink: sink,\n"
-      "        stack: stack,\n"
-      "        timestamp: Date.now(),\n"
-      "        worker: true\n"
-      "    }\n"
-      "    self.dispatchEvent(new CustomEvent('__taintreport', {detail: winfo}));\n"
-      "    return winfo;\n"
-      "} else {\n"
-      "    return undefined;\n"
-      "}\n";
-    CompileOptions options(cx);
-    options.setFile("taint_reporting.js");
-
-    JS::EnvironmentChain emptyChain(cx, JS::SupportUnscopables::No);
-    report = CompileFunctionUtf8(cx, emptyChain,
-                                 options, "ReportTaintSink", 6,
-                                 argnames, funbody, strlen(funbody));
-    if (!report) {
+  RootedValue detail(cx);
+  if (cx->inputReportCallbacks && cx->inputReportCallbacks->reportTaint) {
+    RootedObject stack(cx);
+    if (!JS::CaptureCurrentStack(cx, &stack,
+                                 JS::StackCapture(JS::AllFrames()))) {
       return dropReport();
     }
-
-    // Store the compiled function into the current global object.
-    JS_SetReservedSlot(global, TAINT_REPORT_FUNCTION_SLOT, ObjectValue(*report));
-  } else {
-    report = JS_ValueToFunction(cx, slot);
-  }
-
-  RootedObject stack(cx);
-  if (!JS::CaptureCurrentStack(cx, &stack,
-                               JS::StackCapture(JS::AllFrames()))) {
-    return dropReport();
-  }
-
-  JS::RootedValueArray<6> arguments(cx);
-  arguments[0].setString(reportStr);
-  JSString* sinkName = NewStringCopyZ<CanGC>(cx, sink);
-  if (!sinkName) {
-    return dropReport();
-  }
-  arguments[1].setString(sinkName);
-  if (stack) {
-    arguments[2].setObject(*stack);
-  } else {
-    arguments[2].setUndefined();
-  }
-  arguments[3].setInt32(mode);
-  if (mode != 0) {
-    JS::Rooted<JS::Value> doc(cx, JS::NumberValue(targets.doc));
-    JSString* docString = JS::ToString(cx, doc);
-    if (!docString) {
-      return dropReport();
-    }
-    arguments[4].setString(docString);
-  }
-  arguments[5].setDouble(targets.seq);
-
-  RootedValue retVal(cx);
-  {
     JS::AutoTaintReportDispatch dispatching(cx);
-    // Foxhound: a report that fails, such as a dispatch on a cross-origin
-    // parent window, must never throw into the page.
-    if (!JS_CallFunction(cx, nullptr, report, arguments, &retVal)) {
+    if (!cx->inputReportCallbacks->reportTaint(
+            cx, {reportStr, sink, stack, js::DateNow(cx).toDouble()},
+            &detail)) {
+      JS_ClearPendingException(cx);
+      detail.setUndefined();
+    }
+    if (detail.isObject() && !cx->runtime()->isMainRuntime() &&
+        cx->realm()->isDebuggee() && !ShowReportToDebugger(cx, detail)) {
       JS_ClearPendingException(cx);
     }
   }
@@ -5841,15 +5739,15 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 
 // Enable this with ac_add_options --enable-taintspew
 #if defined(JS_TAINTSPEW)
-  WriteTaintToFile(cx, reportStr, retVal);
+  WriteTaintToFile(cx, reportStr, detail);
 #endif
 
 // Enable with ac_add_options --enable-jitspew
 #if defined (JS_JITSPEW)
-  MaybeSpewStringTaint(cx, reportStr, retVal);
+  MaybeSpewStringTaint(cx, reportStr, detail);
 #endif
 
-  return retVal.isObject();
+  return detail.isObject();
 }
 
 bool JS::IsWasmModuleObject(HandleObject obj) {

@@ -401,6 +401,7 @@ struct SCOutput {
   void extractBuffer(JSStructuredCloneData* data) { *data = std::move(buf); }
 
   uint64_t tell() const { return buf.Size(); }
+  void noteTaintSince(uint64_t start) { buf.NoteTaintSince(start); }
   uint64_t count() const { return buf.Size() / sizeof(uint64_t); }
   Iter iter() { return Iter(buf); }
 
@@ -1563,6 +1564,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
     return true;
   }
 
+  const uint64_t start = out.tell();
   if (!out.writePair(SCTAG_STRING_TAINT, uint32_t(ranges.length() / 2)) ||
       !out.write(newNodes.length())) {
     return false;
@@ -1580,6 +1582,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(JSString* str) {
       return false;
     }
   }
+  out.noteTaintSince(start);
   return true;
 }
 
@@ -1971,14 +1974,18 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
     return true;
   }
   taintCost += kTaintNodeCost;
-  return out.writePair(SCTAG_INPUT_OBJECT_MARK,
-                       meta->hasInputKey ? mask | kMarkHasInputKey : mask);
+  const uint64_t start = out.tell();
+  if (!out.writePair(SCTAG_INPUT_OBJECT_MARK,
+                     meta->hasInputKey ? mask | kMarkHasInputKey : mask)) {
+    return false;
+  }
+  out.noteTaintSince(start);
+  return true;
 }
 
 static bool TaintIndexedDBCollectionKeys(JSContext* cx,
                                          MutableHandle<GCVector<Value>> entries,
-                                         size_t stride, const TaintFlow& flow,
-                                         const char* opName) {
+                                         size_t stride, const TaintFlow& flow) {
   for (size_t i = 0; i < entries.length(); i += stride) {
     Value entry = entries[i];
     if (entry.isString() && entry.toString()->length() > 0 &&
@@ -1987,7 +1994,7 @@ static bool TaintIndexedDBCollectionKeys(JSContext* cx,
       if (!key) {
         return false;
       }
-      JSLinearString* copy = CloneAndTaintKey(cx, key, flow, opName);
+      JSLinearString* copy = CloneAndTaintKey(cx, key, flow);
       if (!copy) {
         return false;
       }
@@ -2087,7 +2094,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow);
+      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Map.entries");
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->getKeysAndValuesInterleaved(&newEntries)) {
@@ -2098,8 +2105,7 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
     return false;
   }
   if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow,
-                                    "Map.entries")) {
+      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow)) {
     return false;
   }
 
@@ -2134,7 +2140,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
     MOZ_ASSERT(unwrapped);
     if (forIndexedDB && InputObjectsEnabled() &&
         unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow);
+      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Set.values");
     }
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->keys(&keys)) {
@@ -2145,8 +2151,7 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
     return false;
   }
   if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow,
-                                    "Set.values")) {
+      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow)) {
     return false;
   }
 

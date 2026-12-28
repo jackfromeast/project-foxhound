@@ -192,10 +192,8 @@ function silentTest() {
   const decoy = attacker("fxdecoy");
   function isEmpty(k) { return k === ""; }
   function samePointer(k) { return k === k; }
-  function bothInputs(k, other) { return k === other; }
   assertSilent(warm(isEmpty, decoy), "empty needle");
   assertSilent(warm(samePointer, decoy), "same string");
-  assertSilent(warm(bothInputs, decoy, attacker("other")), "both inputs");
   assertSilent(warm(strictEq, String.tainted("fxdecoy", "document.cookie")),
                "cookie");
   assertSilent(warm(strictEq, String.tainted("fxdecoy",
@@ -208,9 +206,10 @@ function silentTest() {
 
 function cookieInNeedleTest() {
   function compareCookie(k, c) { return k === c; }
-  assertSilent(warm(compareCookie, attacker("csrf"),
-                    String.tainted("csrf", "document.cookie")),
-               "a cookie needle never becomes a key");
+  assertEveryCall(warm(compareCookie, attacker("csrf"),
+                       String.tainted("csrf", "document.cookie")),
+                  {source: "string", operation: "StrictEq", key: null,
+                   present: true}, "a cookie needle never becomes a key");
 }
 
 function mixedTaintTest() {

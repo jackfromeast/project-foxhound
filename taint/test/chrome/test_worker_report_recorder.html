@@ -1,0 +1,84 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a worker's debugger can take the taint reports of the worker</title>
+    <script src="chrome://mochikit/content/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="chrome://mochikit/content/tests/SimpleTest/test.css"/>
+    <script>
+      // The recorder of foxtrot-cov takes the flows of a worker by a stop in
+      // the function ReportTaintSink of taint_reporting.js (jsapi.cpp). Without
+      // this test nobody would see that it gets none any more.
+
+      const wdm = Cc["@mozilla.org/dom/workers/workerdebuggermanager;1"]
+        .getService(Ci.nsIWorkerDebuggerManager);
+      const DEBUGGER_URL =
+        "chrome://mochitests/content/chrome/taint/test/chrome/worker_report_recorder.js";
+
+      // The page has replaced what a report could call.
+      const WORKER = `
+        const calls = [];
+        const {dispatchEvent} = EventTarget.prototype;
+        EventTarget.prototype.dispatchEvent = function (event) {
+          calls.push("dispatchEvent");
+          return dispatchEvent.call(this, event);
+        };
+        Date.now = () => { calls.push("now"); return 5; };
+        onmessage = () => {
+          for (let i = 0; i < 3; i++) {
+            eval(String.tainted("1 + " + i, "location.search"));
+          }
+          new Function(String.tainted("return 1", "window.name"));
+          postMessage(calls.join());
+        };`;
+
+      add_task(async function test_reports_of_a_worker() {
+        const messages = [];
+        const ready = new Promise(resolve => {
+          wdm.addListener({
+            onRegister(dbg) {
+              wdm.removeListener(this);
+              dbg.addListener({
+                onMessage(message) {
+                  if (message === "ready") {
+                    resolve();
+                  } else {
+                    messages.push(JSON.parse(message).join());
+                  }
+                },
+              });
+              dbg.initialize(DEBUGGER_URL);
+            },
+          });
+        });
+
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "data:text/html,<body>worker owner</body>";
+        document.body.appendChild(frame);
+        await loaded;
+        const script = frame.contentDocument.createElement("script");
+        script.textContent = `
+          window.fxWorker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(WORKER)}])));
+          window.fxCalls = new Promise(resolve => { fxWorker.onmessage = e => resolve(e.data); });`;
+        frame.contentDocument.body.appendChild(script);
+        await ready;
+
+        const win = frame.contentWindow.wrappedJSObject;
+        win.fxWorker.postMessage("go");
+        is(await win.fxCalls, "", "the reports call nothing of the worker's code");
+        await new Promise(resolve => setTimeout(resolve, 300));
+        is(messages.join("\n"), [
+          "eval,1 + 0,location.search,blob:",
+          "eval,1 + 1,location.search,blob:",
+          "eval,1 + 2,location.search,blob:",
+          "Function.ctor,return 1,window.name,blob:",
+        ].join("\n"), "the debugger takes every report");
+        win.fxWorker.terminate();
+        frame.remove();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

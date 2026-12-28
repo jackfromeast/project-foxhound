@@ -47,7 +47,7 @@ the sink is called from:
 
 1. a script the debugger introduced, such as Playwright's init scripts and
    `page.evaluate`, so a harness that seeds canaries does not report them;
-2. `taint_reporting.js`, or while a report is being dispatched;
+2. a listener, while a report is being dispatched;
 3. privileged code: the system principal, on the realm the sink runs in or
    on the calling frame's realm. Expanded principals and sandboxes, such as
    WebExtension and webcompat content scripts, are not excluded;

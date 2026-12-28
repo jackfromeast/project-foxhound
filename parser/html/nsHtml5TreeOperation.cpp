@@ -1188,7 +1188,7 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
       nsIContent* parent = *aOperation.mParent;
       char16_t* buffer = aOperation.mBuffer;
       uint32_t length = aOperation.mLength;
-      const StringTaint taint = aOperation.mTaint;
+      const StringTaint& taint = aOperation.mTaint;
       return AppendText(buffer, length, taint, parent, mBuilder);
     }
 
@@ -1197,7 +1197,7 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
       char16_t* buffer = aOperation.mBuffer;
       uint32_t length = aOperation.mLength;
       nsIContent* table = *aOperation.mTable;
-      const StringTaint taint = aOperation.mTaint;
+      const StringTaint& taint = aOperation.mTaint;
       return FosterParentText(stackParent, buffer, length, taint, table, mBuilder);
     }
 
@@ -1205,14 +1205,14 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
       nsIContent* parent = *aOperation.mParent;
       char16_t* buffer = aOperation.mBuffer;
       uint32_t length = aOperation.mLength;
-      const StringTaint taint = aOperation.mTaint;
+      const StringTaint& taint = aOperation.mTaint;
       return AppendComment(parent, buffer, length, taint, mBuilder);
     }
 
     nsresult operator()(const opAppendCommentToDocument& aOperation) {
       char16_t* buffer = aOperation.mBuffer;
       int32_t length = aOperation.mLength;
-      const StringTaint taint = aOperation.mTaint;
+      const StringTaint& taint = aOperation.mTaint;
       return AppendCommentToDocument(buffer, length, taint, mBuilder);
     }
 

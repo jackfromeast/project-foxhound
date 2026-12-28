@@ -37,6 +37,16 @@ const char* MessageChannelOf(EventTarget* aTarget) {
   return wrapper ? JS::GetClass(wrapper)->name : "unknown";
 }
 
+// Foxhound: whether the message went between a page and a dedicated worker that
+// it started. Nobody else can send there, so the data only keeps the taint that
+// it has.
+bool IsBetweenPageAndWorker(const MessageEvent& aEvent) {
+  const char* channel = MessageChannelOf(aEvent.GetTarget());
+  return aEvent.IsTrusted() &&
+         (strcmp(channel, "Worker") == 0 ||
+          strcmp(channel, "DedicatedWorkerGlobalScope") == 0);
+}
+
 const char* ValueTagOf(const JS::Value& aValue) {
   if (aValue.isObject()) {
     return "[object]";
@@ -56,8 +66,9 @@ const char* ValueTagOf(const JS::Value& aValue) {
   return nullptr;
 }
 
+// |aIsMarked| says whether the data was marked as a MessageEvent source.
 void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
-                    JS::Handle<JS::Value> aData) {
+                    JS::Handle<JS::Value> aData, bool aIsMarked) {
   nsTArray<nsCString> sources;
   bool present = !aData.isNullOrUndefined();
   nsAutoJSString data;
@@ -67,9 +78,7 @@ void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
       return;
     }
     CollectAttackerSources(data.Taint(), sources);
-  } else if (present && IsTaintSourceActive("MessageEvent")) {
-    // Message data is an attacker source as a whole, whether or not this
-    // read was the one that marked its strings.
+  } else if (present && aIsMarked) {
     sources.AppendElement("MessageEvent"_ns);
   }
   aEvent.ReportRead("data", present, aData.isString() ? &data : nullptr,
@@ -139,9 +148,23 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
   // sees the same flows and a page reading event.data in a loop does not walk
   // the data each time. A read that is no source, by privileged script or
   // while the source is off, leaves the marking to the next read.
-  if (!mDataTaintMarked && IsTaintSourceActive("MessageEvent")) {
-    mDataTaintMarked = true;
+  if (!mDataTaintMarked && IsTaintSourceActive("MessageEvent") &&
+      !IsBetweenPageAndWorker(*this)) {
     JS::Rooted<JS::Value> data(aCx, mData);
+    // The text of an event that a script made is still in the hands of that
+    // script, where it is no message. The event gets a copy to mark.
+    if (!IsTrusted() && data.isString()) {
+      JS::Rooted<JSString*> text(aCx, data.toString());
+      JSString* copy =
+          JS_NewDependentString(aCx, text, 0, JS_GetStringLength(text));
+      if (!copy) {
+        aRv.NoteJSContextException(aCx);
+        return;
+      }
+      data.setString(copy);
+      mData = data;
+    }
+    mDataTaintMarked = true;
     MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
   }
 
@@ -153,7 +176,7 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
   }
 
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
-    ReportDataRead(*this, aCx, aData);
+    ReportDataRead(*this, aCx, aData, mDataTaintMarked);
   }
 }
 

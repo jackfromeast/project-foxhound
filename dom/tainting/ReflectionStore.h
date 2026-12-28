@@ -10,6 +10,7 @@
 #include "mozilla/OriginAttributes.h"
 #include "mozilla/TimeStamp.h"
 #include "mozilla/UniquePtr.h"
+#include "mozilla/dom/ReflectionCandidates.h"
 #include "nsClassHashtable.h"
 #include "nsIObserver.h"
 #include "nsString.h"
@@ -35,9 +36,12 @@ class ReflectionStore final : public nsIObserver,
   NS_DECL_NSIOBSERVER
 
   static constexpr uint32_t kMaxBuckets = 256;
-  static constexpr uint32_t kMaxEntriesPerBucket = 128;
-  static constexpr size_t kMaxBytesPerBucket = 256 * 1024;
-  static constexpr uint32_t kMaxNavigationValues = 256;
+  // Room for the values of four full URLs.
+  static constexpr uint32_t kMaxEntriesPerBucket =
+      4 * kReflectionMaxCandidatesPerUrl;
+  static constexpr size_t kMaxBytesPerBucket = 1024 * 1024;
+  static constexpr uint32_t kMaxNavigationValues =
+      8 * kReflectionMaxCandidatesPerUrl;
   static constexpr uint32_t kMaxNavigationSets = 64;
 
   // Null off the main thread and late in shutdown.

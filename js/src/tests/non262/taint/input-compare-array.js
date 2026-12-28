@@ -108,13 +108,23 @@ function slowPathTest() {
                 "indexOf", [["back", false], ["next", true]], "array-like");
 }
 
+// The searched item is the input of the record, and the element the other one,
+// which is no key because no text of the page is compared.
+function twoInputsTest() {
+  const inputs = ["back", "next", "last"].map(attacker);
+  const recs = records(k => inputs.includes(k), attacker("next"));
+  assertPerCall(recs, "includes", [[null, false], [null, true]], "two inputs");
+  for (let i = 0; i < recs.length; i++) {
+    assertEq(recs[i].value, "next", "the searched item");
+    assertEq(recs[i].otherValue, inputs[i % 2], "the element");
+    assertEq(String(recs[i].otherSources), "location.search", "its source");
+  }
+}
+
 function silentTest() {
   assertPerCall(records(navIncludes, "next"), "includes", [], "untainted");
   assertPerCall(records(navIncludes, String.tainted("next", "document.cookie")),
                 "includes", [], "cookie");
-  const inputs = [attacker("next")];
-  assertPerCall(records(k => inputs.includes(k), attacker("next")),
-                "includes", [], "input against input");
   assertPerCall(records(k => [1, 2].includes(k), 1), "includes", [],
                 "numbers");
 }
@@ -126,6 +136,7 @@ if (typeof setInputComparisonsEnabled === "function") {
     taintedArrayTest();
     holesTest();
     slowPathTest();
+    twoInputsTest();
     silentTest();
   } finally {
     setInputRecording(false);

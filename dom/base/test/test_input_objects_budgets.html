@@ -37,11 +37,19 @@ add_task(async function test_input_object_budgets() {
       "zone_mark_cap", "compare_site_cap", "lookup_site_cap", "lookup_budget",
       "oom", "no_window"];
     SimpleTest.isDeeply(Object.keys(dropped).sort(), expectedKeys.sort(),
-                        "all fourteen drop reasons appear on the wire");
+                        "all fourteen drop reasons that each event has appear on the wire");
     for (const key of expectedKeys) {
       is(typeof dropped[key], "number", `${key} is a numeric counter`);
     }
     ok(dropped.object_repeat > 0, "per-object repeat cap is reported");
+    // A page that hears messages gets an event for each, so what is seldom there
+    // is only in the events that need it.
+    for (const name of ["compared_inputs", "other_keys", "other_inputs"]) {
+      ok(batches.every(batch => !(name in batch)), `no event has an empty ${name}`);
+    }
+    for (const name of ["reflection_values", "compared_inputs_budget"]) {
+      ok(batches.every(batch => !(name in batch.dropped)), `no event has a ${name} of 0`);
+    }
 
     const objects = [];
     for (let i = 0; i < 4200; i++) {

@@ -1,0 +1,54 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a tainted module script means the same as an untainted one</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The parser compares the names of exports and of import attributes by
+      // the identity of their atoms, and a tainted literal has an atom of its
+      // own. The shell has no modules with taint, see also
+      // js/src/tests/non262/taint/tainted-code-directives.js.
+
+      const JSON_MODULE = `"data:application/json,[7]"`;
+      const MODULE = `"data:text/javascript,export default 8; export const length = 9;"`;
+
+      // Codes with what they hand to |answer|, or a part of the message of their
+      // error.
+      const CODES = [
+        [`import data from ${JSON_MODULE} with {"type": "json"}; answer(data[0]);`, "7"],
+        [`import {"default" as d, "length" as l} from ${MODULE}; answer([d, l]);`, "8,9"],
+        [`const a = 1; export {a as length, a as "length"}; answer();`, "duplicate export name"],
+        [`const a = 1; export {a as "x", a as x}; answer();`, "duplicate export name"],
+        [`export * as length from ${MODULE}; export * as "length" from ${MODULE}; answer();`, "duplicate export name"],
+        [`import data from ${JSON_MODULE} with {type: "json", "type": "json"}; answer();`, "duplicate"],
+      ];
+
+      async function outcome(code) {
+        const {onerror} = window;
+        const script = document.createElement("script");
+        script.type = "module";
+        script.textContent = code;
+        const answered = new Promise(resolve => {
+          window.answer = value => resolve(String(value));
+          window.onerror = message => { resolve(message); return true; };
+        });
+        document.body.append(script);
+        const result = await answered;
+        window.onerror = onerror;
+        script.remove();
+        return result;
+      }
+
+      add_task(async function test_modules() {
+        for (const [code, expected] of CODES) {
+          const plain = await outcome(code);
+          ok(plain.includes(expected), `${code} gives ${plain}`);
+          is(await outcome(String.tainted(code)), plain, `${code} gives the same with taint`);
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -274,7 +274,8 @@ TEST(Reflection, StoreBoundsABucket)
   ASSERT_TRUE(store);
   store->ClearAll();
   OriginAttributes attrs;
-  for (int i = 0; i < 200; i++) {
+  const uint32_t count = ReflectionStore::kMaxEntriesPerBucket + 100;
+  for (uint32_t i = 0; i < count; i++) {
     nsAutoCString value("fxbound");
     value.AppendInt(10000 + i);
     nsTArray<ReflectionCandidate> candidates;
@@ -286,7 +287,9 @@ TEST(Reflection, StoreBoundsABucket)
   nsTArray<ReflectionCandidate> out;
   store->AppendStored(attrs, "example.com"_ns, {}, 1000, urls, out);
   EXPECT_EQ(out.Length(), ReflectionStore::kMaxEntriesPerBucket);
-  EXPECT_TRUE(out[0].value().EqualsLiteral("fxbound10199"));
+  nsAutoCString last("fxbound");
+  last.AppendInt(10000 + count - 1);
+  EXPECT_TRUE(out[0].value().Equals(last));
   EXPECT_EQ(urls.Length(), 1u);
   store->ClearAll();
 }

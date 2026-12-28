@@ -1574,7 +1574,7 @@ nsAtom* nsAttrValue::GetStoredAtom() const {
   return nullptr;
 }
 
-StringTaint nsAttrValue::GetAtomTaint() const {
+const StringTaint& nsAttrValue::GetAtomTaint() const {
   return mTaint;
 }
 

@@ -30,7 +30,7 @@ class ReflectionCandidate;
 namespace dom {
 
 inline constexpr uint32_t kReflectionMaxValueBytes = 512;
-inline constexpr uint32_t kReflectionMaxCandidatesPerUrl = 32;
+inline constexpr uint32_t kReflectionMaxCandidatesPerUrl = 128;
 inline constexpr uint32_t kReflectionMaxPairsPerUrl = 256;
 inline constexpr uint32_t kReflectionUrlCut = 2048;
 inline constexpr uint32_t kReflectionKeyCut16 = 256;
@@ -56,14 +56,16 @@ bool IsReflectionCandidateValue(const nsACString& aValue, nsIURI* aRequest,
 void ReflectionSubToken(const nsACString& aValue, nsACString& aOut);
 
 // Appends the candidates of aURI's query, at most
-// kReflectionMaxCandidatesPerUrl, each pointing at URL index aUrlIndex.
-void AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
-                           nsTArray<net::ReflectionCandidate>& aOut);
+// kReflectionMaxCandidatesPerUrl, each pointing at URL index aUrlIndex. Returns
+// how many it left out.
+uint32_t AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
+                               nsTArray<net::ReflectionCandidate>& aOut);
 
 // Appends the candidates of aURI's path segments, at most aMax and
 // kReflectionMaxPathCandidatesPerUrl, each pointing at URL index aUrlIndex.
-void AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
-                          nsTArray<net::ReflectionCandidate>& aOut);
+// Returns how many it left out.
+uint32_t AppendPathCandidates(nsIURI* aURI, uint32_t aUrlIndex, uint32_t aMax,
+                              nsTArray<net::ReflectionCandidate>& aOut);
 
 // Whether a match of aCandidate that starts at aBegin in aText continues a
 // copy of the request URL rather than reflecting a value: it follows a path

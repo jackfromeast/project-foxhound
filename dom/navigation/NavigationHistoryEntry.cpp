@@ -42,8 +42,11 @@ NavigationHistoryEntry::~NavigationHistoryEntry() = default;
 void NavigationHistoryEntry::GetUrl(nsAString& aResult) const {
   // Foxhound: the URL is a source and an input, marked and reported on every
   // return.
+  nsCOMPtr<nsIURI> uri;
   auto source = MakeScopeExit([&] {
-    MarkTaintSource(aResult, "NavigationHistoryEntry.url");
+    MarkTaintSourceAddress(
+        aResult, "NavigationHistoryEntry.url", uri,
+        uri ? GetAssociatedDocument()->NodePrincipal() : nullptr);
     if (MOZ_UNLIKELY(InputReportsEnabled())) {
       ReportValueRead("NavigationHistoryEntry.url", aResult);
     }
@@ -67,7 +70,7 @@ void NavigationHistoryEntry::GetUrl(nsAString& aResult) const {
   }
 
   MOZ_ASSERT(mSHInfo);
-  nsCOMPtr<nsIURI> uri = mSHInfo->GetURI();
+  uri = mSHInfo->GetURI();
   MOZ_ASSERT(uri);
   nsCString uriSpec;
   uri->GetSpec(uriSpec);

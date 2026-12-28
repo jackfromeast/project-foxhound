@@ -3939,9 +3939,7 @@ bool GeneralParser<ParseHandler, Unit>::maybeParseDirective(
     return true;
   }
 
-  // Foxhound: need to atomize here so comparisons below work correct
-  // Atomize not working...
-  // directive = AtomizeString(cx_, directive);
+  directive = this->parserAtoms().internWithoutTaint(fc_, directive);
   if (IsUseStrictDirective(directivePos, directive)) {
     // Functions with non-simple parameter lists (destructuring,
     // default or rest parameters) must not contain a "use strict"
@@ -4969,7 +4967,8 @@ template <class ParseHandler, typename Unit>
 typename ParseHandler::NameNodeResult
 GeneralParser<ParseHandler, Unit>::moduleExportName() {
   MOZ_ASSERT(anyChars.currentToken().type == TokenKind::String);
-  TaggedParserAtomIndex name = anyChars.currentToken().atom();
+  TaggedParserAtomIndex name = this->parserAtoms().internWithoutTaint(
+      fc_, anyChars.currentToken().atom());
   if (!this->parserAtoms().isModuleExportName(name)) {
     error(JSMSG_UNPAIRED_SURROGATE_EXPORT);
     return errorResult();
@@ -5020,7 +5019,8 @@ bool GeneralParser<ParseHandler, Unit>::withClause(ListNodeType attributesSet) {
     if (TokenKindIsPossibleIdentifierName(token)) {
       keyName = anyChars.currentName();
     } else if (token == TokenKind::String) {
-      keyName = anyChars.currentToken().atom();
+      keyName = this->parserAtoms().internWithoutTaint(
+          fc_, anyChars.currentToken().atom());
     } else {
       error(JSMSG_ATTRIBUTE_KEY_EXPECTED);
       return false;
@@ -9605,10 +9605,10 @@ GeneralParser<ParseHandler, Unit>::statementListItem(
     //
     // These should probably be handled by a single ExpressionStatement
     // function in a default, not split up this way.
-    // Foxhound: TODO this string comparison could fail if "use asm" was tainted...
     case TokenKind::String:
       if (!canHaveDirectives &&
-          anyChars.currentToken().atom() ==
+          this->parserAtoms().internWithoutTaint(
+              fc_, anyChars.currentToken().atom()) ==
               TaggedParserAtomIndex::WellKnown::use_asm_()) {
         if (!warning(JSMSG_USE_ASM_DIRECTIVE_FAIL)) {
           return errorResult();
@@ -11913,14 +11913,14 @@ GeneralParser<ParseHandler, Unit>::propertyName(
       return handler_.newSyntheticComputedName(biNode, pos().begin, pos().end);
     }
     case TokenKind::String: {
-      // Foxhound: it's ok to atomize here
-      auto str = anyChars.currentToken().atom();
+      auto str = this->parserAtoms().internWithoutTaint(
+          fc_, anyChars.currentToken().atom());
       *propAtomOut = str;
       uint32_t index;
       if (this->parserAtoms().isIndex(str, &index)) {
         return handler_.newNumber(index, NoDecimal, pos());
       }
-      return stringLiteral();
+      return handler_.newStringLiteral(str, pos());
     }
 
     case TokenKind::LeftBracket:

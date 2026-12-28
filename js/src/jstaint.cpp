@@ -47,10 +47,10 @@
 using namespace JS;
 
 // Foxhound: string arguments are truncated when recorded into a taint operation,
-// which makes a cut operand indistinguishable from a genuine max_length-character
-// one. A consumer that splices recorded operands back together is then unsound at
-// those positions: a cut inside a start tag leaves markup open that the real value
-// closed. --enable-taint-full-args lifts the limit for crawls that need faithful
+// which IsCutTaintArgument tells. A consumer that splices
+// recorded operands back together is unsound at those positions: a cut inside a
+// start tag leaves markup open that the real value closed.
+// --enable-taint-full-args lifts the limit for crawls that need faithful
 // operands; it is off by default because it grows every recorded flow.
 #ifdef TAINT_FULL_ARGS
 const size_t max_length = SIZE_MAX;
@@ -66,18 +66,26 @@ static std::u16string utf8ToUtf16(const char* str) {
   return res;
 }
 
-// Copies at most |limit| characters. Taint arguments are best effort and
-// their callers go on after them, so neither this nor the linearization before
-// it may report an out-of-memory error, which would stay pending.
+// Copies at most |limit| characters. When there are more, a null character
+// stands behind them as the mark of a cut argument (IsCutTaintArgument). Copies
+// of a flow keep it, and a reader of the text stops before it. Taint arguments
+// are best effort and their callers go on after them, so neither this nor the
+// linearization before it may report an out-of-memory error, which would stay
+// pending.
 static std::u16string CopyArgChars(const JSLinearString* str, size_t limit) {
-  std::u16string result(std::min(str->length(), limit), u'\0');
+  const size_t length = std::min(str->length(), limit);
+  std::u16string result(length + (str->length() > limit ? 1 : 0), u'\0');
   JS::AutoCheckCannotGC nogc;
   if (str->hasLatin1Chars()) {
-    std::copy_n(str->latin1Chars(nogc), result.length(), result.begin());
+    std::copy_n(str->latin1Chars(nogc), length, result.begin());
   } else {
-    std::copy_n(str->twoByteChars(nogc), result.length(), result.begin());
+    std::copy_n(str->twoByteChars(nogc), length, result.begin());
   }
   return result;
+}
+
+bool JS::IsCutTaintArgument(const std::u16string& arg) {
+  return !arg.empty() && arg.length() - 1 == max_length && arg.back() == u'\0';
 }
 
 std::u16string JS::taintarg_char(JSContext* cx, const char16_t ch) {
@@ -303,8 +311,12 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
     return cx->getFallbackTaintLocation();
   }
 
-  return TaintLocation(utf8ToUtf16(filename), line, pos, next_line,
-                       next_pos, scriptStartline, hash, taintarg(cx, function));
+  std::u16string functionName = taintarg(cx, function);
+  if (IsCutTaintArgument(functionName)) {
+    functionName.pop_back();
+  }
+  return TaintLocation(utf8ToUtf16(filename), line, pos, next_line, next_pos,
+                       scriptStartline, hash, std::move(functionName));
 }
 
 TaintOperation JS::TaintOperationFromContext(JSContext* cx, const char* name,
@@ -612,7 +624,7 @@ void JS::PrintJsonTaint(JSContext* cx, JSString* str, HandleValue location,
 
       json.beginListProperty("arguments");
       for (auto& arg : op.arguments()) {
-        json.string(arg.c_str(), arg.size());
+        json.string(arg.c_str(), arg.size() - (IsCutTaintArgument(arg) ? 1 : 0));
       }
       json.endList();
 

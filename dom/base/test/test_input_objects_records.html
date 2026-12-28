@@ -370,4 +370,62 @@ add_task(async function test_warmed_assign_and_disabled_reports() {
     }
   }
 });
+
+function readNames(object, names) {
+  let found = 0;
+  for (const name of names) {
+    found += object[name] === undefined ? 0 : 1;
+  }
+  return found;
+}
+
+add_task(async function test_a_loop_over_the_names() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["tainting.active", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_objects.enabled", true],
+  ]});
+  const originalURL = location.href;
+  const batches = [];
+  const onReport = event => batches.push(event.detail);
+  window.addEventListener("__inputreport", onReport);
+  try {
+    history.replaceState(null, "", "?foxtrotInput=loop");
+    const names = Array.from({length: 60}, (_, i) => `loop${i}`);
+    const full = {foxhoundValue: location.search};
+    for (const name of names) {
+      full[name] = 1;
+    }
+    const sparse = {foxhoundValue: location.search, loop0: "one"};
+    let found = 0;
+    for (let round = 0; round < 100; round++) {
+      full.loop1 = `value ${round}`;
+      found += readNames(full, names) + readNames(sparse, names);
+      if (round === 50) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    is(found, 6100, "one object has all names, and the other one of them");
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const counts = new Map(batches.flatMap(b =>
+      [...b.counts, ...b.other_values.map(([seq, n]) => ["other" + seq, n])]));
+    const totals = new Map();
+    for (const r of batches.flatMap(b => [...b.records])) {
+      if (r.kind === "property" && r.key.startsWith("loop")) {
+        const of = `${r.key} ${r.present}`;
+        totals.set(of, (totals.get(of) ?? 0) + (counts.get(r.seq) ?? 1) +
+          (counts.get("other" + r.seq) ?? 0));
+      }
+    }
+    is(names.filter((name, i) =>
+      totals.get(`${name} true`) !== (i === 0 ? 200 : 100) ||
+      totals.get(`${name} false`) !== (i === 0 ? undefined : 100)).join(), "",
+       "every read is counted, at its name and result");
+  } finally {
+    window.removeEventListener("__inputreport", onReport);
+    history.replaceState(null, "", originalURL);
+    await SpecialPowers.popPrefEnv();
+  }
+});
 </script>

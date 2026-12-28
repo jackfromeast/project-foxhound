@@ -1,0 +1,271 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>The origin in the page's own address has the source location.origin</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Whoever makes a link to a page chooses its path, query and fragment, but
+      // not its scheme, host and port: with others it is a link to another page.
+      // So this part of the address has the source location.origin, which is no
+      // attacker's input, and the rest has the source of the address.
+
+      SimpleTest.requestFlakyTimeout("frames, workers and navigations are asynchronous");
+
+      // The ranges of a text, each with the source that was added last.
+      const RANGES = `
+        function fxRanges(text) {
+          return Array.from(text.taint, ({begin, end, flow}) =>
+            begin + "-" + end + " " + Array.from(flow).find(step => step.source).operation).join();
+        }
+      `;
+      const rangesOf = new Function(`${RANGES}; return fxRanges;`)();
+
+      const OWN = window.origin.length;
+
+      const split = (address, source, own = OWN) => `0-${own} location.origin,${own}-${address.length} ${source}`;
+      const whole = (address, source) => `0-${address.length} ${source}`;
+
+      function checkSplit(address, source, what) {
+        is(rangesOf(address), split(address, source), what);
+      }
+
+      function checkWhole(address, source, what) {
+        is(rangesOf(address), whole(address, source), what);
+      }
+
+      // The message of a page in a frame, which may be on another origin.
+      async function messageOf(src, attributes = {}) {
+        let answer = new Promise(resolve => addEventListener("message", resolve, {once: true}));
+        let frame = document.createElement("iframe");
+        Object.assign(frame, attributes, {src});
+        document.body.appendChild(frame);
+        let {data} = await answer;
+        frame.remove();
+        return data;
+      }
+
+      async function withFrame(attributes, check) {
+        let frame = document.createElement("iframe");
+        Object.assign(frame, attributes);
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.appendChild(frame);
+        await loaded;
+        await check(frame.contentWindow);
+        frame.remove();
+      }
+
+      add_task(async function test_the_address_of_the_page() {
+        checkSplit(location.href, "location.href", "location.href");
+        checkSplit(String(location), "location.href", "String(location)");
+        checkSplit(document.URL, "document.documentURI", "document.URL");
+        checkSplit(document.documentURI, "document.documentURI", "document.documentURI");
+        checkSplit(document.baseURI, "document.baseURI", "document.baseURI");
+        checkSplit(document.body.baseURI, "document.baseURI", "baseURI of an element");
+        checkSplit(navigation.currentEntry.url, "NavigationHistoryEntry.url", "navigation.currentEntry.url");
+        checkSplit(new DOMParser().parseFromString("", "text/html").URL, "document.documentURI",
+                   "the URL of a document that the page parsed");
+      });
+
+      add_task(async function test_the_parts_of_the_address() {
+        checkWhole(location.origin, "location.origin", "location.origin");
+        checkWhole(location.protocol, "location.protocol", "location.protocol");
+        checkWhole(location.host, "location.host", "location.host");
+        checkWhole(location.hostname, "location.hostname", "location.hostname");
+        checkWhole(location.pathname, "location.pathname", "location.pathname");
+      });
+
+      add_task(async function test_addresses_of_navigations() {
+        await withFrame({src: "frame.html"}, async win => {
+          let changed = new Promise(resolve => win.addEventListener("hashchange", resolve));
+          let to = [];
+          win.navigation.addEventListener("navigate", e => {
+            to.push(e.destination.url);
+            if (!e.hashChange) {
+              e.preventDefault();
+            }
+          });
+          win.location.hash = "#fxhash";
+          let {oldURL, newURL} = await changed;
+          checkSplit(oldURL, "HashChangeEvent", "oldURL");
+          checkSplit(newURL, "HashChangeEvent", "newURL");
+          win.location.href = "http://example.org/other";
+          checkSplit(to[0], "NavigationDestination.url", "a destination in the page");
+          checkWhole(to[1], "NavigationDestination.url", "a destination on another origin");
+        });
+      });
+
+      add_task(async function test_addresses_that_are_no_link_to_the_page() {
+        await withFrame({srcdoc: "<p>text</p>"}, win => {
+          checkWhole(win.location.href, "location.href", "about:srcdoc");
+          checkWhole(win.document.URL, "document.documentURI", "the URL of a srcdoc document");
+          checkSplit(win.document.baseURI, "document.baseURI", "the base of a srcdoc document is the page");
+        });
+        let blob = URL.createObjectURL(new Blob(["text"], {type: "text/html"}));
+        await withFrame({src: blob}, win => {
+          checkWhole(win.location.href, "location.href", "blob:");
+          checkWhole(win.document.baseURI, "document.baseURI", "the base of a blob: document");
+        });
+        await withFrame({src: "frame.html?a=1"}, win => {
+          let referrer = win.document.referrer;
+          checkWhole(referrer, "document.referrer", "the address of the page that linked here");
+        });
+      });
+
+      add_task(async function test_pages_with_an_opaque_origin() {
+        let code = `${RANGES} parent.postMessage(fxRanges(location.href), "*");`;
+        let data = `data:text/html,<script>${encodeURIComponent(code)}<\/script>`;
+        is(await messageOf(data, {sandbox: "allow-scripts"}), whole(data, "location.href"), "data:");
+        let page = await messageOf("file_own_origin.html", {sandbox: "allow-scripts"});
+        is(page.hrefRanges, split(page.href, "location.href"), "a page of this origin in a sandbox");
+      });
+
+      // A link can set the user name, which location.href leaves out.
+      add_task(async function test_a_user_name() {
+        let address = new URL("file_own_origin.html", location);
+        address.username = "fxuser";
+        address.password = "fxpass";
+        let page = await messageOf(address.href);
+        is(page.uri, address.href, "the address has the user name");
+        is(page.uriRanges, whole(page.uri, "document.documentURI"), "document.documentURI with a user name");
+        is(page.baseRanges, whole(page.base, "document.baseURI"), "document.baseURI with a user name");
+        is(page.hrefRanges, split(page.href, "location.href"), "location.href without it");
+      });
+
+      add_task(async function test_a_host_with_other_letters() {
+        let address = "http://sub2.\u00e4lt.mochi.test:8888/tests/taint/test/mochitest/file_own_origin.html";
+        let page = await messageOf(address);
+        let own = page.origin.length;
+        ok(page.href.startsWith("http://sub2.xn--lt-uia.mochi.test:8888/"), `the host is in ASCII: ${page.href}`);
+        is(page.hrefRanges, split(page.href, "location.href", own), "location.href");
+        is(page.uriRanges, split(page.uri, "document.documentURI", own), "document.documentURI");
+        is(page.baseRanges, split(page.base, "document.baseURI", own), "document.baseURI");
+      });
+
+      add_task(async function test_documents_of_requests() {
+        async function documentAt(address) {
+          let request = new XMLHttpRequest();
+          request.open("GET", address);
+          request.responseType = "document";
+          await new Promise(resolve => { request.onloadend = resolve; request.send(); });
+          return request.responseXML;
+        }
+        let own = await documentAt("file_own_origin.html");
+        checkSplit(own.URL, "document.documentURI", "a document of this origin");
+        let other = await documentAt("http://example.org/tests/taint/test/mochitest/file_own_origin.html");
+        checkWhole(other.URL, "document.documentURI", "a document of another origin");
+        checkWhole(other.baseURI, "document.baseURI", "the base of a document of another origin");
+      });
+
+      add_task(async function test_a_base_element() {
+        let base = document.head.appendChild(document.createElement("base"));
+        base.href = "/app/";
+        checkSplit(document.baseURI, "document.baseURI", "a base on the origin of the page");
+        base.href = "https://example.org/app/";
+        checkWhole(document.baseURI, "document.baseURI", "a base on another origin");
+        base.remove();
+      });
+
+      add_task(async function test_an_origin_that_is_an_input() {
+        await withFrame({src: "frame.html"}, win => {
+          win.history.replaceState(null, "", String.tainted(`${window.origin}/fxinput`, "window.name"));
+          let sources = Array.from(win.location.href.taint, ({flow}) =>
+            Array.from(flow).find(step => step.source).operation);
+          is([...new Set(sources)].join(), "location.href", "every range of an address that an input gave");
+          ok(taintOperationsOf(win.location.href).has("window.name"), "the address has the input");
+          win.history.pushState(null, "", "/fxpushed");
+          checkSplit(win.location.href, "location.href", "an address that the page gave itself");
+        });
+      });
+
+      add_task(async function test_the_address_of_a_worker() {
+        let code = `${RANGES} postMessage([self.location.href, fxRanges(self.location.href)].join("|"));`;
+        async function rangesIn(url) {
+          let worker = new Worker(url);
+          let {data} = await new Promise(resolve => { worker.onmessage = resolve; });
+          worker.terminate();
+          return data;
+        }
+        let blob = URL.createObjectURL(new Blob([code]));
+        is(await rangesIn(blob), `${blob}|0-${blob.length} WorkerLocation.href`, "a worker of a blob:");
+        let script = new URL("own_origin_worker.js", location).href;
+        is(await rangesIn(script), `${script}|${split(script, "WorkerLocation.href")}`,
+           "a worker of a script of the page");
+        // With the host as the user name the address begins like the origin.
+        let [host, port] = [location.hostname, location.port];
+        host.untaint();
+        port.untaint();
+        let user = new URL(script);
+        user.username = host;
+        user.password = port;
+        is(await rangesIn(user.href), `${user.href}|${whole(user.href, "WorkerLocation.href")}`,
+           "a worker of a script with a user name");
+      });
+
+      add_task(async function test_prefs() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.location.origin", false]]});
+        is(rangesOf(location.href), `${OWN}-${location.href.length} location.href`, "location.origin off");
+        await SpecialPowers.pushPrefEnv({set: [["tainting.source.location.href", false]]});
+        is(rangesOf(location.href), "", "location.href off as well");
+        await SpecialPowers.popPrefEnv();
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // An element that a selector found has the flow of one range of the
+      // selector, which is that of an input when there is one.
+      add_task(async function test_an_element_found_by_the_address() {
+        let element = document.body.appendChild(document.createElement("p"));
+        element.title = "a title";
+        element.dataset.address = "x";
+        let selector = String.tainted("[data-address", "location.origin") + String.tainted("=x]", "location.href");
+        let title = document.querySelector(selector).getAttribute("title");
+        ok(taintOperationsOf(title).has("location.href"), "the attribute has the input of the selector");
+        element.remove();
+      });
+
+      // A decoder that gives a text the taint of its first range would lose the
+      // input behind the origin.
+      add_task(async function test_a_decoded_address() {
+        let decoded = new TextDecoder().decode(new TextEncoder().encode(location.href));
+        ok(taintOperationsOf(decoded.slice(OWN)).has("location.href"), "the path of a decoded address is an input");
+        ok(!taintOperationsOf(decoded.slice(0, OWN)).has("location.href"), "its origin is none");
+      });
+
+      add_task(async function test_what_a_page_does_with_its_own_host() {
+        await setInputPrefs();
+        let reports = [];
+        let state = await openInputFrame("?fxdecoy=1");
+        state.win.addEventListener("__taintreport", e => reports.push(e.detail.str), true);
+        runInFrame(state, `
+          function fxOwnHost(host) { return host === "www.example.org"; }
+          function fxOwnOrigin(origin) { return origin === "https://www.example.org"; }
+          function fxOwnPage(page) { return page === "other.html"; }
+          const parts = location.href.split(/[/?]/);
+          fxOwnHost(parts[2]);
+          fxOwnOrigin(location.origin);
+          fxOwnPage(parts.at(-2));
+          document.cookie = "fxhost=" + parts[2];
+          document.cookie = "fxpage=" + parts.at(-2);
+          document.cookie = "fxhost=; max-age=0";
+          document.cookie = "fxpage=; max-age=0";
+        `);
+        await settle(100);
+        let comparesIn = name => recordsOf(state).filter(
+          r => r.kind === "compare" && r.site?.function === name).length;
+        is(comparesIn("fxOwnPage"), 1, "a comparison of a part of the path: one record");
+        is(comparesIn("fxOwnHost"), 0, "a comparison of the own host: no record");
+        is(comparesIn("fxOwnOrigin"), 0, "a comparison of location.origin: no record");
+        let read = findRecords(state, {source: "location.href"});
+        is(read[0]?.taint_sources.join(), "location.href", "the read of the address is an input");
+        is(reports.map(text => rangesOf(text).replace(/.* /, "")).join(), "location.origin,location.href",
+           "a cookie with the own host and one with the path");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

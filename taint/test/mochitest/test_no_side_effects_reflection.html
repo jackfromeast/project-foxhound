@@ -1,0 +1,93 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the taint of reflected parameters does not change a document</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Loads the same document twice: at an address with the value that the
+      // document holds, whose characters then carry taint, and at one without
+      // it. The nodes and what the scripts of the document see must be equal.
+
+      const escaped = text => text.replace(/[&<"]/g, c => `&#${c.charCodeAt(0)};`);
+      const literal = value => JSON.stringify(value).replace(/</g, "\\u003c");
+
+      function documentWith(value) {
+        const text = escaped(value);
+        return `<!doctype html><title>${text}</title><meta name=d content="${text}"><!-- ${text} -->
+          <style>i::after { content: "${value.replace(/[^\w ]/g, "")}" }</style>
+          <script>"use strict"; window.seen = []; const look = f => { try { seen.push(f()); }
+            catch (e) { seen.push(e + e.stack); } };<\/script>
+          <p id="${text}" class="${text}" title="${text}">a ${text} b ${text}${text}</p>
+          <textarea>\n${text}</textarea><input value="${text}"><pre>\n${text}\n</pre>
+          <template><i>${text}</i></template><table>${text}<tr><td>${text}</table>
+          <svg><title>${text}</title><text x="${text}">${text}</text></svg>
+          <select><option value="${text}" selected>${text}</select>
+          <div onclick="seen.push(${escaped(literal(value))}, typeof this)"></div>
+          <script type="application/json">${literal({value, [value]: [value]})}<\/script>
+          <script>"use strict";
+            const state = {${literal(value)}: 1, value: ${literal(value)}, currencyDisplay: 2};
+            look(() => [state, Object.keys(state), state[state.value], state.value.length]);
+            look(() => (function () { return typeof this; })());
+            look(() => JSON.parse(document.querySelector("[type='application/json']").textContent));
+            look(() => { document.querySelector("div").click(); return document.querySelector("div").onclick + ""; });
+            look(() => [document.querySelector("p").classList.length, document.body.innerText]);
+            look(() => { throw new Error(${literal(value)}); });
+            document.write("<b>" + state.value.replace(/[<&]/g, "") + "</b>");
+          <\/script>`;
+      }
+
+      function nodesOf(node) {
+        const attributes = Array.from(node.attributes ?? [], ({name, value}) => [name, value]);
+        const inside = node instanceof node.ownerDocument.defaultView.HTMLTemplateElement ?
+          [node.content.textContent] : Array.from(node.childNodes, nodesOf);
+        return [node.nodeName, node.nodeValue, attributes, inside];
+      }
+
+      async function load(html, parameter) {
+        const bytes = String.fromCharCode(...new TextEncoder().encode(html));
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "no_side_effects_document.sjs?" + new URLSearchParams({v: parameter, document: btoa(bytes)});
+        document.body.append(frame);
+        await loaded;
+        const {seen} = frame.contentWindow;
+        const found = {
+          text: JSON.stringify([seen, nodesOf(frame.contentDocument.documentElement)])
+            .replaceAll(frame.contentWindow.location.href, "address"),
+          marked: frame.contentDocument.title.taint.length > 0,
+        };
+        frame.remove();
+        return found;
+      }
+
+      async function check(value) {
+        const html = documentWith(value);
+        const [reflected, plain] = [await load(html, value), await load(html, "other")];
+        ok(reflected.marked, `the title with ${literal(value)} carries taint`);
+        ok(!plain.marked, `the title with ${literal(value)} carries no taint at another address`);
+        is(reflected.text, plain.text, `the document with ${literal(value)} is the same`);
+      }
+
+      add_setup(async function () {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+      });
+
+      add_task(async function test_same_document() {
+        for (const value of ["fxValue-91723-abc", 'q8Zk2 <b>Lm&"x" 77', "\u00e9\u4e2dab12CD\u{1f600}ef9 z",
+                             "a1B2c3D4e5F6".repeat(30), "fxA9_line\ntwo\tT5", "%41%42cD34 %E9"]) {
+          await check(value);
+        }
+      });
+
+      // The last one is also a name in the document's own code.
+      add_task(async function test_values_with_a_meaning_in_code() {
+        for (const value of ["__proto__", "use strict", "currencyDisplay"]) {
+          await check(value);
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -1,0 +1,68 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the HTML of elements has the step of an encoder only where it encoded a text</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const ENCODERS = ["nsContentUtils::EncodeAttrString", "nsContentUtils::EncodeTextFragment"];
+      const PLACES = {
+        attribute: (element, value) => { element.title = value; },
+        text: (element, value) => { element.textContent = value; },
+      };
+
+      // The steps of each marked range of the HTML of an element that holds
+      // an element for each value.
+      function stepsOf(values, setValue) {
+        const box = document.createElement("div");
+        for (const value of values) {
+          setValue(box.appendChild(document.createElement("b")), value);
+        }
+        return Array.from(box.innerHTML.taint, ({flow}) => flow.map((step) => step.operation));
+      }
+
+      const encoderSteps = (values, setValue) =>
+        stepsOf(values, setValue).map((steps) => steps.filter((step) => ENCODERS.includes(step)).length);
+
+      for (const [place, setValue] of Object.entries(PLACES)) {
+        add_task(async function test_a_text_without_an_escape() {
+          SimpleTest.isDeeply(encoderSteps([String.tainted("input")], setValue), [0],
+            `${place}: no step without a character to escape`);
+          SimpleTest.isDeeply(encoderSteps([String.tainted("input"), "a & b", "c & d"], setValue), [0],
+            `${place}: no step from the texts behind it`);
+        });
+
+        // The steps have to grow with the texts and not with the square of
+        // them, which took gigabytes on large pages.
+        add_task(async function test_texts_with_an_escape() {
+          for (const count of [1, 200]) {
+            const values = Array.from({length: count}, () => String.tainted("in&put"));
+            SimpleTest.isDeeply(encoderSteps(values, setValue), Array(count).fill(1),
+              `${place}: one step for each of ${count} texts`);
+          }
+        });
+
+        add_task(async function test_a_text_beside_plain_ones() {
+          SimpleTest.isDeeply(encoderSteps(["a & b", String.tainted("in&put"), "c & d"], setValue), [1],
+            `${place}: one step whatever stands beside the text`);
+        });
+
+        add_task(async function test_the_marked_characters() {
+          const element = document.createElement("b");
+          setValue(element, "x" + String.tainted("a&b") + "y&z" + String.tainted("&") + '"' + String.tainted("q\u00a0") + "p");
+          const html = element.outerHTML;
+          SimpleTest.isDeeply(Array.from(html.taint, ({begin, end}) => html.slice(begin, end)), ["a&amp;b", "&amp;", "q&nbsp;"],
+            `${place}: the marks lie on the characters of the input and on their escapes`);
+        });
+
+        add_task(async function test_the_reading_is_one_step() {
+          const [steps] = stepsOf([String.tainted("input")], setValue);
+          const reading = steps.filter((step) => step.startsWith("element."));
+          todo_is(reading.join(), "element.innerHTML", `${place}: a read of innerHTML is one step`);
+        });
+      }
+    </script>
+  </head>
+  <body></body>
+</html>

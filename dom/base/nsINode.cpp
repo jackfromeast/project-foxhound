@@ -1474,7 +1474,7 @@ void nsINode::GetBaseURIFromJS(nsAString& aURI, CallerType aCallerType,
   CopyUTF8toUTF16(spec, aURI);
 
   // Foxhound: document.baseURI taint source.
-  MarkTaintSource(aURI, "document.baseURI");
+  MarkTaintSourceAddress(aURI, "document.baseURI", baseURI, NodePrincipal());
 }
 
 nsIURI* nsINode::GetBaseURIObject() const { return GetBaseURI(true); }
@@ -3913,11 +3913,12 @@ already_AddRefed<NodeList> nsINode::QuerySelectorAll(
   Servo_SelectorList_QueryAll(this, list, contentList.get(), useInvalidation);
 
   // Loop through the nodes to add Taint labels
+  const NS_ConvertUTF8toUTF16 selector(aSelector);
   uint32_t length = contentList->Length();
   for (uint32_t i = 0; i < length; i++) {
     nsIContent* node = contentList->Item(i);
     if (node && node->IsElement()) {
-      node->AsElement()->TaintSelectorOperation("document.querySelectorAll", NS_ConvertUTF8toUTF16(aSelector));
+      node->AsElement()->TaintSelectorOperation("document.querySelectorAll", selector);
     }
   }
 

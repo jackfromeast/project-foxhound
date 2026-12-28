@@ -9,6 +9,7 @@
 #include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/NavigationHistoryEntry.h"
 #include "nsError.h"
+#include "nsIGlobalObject.h"
 #include "nsIURI.h"
 #include "nsReadableUtils.h"
 #include "nsTaintingUtils.h"
@@ -45,7 +46,8 @@ void NavigationDestination::GetUrl(nsString& aURL) const {
   CopyUTF8toUTF16(uri, aURL);
 
   // Foxhound: the destination URL is a source and an input.
-  MarkTaintSource(aURL, "NavigationDestination.url");
+  MarkTaintSourceAddress(aURL, "NavigationDestination.url", mURL,
+                         mGlobal ? mGlobal->PrincipalOrNull() : nullptr);
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
     ReportValueRead("NavigationDestination.url", aURL);
   }

@@ -16,14 +16,17 @@ function tick() {
 
 function collect(target = window) {
   const records = [];
+  const comparedInputs = [];
   const dropped = [];
   const onReport = event => {
     records.push(...event.detail.records);
+    comparedInputs.push(...event.detail.compared_inputs ?? []);
     dropped.push(event.detail.dropped);
   };
   target.addEventListener("__inputreport", onReport);
   return {
     records,
+    comparedInputs,
     dropped,
     compares: () => records.filter(r => r.kind === "compare"),
     stop: () => target.removeEventListener("__inputreport", onReport),
@@ -198,6 +201,14 @@ add_task(async function test_cookie_inputs() {
          "the cookie is the only source");
     }
     is(at("cookieNeedle").length, 0, "a cookie value never becomes a key");
+    const compared = report.comparedInputs.filter(r => r.site.function === "cookieNeedle");
+    is(compared.length, 1, "but a comparison of two inputs");
+    if (compared.length) {
+      is(compared[0].key, null, "without a key");
+      is(compared[0].other_excerpt, null, "or its text");
+      is(JSON.stringify(compared[0].other_sources), JSON.stringify(["document.cookie"]),
+         "with its source");
+    }
     const shared = at("sharedSite");
     is(shared.length, 2, "a cookie input and a URL input at one site stay apart");
     ok(shared.some(r => r.excerpt === null &&
@@ -386,8 +397,8 @@ add_task(async function test_frames_and_workers() {
     ok(relayed, "a dedicated worker's comparison reaches the window");
     if (relayed) {
       ok(typeof relayed.worker === "number", "the record names its worker");
-      ok(relayed.taint_sources.includes("MessageEvent"),
-         "a message carries its source into the worker");
+      is(relayed.taint_sources.join(), "location.search",
+         "a message carries the source of its text into the worker");
     }
     worker.terminate();
     URL.revokeObjectURL(url);

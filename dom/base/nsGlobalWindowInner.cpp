@@ -4771,9 +4771,15 @@ nsresult nsGlobalWindowInner::FireHashchange(const nsAString& aOldURL,
   init.mNewURL = aNewURL;
   init.mOldURL = aOldURL;
   // Foxhound: the URLs are a source, marked at creation, because the event's
-  // getters are generated.
-  MarkTaintSource(init.mNewURL, "HashChangeEvent");
-  MarkTaintSource(init.mOldURL, "HashChangeEvent");
+  // getters are generated. They are the same up to the '#'.
+  if (IsTaintSourceActive("HashChangeEvent")) {
+    nsCOMPtr<nsIURI> uri;
+    NS_NewURI(getter_AddRefs(uri), aNewURL);
+    MarkTaintSourceAddress(init.mNewURL, "HashChangeEvent", uri,
+                           GetPrincipal());
+    MarkTaintSourceAddress(init.mOldURL, "HashChangeEvent", uri,
+                           GetPrincipal());
+  }
 
   RefPtr<HashChangeEvent> event =
       HashChangeEvent::Constructor(this, u"hashchange"_ns, init);

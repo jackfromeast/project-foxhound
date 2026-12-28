@@ -664,6 +664,20 @@ TaggedParserAtomIndex ParserAtomsTable::internChar16(FrontendContext* fc,
                                            length, taint);
 }
 
+TaggedParserAtomIndex ParserAtomsTable::internWithoutTaint(
+    FrontendContext* fc, TaggedParserAtomIndex index) {
+  if (!index.isParserAtomIndex()) {
+    return index;
+  }
+
+  // Well-known and tiny atoms are all Latin-1.
+  const ParserAtom* atom = getParserAtom(index.toParserAtomIndex());
+  if (!atom->hasTaint() || atom->hasTwoByteChars()) {
+    return index;
+  }
+  return internLatin1(fc, atom->latin1Chars(), atom->length());
+}
+
 TaggedParserAtomIndex ParserAtomsTable::internJSAtom(
     FrontendContext* fc, CompilationAtomCache& atomCache, JSAtom* atom) {
   TaggedParserAtomIndex parserAtom;

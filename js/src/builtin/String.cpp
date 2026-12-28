@@ -86,20 +86,6 @@ using mozilla::Utf16ValidUpTo;
 using JS::AutoCheckCannotGC;
 using JS::AutoStableStringChars;
 
-// Foxhound: Calls the handler function for every (densely stored) element in the given JavaScript array.
-template <typename Handler>
-void ForEachElement(JSContext* cx, HandleObject obj, Handler handler)
-{
-  if (!obj->is<NativeObject>())
-    return;
-
-  NativeObject& array = obj->as<NativeObject>();
-  for (uint32_t i = 0; i < array.getDenseInitializedLength(); i++) {
-    const Value& v = array.getDenseElement(i);
-    handler(i, v);
-  }
-}
-
 static JSLinearString* ArgToLinearString(JSContext* cx, const CallArgs& args,
                                          unsigned argno) {
   if (argno >= args.length()) {
@@ -142,8 +128,12 @@ js::str_tainted(JSContext* cx, unsigned argc, Value* vp)
   CallArgs args = CallArgsFromVp(argc, vp);
 
   RootedString str(cx, ArgToLinearString(cx, args, 0));
-  if (!str || str->length() == 0)
+  if (!str)
     return false;
+  if (str->empty()) {
+    args.rval().setString(str);
+    return true;
+  }
 
   std::string source("manual taint source");
   if(args.length() >= 2 && args.hasDefined(1)) {
@@ -262,9 +252,15 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
 
       // Wrap the arguments
       RootedValueVector taint_arguments(cx);
+      // The indexes of those that are only the start of their string.
+      RootedValueVector cut_arguments(cx);
       for (auto& taint_argument : taint_node.operation().arguments()) {
         RootedString argument(cx, JS_NewUCStringCopyZ(cx, taint_argument.c_str()));
         if (!argument)
+          return false;
+
+        if (JS::IsCutTaintArgument(taint_argument) &&
+            !cut_arguments.append(Int32Value(taint_arguments.length())))
           return false;
 
         if (!taint_arguments.append(StringValue(argument)))
@@ -274,6 +270,12 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
       RootedObject arguments(cx, NewDenseCopiedArray(cx, taint_arguments.length(), taint_arguments.begin()));
       if (!JS_DefineProperty(cx, node, "arguments", arguments, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
         return false;
+
+      if (!cut_arguments.empty()) {
+        RootedObject cut(cx, NewDenseCopiedArray(cx, cut_arguments.length(), cut_arguments.begin()));
+        if (!cut || !JS_DefineProperty(cx, node, "arguments_cut", cut, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+          return false;
+      }
 
       if (!taint_flow.append(ObjectValue(*node)))
         return false;
@@ -297,35 +299,59 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
   return true;
 }
 
+// Builds the flow of a range from an array of nodes, as the getter gives it.
+// *flow is null for any other value.
 static bool
-construct_taint_flow(JSContext* cx, HandleObject flow_object, TaintNode** flow)
+construct_taint_flow(JSContext* cx, HandleValue nodes, TaintNode** flow)
 {
-  if (!flow)
-    return false;
+  *flow = nullptr;
 
   bool is_array;
-  if (!JS::IsArrayObject(cx, flow_object, &is_array) || !is_array)
+  if (!JS::IsArrayObject(cx, nodes, &is_array))
     return false;
+  if (!is_array)
+    return true;
 
+  RootedObject flow_object(cx, &nodes.toObject());
   uint32_t length;
   if (!JS::GetArrayLength(cx, flow_object, &length))
     return false;
 
   RootedValue v(cx);
-  *flow = nullptr;
+  auto dropFlow = [flow] {
+    if (*flow)
+      (*flow)->release();
+    *flow = nullptr;
+  };
 
   MOZ_ASSERT(length <= 0x7fffffff);
   for (int32_t i = length - 1; i >= 0; --i) {
-    if (!JS_GetElement(cx, flow_object, i, &v) || !v.isObject())
+    if (!JS_GetElement(cx, flow_object, i, &v)) {
+      dropFlow();
       return false;
+    }
+    if (!v.isObject()) {
+      dropFlow();
+      return true;
+    }
     RootedObject node(cx, &v.toObject());
 
-    if (!JS_GetProperty(cx, node, "operation", &v) || !v.isString())
+    if (!JS_GetProperty(cx, node, "operation", &v)) {
+      dropFlow();
       return false;
+    }
+    if (!v.isString()) {
+      dropFlow();
+      return true;
+    }
     RootedString operation(cx, v.toString());
 
     // TODO process arguments as well
     UniqueChars op_str = JS_EncodeStringToUTF8(cx, operation);
+    if (!op_str) {
+      dropFlow();
+      return false;
+    }
 
     *flow = new TaintNode(
         *flow, std::make_shared<const TaintOperation>(op_str.get()));
@@ -336,33 +362,29 @@ construct_taint_flow(JSContext* cx, HandleObject flow_object, TaintNode** flow)
   return true;
 }
 
+// Reads the ranges of an array, as the getter gives them. *valid is false for
+// any other value.
 static bool
-str_taint_setter(JSContext* cx, unsigned argc, Value* vp)
+read_taint_ranges(JSContext* cx, HandleValue ranges, SafeStringTaint& taint, bool* valid)
 {
-  CallArgs args = CallArgsFromVp(argc, vp);
-
-  RootedString str(cx, ToString<CanGC>(cx, args.thisv()));
-  if (!str)
+  if (!JS::IsArrayObject(cx, ranges, valid))
     return false;
+  if (!*valid)
+    return true;
 
-  RootedObject array(cx, ToObject(cx, args.get(0)));
-  if (!array)
-    return false;
-
-  bool is_array;
-  if (!JS::IsArrayObject(cx, array, &is_array) || !is_array)
-    return false;
-
+  RootedObject array(cx, &ranges.toObject());
   uint32_t length;
   if (!JS::GetArrayLength(cx, array, &length))
     return false;
 
   RootedValue v(cx);
-  SafeStringTaint taint;
-
   for (uint32_t i = 0; i < length; ++i) {
-    if (!JS_GetElement(cx, array, i, &v) || !v.isObject())
+    if (!JS_GetElement(cx, array, i, &v))
       return false;
+    if (!v.isObject()) {
+      *valid = false;
+      return true;
+    }
     RootedObject range(cx, &v.toObject());
 
     uint32_t begin, end;
@@ -377,18 +399,40 @@ str_taint_setter(JSContext* cx, unsigned argc, Value* vp)
     if (!ToUint32(cx, v, &end))
       return false;
 
-    if (!JS_GetProperty(cx, range, "flow", &v) || !v.isObject())
+    if (!JS_GetProperty(cx, range, "flow", &v))
       return false;
-    RootedObject flow_object(cx, &v.toObject());
 
     TaintNode* flow = nullptr;
-    if (!construct_taint_flow(cx, flow_object, &flow))
+    if (!construct_taint_flow(cx, v, &flow))
       return false;
+    if (!flow) {
+      *valid = false;
+      return true;
+    }
 
     taint.append(TaintRange(begin, end, TaintFlow(flow)));
   }
 
-  str->setTaint(cx, taint);
+  return true;
+}
+
+// A value that is no list of ranges leaves the string as it is, as a write to
+// any other property of a string does.
+static bool
+str_taint_setter(JSContext* cx, unsigned argc, Value* vp)
+{
+  CallArgs args = CallArgsFromVp(argc, vp);
+
+  RootedString str(cx, ToString<CanGC>(cx, args.thisv()));
+  if (!str)
+    return false;
+
+  SafeStringTaint taint;
+  bool valid;
+  if (!read_taint_ranges(cx, args.get(0), taint, &valid))
+    return false;
+  if (valid)
+    str->setTaint(cx, taint);
 
   args.rval().setUndefined();
   return true;

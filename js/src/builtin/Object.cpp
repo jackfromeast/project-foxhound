@@ -1915,7 +1915,7 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
 
   TaintFlow inputKeyFlow;
   if constexpr (kind == EnumerableOwnPropertiesKind::KeysAndValues) {
-    LookupInputKeyFlow(obj, &inputKeyFlow);
+    LookupInputKeyFlow(obj, &inputKeyFlow, "Object.entries");
   }
 
   RootedId id(cx);
@@ -1989,8 +1989,7 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
         if (!linearKey) {
           return false;
         }
-        JSLinearString* cloned =
-            CloneAndTaintKey(cx, linearKey, inputKeyFlow, "Object.entries");
+        JSLinearString* cloned = CloneAndTaintKey(cx, linearKey, inputKeyFlow);
         if (!cloned) {
           return false;
         }
@@ -2118,11 +2117,11 @@ bool js::GetOwnPropertyKeys(JSContext* cx, HandleObject obj, unsigned flags,
   array->ensureDenseInitializedLength(0, keys.length());
 
   TaintFlow inputKeyFlow;
-  const char* inputKeyOp = nullptr;
-  if (!(flags & JSITER_SYMBOLSONLY) && LookupInputKeyFlow(obj, &inputKeyFlow)) {
-    inputKeyOp = (flags & JSITER_SYMBOLS)  ? "Reflect.ownKeys"
-                 : (flags & JSITER_HIDDEN) ? "Object.getOwnPropertyNames"
-                                           : "Object.keys";
+  if (!(flags & JSITER_SYMBOLSONLY)) {
+    LookupInputKeyFlow(obj, &inputKeyFlow,
+                       (flags & JSITER_SYMBOLS)  ? "Reflect.ownKeys"
+                       : (flags & JSITER_HIDDEN) ? "Object.getOwnPropertyNames"
+                                                 : "Object.keys");
   }
 
   RootedValue val(cx);
@@ -2138,8 +2137,7 @@ bool js::GetOwnPropertyKeys(JSContext* cx, HandleObject obj, unsigned flags,
       if (!linearKey) {
         return false;
       }
-      JSLinearString* cloned =
-          CloneAndTaintKey(cx, linearKey, inputKeyFlow, inputKeyOp);
+      JSLinearString* cloned = CloneAndTaintKey(cx, linearKey, inputKeyFlow);
       if (!cloned) {
         return false;
       }

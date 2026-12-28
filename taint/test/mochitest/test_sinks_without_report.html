@@ -1,0 +1,132 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Known failures: sinks that send no taint report</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("workers and requests are asynchronous");
+
+      let reports = [];
+      addEventListener("__taintreport", e => reports.push(e.detail), true);
+
+      function settle(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+      }
+
+      let count = 0;
+      function freshValue() {
+        return String.tainted(`fxsink${count++}`, "location.search");
+      }
+
+      function reportsWith(value) {
+        return reports.filter(r => r.str.includes(value) && r.str.taint.length > 0);
+      }
+
+      function formData(value) {
+        let data = new FormData();
+        data.set("field", value);
+        return data;
+      }
+
+      function post(body) {
+        return new Request("fetch_server.sjs", {method: "POST", body});
+      }
+
+      function make(name, field, value) {
+        document.createElement(name)[field] = value;
+      }
+
+      const REPORTED = {
+        "window.postMessage of a text": v => window.postMessage(v, "*"),
+        "a request with a text as its body": v => post(v),
+        "form.action": v => make("form", "action", `/${v}`),
+        "location.hash": v => { frames[0].location.hash = v; },
+      };
+
+      const NOT_REPORTED = {
+        "window.postMessage of an object": v => window.postMessage({field: v}, "*"),
+        "window.postMessage of an object in an array": v => window.postMessage([{field: v}], "*"),
+        "MessagePort.postMessage": v => new MessageChannel().port1.postMessage(v),
+        "BroadcastChannel.postMessage": v => {
+          let channel = new BroadcastChannel("fxsink");
+          channel.postMessage(v);
+          channel.close();
+        },
+        "navigation.navigate": v => {
+          let {committed, finished} = frames[0].navigation.navigate(`#${v}`);
+          return Promise.allSettled([committed, finished]);
+        },
+        "a request with FormData as its body": v => post(formData(v)),
+        "a request with URLSearchParams as its body": v => post(new URLSearchParams({field: v})),
+        "XMLHttpRequest.send of FormData": v => {
+          let xhr = new XMLHttpRequest();
+          xhr.open("POST", "fetch_server.sjs");
+          xhr.send(formData(v));
+          xhr.abort();
+        },
+        "button.formAction": v => make("button", "formAction", `/${v}`),
+        "input.formAction": v => make("input", "formAction", `/${v}`),
+      };
+
+      async function loadFrame() {
+        let frame = document.createElement("iframe");
+        frame.src = "frame.html";
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.appendChild(frame);
+        await loaded;
+        frames[0].addEventListener("__taintreport", e => reports.push(e.detail), true);
+      }
+
+      add_task(async function test_sinks_of_a_window() {
+        await loadFrame();
+        for (let [sinks, check] of [[REPORTED, is], [NOT_REPORTED, todo_is]]) {
+          for (let [name, run] of Object.entries(sinks)) {
+            let value = freshValue();
+            await run(value);
+            await settle(0);
+            check(new Set(reportsWith(value).map(r => r.sink)).size, 1, `${name}: a report of one sink`);
+          }
+        }
+      });
+
+      // Input reports of a worker reach the window that owns it, and so do its
+      // taint reports.
+      async function reportsOfWorker(code) {
+        let worker = new Worker(URL.createObjectURL(new Blob([`
+          let count = 0;
+          addEventListener("__taintreport", () => count++);
+          onmessage = ({data}) => { ${code}; postMessage(count); };
+        `])));
+        let value = freshValue();
+        let answer = new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
+        worker.postMessage(value);
+        let inWorker = await answer;
+        await settle(100);
+        worker.terminate();
+        return {inWorker, inWindow: reportsWith(value).length};
+      }
+
+      add_task(async function test_sinks_of_a_worker() {
+        const SINKS = {
+          "eval": "eval('/*' + data + '*/')",
+          "Function": "new Function('/*' + data + '*/')",
+          "fetch": `fetch('${new URL("fetch_server.sjs", location)}?' + data).catch(() => {})`,
+        };
+        for (let [name, code] of Object.entries(SINKS)) {
+          let {inWorker, inWindow} = await reportsOfWorker(code);
+          is(inWorker, 1, `${name} in a worker: the worker gets the report`);
+          todo_is(inWindow, 1, `${name} in a worker: its window gets the report`);
+        }
+      });
+
+      add_task(async function test_import_scripts() {
+        let {inWorker} = await reportsOfWorker("importScripts('data:text/javascript,/*' + data + '*/')");
+        todo_is(inWorker, 1, "importScripts: the worker gets a report");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

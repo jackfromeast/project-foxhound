@@ -57,6 +57,17 @@ void RecordNow(Document* aDoc, const ReflectionRecord& aRecord,
   AddReflectionRecord(window, record, aCount);
 }
 
+void CountDrops(Document* aDoc, const ReflectionDrops& aDrops) {
+  if (aDrops.IsEmpty()) {
+    return;
+  }
+  if (aDoc->ReflectionRecordsReleased()) {
+    AddReflectionDrops(ReceivingWindow(aDoc), aDrops);
+  } else {
+    aDoc->EnsureReflectionState().DeferDrops(aDrops);
+  }
+}
+
 bool ReflectionTaintActive() {
   return StaticPrefs::tainting_active() &&
          StaticPrefs::tainting_source_server_reflection();
@@ -86,13 +97,8 @@ void RecordPendingReflections(Document* aDoc, const ReflectionData* aData,
   if (!aData) {
     return;
   }
-  if (uint32_t dropped = aData->Data().droppedPending()) {
-    if (!aDoc->ReflectionRecordsReleased()) {
-      aDoc->EnsureReflectionState().DeferDrops(dropped);
-    } else if (nsGlobalWindowInner* window = ReceivingWindow(aDoc)) {
-      AddReflectionDrops(window, dropped);
-    }
-  }
+  CountDrops(aDoc, {aData->Data().droppedPending(),
+                    aData->Data().droppedCandidates()});
   for (const net::PendingReflection& pending : aData->Data().pending()) {
     if (!aWithSetCookie && pending.where() == ReflectionWhere::SetCookie) {
       continue;
@@ -340,7 +346,7 @@ void DocumentReflectionState::Defer(const ReflectionRecord& aRecord) {
     }
   }
   if (mDeferred.Length() >= kMaxDeferred) {
-    mDeferredDropped++;
+    mDeferredDrops.mRecords++;
     return;
   }
   mDeferred.AppendElement(Deferred{aRecord, 1});
@@ -348,21 +354,18 @@ void DocumentReflectionState::Defer(const ReflectionRecord& aRecord) {
 
 void DocumentReflectionState::ReleaseInto(Document* aDoc) {
   nsTArray<Deferred> deferred = std::move(mDeferred);
-  uint32_t dropped = mDeferredDropped;
-  mDeferredDropped = 0;
+  const ReflectionDrops drops = mDeferredDrops;
+  mDeferredDrops = ReflectionDrops();
   for (const Deferred& entry : deferred) {
     RecordNow(aDoc, entry.mRecord, entry.mCount);
   }
-  if (dropped != 0) {
-    if (nsGlobalWindowInner* window = ReceivingWindow(aDoc)) {
-      AddReflectionDrops(window, dropped);
-    }
-  }
+  AddReflectionDrops(ReceivingWindow(aDoc), drops);
 }
 
-bool DocumentReflectionState::Budget(uint32_t aUnits) {
+bool DocumentReflectionState::Budget(Document* aDoc, uint32_t aUnits) {
   if (mScannedUnits + aUnits > kMaxScannedUnits) {
     mScannedUnits = kMaxScannedUnits;
+    CountDrops(aDoc, {1, 0});
     return false;
   }
   mScannedUnits += aUnits;
@@ -388,7 +391,7 @@ void DocumentReflectionState::ScanText(Document* aDoc, Text* aNode,
   // The URL echo test of a path candidate reads the text before a match.
   uint32_t context = std::min(start, mScanner->EchoContext16());
   start -= context;
-  if (!Budget(newLength - start)) {
+  if (!Budget(aDoc, newLength - start)) {
     return;
   }
   nsAutoString text;
@@ -405,7 +408,7 @@ void DocumentReflectionState::ScanText(Document* aDoc, Text* aNode,
 
 bool DocumentReflectionState::ScanValue(Document* aDoc, nsAString& aValue,
                                         ReflectionWhere aWhere) {
-  if (!HasCandidates() || !Budget(aValue.Length())) {
+  if (!HasCandidates() || !Budget(aDoc, aValue.Length())) {
     return false;
   }
   Span<const char16_t> span(aValue.BeginReading(), aValue.Length());

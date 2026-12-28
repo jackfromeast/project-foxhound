@@ -66,10 +66,9 @@ enum class InputSearch : uint8_t {
 // The equality op of a page's JSOp::StrictEq, StrictNe, Eq or Ne.
 InputCompareOp InputCompareOpForJSOp(JSOp op);
 
-// Every function below returns at once unless comparisons are recorded, one
-// string carries an attacker source and the other does not. They may GC, so
-// callers pass rooted strings and treat each call as one that can GC. They
-// never throw.
+// Every function below returns at once unless comparisons are recorded and one
+// string carries an attacker source. They may GC, so callers pass rooted strings
+// and treat each call as one that can GC. They never throw.
 
 // Two strings compared for equality.
 void RecordInputCompareEquality(JSContext* cx, JS::HandleString lhs,

@@ -112,13 +112,10 @@ function silentTest() {
   function reverse(s) { return "debug,admin".includes(s); }
   function itself(s) { return s.includes(s); }
   function empty(s) { return s.includes(""); }
-  function bothInputs(s, t) { return s.includes(t); }
   const input = attacker("?admin=1");
   assertPerCall(records(reverse, input), [], "reverse direction");
   assertPerCall(records(itself, input), [], "the input itself");
   assertPerCall(records(empty, input), [], "empty needle");
-  assertPerCall(records(bothInputs, input, attacker("admin")), [],
-                "an input needle");
   assertPerCall(records(includesAdmin, String.tainted("?admin=1",
                                                       "document.cookie")),
                 [], "cookie");

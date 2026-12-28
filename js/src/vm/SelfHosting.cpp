@@ -804,7 +804,8 @@ static bool intrinsic_GetNextMapEntryForIterator(JSContext* cx, unsigned argc,
         if (!key) {
           return false;
         }
-        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Map.entries");
+        JSLinearString* copy = CloneAndTaintKey(
+            cx, key, TaintFlow::extend(flow, TaintOperation("Map.entries")));
         if (!copy) {
           return false;
         }
@@ -854,7 +855,8 @@ static bool intrinsic_GetNextSetEntryForIterator(JSContext* cx, unsigned argc,
         if (!key) {
           return false;
         }
-        JSLinearString* copy = CloneAndTaintKey(cx, key, flow, "Set.values");
+        JSLinearString* copy = CloneAndTaintKey(
+            cx, key, TaintFlow::extend(flow, TaintOperation("Set.values")));
         if (!copy) {
           return false;
         }
@@ -1469,177 +1471,122 @@ static bool intrinsic_ConstructorForTypedArray(JSContext* cx, unsigned argc,
   return true;
 }
 
-// Foxhound: a self-hosted taint operation converts its arguments only to
-// record them, so an exception of a page's toString, which the operation
-// itself never calls, is dropped. Out of memory, over-recursion and
-// uncatchable errors still fail the operation.
-static bool ClearTaintArgError(JSContext* cx) {
+// Foxhound: The text of an operation's argument, made without a call of the
+// page's code: a function or a RegExp gives its own source, a String, Number or
+// other wrapper its value, and any other object its class.
+static JSString* TaintArgumentToString(JSContext* cx, HandleValue value) {
+  if (!value.isObject()) {
+    return ToString<CanGC>(cx, value);
+  }
+  RootedObject obj(cx, &value.toObject());
+  if (obj->isCallable()) {
+    return fun_toStringHelper(cx, obj, /* isToSource = */ false);
+  }
+  if (obj->is<RegExpObject>()) {
+    return RegExpObject::toString(cx, obj.as<RegExpObject>());
+  }
+  // Unbox must not see a page's proxy.
+  if (obj->is<NativeObject>()) {
+    RootedValue primitive(cx);
+    if (!Unbox(cx, obj, &primitive)) {
+      return nullptr;
+    }
+    if (!primitive.isUndefined()) {
+      return ToString<CanGC>(cx, primitive);
+    }
+  }
+  std::string name = std::string("[object ") + obj->getClass()->name + "]";
+  return NewStringCopyN<CanGC>(cx, name.data(), name.length());
+}
+
+// Foxhound: What a flow keeps of an operation's argument. An argument without a
+// text, such as a symbol, gives an empty one. Only out of memory and
+// over-recursion fail.
+template <bool Full>
+static bool TaintArgumentText(JSContext* cx, HandleValue value,
+                              std::u16string* text) {
+  RootedString str(cx, TaintArgumentToString(cx, value));
+  if (str) {
+    *text = Full ? taintarg_full(cx, str) : taintarg(cx, str);
+    return true;
+  }
   if (!cx->isExceptionPending() || cx->isThrowingOutOfMemory() ||
       cx->isThrowingOverRecursed()) {
     return false;
   }
   cx->clearPendingException();
+  text->clear();
   return true;
 }
 
-// Foxhound: Add taint operation to JSString.
-static bool
-taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp)
-{
-    // String, operation, args...
-    CallArgs args = CallArgsFromVp(argc, vp);
+// Foxhound: Adds an operation to the flows of a string, with the text of each
+// argument that follows. Full keeps the whole text of an argument.
+template <bool Full>
+static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
+  // String, operation, args...
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() >= 2 && args[0].isString() && args[1].isString());
 
-    // check String and operations
-    MOZ_ASSERT(args.length() >= 2 && args[0].isString() && args[1].isString());
-
-    RootedString str(cx, args[0].toString());
-    if (!str) {
-        return false;
-    }
-
-    if(!str->isTainted()) {
-      return true;
-    }
-
-    RootedString opName(cx, args[1].toString());
-    if (!opName)
-        return false;
-
-    UniqueChars op_chars = JS_EncodeStringToUTF8(cx, opName);
-    if (!op_chars)
-        return false;
-
-    // add arguments
-    std::vector<std::u16string> taint_args;
-
-    for(size_t i = 2; i < args.length(); i++) {
-        JSString* argStr = ToString<NoGC>(cx, args[i]);
-        if (!argStr) {
-            argStr = ToString<CanGC>(cx, args[i]);
-            if (!argStr && !ClearTaintArgError(cx)) {
-                return false;
-            }
-            if (!argStr) {
-                taint_args.push_back(taintarg(cx, u""));
-            } else {
-                RootedString rs(cx, argStr);
-                taint_args.push_back(taintarg(cx, rs));
-            }
-        } else {
-            RootedString rs(cx, argStr);
-            taint_args.push_back(taintarg(cx, rs));
-        }
-    }
-
-    str->taint().extend(TaintOperation(op_chars.get(), TaintLocationFromContext(cx), taint_args));
-
+  RootedString str(cx, args[0].toString());
+  if (!str->isTainted()) {
     return true;
+  }
+
+  RootedString opName(cx, args[1].toString());
+  UniqueChars op_chars = JS_EncodeStringToUTF8(cx, opName);
+  if (!op_chars) {
+    return false;
+  }
+
+  std::vector<std::u16string> taint_args(args.length() - 2);
+  for (size_t i = 2; i < args.length(); i++) {
+    if (!TaintArgumentText<Full>(cx, args[i], &taint_args[i - 2])) {
+      return false;
+    }
+  }
+
+  str->taint().extend(TaintOperation(
+      op_chars.get(), TaintLocationFromContext(cx), std::move(taint_args)));
+  return true;
 }
 
-static bool
-taint_addTaintOperation_native_full(JSContext* cx, unsigned argc, Value* vp)
-{
-    // String, operation, args...
-    CallArgs args = CallArgsFromVp(argc, vp);
+// Foxhound: Adds an operation to the flows of the strings in the result of a
+// match or a split, with the argument, the string and its index. The result of
+// a page's own Symbol.match or Symbol.split can be anything, so only the dense
+// elements of an array are looked at, which calls nothing.
+static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
+                                              Value* vp) {
+  // Result, operation, argument
+  CallArgs args = CallArgsFromVp(argc, vp);
+  MOZ_ASSERT(args.length() == 3 && args[1].isString());
 
-    // check String and operations
-    MOZ_ASSERT(args.length() >= 2 && args[0].isString() && args[1].isString());
-
-    RootedString str(cx, args[0].toString());
-    if (!str) {
-        return false;
-    }
-
-    if(!str->isTainted()) {
-      return true;
-    }
-
-    RootedString opName(cx, args[1].toString());
-    if (!opName)
-        return false;
-
-    UniqueChars op_chars = JS_EncodeStringToUTF8(cx, opName);
-    if (!op_chars)
-        return false;
-
-    // add arguments
-    std::vector<std::u16string> taint_args;
-
-    for(size_t i = 2; i < args.length(); i++) {
-        JSString* argStr = ToString<NoGC>(cx, args[i]);
-        if (!argStr) {
-            argStr = ToString<CanGC>(cx, args[i]);
-            if (!argStr && !ClearTaintArgError(cx)) {
-                return false;
-            }
-            if (!argStr) {
-                taint_args.push_back(taintarg(cx, u""));
-            } else {
-                RootedString rs(cx, argStr);
-                taint_args.push_back(taintarg_full(cx, rs));
-            }
-        } else {
-            RootedString rs(cx, argStr);
-            taint_args.push_back(taintarg_full(cx, rs));
-        }
-    }
-
-    str->taint().extend(TaintOperation(op_chars.get(), TaintLocationFromContext(cx), taint_args));
-
+  if (!args[0].isObject() || !args[0].toObject().is<ArrayObject>()) {
     return true;
-}
+  }
 
-static bool
-taint_addTaintOperation_native(JSContext* cx, unsigned argc, Value* vp)
-{
-    // String, operation, args...
-    CallArgs args = CallArgsFromVp(argc, vp);
-
-    // check String and operations
-    MOZ_ASSERT(args.length() >= 2 && args[0].isString() && args[1].isString());
-
-    RootedString str(cx, args[0].toString());
-    if (!str) {
-        return false;
+  Rooted<ArrayObject*> array(cx, &args[0].toObject().as<ArrayObject>());
+  RootedString str(cx);
+  UniqueChars op_chars;
+  std::u16string argument;
+  for (uint32_t i = 0; i < array->getDenseInitializedLength(); i++) {
+    const Value& element = array->getDenseElement(i);
+    if (!element.isString() || !element.toString()->isTainted()) {
+      continue;
     }
+    str = element.toString();
 
-    if(!str->isTainted()) {
-      return true;
-    }
-
-    RootedString opName(cx, args[1].toString());
-    if (!opName)
+    if (!op_chars) {
+      RootedString opName(cx, args[1].toString());
+      op_chars = JS_EncodeStringToUTF8(cx, opName);
+      if (!op_chars || !TaintArgumentText<true>(cx, args[2], &argument)) {
         return false;
-
-    UniqueChars op_chars = JS_EncodeStringToUTF8(cx, opName);
-    if (!op_chars)
-        return false;
-
-    // add arguments
-    std::vector<std::u16string> taint_args;
-
-    for(size_t i = 2; i < args.length(); i++) {
-        JSString* argStr = ToString<NoGC>(cx, args[i]);
-        if (!argStr) {
-            argStr = ToString<CanGC>(cx, args[i]);
-            if (!argStr && !ClearTaintArgError(cx)) {
-                return false;
-            }
-            if (!argStr) {
-                taint_args.push_back(taintarg(cx, u""));
-            } else {
-                RootedString rs(cx, argStr);
-                taint_args.push_back(taintarg(cx, rs));
-            }
-        } else {
-            RootedString rs(cx, argStr);
-            taint_args.push_back(taintarg(cx, rs));
-        }
+      }
     }
-
-    str->taint().extend(TaintOperation(op_chars.get(), TaintLocationFromContext(cx), taint_args));
-
-    return true;
+    str->taint().extend(TaintOperation(
+        op_chars.get(), TaintLocationFromContext(cx),
+        {argument, taintarg_full(cx, str), taintarg(cx, int32_t(i))}));
+  }
+  return true;
 }
 
 // Foxhound: Returns a copy of the given string.
@@ -1939,9 +1886,9 @@ static bool intrinsic_CanBeHeldWeakly(JSContext* cx, unsigned argc, Value* vp) {
 
 static const JSFunctionSpec intrinsic_functions[] = {
     // Intrinsic helper functions
-    JS_FN("AddTaintOperation", taint_addTaintOperation, 2, 0),
-    JS_FN("AddTaintOperationNative", taint_addTaintOperation_native, 2, 0),
-    JS_FN("AddTaintOperationNativeFull", taint_addTaintOperation_native_full, 2, 0),
+    JS_FN("AddTaintOperation", taint_addTaintOperation<false>, 2, 0),
+    JS_FN("AddTaintOperationFull", taint_addTaintOperation<true>, 2, 0),
+    JS_FN("AddTaintOperationToElements", taint_addTaintOperationToElements, 3, 0),
     JS_INLINABLE_FN("ArrayIteratorPrototypeOptimizable",
                     intrinsic_ArrayIteratorPrototypeOptimizable, 0, 0,
                     IntrinsicArrayIteratorPrototypeOptimizable),

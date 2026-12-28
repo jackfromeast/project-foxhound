@@ -5,6 +5,7 @@
 #include "mozilla/dom/HTMLFrameElement.h"
 
 #include "mozilla/dom/HTMLFrameElementBinding.h"
+#include "nsTaintingUtils.h"
 
 NS_IMPL_NS_NEW_HTML_ELEMENT_CHECK_PARSER(Frame)
 
@@ -42,6 +43,17 @@ bool HTMLFrameElement::ParseAttribute(int32_t aNamespaceID, nsAtom* aAttribute,
 
   return nsGenericHTMLFrameElement::ParseAttribute(
       aNamespaceID, aAttribute, aValue, aMaybeScriptedPrincipal, aResult);
+}
+
+nsresult HTMLFrameElement::CheckTaintSinkSetAttr(int32_t aNamespaceID,
+                                                 nsAtom* aName,
+                                                 const nsAString& aValue) {
+  // Foxhound: frame.src sink.
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::src) {
+    ReportTaintSink(aValue, "frame.src", this);
+  }
+  return nsGenericHTMLFrameElement::CheckTaintSinkSetAttr(aNamespaceID, aName,
+                                                          aValue);
 }
 
 JSObject* HTMLFrameElement::WrapNode(JSContext* aCx,

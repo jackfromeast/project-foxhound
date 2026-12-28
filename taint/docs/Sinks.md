@@ -61,7 +61,7 @@ sink.
 | Pref | Default | Effect |
 |---|---|---|
 | `tainting.source.canary` | `true` | Turns the fallback on, together with `tainting.active` |
-| `tainting.sink.*` | `true` | Each sink's own pref also gates the fallback. `tainting.sink.eval` and `tainting.sink.Function.ctor` now gate the tainted reports of `eval` and `Function` too, through `JS::SetTaintSinkActiveCallback` |
+| `tainting.sink.*` | `true` | Each sink has its own pref, which also gates the fallback. A part in brackets follows a dot, such as `tainting.sink.fetch.header.key`, and that of `import()` is `tainting.sink.import`. `tainting.sink.eval` and `tainting.sink.Function.ctor` now gate the tainted reports of `eval` and `Function` too, through `JS::SetTaintSinkActiveCallback` |
 
 `JS_ReportTaintSink` returns whether it dispatched a report, and the DOM's
 reported marks follow that outcome. The shell's `setTaintCanaryFallback(on)`
@@ -82,7 +82,8 @@ The ways of insertion differ in what they tell. `append()`, `prepend()`,
 `appendChild()`, `insertBefore()`, `replaceChild()`, `replaceChildren()` and
 `replaceWith()` report a node only when something in it runs, loads something or
 names an element, since an input that is inserted as text, or as a `title`, can
-do nothing.
+do nothing. The text of a `<script>` counts whatever its type, also
+`application/json`, since a page can change the type later.
 
 ## Cost
 
@@ -252,7 +253,7 @@ a body, a socket or a message:
 | `importScripts`, which only workers have. A module and a service worker that runs refuse it, but it has told by then | yes | yes | yes |
 | `fetch.url`, `fetch.body`, `fetch.header`, also of a `Request` and of `cache.add()` | yes | yes | yes |
 | `XMLHttpRequest.open`, `.setRequestHeader`, `.send` | yes | yes | none there |
-| `WebSocket`, `WebSocket.send`, `EventSource` | yes | yes | yes |
+| `WebSocket`, `WebSocket.send`, `WebTransport`, `EventSource` | yes | yes | yes |
 | `Worker` | yes | yes | none there |
 | `MessagePort.postMessage`, `BroadcastChannel.postMessage`, `Blob` | yes | yes | yes |
 
@@ -261,7 +262,7 @@ A worker has no document, `location` to write, `window.open`, `localStorage`,
 `Worker` and that of the dedicated worker itself have none on purpose, as said
 above, neither in a page nor in a worker. These have no sink
 in a page and none in a worker, since they run and load nothing with the text:
-`WebTransport`, IndexedDB, `cache.put()`, the cookie store and notifications.
+IndexedDB, `cache.put()` and notifications.
 
 A service worker opens and navigates windows, which no other code does this way:
 
@@ -273,6 +274,15 @@ A service worker opens and navigates windows, which no other code does this way:
 The request of a worker is made in the main thread, where no script runs. So its
 sinks are asked in the worker: those of `open()` and `setRequestHeader()` once the
 main thread has taken the call, that of `send()` before.
+
+## Cookies
+
+| Sink | Reported string |
+|---|---|
+| `document.cookie` | what the page wrote |
+| `cookieStore.set`, `cookieStore.delete` | the cookie as a page writes it into `document.cookie`: name, value, and domain and path when the page gave them, such as `id=1; path=/own`. A cookie that is deleted has no value. A service worker has these sinks too |
+
+A call that the page is not allowed to make tells nothing.
 
 ## Style sheets
 
@@ -306,6 +316,14 @@ The other commands have no sink of their own. `createLink` and `insertImage` are
 | Sink | Reported string |
 |---|---|
 | `navigation.navigate` | the address, when the call was not refused. A page can still cancel the navigation in a `navigate` event |
+| `location.hostname` | the host, as `location.host` |
 | `button.formAction` | the `formaction` of a `button` or an `input`, set as a property or as an attribute. The element is the argument |
+| `script.textContent` | what is written by `textContent` or `innerText` into a `<script>` of HTML or SVG, wherever it stands, and by `data`, `nodeValue`, `appendData()`, `insertData()` and `replaceData()` into a text in one, when the script starts by it. A script starts once, so what is written into its text later runs nothing and is not told. Nor is what is written into the text of a script with another type or outside of a page, which its insertion tells. One case is left: when the type changes in the page and then the text once more, the script runs all of its text, and only the last write is told |
+| `a.ping`, `area.ping`, `frame.src`, `input.src`, `video.poster` | the attribute, set as a property or as an attribute. The element is the argument. `browser.send_pings` is off, so this browser sends no ping, but others do |
+| `script.src`, `a.href`, `img.src` | in SVG too, for `href` and `xlink:href` of a `<script>`, an `<a>`, and an `<image>` or `<feImage>`, also by `href.baseVal` |
+| `base.href` | the address that all relative ones of the page begin with from then on, also those of scripts. The element is the argument |
+| `WebTransport` | the address it connects to. One that is not `https:` or has a fragment is refused and tells nothing |
 | `importScripts` | each address |
+| `Worker`, `SharedWorker`, `navigator.serviceWorker.register(url)`, `Worklet.addModule` | the address of the script as the page gave it, also in a `TrustedScriptURL`. The call has checked nothing yet, so one that is refused then is told too |
+| `navigator.serviceWorker.register(scope)` | the scope, when the page gives one |
 | `link.href` | the address of a `<link rel=stylesheet>` that stands in a document, when `href` or `rel` completes it. Outside of a document the insertion reports it. The element is the argument |

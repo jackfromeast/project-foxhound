@@ -28,6 +28,7 @@ class CloneDataPolicy;
 
 namespace mozilla::dom {
 class FormData;
+class TrustedScriptURLOrUSVString;
 class URLSearchParams;
 }  // namespace mozilla::dom
 
@@ -124,6 +125,10 @@ nsresult ReportTaintSink(const nsAString &str, const char* name);
 // such as a.href, also marks the element as reported (see MarkTaintReported)
 // if no other attribute of it carries run-or-load taint.
 nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node);
+
+// Foxhound: the address of a script that a page has run, as the page gave it.
+void ReportTaintSink(const mozilla::dom::TrustedScriptURLOrUSVString& aURL,
+                     const char* aName);
 
 // Foxhound: ReportTaintSink for the text of a style sheet, of which only inputs
 // of an attacker and canary tokens are reported. Libraries write their rules by

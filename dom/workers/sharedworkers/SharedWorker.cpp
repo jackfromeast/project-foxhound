@@ -30,6 +30,7 @@
 #include "mozilla/net/CookieJarSettings.h"
 #include "nsGlobalWindowInner.h"
 #include "nsPIDOMWindow.h"
+#include "nsTaintingUtils.h"
 
 #ifdef XP_WIN
 #  undef PostMessage
@@ -77,6 +78,9 @@ already_AddRefed<SharedWorker> SharedWorker::Constructor(
     const GlobalObject& aGlobal, const TrustedScriptURLOrUSVString& aScriptURL,
     const WorkerOptions& aOptions, ErrorResult& aRv) {
   AssertIsOnMainThread();
+
+  // Foxhound: SharedWorker sink. It runs the script at this address.
+  ReportTaintSink(aScriptURL, "SharedWorker");
 
   nsCOMPtr<nsPIDOMWindowInner> window =
       do_QueryInterface(aGlobal.GetAsSupports());

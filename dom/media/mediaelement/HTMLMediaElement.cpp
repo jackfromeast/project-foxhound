@@ -5451,6 +5451,10 @@ nsresult HTMLMediaElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* a
   if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::src) {
     ReportTaintSink(aValue, "media.src", this);
   }
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::poster &&
+      IsHTMLElement(nsGkAtoms::video)) {
+    ReportTaintSink(aValue, "video.poster", this);
+  }
 
   return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName, aValue);
 }

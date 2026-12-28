@@ -58,6 +58,7 @@
 #include "nsIMutationObserver.h"
 #include "nsLayoutUtils.h"
 #include "nsQueryObject.h"
+#include "nsTaintingUtils.h"
 
 // This is needed to ensure correct handling of calls to the
 // vararg-list methods in this file:
@@ -354,6 +355,24 @@ nsresult SVGElement::BindToTree(BindContext& aContext, nsINode& aParent) {
   }
 
   return NS_OK;
+}
+
+// Foxhound: the sinks of the elements that have the same address in HTML. The
+// attribute is href, with or without the namespace of XLink.
+nsresult SVGElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
+                                           const nsAString& aValue) {
+  if (aName == nsGkAtoms::href && (aNamespaceID == kNameSpaceID_None ||
+                                   aNamespaceID == kNameSpaceID_XLink)) {
+    const char* sink =
+        IsSVGElement(nsGkAtoms::script) ? "script.src"
+        : IsSVGElement(nsGkAtoms::a)    ? "a.href"
+        : IsAnyOfSVGElements(nsGkAtoms::image, nsGkAtoms::feImage) ? "img.src"
+                                                                   : nullptr;
+    if (sink) {
+      ReportTaintSinkAttribute(aValue, sink, this, u"href"_ns);
+    }
+  }
+  return SVGElementBase::CheckTaintSinkSetAttr(aNamespaceID, aName, aValue);
 }
 
 void SVGElement::AfterSetAttr(int32_t aNamespaceID, nsAtom* aName,

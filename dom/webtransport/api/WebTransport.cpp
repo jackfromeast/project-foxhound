@@ -27,6 +27,7 @@
 #include "nsIURL.h"
 #include "nsIWebTransportStream.h"
 #include "nsPIDOMWindowInlines.h"
+#include "nsTaintingUtils.h"
 #include "nsUTF8Utils.h"
 
 using namespace mozilla::ipc;
@@ -206,6 +207,11 @@ void WebTransport::Init(const GlobalObject& aGlobal, const nsAString& aURL,
     aError.ThrowSyntaxError("Invalid WebTransport URL");
     return;
   }
+
+  // Foxhound: WebTransport sink. A listener of the report runs here, before
+  // anything of the window is looked at.
+  ReportTaintSink(aURL, "WebTransport");
+
   // Step 5: Let allowPooling be options's allowPooling if it exists, and false
   // otherwise.
   // Step 6: Let dedicated be the negation of allowPooling.

@@ -11,6 +11,7 @@
       let sink_names = [
         "location.hash",
         "location.host",
+        "location.hostname",
         "location.pathname",
         "location.port",
         "location.protocol",
@@ -31,6 +32,7 @@
 
       location.hash = taint_string;
       location.host = String.tainted(location.host);
+      location.hostname = String.tainted(location.hostname.untaint());
       location.pathname = String.tainted(location.pathname);
       try {
 	      // Need to catch as will throw file not found error

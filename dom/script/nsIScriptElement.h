@@ -166,6 +166,9 @@ class nsIScriptElement : public nsIScriptLoaderObserver {
 
   void PreventExecution() { mAlreadyStarted = true; }
 
+  // Foxhound: a script starts once, whatever is written into it later.
+  bool HasStarted() const { return mAlreadyStarted; }
+
   void LoseParserInsertedness() {
     mUri = nullptr;
     mCreatorParser = nullptr;

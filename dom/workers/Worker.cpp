@@ -36,9 +36,7 @@ already_AddRefed<Worker> Worker::Constructor(
   JSContext* cx = aGlobal.Context();
 
   // Foxhound: Sink: a worker runs the script at this URL.
-  if (aScriptURL.IsUSVString()) {
-    ReportTaintSink(aScriptURL.GetAsUSVString(), "Worker");
-  }
+  ReportTaintSink(aScriptURL, "Worker");
 
   nsCOMPtr<nsIGlobalObject> globalObject =
       do_QueryInterface(aGlobal.GetAsSupports());

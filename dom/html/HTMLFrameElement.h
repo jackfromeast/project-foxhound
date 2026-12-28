@@ -28,6 +28,8 @@ class HTMLFrameElement final : public nsGenericHTMLFrameElement {
                       const nsAString& aValue,
                       nsIPrincipal* aMaybeScriptedPrincipal,
                       nsAttrValue& aResult) override;
+  nsresult CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
+                                 const nsAString& aValue) override;
   nsresult Clone(dom::NodeInfo*, nsINode** aResult) const override;
 
   // WebIDL API

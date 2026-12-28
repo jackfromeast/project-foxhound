@@ -350,6 +350,9 @@ void Location::SetHostname(const nsACString& aHostname,
     return;
   }
 
+  // Foxhound: location.hostname sink.
+  ReportTaintSink(aHostname, "location.hostname");
+
   Navigate(uri, aSubjectPrincipal, aRv);
 }
 

@@ -16,6 +16,7 @@
 #include "nsContentUtils.h"
 #include "nsIContentSecurityPolicy.h"
 #include "nsIURI.h"
+#include "nsTaintingUtils.h"
 
 NS_IMPL_NS_NEW_HTML_ELEMENT(Shared)
 
@@ -150,6 +151,18 @@ static void SetBaseTargetUsingFirstBaseWithTarget(Document* aDocument,
   }
 
   aDocument->SetBaseTarget(u""_ns);
+}
+
+nsresult HTMLSharedElement::CheckTaintSinkSetAttr(int32_t aNamespaceID,
+                                                  nsAtom* aName,
+                                                  const nsAString& aValue) {
+  // Foxhound: base.href sink. The page loads its scripts from there.
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::href &&
+      IsHTMLElement(nsGkAtoms::base)) {
+    ReportTaintSink(aValue, "base.href", this);
+  }
+  return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName,
+                                                     aValue);
 }
 
 void HTMLSharedElement::AfterSetAttr(int32_t aNamespaceID, nsAtom* aName,

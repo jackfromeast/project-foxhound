@@ -60,6 +60,25 @@ bool ValidateCookieNameOrValue(const nsAString& aStr) {
   return true;
 }
 
+// Foxhound: reports the cookie as a page writes it into document.cookie, so
+// that both ways tell the same.
+void ReportCookieSink(const char* aSink, const nsAString& aName,
+                      const nsAString& aValue, const nsAString& aDomain,
+                      const nsAString& aPath) {
+  nsAutoString cookie(aName);
+  cookie.Append('=');
+  cookie.Append(aValue);
+  if (!aDomain.IsVoid()) {
+    cookie.AppendLiteral("; domain=");
+    cookie.Append(aDomain);
+  }
+  if (!aPath.EqualsLiteral("/")) {
+    cookie.AppendLiteral("; path=");
+    cookie.Append(aPath);
+  }
+  ReportTaintSink(cookie, aSink);
+}
+
 const nsDependentSubstring TrimTabAndSpace(const nsAString& aStr) {
   nsAString::const_iterator start, end;
 
@@ -487,6 +506,10 @@ already_AddRefed<Promise> CookieStore::Set(const CookieInit& aOptions,
       break;
   }
 
+  // Foxhound: cookieStore.set sink.
+  ReportCookieSink("cookieStore.set", aOptions.mName, aOptions.mValue,
+                   aOptions.mDomain, aOptions.mPath);
+
   NS_DispatchToCurrentThread(NS_NewRunnableFunction(
       __func__, [self = RefPtr(this), promise = RefPtr(promise), aOptions,
                  cookiePrincipal = RefPtr(cookiePrincipal.get())]() {
@@ -629,6 +652,10 @@ already_AddRefed<Promise> CookieStore::Delete(
       MOZ_ASSERT(cookiePrincipal);
       break;
   }
+
+  // Foxhound: cookieStore.delete sink.
+  ReportCookieSink("cookieStore.delete", aOptions.mName, u""_ns,
+                   aOptions.mDomain, aOptions.mPath);
 
   NS_DispatchToCurrentThread(NS_NewRunnableFunction(
       __func__, [self = RefPtr(this), promise = RefPtr(promise), aOptions,

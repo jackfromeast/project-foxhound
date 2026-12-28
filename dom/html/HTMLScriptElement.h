@@ -183,10 +183,6 @@ class HTMLScriptElement final : public nsGenericHTMLElement,
   [[nodiscard]] static bool Supports(const GlobalObject& aGlobal,
                                      const nsAString& aType);
 
-  virtual void SetTextContentInternal(
-      const nsAString& aTextContent, nsIPrincipal* aSubjectPrincipal,
-      mozilla::ErrorResult& aError,
-      MutationEffectOnScript aMutationEffectOnScript) override;
  protected:
   virtual ~HTMLScriptElement();
 

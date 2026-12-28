@@ -341,6 +341,8 @@ class SVGElement : public SVGElementBase  // nsIContent
   // See the comment in SVGElement::WillChangeValue.
   void BeforeSetAttr(int32_t aNamespaceID, nsAtom* aName,
                      const nsAttrValue* aValue, bool aNotify) final;
+  nsresult CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
+                                 const nsAString& aValue) override;
   void AfterSetAttr(int32_t aNamespaceID, nsAtom* aName,
                     const nsAttrValue* aValue, const nsAttrValue* aOldValue,
                     nsIPrincipal* aSubjectPrincipal, bool aNotify) override;

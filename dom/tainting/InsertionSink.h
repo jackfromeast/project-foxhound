@@ -6,6 +6,7 @@
 #define mozilla_dom_InsertionSink_h
 
 #include "nsCOMPtr.h"
+#include "nsGkAtoms.h"
 #include "nsINode.h"
 #include "nsString.h"
 #include "nsTArray.h"
@@ -58,6 +59,38 @@ class MOZ_STACK_CLASS MarkupSink final {
   const char* mName;
   AutoTArray<nsCOMPtr<nsINode>, 1> mInserted;
   nsAutoString mMarkup;
+};
+
+// Foxhound: the sink of a write into a text, when the script that the text
+// stands in starts by it. A script that has started runs nothing again, and one
+// that does not start, such as one with another type or outside of a page,
+// leaves its text to the sink of a later insertion.
+class MOZ_STACK_CLASS ScriptTextSink final {
+ public:
+  // Construct it before the write, within which the script runs. Pages write
+  // texts all the time, and nearly none is in a script.
+  explicit ScriptTextSink(nsINode& aText) {
+    nsINode* parent = aText.GetParentNode();
+    if (MOZ_UNLIKELY(parent && (parent->IsHTMLElement(nsGkAtoms::script) ||
+                                parent->IsSVGElement(nsGkAtoms::script)))) {
+      Watch(aText, *parent);
+    }
+  }
+
+  // aWritten is what the page wrote.
+  void Report(const nsAString& aWritten) {
+    if (MOZ_UNLIKELY(mScript)) {
+      ReportWhenStarted(aWritten);
+    }
+  }
+
+ private:
+  void Watch(nsINode& aText, nsINode& aScript);
+  void ReportWhenStarted(const nsAString& aWritten);
+
+  // Both are null when the write can start no script.
+  nsCOMPtr<nsINode> mText;
+  nsCOMPtr<nsINode> mScript;
 };
 
 }  // namespace mozilla::dom

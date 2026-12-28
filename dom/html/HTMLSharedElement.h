@@ -119,6 +119,8 @@ class HTMLSharedElement final : public nsGenericHTMLElement {
 
   JSObject* WrapNode(JSContext*, JS::Handle<JSObject*> aGivenProto) override;
 
+  nsresult CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
+                                 const nsAString& aValue) override;
   void AfterSetAttr(int32_t aNamespaceID, nsAtom* aName,
                     const nsAttrValue* aValue, const nsAttrValue* aOldValue,
                     nsIPrincipal* aSubjectPrincipal, bool aNotify) override;

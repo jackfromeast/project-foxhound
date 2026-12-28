@@ -19,6 +19,7 @@
 #include "mozilla/dom/DirectionalityUtils.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/Element.h"
+#include "mozilla/dom/InsertionSink.h"
 #include "mozilla/dom/MutationObservers.h"
 #include "mozilla/dom/ShadowRoot.h"
 #include "mozilla/dom/UnbindContext.h"
@@ -109,9 +110,11 @@ void CharacterData::GetNodeValueInternal(nsAString& aNodeValue) {
 void CharacterData::SetNodeValueInternal(
     const nsAString& aNodeValue, ErrorResult& aError,
     MutationEffectOnScript aMutationEffectOnScript) {
+  ScriptTextSink scriptSink(*this);
   aError = SetTextInternal(0, mBuffer.GetLength(), aNodeValue.BeginReading(),
                            aNodeValue.Length(), true, aNodeValue.Taint(),
                            aMutationEffectOnScript);
+  scriptSink.Report(aNodeValue);
   ReportStyleTextSink(*this, aNodeValue);
 }
 
@@ -147,12 +150,14 @@ void CharacterData::GetData(nsAString& aData) const {
 void CharacterData::SetDataInternal(
     const nsAString& aData, MutationEffectOnScript aMutationEffectOnScript,
     ErrorResult& aRv) {
+  ScriptTextSink scriptSink(*this);
   nsresult rv = SetTextInternal(0, mBuffer.GetLength(), aData.BeginReading(),
                                 aData.Length(), true, aData.Taint(),
                                 aMutationEffectOnScript);
   if (NS_FAILED(rv)) {
     return aRv.Throw(rv);
   }
+  scriptSink.Report(aData);
   ReportStyleTextSink(*this, aData);
 }
 
@@ -202,12 +207,14 @@ void CharacterData::AppendDataInternal(
 void CharacterData::InsertDataInternal(
     uint32_t aOffset, const nsAString& aData,
     MutationEffectOnScript aMutationEffectOnScript, ErrorResult& aRv) {
+  ScriptTextSink scriptSink(*this);
   nsresult rv = SetTextInternal(aOffset, 0, aData.BeginReading(),
                                 aData.Length(), true, aData.Taint(),
                                 aMutationEffectOnScript);
   if (NS_FAILED(rv)) {
     return aRv.Throw(rv);
   }
+  scriptSink.Report(aData);
   ReportStyleTextSink(*this, aData);
 }
 
@@ -224,12 +231,14 @@ void CharacterData::DeleteDataInternal(
 void CharacterData::ReplaceDataInternal(
     uint32_t aOffset, uint32_t aCount, const nsAString& aData,
     MutationEffectOnScript aMutationEffectOnScript, ErrorResult& aRv) {
+  ScriptTextSink scriptSink(*this);
   nsresult rv = SetTextInternal(aOffset, aCount, aData.BeginReading(),
                                 aData.Length(), true, aData.Taint(),
                                 aMutationEffectOnScript);
   if (NS_FAILED(rv)) {
     return aRv.Throw(rv);
   }
+  scriptSink.Report(aData);
   ReportStyleTextSink(*this, aData);
 }
 

@@ -2134,6 +2134,11 @@ nsresult nsGenericHTMLFormElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, n
       IsAnyOfHTMLElements(nsGkAtoms::button, nsGkAtoms::input)) {
     ReportTaintSink(aValue, "button.formAction", this);
   }
+  // Foxhound: input.src sink, the picture of an image button.
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::src &&
+      IsHTMLElement(nsGkAtoms::input)) {
+    ReportTaintSink(aValue, "input.src", this);
+  }
   return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName, aValue);
 }
 

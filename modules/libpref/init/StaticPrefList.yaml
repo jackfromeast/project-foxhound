@@ -19461,6 +19461,11 @@
   value: true
   mirror: always
 
+- name: tainting.sink.Blob
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.BroadcastChannel.postMessage
   type: RelaxedAtomicBool
   value: true
@@ -19506,12 +19511,32 @@
   value: true
   mirror: always
 
+- name: tainting.sink.SharedWorker
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.WebSocket
   type: RelaxedAtomicBool
   value: true
   mirror: always
 
 - name: tainting.sink.WebSocket.send
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.WebTransport
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.Worker
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.Worklet.addModule
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19551,7 +19576,22 @@
   value: true
   mirror: always
 
+- name: tainting.sink.a.ping
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.area.href
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.area.ping
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.base.href
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19567,6 +19607,16 @@
   mirror: always
 
 - name: tainting.sink.clients.openWindow
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.cookieStore.delete
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.cookieStore.set
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19639,6 +19689,21 @@
   value: true
   mirror: always
 
+- name: tainting.sink.frame.src
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.history.pushState
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.history.replaceState
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.iframe.src
   type: RelaxedAtomicBool
   value: true
@@ -19659,12 +19724,22 @@
   value: true
   mirror: always
 
+- name: tainting.sink.import
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.importScripts
   type: RelaxedAtomicBool
   value: true
   mirror: always
 
 - name: tainting.sink.innerHTML
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.input.src
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19705,6 +19780,11 @@
   mirror: always
 
 - name: tainting.sink.location.host
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.location.hostname
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19759,6 +19839,16 @@
   value: true
   mirror: always
 
+- name: tainting.sink.navigator.serviceWorker.register.scope
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.navigator.serviceWorker.register.url
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.object.data
   type: RelaxedAtomicBool
   value: true
@@ -19799,6 +19889,11 @@
   value: true
   mirror: always
 
+- name: tainting.sink.setHTMLUnsafe
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.setInterval
   type: RelaxedAtomicBool
   value: true
@@ -19825,6 +19920,11 @@
   mirror: always
 
 - name: tainting.sink.track.src
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.video.poster
   type: RelaxedAtomicBool
   value: true
   mirror: always

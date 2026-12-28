@@ -1231,6 +1231,11 @@ void FragmentOrElement::GetTextContentInternal(nsAString& aTextContent,
 void FragmentOrElement::SetTextContentInternal(
     const nsAString& aTextContent, nsIPrincipal* aSubjectPrincipal,
     ErrorResult& aError, MutationEffectOnScript aMutationEffectOnScript) {
+  // Foxhound: script.textContent sink, in HTML and in SVG.
+  const bool reported =
+      (IsHTMLElement(nsGkAtoms::script) || IsSVGElement(nsGkAtoms::script)) &&
+      ReportedTaintSink(aTextContent, "script.textContent", this);
+
   bool tryReuse = false;
   if (!aTextContent.IsEmpty()) {
     if (nsIContent* firstChild = GetFirstChild()) {
@@ -1247,6 +1252,9 @@ void FragmentOrElement::SetTextContentInternal(
 
   aError = nsContentUtils::SetNodeTextContent(this, aTextContent, tryReuse,
                                               aMutationEffectOnScript);
+  if (reported) {
+    MarkParsedTaintReported(*this);
+  }
   ReportStyleTextSink(*this, aTextContent);
 }
 

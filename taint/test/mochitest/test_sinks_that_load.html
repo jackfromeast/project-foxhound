@@ -1,0 +1,321 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the sinks of addresses that run a script or send a request</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const input = text => String.tainted(text, "location.hash");
+      const SCOPE = "./nowhere-to-load/";
+
+      function reportsOf(f, win = window) {
+        const reports = [];
+        const listener = ({detail}) => reports.push(detail);
+        win.addEventListener("__taintreport", listener);
+        const answer = f();
+        win.removeEventListener("__taintreport", listener);
+        return {reports, answer, told: reports.map(({sink, str}) => `${sink} ${str}`).join()};
+      }
+
+      async function frameOf(address = "frame.html") {
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+        frame.src = address;
+        document.body.append(frame);
+        await loaded;
+        return frame;
+      }
+
+      const trusted = text => trustedTypes.createPolicy(`own-${Math.random()}`, {createScriptURL: own => own}).createScriptURL(text);
+      const workletOf = win => new win.OfflineAudioContext(1, 1, 44100).audioWorklet;
+      const unregister = async registration => { try { await (await registration).unregister(); } catch {} };
+
+      function connect(win, address) {
+        const transport = new win.WebTransport(address);
+        for (const promise of [transport.ready, transport.closed]) {
+          promise.catch(() => {});
+        }
+        try { transport.close(); } catch {}
+      }
+
+      // The calls that run a script or connect, by the sink that tells them.
+      const CALLS = {
+        "Worker": ["worker.js", (win, address) => new win.Worker(address).terminate()],
+        "SharedWorker": ["worker.js", (win, address) => new win.SharedWorker(address, "own").port.close()],
+        "navigator.serviceWorker.register(url)": ["service_worker_with_clients.js",
+          (win, address) => win.navigator.serviceWorker.register(address, {scope: SCOPE})],
+        "navigator.serviceWorker.register(scope)": [SCOPE,
+          (win, scope) => win.navigator.serviceWorker.register("service_worker_with_clients.js", {scope})],
+        "Worklet.addModule": ["data:text/javascript,1", (win, address) => workletOf(win).addModule(address)],
+        "WebTransport": ["https://localhost:9/own", connect],
+      };
+
+      add_task(async function test_calls() {
+        for (const [sink, [address, call]] of Object.entries(CALLS)) {
+          const {told, reports, answer} = reportsOf(() => call(window, input(address)));
+          is(told, `${sink} ${address}`, `${sink}: the address as the page gave it`);
+          is(reports[0]?.str.taint[0]?.flow.at(-1).operation, "location.hash", `${sink}: the input`);
+          await unregister(answer);
+          const plain = reportsOf(() => call(window, address));
+          is(plain.told, "", `${sink}: an address of the page`);
+          await unregister(plain.answer);
+        }
+      });
+
+      // Some load by means that have a sink too, when the call is over.
+      add_task(async function test_a_call_is_told_once() {
+        SimpleTest.requestFlakyTimeout("a load that begins behind the call has no event here");
+        for (const [sink, [address, call]] of Object.entries(CALLS)) {
+          const told = [];
+          const listener = ({detail}) => told.push(detail.sink);
+          addEventListener("__taintreport", listener);
+          const answer = call(window, input(address));
+          await new Promise(resolve => setTimeout(resolve, 500));
+          removeEventListener("__taintreport", listener);
+          is(told.join(), sink, `${sink}: nothing else tells the address later`);
+          await unregister(answer);
+        }
+      });
+
+      add_task(async function test_a_trusted_address() {
+        for (const sink of ["Worker", "SharedWorker", "navigator.serviceWorker.register(url)"]) {
+          const [address, call] = CALLS[sink];
+          const {told, answer} = reportsOf(() => call(window, trusted(input(address))));
+          is(told, `${sink} ${address}`, `${sink}: an address that a policy let through`);
+          await unregister(answer);
+        }
+      });
+
+      add_task(async function test_calls_that_are_refused() {
+        for (const [sink, address] of [
+          ["SharedWorker", "http://a b/"],
+          ["navigator.serviceWorker.register(url)", "http://a b/"],
+          ["Worklet.addModule", "http://a b/"],
+        ]) {
+          const {told} = reportsOf(() => {
+            try {
+              Promise.resolve(CALLS[sink][1](window, input(address))).catch(() => {});
+            } catch {}
+          });
+          is(told, `${sink} ${address}`, `${sink}: it tells before it reads the address`);
+        }
+        for (const address of ["http://a b/", "http://localhost:9/", "https://localhost:9/#own"]) {
+          is(reportsOf(() => { try { connect(window, input(address)); } catch {} }).told, "", `WebTransport: ${address} is refused`);
+        }
+      });
+
+      // A listener runs in the middle of the call, which may be refused then.
+      const ACTS = {
+        "nothing": () => {},
+        "the frame is gone": frame => frame.remove(),
+        "the frame has another page": frame => { frame.contentWindow.location = "about:blank"; },
+        "the document is opened": frame => { frame.contentDocument.open(); },
+        "the same call again": (frame, again) => again(),
+        "a synchronous request": frame => {
+          const request = new frame.contentWindow.XMLHttpRequest();
+          request.open("GET", "frame.html", false);
+          request.send();
+        },
+      };
+
+      add_task(async function test_a_listener_that_acts_in_the_call() {
+        const calls = {...CALLS, "cookieStore.set": ["1", (win, value) => win.cookieStore.set("own", value)]};
+        for (const [sink, [address, call]] of Object.entries(calls)) {
+          for (const [act, run] of Object.entries(ACTS)) {
+            const frame = await frameOf();
+            const win = frame.contentWindow;
+            const again = () => Promise.resolve(call(win, input(address))).then(unregister, () => {});
+            let count = 0;
+            win.addEventListener("__taintreport", () => {
+              if (!count++) {
+                try { run(frame, again); } catch (e) { info(`${sink}, ${act}: the listener got ${e.name}`); }
+              }
+            });
+            let answer = "";
+            try { answer = String(again()); } catch (e) { answer = `threw ${e.name}`; }
+            ok(count > 0, `${sink}, ${act}: ${answer}`);
+            frame.remove();
+          }
+        }
+        // A frame that is gone cannot take its registration back.
+        for (const registration of await navigator.serviceWorker.getRegistrations()) {
+          await registration.unregister();
+        }
+      });
+
+      // Attributes of an element, set as a property: the tag, the property and what
+      // else the element needs to load it.
+      const PROPERTIES = {
+        "a.ping": ["a", "ping", {href: "#own"}],
+        "area.ping": ["area", "ping", {href: "#own"}],
+        "base.href": ["base", "href", {}],
+        "frame.src": ["frame", "src", {}],
+        "input.src": ["input", "src", {type: "image"}],
+        "video.poster": ["video", "poster", {}],
+      };
+
+      add_task(async function test_attributes_that_load() {
+        for (const [sink, [tag, property, others]] of Object.entries(PROPERTIES)) {
+          const make = () => Object.assign(document.createElement(tag), others);
+          const element = make();
+          const {told, reports} = reportsOf(() => { element[property] = input("nothing"); });
+          is(told, `${sink} nothing`, `${sink}: as a property`);
+          ok(String(reports[0]?.str.taint[0].flow[0].arguments[0]).startsWith(tag), `${sink}: the element is the argument`);
+          is(reportsOf(() => document.body.appendChild(element)).told, "", `${sink}: the insertion does not tell it again`);
+          is(reportsOf(() => { element[property] = input("again"); }).told, `${sink} again`, `${sink}: in the page`);
+          is(reportsOf(() => { make()[property] = "nothing"; }).told, "", `${sink}: an address of the page`);
+          is(reportsOf(() => make().setAttribute(property, input("nothing"))).told, `${sink} nothing,element.setAttribute nothing`,
+            `${sink}: as an attribute`);
+          element.remove();
+        }
+        for (const [tag, property] of [["audio", "poster"], ["b", "ping"], ["b", "src"]]) {
+          is(reportsOf(() => document.createElement(tag).setAttribute(property, input("nothing"))).told, "element.setAttribute nothing",
+            `${property} of <${tag}> loads nothing`);
+        }
+      });
+
+      add_task(async function test_the_text_of_a_script() {
+        const scriptIn = parent => {
+          const script = document.createElement("script");
+          parent?.append(script);
+          return script;
+        };
+        for (const property of ["textContent", "innerText"]) {
+          window.ran = 0;
+          const inPage = scriptIn(document.body);
+          is(reportsOf(() => { inPage[property] = input("window.ran++;"); }).told, "script.textContent window.ran++;",
+            `${property} of an empty script in the page`);
+          is(window.ran, 1, `${property}: it ran`);
+          const outside = scriptIn();
+          is(reportsOf(() => { outside[property] = input("window.ran++;"); }).told, "script.textContent window.ran++;",
+            `${property} of a script outside of the page`);
+          is(reportsOf(() => document.body.appendChild(outside)).told, "", `${property}: its insertion does not tell it again`);
+          is(window.ran, 2, `${property}: it ran then`);
+          is(reportsOf(() => { scriptIn(document.body)[property] = "window.ran++;"; }).told, "", `${property}: a text of the page`);
+          inPage.remove();
+          outside.remove();
+        }
+      });
+
+      const SVG = "http://www.w3.org/2000/svg";
+      const XLINK = "http://www.w3.org/1999/xlink";
+      const KINDS = {
+        "HTML": () => document.createElement("script"),
+        "SVG": () => document.createElementNS(SVG, "script"),
+      };
+      const emptyText = script => script.appendChild(document.createTextNode(""));
+      // The ways to give a script its text, by the sink that tells them.
+      const TEXTS = {
+        "textContent": ["script.textContent", (script, text) => { script.textContent = text; }],
+        "appendChild()": ["element.appendChild", (script, text) => script.appendChild(document.createTextNode(text))],
+        "append()": ["element.append", (script, text) => script.append(text)],
+        "insertBefore()": ["element.insertBefore", (script, text) => script.insertBefore(document.createTextNode(text), null)],
+        "replaceChildren()": ["element.replaceChildren", (script, text) => script.replaceChildren(text)],
+        "data": ["script.textContent", (script, text) => { emptyText(script).data = text; }],
+        "nodeValue": ["script.textContent", (script, text) => { emptyText(script).nodeValue = text; }],
+        "textContent of the text": ["script.textContent", (script, text) => { emptyText(script).textContent = text; }],
+        "appendData()": ["script.textContent", (script, text) => emptyText(script).appendData(text)],
+        "insertData()": ["script.textContent", (script, text) => emptyText(script).insertData(0, text)],
+        "replaceData()": ["script.textContent", (script, text) => emptyText(script).replaceData(0, 0, text)],
+      };
+      const IN_TEXT = ["data", "nodeValue", "textContent of the text", "appendData()", "insertData()", "replaceData()"];
+
+      add_task(async function test_a_script_that_stands_in_the_page() {
+        const root = document.body.appendChild(document.createElementNS(SVG, "svg"));
+        const CODE = "window.ran++;";
+        const LEAVES = "window.ran++; document.currentScript.remove();";
+        for (const [kind, make] of Object.entries(KINDS)) {
+          for (const [name, [sink, write]] of Object.entries(TEXTS)) {
+            const what = `${kind}, ${name}`;
+            window.ran = 0;
+            const script = root.appendChild(make());
+            is(reportsOf(() => write(script, input(CODE))).told, `${sink} ${CODE}`, `${what}: told once`);
+            is(window.ran, 1, `${what}: it ran`);
+            is(reportsOf(() => document.body.appendChild(script)).told, "", `${what}: not again when it moves`);
+            is(reportsOf(() => write(root.appendChild(make()), CODE)).told, "", `${what}: a text of the page`);
+            is(reportsOf(() => write(root.appendChild(make()), input(LEAVES))).told, `${sink} ${LEAVES}`,
+              `${what}: a script that takes itself out`);
+            script.remove();
+          }
+
+          for (const name of IN_TEXT) {
+            const what = `${kind}, ${name}`;
+            const [, write] = TEXTS[name];
+            window.ran = 0;
+            const started = root.appendChild(make());
+            started.append("window.ran++;");
+            is(reportsOf(() => write(started, input(CODE))).told, "", `${what}: a script that has run`);
+            is(window.ran, 1, `${what}: it does not run again`);
+
+            for (const [state, prepare] of Object.entries({
+              "a type that is no script": script => { script.setAttribute("type", "text/plain"); root.append(script); },
+              "a script outside of the page": () => {},
+            })) {
+              window.ran = 0;
+              const script = make();
+              prepare(script);
+              is(reportsOf(() => write(script, input(CODE))).told, "", `${what}: ${state}`);
+              script.remove();
+              script.removeAttribute("type");
+              const {reports} = reportsOf(() => root.appendChild(script));
+              is(reports.map(report => report.sink).join(), "element.appendChild", `${what}: ${state}, told when it is inserted`);
+              is(window.ran, 1, `${what}: ${state}, it runs then`);
+            }
+          }
+        }
+        root.remove();
+      });
+
+      add_task(async function test_addresses_of_svg() {
+        const WRITES = {
+          "href.baseVal": [(element, text) => { element.href.baseVal = text; }, ""],
+          "setAttribute()": [(element, text) => element.setAttribute("href", text), ",element.setAttribute nothing"],
+          "setAttributeNS()": [(element, text) => element.setAttributeNS(XLINK, "xlink:href", text),
+                               ",element.setAttribute nothing"],
+        };
+        const root = document.body.appendChild(document.createElementNS(SVG, "svg"));
+        for (const [tag, sink] of [["script", "script.src"], ["a", "a.href"], ["image", "img.src"], ["feImage", "img.src"], ["use", ""]]) {
+          for (const [name, [write, more]] of Object.entries(WRITES)) {
+            const element = document.createElementNS(SVG, tag);
+            const {told, reports} = reportsOf(() => write(element, input("nothing")));
+            is(told, sink ? `${sink} nothing${more}` : more.slice(1), `<${tag}> by ${name}`);
+            if (sink) {
+              ok(String(reports[0]?.str.taint[0].flow[0].arguments[0]).startsWith(tag), `<${tag}> by ${name}: the element is the argument`);
+              is(reportsOf(() => root.appendChild(element)).told, "", `<${tag}> by ${name}: the insertion does not tell it again`);
+              const twice = document.createElementNS(SVG, tag);
+              twice.setAttributeNS(XLINK, "xlink:href", input("before"));
+              is(reportsOf(() => write(twice, input("nothing"))).told, `${sink} nothing${more}`, `<${tag}> by ${name}: behind another address`);
+              is(reportsOf(() => root.appendChild(twice)).told, "", `<${tag}> by ${name}: nor does the insertion tell one of the two`);
+            }
+          }
+        }
+        root.remove();
+      });
+
+      // Both ways to write a cookie tell the same.
+      add_task(async function test_cookies() {
+        for (const [name, write, cookie] of [
+          ["a value", () => cookieStore.set("own", input("1")), `own=${input("1")}`],
+          ["a name", () => cookieStore.set(input("own"), "1"), `${input("own")}=1`],
+          ["options", () => cookieStore.set({name: "own", value: input("1"), sameSite: "lax"}), `own=${input("1")}`],
+          ["a path", () => cookieStore.set({name: "own", value: "1", path: input("/taint/")}), `own=1; path=${input("/taint/")}`],
+          ["a domain", () => cookieStore.set({name: "own", value: "1", domain: input("own.test")}), `own=1; domain=${input("own.test")}`],
+          ["a cookie to delete", () => cookieStore.delete(input("own")), `${input("own")}=`],
+          ["the options to delete it", () => cookieStore.delete({name: input("own")}), `${input("own")}=`],
+        ]) {
+          const placesOf = ({str}) => Array.from(str.taint, ({begin, end}) => `${begin}-${end}`).join();
+          const {reports: [report], answer, told} = reportsOf(write);
+          const {reports: [other]} = reportsOf(() => { document.cookie = cookie; });
+          is(told, `cookieStore.${name.includes("delete") ? "delete" : "set"} ${cookie}`, name);
+          is(String(other?.str), String(report?.str), `${name}: document.cookie tells the same text`);
+          is(report && placesOf(report), other && placesOf(other), `${name}: with the same marks`);
+          await answer.catch(() => {});
+        }
+        is(reportsOf(() => cookieStore.set("own", "1")).told, "", "a cookie of the page");
+        is(reportsOf(() => cookieStore.delete("own")).told, "", "and its end");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -147,7 +147,9 @@ void HTMLStyleElement::GetInnerHTML(nsAString& aInnerHTML,
                                     OOMReporter& aError) {
   if (!nsContentUtils::GetNodeTextContent(this, false, aInnerHTML, fallible)) {
     aError.ReportOOM();
+    return;
   }
+  MarkTaintOperation(aInnerHTML, "element.innerHTML");
 }
 
 void HTMLStyleElement::SetInnerHTMLTrusted(const nsAString& aInnerHTML,

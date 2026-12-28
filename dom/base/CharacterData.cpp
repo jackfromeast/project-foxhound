@@ -182,7 +182,13 @@ void CharacterData::SubstringData(uint32_t aStart, uint32_t aCount,
   }
 
   // Foxhound: propagate taint.
-  aReturn.AssignTaint(mBuffer.Taint().safeSubTaint(aStart, aStart + aCount));
+  aReturn.AssignTaint(mBuffer.Taint().safeSubTaint(aStart, aStart + amount));
+}
+
+void CharacterData::SubstringDataFromJS(uint32_t aStart, uint32_t aCount,
+                                        nsAString& aReturn, ErrorResult& rv) {
+  SubstringData(aStart, aCount, aReturn, rv);
+  MarkTaintOperation(aReturn, "CharacterData.substringData");
 }
 
 //----------------------------------------------------------------------

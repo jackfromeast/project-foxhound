@@ -207,6 +207,10 @@ class CharacterData : public nsIContent {
   // nsINode::Length() returns the right thing for our length attribute
   void SubstringData(uint32_t aStart, uint32_t aCount, nsAString& aReturn,
                      ErrorResult& rv);
+  // Foxhound: a call of the page, which is a step of the taint. The browser
+  // uses the one above, such as for splitText() and ranges.
+  void SubstringDataFromJS(uint32_t aStart, uint32_t aCount, nsAString& aReturn,
+                           ErrorResult& rv);
   void AppendData(const nsAString& aData, ErrorResult& rv) {
     AppendDataInternal(aData, MutationEffectOnScript::DropTrustWorthiness, rv);
   }

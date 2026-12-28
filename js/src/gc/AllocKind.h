@@ -106,9 +106,10 @@ namespace gc {
  /* AllocKind              TraceKind     TypeName               SizedType              Finalize    Nursery Compact */ \
     D(BIGINT,              BigInt,       JS::BigInt,            JS::BigInt,            None,       true,   true)
 
+// Foxhound: FAT_INLINE_STRING is finalized as well, to free its taint.
 #define FOR_EACH_NURSERY_STRING_ALLOCKIND(D) \
  /* AllocKind              TraceKind     TypeName               SizedType              Finalize    Nursery Compact */ \
-    D(FAT_INLINE_STRING,   String,       JSFatInlineString,     JSFatInlineString,     None,       true,   true) \
+    D(FAT_INLINE_STRING,   String,       JSFatInlineString,     JSFatInlineString,     Background, true,   true) \
     D(STRING,              String,       JSString,              JSString,              Background, true,   true)
 
 #define FOR_EACH_NONOBJECT_NONBUFFER_ALLOCKIND(D) \

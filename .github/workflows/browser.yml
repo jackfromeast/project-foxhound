@@ -174,7 +174,11 @@ jobs:
   
  # Test complete build on MacOS
   macos-build:
-    runs-on: macos-latest
+    # A Mac of our own takes this job when the repository variable MACOS_RUNNER has its
+    # label. A pull request out of another repository stays with GitHub. This line is no
+    # protection, since such a pull request can change it: the setting of the repository
+    # is, by which a run of an outside contributor waits for an approval.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'macos-latest' }}
     name: MacOS
     steps:
 
@@ -187,6 +191,7 @@ jobs:
       # The Homebrew rustup of the runner image breaks `rustup which rustc` in
       # configure, so the build uses the upstream rustup instead.
       - name: Install Rust
+        if: runner.environment == 'github-hosted'
         run: |
           source .PLAYWRIGHT_VERSION
           brew uninstall --ignore-dependencies rustup || true
@@ -194,15 +199,54 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain "${RUST_VERSION}"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      # Our own Mac brings these three, and no step changes anything outside of the home
+      # of its account. A service does not read the profile of a shell, hence the path.
+      - name: Look for Rust, Python and the Command Line Tools
+        if: runner.environment != 'github-hosted'
+        run: |
+          shell=$(uname -m)
+          if [ "$shell" != arm64 ]; then
+            echo "::error::This job runs under Rosetta: uname -m says $shell and not arm64. The package of the runner is $RUNNER_ARCH. Set up the one for macOS ARM64, and start it in a terminal that is not opened with Rosetta."
+            exit 1
+          fi
+          "$HOME/.cargo/bin/rustup" --version
+          python3.11 --version
+          python=$(python3.11 -c 'import platform; print(platform.machine())')
+          if [ "$python" != arm64 ]; then
+            echo "::error::python3.11 runs under Rosetta: it says $python and not arm64. Install the one of python.org, and look at which python3.11 comes first in the path of the runner."
+            exit 1
+          fi
+          xcode-select --print-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Bootstrap
+        env:
+          SYSTEM: ${{ runner.environment != 'github-hosted' && '--no-system-changes' || '' }}
         run: |
           cp "taintfox_mozconfig_ubuntu" ".mozconfig"
-          python3.11 ./mach --no-interactive bootstrap --application-choice=browser
+          python3.11 ./mach --no-interactive bootstrap $SYSTEM --application-choice=browser
           source .PLAYWRIGHT_VERSION
           echo "Installing ${RUST_VERSION} from .PLAYWRIGHT_VERSION"
           rustup install ${RUST_VERSION}
           rustup default ${RUST_VERSION}
           which -a rustup rustc
+
+      # mach bootstrap can end with 0 and have installed nothing. It does so under Rosetta.
+      - name: Look for the compiler and its cache
+        if: runner.environment != 'github-hosted'
+        run: |
+          for tool in clang/bin/clang sccache/sccache; do
+            if [ ! -x "$HOME/.mozbuild/$tool" ]; then
+              echo "::error::mach bootstrap ended without an error, but ~/.mozbuild/$tool is not there. The step Bootstrap says why."
+              exit 1
+            fi
+          done
+
+      # The folder is clean in each run, so an old object can hide nothing. This cache
+      # knows a file by its text and its options, and mach bootstrap has brought it.
+      - name: Use the compiler cache
+        if: runner.environment != 'github-hosted'
+        run: echo "ac_add_options --with-ccache=sccache" >> .mozconfig
 
       - name: Build
         run: |

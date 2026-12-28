@@ -415,7 +415,7 @@ void nsAttrValue::SetTo(const nsAttrValue& aOther) {
 
 void nsAttrValue::SetTo(const nsAString& aValue) {
   ResetIfSet();
-  mozilla::StringBuffer* buf = GetStringBuffer(aValue).take();
+  mozilla::StringBuffer* buf = GetStringBuffer(aValue, aValue.Taint()).take();
   if (buf) {
     SetPtrValueAndType(buf, eStringBase);
   }
@@ -1582,6 +1582,24 @@ void nsAttrValue::SetAtomTaint(const StringTaint& aTaint) {
   mTaint = aTaint;
 }
 
+bool nsAttrValue::IsTainted() const {
+  if (mTaint.hasTaint()) {
+    return true;
+  }
+  const auto* buffer = BaseType() == eStringBase
+                           ? static_cast<mozilla::StringBuffer*>(GetPtr())
+                           : nullptr;
+  return buffer && buffer->isTainted();
+}
+
+void nsAttrValue::TakeTaintOf(const nsAString& aText) {
+  if (BaseType() == eStringBase) {
+    SetTo(aText);
+  } else {
+    mTaint = aText.Taint();
+  }
+}
+
 mozilla::StringBuffer* nsAttrValue::GetStoredStringBuffer() const {
   if (BaseType() == eStringBase) {
     return static_cast<mozilla::StringBuffer*>(GetPtr());
@@ -1907,6 +1925,7 @@ bool nsAttrValue::SetColorValue(nscolor aColor, const nsAString& aString) {
   MiscContainer* cont = EnsureEmptyMiscContainer();
   cont->mValue.mColor = aColor;
   cont->mType = eColor;
+  mTaint = aString.Taint();
 
   // Save the literal string we were passed for round-tripping.
   cont->SetStringBitsMainThread(reinterpret_cast<uintptr_t>(buf) | eStringBase);
@@ -2045,6 +2064,9 @@ void nsAttrValue::SetMiscAtomOrString(const nsAString* aValue) {
     NS_ASSERTION(len || Type() == eCSSDeclaration || Type() == eEnum,
                  "Empty string?");
     MiscContainer* cont = GetMiscContainer();
+    if (aValue->isTainted()) {
+      mTaint = aValue->Taint();
+    }
 
     if (len <= NS_ATTRVALUE_MAX_STRINGLENGTH_ATOM) {
       nsAtom* atom = MOZ_LIKELY(!IsInServoTraversal())
@@ -2169,7 +2191,7 @@ MiscContainer* nsAttrValue::EnsureEmptyMiscContainer() {
 }
 
 already_AddRefed<mozilla::StringBuffer> nsAttrValue::GetStringBuffer(
-    const nsAString& aValue) const {
+    const nsAString& aValue, const StringTaint& aTaint) const {
   uint32_t len = aValue.Length();
   if (!len) {
     return nullptr;
@@ -2183,7 +2205,7 @@ already_AddRefed<mozilla::StringBuffer> nsAttrValue::GetStringBuffer(
     // StorageSize() to get the string length in ToString().
     return do_AddRef(buf);
   }
-  return mozilla::StringBuffer::Create(aValue.Data(), aValue.Length(), aValue.Taint());
+  return mozilla::StringBuffer::Create(aValue.Data(), len, aTaint);
 }
 
 size_t nsAttrValue::SizeOfExcludingThis(MallocSizeOf aMallocSizeOf) const {

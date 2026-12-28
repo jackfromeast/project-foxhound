@@ -502,6 +502,13 @@ class nsAttrValue {
   // alongside it here.
   void SetAtomTaint(const StringTaint& aTaint);
 
+  // Foxhound: whether the text of this value has taint, of whatever type it is.
+  bool IsTainted() const;
+
+  // Foxhound: |aText| is equal to the text of this value. Only the taint
+  // changes.
+  void TakeTaintOf(const nsAString& aText);
+
  private:
   // These have to be the same as in ValueType
   enum ValueBaseType {
@@ -546,8 +553,10 @@ class nsAttrValue {
   // Like ClearMiscContainer, except allocates a new container if one does not
   // exist already.
   MiscContainer* EnsureEmptyMiscContainer();
+  // Foxhound: with |aTaint| for a value that is this string. A parsed value has
+  // its taint in mTaint, since clones share the container with the string.
   already_AddRefed<mozilla::StringBuffer> GetStringBuffer(
-      const nsAString& aValue) const;
+      const nsAString& aValue, const StringTaint& aTaint = EmptyTaint) const;
   // Given an enum table and a particular entry in that table, return
   // the actual integer value we should store.
   int32_t EnumTableEntryToValue(EnumTableSpan aEnumTable,

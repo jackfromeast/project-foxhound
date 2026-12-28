@@ -448,6 +448,19 @@ void Link::ResetLinkState(bool aNotify, bool aHasHref) {
   TriggerLinkUpdate(aNotify);
 }
 
+void Link::RefreshTaintOfURI() {
+  if (!mCachedURI) {
+    return;
+  }
+  // An element with a cached URI gives that one.
+  nsCOMPtr<nsIURI> kept = std::move(mCachedURI);
+  nsCOMPtr<nsIURI> uri = mElement->GetHrefURI();
+  // Outside of a document a link keeps its address when the base changes.
+  bool isEqual = false;
+  mCachedURI =
+      uri && NS_SUCCEEDED(uri->Equals(kept, &isEqual)) && isEqual ? uri : kept;
+}
+
 void Link::Unregister() {
   // If we are not registered, we have nothing to do.
   if (!mRegistered) {

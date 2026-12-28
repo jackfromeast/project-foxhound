@@ -1317,9 +1317,8 @@ static bool IsRunOrLoadAttribute(const Element& aElement, const nsAtom* aName) {
          (aElement.IsSVGElement() && IsOneOf(aName, kSVGAnimationAttributes));
 }
 
-// Atoms keep their taint in the nsAttrValue. Strings, and parsed values that
-// kept the string they were parsed from, keep it in their StringBuffer. A
-// style set through CSSOM has neither and is not serialized.
+// Atoms and parsed values keep their taint in the nsAttrValue, strings in their
+// StringBuffer. A style set through CSSOM has neither and is not serialized.
 static bool IsAttrValueTainted(const nsAttrValue& aValue) {
   if (HasSinkTaint(aValue.GetAtomTaint())) {
     return true;

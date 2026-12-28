@@ -786,6 +786,9 @@ class Document : public nsINode,
    */
   void SetChromeXHRDocBaseURI(nsIURI* aURI) { mChromeXHRDocBaseURI = aURI; }
 
+  // Foxhound: takes |aURI| if it is equal to the base URI, for its taint.
+  void RefreshTaintOfBaseURI(nsIURI* aURI);
+
   /**
    * The CSP in general is stored in the ClientInfo, but we also cache
    * the CSP on the document so subresources loaded within a document

@@ -63,7 +63,8 @@ void HTMLSharedElement::DoneAddingChildren(bool aHaveNotified) {
 }
 
 static void SetBaseURIUsingFirstBaseWithHref(Document* aDocument,
-                                             nsIContent* aMustMatch) {
+                                             nsIContent* aMustMatch,
+                                             bool aOnlyTaint = false) {
   MOZ_ASSERT(aDocument, "Need a document!");
 
   for (nsIContent* child = aDocument->GetFirstChild(); child;
@@ -93,6 +94,13 @@ static void SetBaseURIUsingFirstBaseWithHref(Document* aDocument,
       if (newBaseURI && (newBaseURI->SchemeIs("data") ||
                          newBaseURI->SchemeIs("javascript"))) {
         newBaseURI = nullptr;
+      }
+
+      // Foxhound: the policy has allowed the base that the document has, and
+      // would report a second time what it forbids.
+      if (aOnlyTaint) {
+        aDocument->RefreshTaintOfBaseURI(newBaseURI);
+        return;
       }
 
       // Check if CSP allows this base-uri
@@ -171,6 +179,13 @@ void HTMLSharedElement::AfterSetAttr(int32_t aNamespaceID, nsAtom* aName,
 
   return nsGenericHTMLElement::AfterSetAttr(
       aNamespaceID, aName, aValue, aOldValue, aSubjectPrincipal, aNotify);
+}
+
+void HTMLSharedElement::RefreshTaintOfBase() {
+  if (IsInUncomposedDoc()) {
+    SetBaseURIUsingFirstBaseWithHref(GetUncomposedDoc(), this,
+                                     /* aOnlyTaint = */ true);
+  }
 }
 
 nsresult HTMLSharedElement::BindToTree(BindContext& aContext,

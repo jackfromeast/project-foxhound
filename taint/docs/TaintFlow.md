@@ -24,6 +24,8 @@ The string methods that are written in script, such as `slice` and `replace`, no
 
 A replacement text can have signs, such as `$&` for the match or `$'` for the text behind it. The characters that a sign copies keep their taint. Those without taint get the taint of the sign: they are the page's characters, but whoever wrote the sign decided that they stand there. So an input of signs alone leaves taint too. A sign without taint gives none.
 
+An attribute that is written with an equal text takes over the inputs of the new text, and so do the kept address of a link and the base of the document. The page sees no more of it than of any equal text: nothing loads, and no event, record or call comes on top. A relative link whose address was parsed before keeps the inputs of the old base, and the kept address of an SVG link with `xlink:href` those of the old text.
+
 A literal of code with taint is a string of the script with the taint of its place in the code. When the code is optimized, the literals become atoms, which hold no taint. Only a literal with a value of an attacker (`ScriptSource::holdsInput`), such as a reflected parameter, stays as it is and keeps its taint for good. For the compiler each constant is a text without taint, so this literal is no constant there (`MTaintedLiteral`). The literals of code that came by `fetch` or `XMLHttpRequest` have taint only until the code is optimized. Each join with them is a call that notes a step, and a page can fetch all of its code.
 
 Numbers hold no taint. So the compiler must not make a character of a text out of its number: `charAt`, `s[i]` and `at` test the text for taint first, and a slice of one character stays a slice. `String.fromCharCode(s.charCodeAt(0))` has no taint in any code.

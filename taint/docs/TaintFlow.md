@@ -29,6 +29,10 @@ step.arguments_cut;  // [0]
 ```
 
 
+## Lookups of elements
+
+An element keeps the flow of the first lookup that found it: `getElementById`, `querySelector`, `querySelectorAll`, `getElementsByTagName`, `getElementsByClassName`, `closest` or `elementFromPoint`. It stands under the flow of each attribute that is read from the element. Further lookups add nothing.
+
 ## What a flow leaves out
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.

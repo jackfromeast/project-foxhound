@@ -196,6 +196,19 @@
           check_taint_source(tainted, "element.closest");
       });
 
+      add_task(async function test_the_first_lookup_counts() {
+          const el = document.createElement("div");
+          el.id = "looked-up-twice";
+          el.setAttribute("test", "hello");
+          document.body.append(el);
+          document.querySelector("#looked-up-twice");
+          document.getElementById("looked-up-twice");
+
+          const steps = el.getAttribute("test").taint[0].flow.map(({operation}) => operation);
+          is(steps.filter((step) => step.startsWith("document.")).join(), "document.querySelector", "one lookup");
+          el.remove();
+      });
+
       add_task(async function test_after() {
         let container = document.createElement("div");
         let p = document.createElement("p");

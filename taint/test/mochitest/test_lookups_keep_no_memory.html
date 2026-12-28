@@ -1,0 +1,58 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that looking up the same elements again keeps no memory</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Each task would keep more than 40 MB if every lookup left a flow at the
+      // elements that it finds.
+      const MOST_MB = 16;
+
+      async function heapMegabytes() {
+        await new Promise((resolve) => SpecialPowers.exactGC(resolve));
+        return SpecialPowers.Cc["@mozilla.org/memory-reporter-manager;1"]
+          .getService(SpecialPowers.Ci.nsIMemoryReporterManager).heapAllocated / 2 ** 20;
+      }
+
+      const lookups = {
+        "getElementById": [100000, () => document.getElementById("one")],
+        "querySelector": [100000, () => document.querySelector("#one")],
+        "closest": [100000, () => document.getElementById("one").closest("div")],
+        "querySelectorAll": [200, () => document.querySelectorAll("li")],
+        // A list that is kept is not looked up again, so the tree has to change.
+        "getElementsByTagName": [200, () => { touchTree(); return document.getElementsByTagName("li").length; }],
+        "getElementsByClassName": [200, () => { touchTree(); return document.getElementsByClassName("item").length; }],
+      };
+
+      function touchTree() {
+        const item = document.createElement("li");
+        item.className = "item";
+        document.getElementById("list").append(item);
+        item.remove();
+      }
+
+      for (const [name, [rounds, lookup]] of Object.entries(lookups)) {
+        add_task(async function test_lookup() {
+          for (let i = 0; i < rounds / 10; i++) {
+            lookup();
+          }
+          const before = await heapMegabytes();
+          for (let i = 0; i < rounds; i++) {
+            lookup();
+          }
+          const kept = await heapMegabytes() - before;
+          ok(kept < MOST_MB, `${rounds} times ${name} keep ${kept} MB`);
+        });
+      }
+    </script>
+  </head>
+  <body>
+    <div id="one"></div>
+    <ul id="list"></ul>
+    <script>
+      document.getElementById("list").innerHTML = "<li class='item'></li>".repeat(500);
+    </script>
+  </body>
+</html>

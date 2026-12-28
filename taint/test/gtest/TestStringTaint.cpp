@@ -586,19 +586,3 @@ TEST(TaintSerialization, FullRoundTripKeepsFlowsAndLocations)
   EXPECT_EQ(std::u16string(u"0"), op.arguments()[0]);
   EXPECT_STREQ("location.href", back.begin()->flow().source().name());
 }
-
-TEST(TaintList, AppendsNonEmptyFlowsOnly)
-{
-  TaintList list;
-  EXPECT_FALSE(list.hasTaint());
-  list.append(TaintFlow(Source("a")));
-  list.append(TaintFlow());  // empty flows are dropped
-  list.append(TaintFlow(Source("b")));
-
-  size_t count = 0;
-  for (const auto& flow : list) {
-    EXPECT_TRUE(flow.isNotEmpty());
-    count++;
-  }
-  EXPECT_EQ(2u, count);
-}

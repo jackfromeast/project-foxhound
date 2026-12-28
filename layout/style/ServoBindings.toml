@@ -282,7 +282,7 @@ allowlist-types = [
     "AnchorPosOffsetResolutionParams",
 ]
 opaque-types = [
-    "TaintLocation", "TaintOperation", "TaintNode", "TaintFlow", "TaintFlow_Iterator", "TaintRange", "StringTaint", "SafeStringTaint", "TaintList", "TaintableString",
+    "TaintLocation", "TaintOperation", "TaintNode", "TaintFlow", "TaintFlow_Iterator", "TaintRange", "StringTaint", "SafeStringTaint", "TaintableString",
     "mozilla::dom::CustomElementRegistry",
     "mozilla::dom::UnionMember",
     "JS::GCHashMap",

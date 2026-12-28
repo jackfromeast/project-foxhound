@@ -790,14 +790,16 @@ bool ContentList::Match(Element* aElement) {
   bool matchHTML =
       mIsHTMLDocument && aElement->GetNameSpaceID() == kNameSpaceID_XHTML;
 
-  // For Taint arguments
-  nsAtomString str(matchHTML ? mHTMLMatchAtom : mXMLMatchAtom);
+  auto taintLookup = [&](const char* aOperation) {
+    aElement->TaintSelectorOperation(
+        aOperation, nsAtomString(matchHTML ? mHTMLMatchAtom : mXMLMatchAtom));
+  };
 
   if (unknown) {
     toReturn = matchHTML ? ni->QualifiedNameEquals(mHTMLMatchAtom)
                          : ni->QualifiedNameEquals(mXMLMatchAtom);
     if (toReturn) {
-      aElement->TaintSelectorOperation("document.getElementsByTagName", str);
+      taintLookup("document.getElementsByTagName");
     }
     return toReturn;
   }
@@ -805,7 +807,7 @@ bool ContentList::Match(Element* aElement) {
   if (wildcard) {
     toReturn = matchHTML ? ni->Equals(mHTMLMatchAtom) : ni->Equals(mXMLMatchAtom);
     if (toReturn) {
-      aElement->TaintSelectorOperation("document.getElementsByTagName", str);
+      taintLookup("document.getElementsByTagName");
     }
     return toReturn;
   }
@@ -813,7 +815,7 @@ bool ContentList::Match(Element* aElement) {
   toReturn = matchHTML ? ni->Equals(mHTMLMatchAtom, mMatchNameSpaceId)
                        : ni->Equals(mXMLMatchAtom, mMatchNameSpaceId);
   if (toReturn) {
-      aElement->TaintSelectorOperation("document.getElementsByTagNameNS", str);
+      taintLookup("document.getElementsByTagNameNS");
   }
   return toReturn;
 }

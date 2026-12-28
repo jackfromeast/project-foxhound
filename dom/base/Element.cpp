@@ -6633,7 +6633,11 @@ bool Element::Translate() const {
 }
 
 void Element::TaintSelectorOperation(const char* operation, const nsAString& aElementId) {
-  // Here we want to save a list of all selector operations performed on the element
+  // An attribute that is read from the element starts with the flow of the first
+  // lookup, so further ones are not kept.
+  if (mSelectorTaintFlow) {
+    return;
+  }
 
   // Check if there is a direct flow
   const StringTaint& aTaint = aElementId.Taint();
@@ -6647,8 +6651,7 @@ void Element::TaintSelectorOperation(const char* operation, const nsAString& aEl
   // we might still be able to find an indirect one.
   MarkTaintSource(flow, operation, aElementId);
 
-  // Add it to the list
-  mTaintList.append(flow);
+  mSelectorTaintFlow = std::move(flow);
 }
 
 EditorBase* Element::GetExtantEditor() const {

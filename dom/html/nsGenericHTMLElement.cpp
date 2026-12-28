@@ -1952,7 +1952,9 @@ const nsAttrValue* nsGenericHTMLElement::GetURIAttr(nsAtom* aAttr,
       baseURI.swap(baseAttrURI);
     }
   }
-  nsAutoString spec(attr->GetStringValue());
+  // The parser stores a single digit as an atom.
+  nsAutoString spec;
+  attr->ToString(spec);
   // Foxhound: need to add explicit source here
   SetTaintSourceGetAttr(aAttr, spec);
 

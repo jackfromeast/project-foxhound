@@ -226,29 +226,8 @@ bool ScriptElement::MaybeProcessScript(nsCOMPtr<nsIParser> aParser) {
   return true;
 }
 
-bool ScriptElement::MaybeProcessScript(const nsAString& aSourceText) {
-  nsIContent* cont = GetAsContent();
-  if (!HasExternalScriptContent()) {
-    // If el has no src attribute, and source text is the empty string, then
-    // return (https://html.spec.whatwg.org/#prepare-the-script-element).
-    //
-    // A void aSourceText means we want to retrieve it lazily (bug 1376651), in
-    // that case we browse the subtree to try and find a non-empty text node.
-    bool hasInlineScriptContent =
-        aSourceText.IsVoid() ? nsContentUtils::HasNonEmptyTextContent(cont)
-                             : !aSourceText.IsEmpty();
-    if (!hasInlineScriptContent) {
-      // In the case of an empty, non-external classic script, there is nothing
-      // to process. However, we must perform a microtask checkpoint afterwards,
-      // as per https://html.spec.whatwg.org/#clean-up-after-running-script
-      if (mKind == JS::loader::ScriptKind::eClassic && !mExternal) {
-        nsContentUtils::AddScriptRunner(NS_NewRunnableFunction(
-            "ScriptElement::MaybeProcessScript", []() { nsAutoMicroTask mt; }));
-      }
-      return false;
-    }
-  }
-
+// Foxhound: a part of MaybeProcessScript(), which others can ask too.
+bool ScriptElement::HasTypeOfScript() {
   // Check the type attribute to determine language and version. If type exists,
   // it trumps the deprecated 'language='.
   nsAutoString type;
@@ -276,14 +255,63 @@ bool ScriptElement::MaybeProcessScript(const nsAString& aSourceText) {
   } else if (!hasType) {
     // "language" is a deprecated attribute of HTML, so we check it only for
     // HTML script elements.
-    if (cont->IsHTMLElement()) {
+    Element* element = GetAsContent()->AsElement();
+    if (element->IsHTMLElement()) {
       nsAutoString language;
-      cont->AsElement()->GetAttr(nsGkAtoms::language, language);
+      element->GetAttr(nsGkAtoms::language, language);
       if (!language.IsEmpty() &&
           !nsContentUtils::IsJavaScriptLanguage(language)) {
         return false;
       }
     }
+  }
+  return true;
+}
+
+bool ScriptElement::CanRunText() {
+  // What has started without its attributes frozen was forbidden to run by the
+  // parser of a fragment, or is a copy of a script that has started. A parser of
+  // data starts a script in vain, or leaves it open for ever.
+  const bool isInData = GetAsContent()->OwnerDoc()->IsLoadedAsData();
+  if (!HasTypeOfScript() || HasExternalScriptContent() || mMalformed ||
+      (mAlreadyStarted && (!mFrozen || isInData)) ||
+      (!mDoneAddingChildren && isInData)) {
+    return false;
+  }
+  nsAutoString type;
+  GetScriptType(type);
+  if (type.LowerCaseEqualsASCII("importmap")) {
+    return false;
+  }
+  return type.LowerCaseEqualsASCII("module") ||
+         !ScriptLoader::IsIgnoredClassicScript(GetAsContent());
+}
+
+bool ScriptElement::MaybeProcessScript(const nsAString& aSourceText) {
+  nsIContent* cont = GetAsContent();
+  if (!HasExternalScriptContent()) {
+    // If el has no src attribute, and source text is the empty string, then
+    // return (https://html.spec.whatwg.org/#prepare-the-script-element).
+    //
+    // A void aSourceText means we want to retrieve it lazily (bug 1376651), in
+    // that case we browse the subtree to try and find a non-empty text node.
+    bool hasInlineScriptContent =
+        aSourceText.IsVoid() ? nsContentUtils::HasNonEmptyTextContent(cont)
+                             : !aSourceText.IsEmpty();
+    if (!hasInlineScriptContent) {
+      // In the case of an empty, non-external classic script, there is nothing
+      // to process. However, we must perform a microtask checkpoint afterwards,
+      // as per https://html.spec.whatwg.org/#clean-up-after-running-script
+      if (mKind == JS::loader::ScriptKind::eClassic && !mExternal) {
+        nsContentUtils::AddScriptRunner(NS_NewRunnableFunction(
+            "ScriptElement::MaybeProcessScript", []() { nsAutoMicroTask mt; }));
+      }
+      return false;
+    }
+  }
+
+  if (!HasTypeOfScript()) {
+    return false;
   }
 
   Document* ownerDoc = cont->OwnerDoc();

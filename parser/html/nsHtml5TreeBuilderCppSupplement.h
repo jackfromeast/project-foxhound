@@ -1503,8 +1503,7 @@ mozilla::Result<bool, nsresult> nsHtml5TreeBuilder::Flush(bool aDiscretionary) {
                    "as broken.");
       } else if (mReflectionMarker) {
         nsTArray<nsHtml5TreeOperation> marker;
-        marker.AppendElement()->Init(
-            mozilla::AsVariant(opSetReflectionScan(*mReflectionMarker)));
+        marker.AppendElement()->Init(mozilla::AsVariant(*mReflectionMarker));
         if (!mOpSink->MoveOpsFrom(marker)) {
           return mozilla::Err(NS_ERROR_OUT_OF_MEMORY);
         }

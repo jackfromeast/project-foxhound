@@ -133,7 +133,8 @@ partial interface Document {
 
   // DOM tree accessors
   //(Not proxy yet)getter object (DOMString name);
-  [CEReactions, SetterThrows, Pure]
+  // Foxhound: what page script reads can be a source.
+  [CEReactions, SetterThrows, Pure, BinaryName="titleFromJS"]
            attribute DOMString title;
   [CEReactions, Pure]
            attribute DOMString dir;

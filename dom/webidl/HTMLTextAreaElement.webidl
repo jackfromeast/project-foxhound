@@ -47,7 +47,7 @@ interface HTMLTextAreaElement : HTMLElement {
 
   [Constant]
   readonly attribute DOMString type;
-  [CEReactions, Throws, Pure]
+  [CEReactions, Throws, Pure, BinaryName="defaultValueFromJS"]
            attribute DOMString defaultValue;
   [CEReactions, SetterThrows] attribute [LegacyNullToEmptyString] DOMString value;
   [BinaryName="getTextLength"]

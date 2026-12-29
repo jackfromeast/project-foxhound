@@ -943,6 +943,7 @@ void ShadowRoot::GetInnerHTML(
   nsString& str = aInnerHTML.SetAsNullIsEmptyString();
   DocumentFragment::GetInnerHTML(str);
   MarkTaintOperation(str, "element.innerHTML");
+  MarkTextOfNode(str, *this, "innerHTML", TextsOf::Markup);
 }
 
 MOZ_CAN_RUN_SCRIPT void ShadowRoot::SetInnerHTML(
@@ -972,6 +973,11 @@ void ShadowRoot::GetHTML(const GetHTMLOptions& aOptions, nsAString& aResult) {
       this, true, aResult, aOptions.mSerializableShadowRoots,
       aOptions.mShadowRoots);
   MarkTaintOperation(aResult, "element.getHTML");
+  MarkTextOfNode(
+      aResult, *this, "getHTML",
+      aOptions.mSerializableShadowRoots || !aOptions.mShadowRoots.IsEmpty()
+          ? TextsOf::Unknown
+          : TextsOf::Markup);
 }
 
 // static

@@ -557,7 +557,7 @@ void nsHtml5Parser::MarkAsNotScriptCreated(const char* aCommand) {
 }
 
 void nsHtml5Parser::EnableReflectionMarkers() {
-  mTreeBuilder->SetReflectionMarker(false);
+  mTreeBuilder->SetReflectionMarker(false, false);
 }
 
 bool nsHtml5Parser::IsScriptCreated() { return !GetStreamParser(); }

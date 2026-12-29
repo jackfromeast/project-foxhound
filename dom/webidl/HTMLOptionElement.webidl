@@ -19,15 +19,16 @@ interface HTMLOptionElement : HTMLElement {
   attribute boolean disabled;
   [BinaryName=formForBindings]
   readonly attribute Element? form;
-  [CEReactions, SetterThrows]
+  // Foxhound: what page script reads can be a source.
+  [CEReactions, SetterThrows, BinaryName="labelFromJS"]
   attribute DOMString label;
   [CEReactions, SetterThrows]
   attribute boolean defaultSelected;
   attribute boolean selected;
-  [CEReactions, SetterThrows]
+  [CEReactions, SetterThrows, BinaryName="valueFromJS"]
   attribute DOMString value;
 
-  [CEReactions, SetterThrows]
+  [CEReactions, SetterThrows, BinaryName="textFromJS"]
   attribute DOMString text;
   readonly attribute long index;
 };

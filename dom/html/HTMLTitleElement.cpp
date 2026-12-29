@@ -9,6 +9,7 @@
 #include "mozilla/dom/HTMLTitleElementBinding.h"
 #include "nsContentUtils.h"
 #include "nsStyleConsts.h"
+#include "nsTaintingUtils.h"
 
 NS_IMPL_NS_NEW_HTML_ELEMENT(Title)
 
@@ -35,7 +36,9 @@ JSObject* HTMLTitleElement::WrapNode(JSContext* cx,
 void HTMLTitleElement::GetText(DOMString& aText, ErrorResult& aError) const {
   if (!nsContentUtils::GetNodeTextContent(this, false, aText, fallible)) {
     aError = NS_ERROR_OUT_OF_MEMORY;
+    return;
   }
+  MarkTextOfNode(aText, *this, "text");
 }
 
 void HTMLTitleElement::SetText(const nsAString& aText, ErrorResult& aError) {

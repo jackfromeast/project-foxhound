@@ -97,6 +97,7 @@ already_AddRefed<CharacterData> nsTextNode::CloneDataNode(
       new (aNodeInfo->NodeInfoManager()) nsTextNode(do_AddRef(aNodeInfo));
   if (aCloneText) {
     it->mBuffer = mBuffer;
+    it->SetFlags(GetFlags() & NS_TEXT_FROM_SERVER);
   }
   it->SetFlags(GetFlags() & NS_MAYBE_MASKED);
   return it.forget();

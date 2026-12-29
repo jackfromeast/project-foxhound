@@ -8,6 +8,7 @@
 #include "mozilla/dom/Text.h"
 
 #include "mozAutoDocUpdate.h"
+#include "nsTaintingUtils.h"
 #include "nsTextNode.h"
 
 namespace mozilla::dom {
@@ -41,6 +42,9 @@ already_AddRefed<Text> Text::SplitText(uint32_t aOffset, ErrorResult& aRv) {
   // by an insertion of |newContent|. If you change this code,
   // make sure you make the appropriate changes in nsRange.
   newContent->SetText(cutText, true);  // XXX should be false?
+  if (IsTextFromServer()) {
+    newContent->SetTextFromServer();
+  }
 
   CharacterDataChangeInfo::Details details = {
       CharacterDataChangeInfo::Details::eSplit, newContent};
@@ -113,6 +117,18 @@ void Text::GetWholeText(nsAString& aWholeText) {
                "How did we run out of text before hitting `last`?");
     first = static_cast<Text*>(next);
   }
+}
+
+void Text::MarkWholeText(nsAString& aWholeText) {
+  MarkTextOfDocument(
+      aWholeText.Taint(), aWholeText.Length(), *this, "wholeText", [&] {
+        TextWriters writers;
+        for (const nsINode* text = FirstLogicallyAdjacentTextNode(this);
+             text && text->IsText(); text = text->GetNextSibling()) {
+          writers += WritersOfText(*text, TextsOf::Node);
+        }
+        return writers;
+      });
 }
 
 /* static */

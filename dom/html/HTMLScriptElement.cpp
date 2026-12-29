@@ -181,7 +181,9 @@ void HTMLScriptElement::GetText(nsAString& aValue, ErrorResult& aRv) const {
 
 void HTMLScriptElement::GetText(OwningTrustedScriptOrString& aValue,
                                 ErrorResult& aRv) const {
-  GetText(aValue.SetAsString(), aRv);
+  nsString& text = aValue.SetAsString();
+  GetText(text, aRv);
+  MarkTextOfNode(text, *this, "text");
 }
 
 void HTMLScriptElement::SetText(const TrustedScriptOrString& aValue,
@@ -247,8 +249,9 @@ void HTMLScriptElement::SetInnerText(
 void HTMLScriptElement::GetTrustedScriptOrStringTextContent(
     Nullable<OwningTrustedScriptOrString>& aTextContent,
     mozilla::OOMReporter& aError) {
-  FragmentOrElement::GetTextContentInternal(
-      aTextContent.SetValue().SetAsString(), aError);
+  nsString& text = aTextContent.SetValue().SetAsString();
+  FragmentOrElement::GetTextContentInternal(text, aError);
+  MarkTextOfNode(text, *this, "textContent");
 }
 
 void HTMLScriptElement::SetTrustedScriptOrStringTextContent(

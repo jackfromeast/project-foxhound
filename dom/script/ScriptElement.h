@@ -39,6 +39,8 @@ class ScriptElement : public nsIScriptElement, public nsStubMutationObserver {
 
   virtual bool GetScriptType(nsAString& aType) override;
 
+  bool CanRunText() override;
+
  protected:
   // Internal methods
 
@@ -56,6 +58,7 @@ class ScriptElement : public nsIScriptElement, public nsStubMutationObserver {
   // https://github.com/w3c/trusted-types/pull/579
   void UpdateTrustWorthiness(MutationEffectOnScript aMutationEffectOnScript);
 
+  bool HasTypeOfScript();
   bool MaybeProcessScript(const nsAString& aSourceText);
 };
 

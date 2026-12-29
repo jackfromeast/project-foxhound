@@ -13,6 +13,7 @@
 #include "nsGkAtoms.h"
 #include "nsIContentInlines.h"
 #include "nsIURI.h"
+#include "nsTaintingUtils.h"
 
 NS_IMPL_NS_NEW_SVG_ELEMENT(A)
 
@@ -130,7 +131,9 @@ void SVGAElement::GetText(nsAString& aText, mozilla::ErrorResult& rv) const {
   if (NS_WARN_IF(
           !nsContentUtils::GetNodeTextContent(this, true, aText, fallible))) {
     rv.Throw(NS_ERROR_OUT_OF_MEMORY);
+    return;
   }
+  MarkTextOfNode(aText, *this, "text");
 }
 
 void SVGAElement::SetText(const nsAString& aText, mozilla::ErrorResult& rv) {

@@ -3377,6 +3377,18 @@ nsresult nsGenericHTMLElement::NewURIFromString(const nsAString& aURISpec,
 
 void nsGenericHTMLElement::GetInnerText(mozilla::dom::DOMString& aValue,
                                         mozilla::ErrorResult& aError) {
+  GetRenderedText(aValue, aError);
+  MarkTextOfNode(aValue, *this, "innerText");
+}
+
+void nsGenericHTMLElement::GetOuterText(mozilla::dom::DOMString& aValue,
+                                        mozilla::ErrorResult& aError) {
+  GetRenderedText(aValue, aError);
+  MarkTextOfNode(aValue, *this, "outerText");
+}
+
+void nsGenericHTMLElement::GetRenderedText(mozilla::dom::DOMString& aValue,
+                                           mozilla::ErrorResult& aError) {
   // innerText depends on layout. For example, white space processing is
   // something that happens during reflow and which must be reflected by
   // innerText.  So for:

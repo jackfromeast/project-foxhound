@@ -194,6 +194,7 @@ void CharacterData::SubstringDataFromJS(uint32_t aStart, uint32_t aCount,
                                         nsAString& aReturn, ErrorResult& rv) {
   SubstringData(aStart, aCount, aReturn, rv);
   MarkTaintOperation(aReturn, "CharacterData.substringData");
+  MarkTextOfNode(aReturn, *this, "substringData");
 }
 
 //----------------------------------------------------------------------
@@ -268,6 +269,10 @@ nsresult CharacterData::SetTextInternal(
   // Make sure the text fragment can hold the new data.
   if (aLength > aCount && !mBuffer.CanGrowBy(aLength - aCount)) {
     return NS_ERROR_OUT_OF_MEMORY;
+  }
+
+  if (aLength) {
+    UnsetFlags(NS_TEXT_FROM_SERVER);
   }
 
   Document* document = GetComposedDoc();

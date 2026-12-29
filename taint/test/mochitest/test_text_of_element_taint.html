@@ -1,0 +1,476 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the text a page reads out of its document can be a source</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("Waits for records that must not come.");
+
+      const PREF = "tainting.source.element.text";
+      const T = value => String.tainted(value, "location.hash");
+      const withPrefs = (prefs, task) => async () => {
+        await SpecialPowers.pushPrefEnv({set: prefs});
+        await task();
+        await SpecialPowers.popPrefEnv();
+      };
+      const whenOn = task => withPrefs([[PREF, true]], task);
+
+      // The ranges of a text, each with its characters, its steps without calls
+      // and, for the new source, its arguments.
+      const rangesOf = text => Array.from(text.taint, ({begin, end, flow}) => [
+        text.slice(begin, end),
+        flow.map(({operation}) => operation).filter(operation => operation != "function").join(" < "),
+        ...flow.find(({operation}) => operation == "element.text")?.arguments ?? [],
+      ]);
+      const writerOf = text => rangesOf(text).find(([, steps]) => steps == "element.text")?.[4];
+
+      async function documentOf(change) {
+        const frame = document.createElement("iframe");
+        change(frame);
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.append(frame);
+        await loaded;
+        return frame.contentDocument;
+      }
+      const load = (query = "") => documentOf(frame => { frame.src = `file_text_of_the_server.sjs${query}`; });
+
+      const answer = (type, responseType) => new Promise(resolve => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", `file_text_of_the_server.sjs?${type == "text/xml" ? "xhtml" : ""}`);
+        xhr.overrideMimeType(type);
+        xhr.responseType = responseType;
+        xhr.onload = () => resolve(xhr.responseXML);
+        xhr.send();
+      });
+
+      const textOfRange = node => {
+        const range = node.ownerDocument.createRange();
+        range.selectNodeContents(node);
+        return range.toString();
+      };
+      const textOfSelection = node => {
+        const selection = node.ownerDocument.getSelection();
+        selection.selectAllChildren(node);
+        return selection.toString();
+      };
+      const by = (tag, id) => `//xhtml:${tag}[@id='${id}']`;
+      const P = id => by("p", id);
+
+      // The element, what is read of it, the text that comes, and what the source
+      // tells: the element of the text and the name of the read.
+      const READS = [
+        ["text", p => p.textContent, "own", P("text"), "textContent"],
+        ["text", p => p.innerText, "own", P("text"), "innerText"],
+        ["text", p => p.outerText, "own", P("text"), "outerText"],
+        ["text", p => p.innerHTML, "own", P("text"), "innerHTML"],
+        ["text", p => p.outerHTML, '<p id="text">own</p>', P("text"), "outerHTML"],
+        ["text", p => p.getHTML(), "own", P("text"), "getHTML"],
+        ["text", p => new XMLSerializer().serializeToString(p), '<p xmlns="http://www.w3.org/1999/xhtml" id="text">own</p>', P("text"), "serializeToString"],
+        ["text", p => p.firstChild.nodeValue, "own", P("text"), "nodeValue"],
+        ["text", p => p.firstChild.textContent, "own", P("text"), "textContent"],
+        ["text", p => p.firstChild.data, "own", P("text"), "data"],
+        ["text", p => p.firstChild.wholeText, "own", P("text"), "wholeText"],
+        ["text", p => p.firstChild.substringData(1, 2), "wn", P("text"), "substringData"],
+        ["text", p => textOfRange(p), "own", P("text"), "toString"],
+        ["text", p => textOfRange(p.firstChild), "own", P("text"), "toString"],
+        ["text", p => textOfSelection(p), "own", P("text"), "toString", null],
+        ["nested", p => p.textContent, "own text", P("nested"), "textContent"],
+        ["nested", p => p.lastChild.textContent, "text", `${P("nested")}/xhtml:i`, "textContent"],
+        ["nested", p => p.innerHTML, '<b>own</b> <i class="a">text</i>', P("nested"), "innerHTML"],
+        ["nested", p => textOfRange(p), "own text", P("nested"), "toString"],
+        ["comment", p => p.firstChild.data, "own", P("comment"), "data"],
+        ["comment", p => p.firstChild.nodeValue, "own", P("comment"), "nodeValue"],
+        ["comment", p => p.innerHTML, "<!--own-->", P("comment"), "innerHTML"],
+        ["template", s => s.text, "own", by("script", "template"), "text"],
+        ["template", s => s.textContent, "own", by("script", "template"), "textContent"],
+        ["template", s => s.innerText, "own", by("script", "template"), "innerText"],
+        ["template", s => s.firstChild.data, "own", by("script", "template"), "data"],
+        ["markup", t => t.innerHTML, "<i>own</i>", by("template", "markup"), "innerHTML"],
+        ["markup", t => t.content.textContent, "own", by("template", "markup"), "textContent"],
+        ["area", a => a.defaultValue, "own", by("textarea", "area"), "defaultValue"],
+        ["area", a => a.textContent, "own", by("textarea", "area"), "textContent"],
+        ["select", s => s.value, "own", `${by("select", "select")}/xhtml:option`, "value"],
+        ["select", s => new FormData(s.form).get("own"), "own", `${by("select", "select")}/xhtml:option`, "value"],
+        ["text", p => p.ownerDocument.firstChild.data, "own", "", "data"],
+        ["output", o => o.value, "own", by("output", "output"), "value"],
+        ["output", o => o.defaultValue, "own", by("output", "output"), "defaultValue"],
+        ["select", s => s.options[0].text, "own", `${by("select", "select")}/xhtml:option`, "text"],
+        ["select", s => s.options[0].value, "own", `${by("select", "select")}/xhtml:option`, "value"],
+        ["select", s => s.options[0].label, "own", `${by("select", "select")}/xhtml:option`, "label"],
+        ["link", a => a.text, "own", by("a", "link"), "text"],
+        ["host", h => h.shadowRoot.innerHTML, "own", by("div", "host"), "innerHTML"],
+        ["host", h => h.shadowRoot.textContent, "own", by("div", "host"), "textContent"],
+        ["host", h => h.shadowRoot.getHTML(), "own", by("div", "host"), "getHTML"],
+        ["text", p => p.ownerDocument.title, "own title", "/xhtml:html/xhtml:head/xhtml:title", "title"],
+        ["text", p => p.ownerDocument.querySelector("title").text, " own  title ", "/xhtml:html/xhtml:head/xhtml:title", "text"],
+      ];
+
+      add_setup(async function() {
+        await SpecialPowers.pushPrefEnv({set: [
+          // Lookups are steps of their own, see test_lookups().
+          ["tainting.source.document.getElementById", false],
+          ["tainting.source.document.querySelector", false],
+          ["tainting.source.element.attribute", false],
+        ]});
+      });
+
+      add_task(async function test_off() {
+        ok(!SpecialPowers.getBoolPref(PREF, false), "it is off by default");
+        const doc = await load();
+        for (const [id, read, text, , name] of READS) {
+          const got = read(doc.getElementById(id));
+          is(String(got), text, `${name} of #${id}`);
+          is(got.taint.length, 0, `${name} of #${id} has no mark`);
+        }
+      });
+
+      add_task(async function test_reads() {
+        await SpecialPowers.pushPrefEnv({set: [[PREF, true]]});
+        const doc = await load();
+        for (const [id, read, text, element, name, writer = "server"] of READS) {
+          const got = read(doc.getElementById(id));
+          is(String(got), text, `${name} of #${id}`);
+          SimpleTest.isDeeply(rangesOf(got), [[text, "element.text", element, name, ...writer ? [writer] : []]], `${name} of #${id} has the source`);
+        }
+        await SpecialPowers.popPrefEnv();
+        is(doc.getElementById("text").textContent.taint.length, 0, "the document keeps nothing of it");
+      });
+
+      add_task(whenOn(function test_marks_that_are_there() {
+        const p = document.body.appendChild(document.createElement("p"));
+        p.id = "made";
+        p.append("a ", T("<in>"), " b");
+        for (const [name, text, before, input, behind, step] of [
+          ["textContent", p.textContent, "a ", "<in>", " b"],
+          ["innerText", p.innerText, "a ", "<in>", " b"],
+          ["innerHTML", p.innerHTML, "a ", "&lt;in&gt;", " b", "element.innerHTML"],
+          ["outerHTML", p.outerHTML, '<p id="made">a ', "&lt;in&gt;", " b</p>", "element.outerHTML"],
+          ["getHTML", p.getHTML(), "a ", "&lt;in&gt;", " b", "element.getHTML"],
+        ]) {
+          const own = part => [part, "element.text", P("made"), name, "page"];
+          SimpleTest.isDeeply(rangesOf(text), [own(before), [input, step ? `${step} < location.hash` : "location.hash"], own(behind)],
+                              `${name}: the input keeps its steps, and the rest gets the source`);
+        }
+        p.replaceChildren(T("in"));
+        SimpleTest.isDeeply(rangesOf(p.textContent), [["in", "location.hash"]], "a text that has marks everywhere gets no source");
+        p.replaceChildren();
+        is(p.textContent.taint.length, 0, "an empty text has no source");
+        p.remove();
+        SimpleTest.isDeeply(rangesOf(document.createTextNode("own").data), [["own", "element.text", "", "data", "page"]], "a text without an element");
+      }));
+
+      // The binding has this property only with its preference.
+      add_task(withPrefs([[PREF, true], ["svg.SVGAElement.text.enabled", true]], async function test_link_of_svg() {
+        const doc = await documentOf(frame => { frame.srcdoc = "<svg><a>own</a></svg>"; });
+        SimpleTest.isDeeply(rangesOf(doc.querySelector("a").text).map(range => range.toSpliced(2, 1)), [["own", "element.text", "text", "page"]], "a link of SVG");
+      }));
+
+      add_task(whenOn(function test_default_value_of_an_output() {
+        const output = document.body.appendChild(document.createElement("output"));
+        output.id = "made";
+        output.append("own");
+        output.value = "new";
+        const source = (text, ...args) => [[text, "element.text", by("output", "made"), ...args]];
+        SimpleTest.isDeeply(rangesOf(output.value), source("new", "value", "page"), "the value that a script set");
+        SimpleTest.isDeeply(rangesOf(output.defaultValue), source("own", "defaultValue"), "nobody knows who wrote the text that it replaced");
+        output.remove();
+      }));
+
+      add_task(whenOn(function test_sources_that_exist() {
+        const area = document.createElement("textarea");
+        area.append("own");
+        SimpleTest.isDeeply(rangesOf(area.value), [["own", "textarea.value"]], "the value of a textarea");
+        const p = document.createElement("p");
+        for (const [title, expected] of [[T("own"), [["own", "location.hash"]]], ["own", []]]) {
+          p.title = title;
+          const attribute = p.getAttributeNode("title");
+          SimpleTest.isDeeply([attribute.nodeValue, attribute.textContent, attribute.value].map(rangesOf), [expected, expected, expected],
+                              "an attribute is no text of an element");
+        }
+        const option = document.createElement("option");
+        option.append("text");
+        option.value = "value";
+        option.label = "label";
+        SimpleTest.isDeeply([option.value, option.label].map(rangesOf), [[], []], "an option with its attributes");
+      }));
+
+      // The text of a script that runs is code, and the type says what runs.
+      add_task(whenOn(async function test_scripts() {
+        const made = attributes => {
+          const script = document.createElement("script");
+          for (const [name, value] of Object.entries(attributes)) {
+            script.setAttribute(name, value);
+          }
+          script.append("// own");
+          return script;
+        };
+        for (const [attributes, isCode] of [
+          [{}, true],
+          [{type: ""}, true],
+          [{type: "text/javascript"}, true],
+          [{type: " Application/JavaScript "}, true],
+          [{type: "module"}, true],
+          [{language: "javascript"}, true],
+          [{language: "vbscript"}, false],
+          [{type: "text/template"}, false],
+          [{type: "application/json"}, false],
+          [{type: "importmap"}, false],
+          // The type is that of code, but the text never runs.
+          [{src: "own.js"}, false],
+          [{src: ""}, false],
+          [{type: "module", src: "own.js"}, false],
+          [{nomodule: ""}, false],
+          [{type: "module", nomodule: ""}, true],
+          [{for: "own", event: "onclick"}, false],
+          [{for: "window", event: "onload"}, true],
+        ]) {
+          const script = made(attributes);
+          const what = `<script ${JSON.stringify(attributes)}>`;
+          for (const [read, text] of Object.entries({
+            text: script.text,
+            textContent: script.textContent,
+            innerText: script.innerText,
+            data: script.firstChild.data,
+          })) {
+            is(String(text), "// own", `${what}, ${read}`);
+            is(text.taint.length, isCode ? 0 : 1, `${what}, ${read}: ${isCode ? "code" : "a text"}`);
+          }
+          SimpleTest.isDeeply(rangesOf(script.innerHTML), [["// own", "script.innerHTML"]], `${what}, innerHTML has a source of its own`);
+        }
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "script");
+        svg.append("// own");
+        is(svg.textContent.taint.length, 0, "a script of SVG is code");
+        svg.setAttribute("href", "own.js");
+        is(svg.textContent.taint.length, 1, "but not with a href");
+
+        const started = change => {
+          const script = made({});
+          change(script);
+          document.body.append(script);
+          script.remove();
+          return script;
+        };
+        const parsed = root => {
+          root.innerHTML = "<script>// own<\/script>";
+          return root.firstChild;
+        };
+        const ran = started(() => {});
+        const loaded = started(script => { script.src = "data:text/javascript,"; });
+        loaded.removeAttribute("src");
+        const late = started(() => {});
+        late.src = "own.js";
+        for (const [what, script, isCode] of [
+          ["one that ran", ran, true],
+          ["one that ran and got a src later", late, true],
+          ["one that ran its src and lost it later", loaded, false],
+          ["one that innerHTML made", parsed(document.createElement("div")), false],
+          ["one that a DOMParser made", new DOMParser().parseFromString("<script>// own<\/script>", "text/html").querySelector("script"), false],
+          ["one that it made of XML", new DOMParser().parseFromString("<r xmlns:h='http://www.w3.org/1999/xhtml'><h:script>// own<\/h:script></r>", "text/xml").documentElement.firstChild, false],
+          ["one that a script put there, where it starts in vain", (() => { const {body} = new DOMParser().parseFromString("", "text/html"); return body.appendChild(made({})); })(), false],
+          ["a copy of one that ran", ran.cloneNode(true), false],
+          ["one that ends with the page", (await load("?unclosed")).getElementById("unclosed"), false],
+          ["one of a template, which a copy can run", (() => { const template = document.createElement("template"); template.content.append(made({})); return template.content.firstChild; })(), true],
+        ]) {
+          is(script.text.taint.length, isCode ? 0 : 1, `${what}: ${isCode ? "code" : "a text"}`);
+        }
+      }));
+
+      // Known limits, see docs/TaintFlow.md.
+      add_task(whenOn(function test_what_is_not_told() {
+        const p = document.body.appendChild(document.createElement("p"));
+        p.append("own");
+        const observer = new MutationObserver(() => {});
+        observer.observe(p.firstChild, {characterDataOldValue: true});
+        p.firstChild.data = "new";
+        const [{oldValue}] = observer.takeRecords();
+        is(String(oldValue), "own", "the old value of a mutation record");
+        todo_is(oldValue.taint.length, 1, "the old value of a mutation record has the source");
+        const style = p.appendChild(document.createElement("style"));
+        style.append("a { color: red; }");
+        const {cssText} = style.sheet.cssRules[0];
+        is(String(cssText), "a { color: red; }", "a rule of a style sheet");
+        todo_is(cssText.taint.length, 1, "a rule of a style sheet has the source");
+        p.innerHTML = "<script>code<\/script>own";
+        todo_is(rangesOf(p.textContent).map(([text]) => text).join(), "own", "the code of a script in the text around it has no source");
+        const {stringValue} = document.evaluate("string(.)", p, null, XPathResult.STRING_TYPE);
+        is(stringValue.taint.length, 0, "an XPath can also give a constant of its expression, so its string has no source");
+        p.remove();
+      }));
+
+      add_task(whenOn(async function test_writers() {
+        const doc = await load();
+        const made = change => {
+          const node = doc.getElementById("text").cloneNode(true);
+          change(node);
+          return node;
+        };
+        const html = markup => made(p => { p.innerHTML = markup; });
+        for (const [what, node, writer] of [
+          ["a text of the server", doc.getElementById("text"), "server"],
+          ["an import", document.importNode(doc.getElementById("text"), true), "server"],
+          ["an adopted element", document.adoptNode(made(() => {})), "server"],
+          ["an adopted element of the page", document.adoptNode(html("own")), "page"],
+          ["splitText()", made(p => p.firstChild.splitText(1)), "server"],
+          ["splitText() and normalize()", made(p => { p.firstChild.splitText(1); p.normalize(); }), "server"],
+          ["what is left after deleteData()", made(p => p.firstChild.deleteData(0, 1)), "server"],
+          ["what extractContents() cuts out", made(p => {
+            const range = doc.createRange();
+            range.setStart(p.firstChild, 1);
+            range.setEnd(p.firstChild, 2);
+            p.replaceChildren(range.extractContents());
+          }), "server"],
+          ["what extractContents() cuts out of two elements", made(p => {
+            p.replaceChildren(p.cloneNode(true), p.cloneNode(true));
+            const range = doc.createRange();
+            range.setStart(p.firstChild.firstChild, 1);
+            range.setEnd(p.lastChild.firstChild, 2);
+            p.replaceChildren(range.extractContents());
+          }), "server"],
+          ["what it leaves", made(p => {
+            p.replaceChildren(p.cloneNode(true), p.cloneNode(true));
+            const range = doc.createRange();
+            range.setStart(p.firstChild.firstChild, 1);
+            range.setEnd(p.lastChild.firstChild, 2);
+            range.deleteContents();
+          }), "server"],
+          ["a copy of a comment", doc.getElementById("comment").cloneNode(true), "server"],
+          ["an empty text of the page beside it", made(p => p.append("")), "server"],
+          ["an empty comment of the page beside it", made(p => p.append(doc.createComment(""))), "server"],
+          ["a text of the page beside one of the server that is empty now", made(p => { p.firstChild.data = ""; p.append("own"); }), "page"],
+          ["an insertData() that throws", made(p => {
+            try {
+              p.firstChild.insertData(10, "own");
+            } catch {}
+          }), "server"],
+          ["innerHTML", html("own"), "page"],
+          ["textContent", made(p => { p.textContent = "own"; }), "page"],
+          ["data", made(p => { p.firstChild.data = "own"; }), "page"],
+          ["appendData()", made(p => p.firstChild.appendData("own")), "page"],
+          ["replaceData()", made(p => p.firstChild.replaceData(0, 1, "O")), "page"],
+          ["a DOMParser", new DOMParser().parseFromString("<p>own</p>", "text/html").querySelector("p"), "page"],
+          ["a DOMParser of XML", new DOMParser().parseFromString("<p>own</p>", "text/xml").documentElement, "page"],
+          ["a text of the page behind one of the server", made(p => p.append("own")), "mixed"],
+          ["normalize() of both", made(p => { p.append("own"); p.normalize(); }), "page"],
+          ["the server behind document.write()", doc.getElementById("behind"), "server"],
+          ["the server and document.write() in one element", doc.getElementById("written"), "mixed"],
+          ["a comment of the page", html("<!--own-->"), "page"],
+          ["a template in markup", html("<template>own</template>"), "page"],
+          ["a text of the server and a comment of the page", made(p => p.append(doc.createComment("own"))), "mixed"],
+          ["no text", html("<img>"), undefined],
+          ["a text that a table moves in front of it", doc.getElementById("table"), "server"],
+          ["the server behind a tag that document.write() left open", doc.getElementById("last"), "server"],
+          ["a document of HTML that a script loads", (await answer("text/html", "document")).body, "page"],
+          ["a document of XML that a script loads", (await answer("text/xml", "")).documentElement, "page"],
+        ]) {
+          is(writerOf(node.outerHTML), writer, `${what}: ${writer}`);
+        }
+        is(writerOf(doc.getElementById("written").lastChild.data), "page", "document.write()");
+        is(writerOf(made(p => p.append(doc.createComment("own"))).textContent), "server", "a comment is no part of textContent");
+
+        const host = doc.getElementById("host");
+        is(writerOf(host.getHTML({serializableShadowRoots: true})), undefined, "getHTML() with shadow roots does not look into them");
+
+        const both = made(p => p.append("own", doc.createElement("b")));
+        is(writerOf(both.firstChild.wholeText), "mixed", "wholeText of two texts");
+        const range = doc.createRange();
+        for (const [begin, end, writer] of [[0, 3, "mixed"], [0, 0, "server"], [3, 3, "page"], [1, 1, "mixed"]]) {
+          range.setStart(both.firstChild, begin);
+          range.setEnd(both.childNodes[1], end);
+          is(writerOf(range.toString()), writer, `a range from ${begin} to ${end}: ${writer}`);
+        }
+
+        const editable = document.body.appendChild(document.importNode(doc.getElementById("text"), true));
+        editable.contentEditable = true;
+        editable.focus();
+        document.execCommand("insertText", false, "typed ");
+        is(String(editable.textContent), "typed own", "a text that somebody types into");
+        is(writerOf(editable.textContent), "page", "is one of the page");
+        editable.remove();
+
+        const long = (await load("?long")).getElementById("long").textContent;
+        is(long.length, 1000000, "a long text");
+        is(writerOf(long), "server", "a text that came in pieces");
+
+        const xhtml = await load("?xhtml");
+        for (const id of ["text", "comment", "cdata", "long"]) {
+          is(writerOf(xhtml.getElementById(id).firstChild.data), "server", `the ${id} of a page of XML`);
+          is(writerOf(xhtml.getElementById(id).cloneNode(true).firstChild.data), "server", `and its copy`);
+        }
+
+        for (const [what, change] of [
+          ["srcdoc", frame => { frame.srcdoc = "<p>own</p>"; }],
+          ["blob:", frame => { frame.src = URL.createObjectURL(new Blob(["<p>own</p>"], {type: "text/html"})); }],
+          ["javascript:", frame => { frame.src = "javascript:'<p>own</p>'"; }],
+        ]) {
+          is(writerOf((await documentOf(change)).querySelector("p").textContent), "page", `the document of ${what}`);
+        }
+      }));
+
+      add_task(whenOn(function test_selection_in_a_field() {
+        const p = document.body.appendChild(document.createElement("p"));
+        p.id = "made";
+        p.append("text");
+        for (const tag of ["textarea", "input"]) {
+          const field = document.body.appendChild(document.createElement(tag));
+          field.id = "field";
+          field.value = "own";
+          field.focus();
+          field.select();
+          SimpleTest.isDeeply(rangesOf(getSelection().toString()), [["own", "element.text", by(tag, "field"), "toString"]], `what is selected in a ${tag} names it`);
+          field.remove();
+        }
+        SimpleTest.isDeeply(rangesOf(textOfSelection(p)), [["text", "element.text", P("made"), "toString"]], "and behind it an element again");
+        p.remove();
+      }));
+
+      // As for an attribute: the lookup that found the element comes first.
+      add_task(withPrefs([[PREF, true], ["tainting.source.document.querySelector", true]], function test_lookups() {
+        const p = document.body.appendChild(document.createElement("p"));
+        p.className = "looked-up";
+        p.append("own ", T("in"));
+        SimpleTest.isDeeply(rangesOf(document.querySelector(".looked-up").textContent).map(range => range.slice(0, 2)),
+                            [["own ", "element.text < document.querySelector"], ["in", "location.hash"]], "a text of an element that was looked up");
+        p.remove();
+      }));
+
+      // It is no input of an attacker, so what the page does with it is no record.
+      add_task(withPrefs([[PREF, true], ["tainting.input_report.enabled", true], ["tainting.input_objects.enabled", true]], async function test_no_records() {
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const win = frame.contentWindow;
+        const records = [];
+        win.addEventListener("__inputreport", ({detail}) => records.push(detail));
+        const use = win.eval(`text => {
+          text === "own"; text == "other"; text.indexOf("w"); text.startsWith("o"); /w/.test(text); ({own: 1})[text];
+          switch (text) { case "own": } document.getElementById(text); new Map([["own", 1]]).get(text);
+        }`);
+        win.document.body.innerHTML = "<p>own</p>";
+        const text = win.document.body.firstChild.textContent;
+        is(rangesOf(text)[0][1], "element.text", "the text has the source");
+        use(text);
+        await new Promise(resolve => { setTimeout(resolve, 200); });
+        is(records.length, 0, "no record of the text of an element");
+        use(T("own"));
+        await new Promise(resolve => { setTimeout(resolve, 200); });
+        ok(records.length, `and an input gives ${records.length}`);
+        frame.remove();
+      }));
+
+      add_task(whenOn(function test_flow_into_a_sink() {
+        const reports = [];
+        const listen = ({detail}) => reports.push([detail.sink, ...rangesOf(detail.str).map(([text, , ...args]) => [text, ...args])]);
+        addEventListener("__taintreport", listen);
+        const p = document.body.appendChild(document.createElement("p"));
+        p.id = "gadget";
+        p.append("window.fxRan = 1");
+        (0, eval)(p.textContent);
+        removeEventListener("__taintreport", listen);
+        is(window.fxRan, 1, "the page ran its text");
+        SimpleTest.isDeeply(reports, [["eval", ["window.fxRan = 1", P("gadget"), "textContent", "page"]]], "and the report tells where it stood");
+        p.remove();
+      }));
+    </script>
+  </head>
+  <body></body>
+</html>

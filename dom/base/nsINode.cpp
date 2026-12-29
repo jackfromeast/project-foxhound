@@ -1066,6 +1066,12 @@ void nsINode::GetTextContentInternal(nsAString& aTextContent,
   SetDOMStringToNull(aTextContent);
 }
 
+void nsINode::MarkTextOfRead(nsAString& aText, const char* aRead) const {
+  if (!IsAttr()) {
+    MarkTextOfNode(aText, *this, aRead);
+  }
+}
+
 DocumentOrShadowRoot* nsINode::GetContainingDocumentOrShadowRoot() const {
   if (IsInUncomposedDoc()) {
     return OwnerDoc();
@@ -1423,6 +1429,8 @@ void nsINode::Normalize() {
       if (target && target->NodeType() == TEXT_NODE) {
         nsTextNode* t = static_cast<nsTextNode*>(target);
         SafeStringTaint taint(characterDataBuffer->Taint());
+        const bool fromServer =
+            t->IsTextFromServer() && node->AsText()->IsTextFromServer();
         if (characterDataBuffer->Is2b()) {
           t->AppendTextForNormalize(characterDataBuffer->Get2b(),
                                     characterDataBuffer->GetLength(), taint, true,
@@ -1431,6 +1439,9 @@ void nsINode::Normalize() {
           tmpStr.Truncate();
           characterDataBuffer->AppendTo(tmpStr);
           t->AppendTextForNormalize(tmpStr.get(), tmpStr.Length(), taint, true, node);
+        }
+        if (fromServer) {
+          t->SetTextFromServer();
         }
       }
     }

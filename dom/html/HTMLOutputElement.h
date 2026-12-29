@@ -65,9 +65,7 @@ class HTMLOutputElement final : public nsGenericHTMLFormControlElement,
 
   void GetType(nsAString& aType) { aType.AssignLiteral("output"); }
 
-  void GetDefaultValue(nsAString& aDefaultValue) {
-    aDefaultValue = mDefaultValue;
-  }
+  void GetDefaultValue(nsAString& aDefaultValue) const;
 
   void SetDefaultValue(const nsAString& aDefaultValue, ErrorResult& aRv);
 

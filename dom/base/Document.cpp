@@ -9858,6 +9858,15 @@ void Document::GetTitle(nsAString& aTitle) {
   aTitle.CompressWhitespace();
 }
 
+void Document::MarkTitle(nsAString& aTitle) {
+  const Element* root = GetRootElement();
+  const Element* title =
+      root && !root->IsXULElement() ? GetTitleElement() : nullptr;
+  if (title) {
+    MarkTextOfNode(aTitle, *title, "title");
+  }
+}
+
 void Document::SetTitle(const nsAString& aTitle, ErrorResult& aRv) {
   Element* rootElement = GetRootElement();
   if (!rootElement) {

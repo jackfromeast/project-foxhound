@@ -106,6 +106,34 @@ class HTMLOptionElement final : public nsGenericHTMLElement {
   void GetText(nsAString& aText);
   void SetText(const nsAString& aText, ErrorResult& aRv);
 
+  // Foxhound: reads of the page. The text can be a source, also where it stands
+  // for an attribute that is not there.
+  void GetLabelFromJS(nsAString& aLabel) {
+    GetLabel(aLabel);
+    if (IsTextOfDocumentSource() && !HasAttr(nsGkAtoms::label)) {
+      MarkTextFromJS(aLabel, "label");
+    }
+  }
+  void SetLabelFromJS(const nsAString& aLabel, ErrorResult& aError) {
+    SetLabel(aLabel, aError);
+  }
+  void GetValueFromJS(nsAString& aValue) {
+    GetValue(aValue);
+    if (IsTextOfDocumentSource() && !HasAttr(nsGkAtoms::value)) {
+      MarkTextFromJS(aValue, "value");
+    }
+  }
+  void SetValueFromJS(const nsAString& aValue, ErrorResult& aRv) {
+    SetValue(aValue, aRv);
+  }
+  void GetTextFromJS(nsAString& aText) {
+    GetText(aText);
+    MarkTextFromJS(aText, "text");
+  }
+  void SetTextFromJS(const nsAString& aText, ErrorResult& aRv) {
+    SetText(aText, aRv);
+  }
+
   int32_t Index();
   /**
    * Get the select content element that contains this option, this

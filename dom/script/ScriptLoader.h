@@ -475,6 +475,9 @@ class ScriptLoader final : public JS::loader::ScriptLoaderInterface {
    */
   static JS::loader::ScriptFetchInfo* GetActiveScriptFetchInfo(JSContext* aCx);
 
+  // Foxhound: whether an attribute of a classic script keeps it from running.
+  static bool IsIgnoredClassicScript(nsIContent* aScriptElement);
+
   Document* GetDocument() const { return mDocument; }
 
   nsIURI* GetBaseURI() const override;

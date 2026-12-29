@@ -9,6 +9,7 @@
 #include "mozilla/dom/HTMLOutputElementBinding.h"
 #include "nsContentUtils.h"
 #include "nsDOMTokenList.h"
+#include "nsTaintingUtils.h"
 
 NS_IMPL_NS_NEW_HTML_ELEMENT_CHECK_PARSER(Output)
 
@@ -76,11 +77,20 @@ void HTMLOutputElement::DoneAddingChildren(bool aHaveNotified) {
 
 void HTMLOutputElement::GetValue(nsAString& aValue) const {
   nsContentUtils::GetNodeTextContent(this, true, aValue);
+  MarkTextOfNode(aValue, *this, "value");
 }
 
 void HTMLOutputElement::SetValue(const nsAString& aValue, ErrorResult& aRv) {
   mValueModeFlag = eModeValue;
   aRv = nsContentUtils::SetNodeTextContent(this, aValue, true);
+}
+
+void HTMLOutputElement::GetDefaultValue(nsAString& aDefaultValue) const {
+  aDefaultValue = mDefaultValue;
+  // Foxhound: behind a value the text stands in no node any more.
+  MarkTextOfNode(
+      aDefaultValue, *this, "defaultValue",
+      mValueModeFlag == eModeDefault ? TextsOf::Node : TextsOf::Unknown);
 }
 
 void HTMLOutputElement::SetDefaultValue(const nsAString& aDefaultValue,

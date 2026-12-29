@@ -9,6 +9,7 @@
 
 #include "js/TypeDecls.h"  // for Handle, Value, JSObject, JSContext
 #include "mozilla/DoublyLinkedList.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/dom/BindingDeclarations.h"
 #include "mozilla/dom/DOMString.h"
@@ -1923,6 +1924,26 @@ class nsINode : public mozilla::dom::EventTarget {
   void GetTextContent(nsAString& aTextContent, mozilla::OOMReporter& aError) {
     GetTextContentInternal(aTextContent, aError);
   }
+  // Foxhound: a read of the page, which can be the source element.text. The look
+  // at the preference is inline, so that a read pays for no more without it.
+  void MarkTextFromJS(nsAString& aText, const char* aRead) const {
+    if (IsTextOfDocumentSource()) {
+      MarkTextOfRead(aText, aRead);
+    }
+  }
+  static bool IsTextOfDocumentSource() {
+    return MOZ_UNLIKELY(mozilla::StaticPrefs::tainting_source_element_text());
+  }
+  void GetTextContentFromJS(nsAString& aTextContent,
+                            mozilla::OOMReporter& aError) {
+    GetTextContent(aTextContent, aError);
+    MarkTextFromJS(aTextContent, "textContent");
+  }
+  MOZ_CAN_RUN_SCRIPT void SetTextContentFromJS(const nsAString& aTextContent,
+                                               nsIPrincipal* aSubjectPrincipal,
+                                               mozilla::ErrorResult& aError) {
+    SetTextContent(aTextContent, aSubjectPrincipal, aError);
+  }
   MOZ_CAN_RUN_SCRIPT virtual void SetTextContent(
       const nsAString& aTextContent, nsIPrincipal* aSubjectPrincipal,
       mozilla::ErrorResult& aError) {
@@ -2428,6 +2449,15 @@ class nsINode : public mozilla::dom::EventTarget {
 
   uint16_t CompareDocumentPosition(const nsINode& aOther) const;
   void GetNodeValue(nsAString& aNodeValue) { GetNodeValueInternal(aNodeValue); }
+  // Foxhound: a read of the page, which can be a source.
+  void GetNodeValueFromJS(nsAString& aNodeValue) {
+    GetNodeValue(aNodeValue);
+    MarkTextFromJS(aNodeValue, "nodeValue");
+  }
+  MOZ_CAN_RUN_SCRIPT void SetNodeValueFromJS(const nsAString& aNodeValue,
+                                             mozilla::ErrorResult& aError) {
+    SetNodeValue(aNodeValue, aError);
+  }
   MOZ_CAN_RUN_SCRIPT virtual void SetNodeValue(const nsAString& aNodeValue,
                                                mozilla::ErrorResult& aError) {
     SetNodeValueInternal(aNodeValue, aError);
@@ -2636,6 +2666,8 @@ class nsINode : public mozilla::dom::EventTarget {
    * of type nsParentNodeChildContentList.
    */
   void InvalidateChildNodes();
+
+  void MarkTextOfRead(nsAString& aText, const char* aRead) const;
 
   virtual void GetTextContentInternal(nsAString& aTextContent,
                                       mozilla::OOMReporter& aError);

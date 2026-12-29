@@ -19403,6 +19403,12 @@
   value: true
   mirror: always
 
+# The text that a page reads out of its document, such as textContent.
+- name: tainting.source.element.text
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
 - name: tainting.source.element.closest
   type: RelaxedAtomicBool
   value: true

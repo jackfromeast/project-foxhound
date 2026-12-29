@@ -312,8 +312,14 @@ nsresult nsHtml5TreeOperation::AppendTextToTextNode(
                                   MutationEffectOnScript::KeepTrustWorthiness};
   MutationObservers::NotifyCharacterDataWillChange(aTextNode, info);
 
+  // The same for the writer.
+  const bool isFromServer = MOZ_UNLIKELY(aBuilder->IsTextFromServer()) &&
+                            aTextNode->IsTextFromServer();
   nsresult rv = aTextNode->AppendText(aBuffer, aLength, false, taint);
   NS_ENSURE_SUCCESS(rv, rv);
+  if (isFromServer) {
+    aTextNode->SetTextFromServer();
+  }
 
   MutationObservers::NotifyCharacterDataChanged(aTextNode, info);
   if (MOZ_UNLIKELY(aBuilder->ScanReflections())) {
@@ -343,6 +349,9 @@ nsHtml5TreeOperation::AppendText(const char16_t* aBuffer,
   NS_ASSERTION(text, "Infallible malloc failed?");
   rv = text->SetText(aBuffer, aLength, false, taint);
   NS_ENSURE_SUCCESS(rv, rv);
+  if (MOZ_UNLIKELY(aBuilder->IsTextFromServer())) {
+    text->SetTextFromServer();
+  }
 
   rv = Append(text, aParent, aBuilder);
   if (NS_SUCCEEDED(rv) && MOZ_UNLIKELY(aBuilder->ScanReflections())) {
@@ -961,6 +970,9 @@ nsresult nsHtml5TreeOperation::FosterParentText(
     NS_ASSERTION(text, "Infallible malloc failed?");
     rv = text->SetText(aBuffer, aLength, false, aTaint);
     NS_ENSURE_SUCCESS(rv, rv);
+    if (MOZ_UNLIKELY(aBuilder->IsTextFromServer())) {
+      text->SetTextFromServer();
+    }
 
     ErrorResult error;
     foster->InsertChildBefore(text, aTable, false, error);
@@ -988,6 +1000,9 @@ nsresult nsHtml5TreeOperation::AppendComment(nsIContent* aParent,
   NS_ASSERTION(comment, "Infallible malloc failed?");
   nsresult rv = comment->SetText(aBuffer, aLength, false, aTaint);
   NS_ENSURE_SUCCESS(rv, rv);
+  if (MOZ_UNLIKELY(aBuilder->IsTextFromServer())) {
+    comment->SetTextFromServer();
+  }
 
   return Append(comment, aParent, aBuilder);
 }
@@ -999,6 +1014,9 @@ nsresult nsHtml5TreeOperation::AppendCommentToDocument(
   NS_ASSERTION(comment, "Infallible malloc failed?");
   nsresult rv = comment->SetText(aBuffer, aLength, false, aTaint);
   NS_ENSURE_SUCCESS(rv, rv);
+  if (MOZ_UNLIKELY(aBuilder->IsTextFromServer())) {
+    comment->SetTextFromServer();
+  }
 
   return AppendToDocument(comment, aBuilder);
 }
@@ -1568,7 +1586,8 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
     }
 
     nsresult operator()(const opSetReflectionScan& aOperation) {
-      mBuilder->SetScanReflections(aOperation.mNetwork);
+      mBuilder->SetScanReflections(aOperation.mScan);
+      mBuilder->SetIsTextFromServer(aOperation.mIsFromServer);
       return NS_OK;
     }
 

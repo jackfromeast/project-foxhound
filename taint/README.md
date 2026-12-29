@@ -39,6 +39,10 @@ leave out (see [docs/InputReports.md](docs/InputReports.md#comparisons))
 In dom/html/HTMLScriptElement.cpp
 * script.innerHTML
 
+In dom/tainting/nsTaintingUtils.cpp, off unless `tainting.source.element.text`
+is set (see [docs/TaintFlow.md](docs/TaintFlow.md#the-text-of-the-document))
+* element.text
+
 #### Partial taint flows
 The following sinks are partial taint flows, which although not exploitable alone,
 could be combined with other vulnerabilities. For example, the XHR response can

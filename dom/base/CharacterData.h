@@ -66,10 +66,14 @@ enum {
   // Set if this text might be responsible for setting the directionality
   // of a dir="auto" ancestor.
   NS_MAY_SET_DIR_AUTO = CHARACTER_DATA_FLAG_BIT(8),
+
+  // Foxhound: all of the text is as the parser of the document got it from the
+  // server. Only set while tainting.source.element.text is.
+  NS_TEXT_FROM_SERVER = CHARACTER_DATA_FLAG_BIT(9),
 };
 
 // Make sure we have enough space for those bits
-ASSERT_NODE_FLAGS_SPACE(NODE_TYPE_SPECIFIC_BITS_OFFSET + 8);
+ASSERT_NODE_FLAGS_SPACE(NODE_TYPE_SPECIFIC_BITS_OFFSET + 10);
 
 #undef CHARACTER_DATA_FLAG_BIT
 
@@ -202,8 +206,19 @@ class CharacterData : public nsIContent {
     return NS_OK;
   }
 
+  bool IsTextFromServer() const { return HasFlag(NS_TEXT_FROM_SERVER); }
+  void SetTextFromServer() { SetFlags(NS_TEXT_FROM_SERVER); }
+
   // WebIDL API
   void GetData(nsAString& aData) const;
+  // Foxhound: a read of the page, which can be a source.
+  void GetDataFromJS(nsAString& aData) const {
+    GetData(aData);
+    MarkTextFromJS(aData, "data");
+  }
+  void SetDataFromJS(const nsAString& aData, ErrorResult& rv) {
+    SetData(aData, rv);
+  }
   void SetData(const nsAString& aData, ErrorResult& rv) {
     SetDataInternal(aData, MutationEffectOnScript::DropTrustWorthiness, rv);
   }

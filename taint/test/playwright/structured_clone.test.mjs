@@ -1,21 +1,18 @@
-// Checks through Playwright that setting a tainted event handler attribute
-// reports the eventHandler sink once with the attribute name, that an
-// untainted handler reports nothing, and that a handler set in a DOMParser
-// document is reported when its element is adopted into the page. Handlers
-// that the parser creates from tainted SVG and MathML markup are reported by
-// the markup sink only, and an SVG clone by the insertion that connects it.
-// Each case must report exactly its expected sinks, and its handler must run
-// when its event fires, unless the case expects it not to.
+// Checks through Playwright that strings keep their taint through structured
+// clone: history.state, structuredClone, postMessage and IndexedDB. Each case
+// writes the cloned string to innerHTML and must report exactly that sink with
+// the location.search source, after a postMessage with the MessageEvent
+// source as well, however deep the string sits in the message.
 //
 // Usage:
 //   npm install
-//   FOXHOUND_BINARY=/path/to/foxhound node event_handler.mjs [runs=1]
+//   FOXHOUND_BINARY=/path/to/foxhound node structured_clone.test.mjs [runs=1]
 import {firefox} from 'playwright-core';
 import {readFileSync} from 'node:fs';
 import http from 'node:http';
 
-const CODE = 'executed.push(this.dataset.case)';
-const html = readFileSync(new URL('./event_handler.html', import.meta.url));
+const PAYLOAD = '<img src=x onerror="executed.push(this.parentNode.dataset.case)">';
+const html = readFileSync(new URL('./structured_clone.html', import.meta.url));
 
 function serve() {
   const server = http.createServer((req, res) => {
@@ -47,14 +44,14 @@ if (!process.env.FOXHOUND_BINARY) {
 }
 const runs = Number(process.argv[2] ?? 1);
 const server = await serve();
-const url = `http://127.0.0.1:${server.address().port}/?q=${encodeURIComponent(CODE)}`;
+const url = `http://127.0.0.1:${server.address().port}/?q=${encodeURIComponent(PAYLOAD)}`;
 let failures = 0;
 for (let run = 1; run <= runs; run++) {
   for (const c of await casesOf(url)) {
-    const ok = JSON.stringify(c.reports) === JSON.stringify(c.expected) && c.executed === c.runs;
+    const ok = c.reports.length === 1 && c.reports[0] === c.expected;
     failures += ok ? 0 : 1;
     console.log(`run ${run} ${ok ? 'PASS' : 'FAIL'} | ${c.name} | expected ${JSON.stringify(c.expected)}, ` +
-        `got ${JSON.stringify(c.reports)} | handler ran: ${c.executed}, expected ${c.runs}`);
+        `got ${JSON.stringify(c.reports)} | payload ran: ${c.executed}`);
   }
 }
 server.close();

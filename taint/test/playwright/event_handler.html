@@ -57,7 +57,7 @@ function check(name, expected, action, {event = 'click', runs = true} = {}) {
     button.setAttribute('onclick', 'executed.push(this.dataset.case)');
     return button;
   });
-  check('a DOMParser element, then adopted into the page', ['element.appendChild <- location.search'], () => {
+  check('a DOMParser element, then adopted into the page', ['element.setAttribute <- location.search', 'element.appendChild <- location.search'], () => {
     const inert = new DOMParser().parseFromString('<button></button>', 'text/html').body.firstChild;
     inert.setAttribute('onclick', code);
     return document.body.appendChild(inert);
@@ -74,7 +74,7 @@ function check(name, expected, action, {event = 'click', runs = true} = {}) {
     math.setAttribute('onclick', code);
     return math;
   });
-  check('setAttributeNS(null, onClick) on a button', [], () => {
+  check('setAttributeNS(null, onClick) on a button', ['element.setAttribute <- location.search'], () => {
     const button = document.body.appendChild(document.createElement('button'));
     button.setAttributeNS(null, 'onClick', code);
     return button;

@@ -5,17 +5,17 @@
 #ifndef builtin_MapObject_h
 #define builtin_MapObject_h
 
+#include "mozilla/Maybe.h"
 #include "mozilla/MemoryReporting.h"
 
 #include "builtin/OrderedHashTableObject.h"
 #include "vm/JSObject.h"
 #include "vm/NativeObject.h"
 
-class TaintFlow;
-
 namespace js {
 
 enum class InputMarkVia : uint8_t;
+struct InputObjectMetadata;
 
 /*
  * Comparing two ropes for equality can fail. The js::HashTable template
@@ -163,6 +163,8 @@ class MapObject : public OrderedHashMapObject {
   // as stated in spec, expects caller to return a value. for instance, with
   // webidl maplike/setlike, should return interface object.
   [[nodiscard]] bool set(JSContext* cx, const Value& key, const Value& val);
+  [[nodiscard]] static bool setOfPage(JSContext* cx, Handle<MapObject*> obj,
+                                      HandleValue key, HandleValue value);
   void clear(JSContext* cx);
   [[nodiscard]] static bool iterator(JSContext* cx, IteratorKind kind,
                                      Handle<MapObject*> obj,
@@ -197,12 +199,9 @@ class MapObject : public OrderedHashMapObject {
   [[nodiscard]] bool setWithHashableKey(JSContext* cx, const HashableValue& key,
                                         const Value& value);
 
-  [[nodiscard]] bool tryOptimizeCtorWithIterable(JSContext* cx,
-                                                 const Value& iterableVal,
-                                                 bool* optimized,
-                                                 uint32_t* outMask,
-                                                 TaintFlow* outFlow,
-                                                 InputMarkVia* outVia);
+  [[nodiscard]] bool tryOptimizeCtorWithIterable(
+      JSContext* cx, const Value& iterableVal, bool* optimized,
+      mozilla::Maybe<InputObjectMetadata>* outMark);
 
   static bool finishInit(JSContext* cx, HandleObject ctor, HandleObject proto);
 
@@ -279,6 +278,8 @@ class SetObject : public OrderedHashSetObject {
   [[nodiscard]] bool keys(JS::MutableHandle<GCVector<JS::Value>> keys);
   [[nodiscard]] static bool values(JSContext* cx, unsigned argc, Value* vp);
   [[nodiscard]] bool add(JSContext* cx, const Value& key);
+  [[nodiscard]] static bool addOfPage(JSContext* cx, Handle<SetObject*> obj,
+                                      HandleValue key);
 
   // Publicly exposed Set calls for JSAPI access (webidl maplike/setlike
   // interfaces, etc.)
@@ -327,11 +328,9 @@ class SetObject : public OrderedHashSetObject {
   [[nodiscard]] bool addHashableValue(JSContext* cx,
                                       const HashableValue& value);
 
-  [[nodiscard]] bool tryOptimizeCtorWithIterable(JSContext* cx,
-                                                 const Value& iterableVal,
-                                                 bool* optimized,
-                                                 uint32_t* outMask,
-                                                 TaintFlow* outFlow);
+  [[nodiscard]] bool tryOptimizeCtorWithIterable(
+      JSContext* cx, const Value& iterableVal, bool* optimized,
+      mozilla::Maybe<InputObjectMetadata>* outMark);
 
   static bool finishInit(JSContext* cx, HandleObject ctor, HandleObject proto);
 

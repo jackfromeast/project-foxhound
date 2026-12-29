@@ -1068,6 +1068,13 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
     droppedZoneMarkCap_ = 0;
     return count;
   }
+  // An object with more names of inputs than it can keep.
+  void noteFullInputNames() { fullInputNames_++; }
+  uint32_t takeFullInputNamesCount() {
+    uint32_t count = fullInputNames_;
+    fullInputNames_ = 0;
+    return count;
+  }
 
   // Foxhound: what is known of the bytes of buffers.
   js::BufferTaintTable& bufferTaint() { return bufferTaint_; }
@@ -1076,6 +1083,7 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   js::InputObjectMetadataMap inputObjectMetadata_;
   uint32_t droppedZoneMarkCap_ = 0;
   js::BufferTaintTable bufferTaint_;
+  uint32_t fullInputNames_ = 0;
 
   js::jit::JitZone* createJitZone(JSContext* cx);
 

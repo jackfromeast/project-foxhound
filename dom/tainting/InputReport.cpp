@@ -150,6 +150,7 @@ struct Dropped {
   uint32_t mBytes = 0;
   uint32_t mDedupTable = 0;
   uint32_t mZoneMarkCap = 0;
+  uint32_t mObjectNamesCap = 0;
   uint32_t mCompareSiteCap = 0;
   uint32_t mLookupSiteCap = 0;
   uint32_t mLookupBudget = 0;
@@ -169,6 +170,7 @@ struct Dropped {
     mBytes += aOther.mBytes;
     mDedupTable += aOther.mDedupTable;
     mZoneMarkCap += aOther.mZoneMarkCap;
+    mObjectNamesCap += aOther.mObjectNamesCap;
     mCompareSiteCap += aOther.mCompareSiteCap;
     mLookupSiteCap += aOther.mLookupSiteCap;
     mLookupBudget += aOther.mLookupBudget;
@@ -502,7 +504,7 @@ class InputReportBuffer final {
   void AddReflectionDrops(const ReflectionDrops& aDrops);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
-  void AddZoneMarkDrops(uint32_t aCount);
+  void AddZoneDrops(uint32_t aMarks, uint32_t aFullNames);
   void NoteZoneMarkDrops(JS::Zone* aZone);
   // Returns whether no other source was read in this task.
   bool NoteSender(uint64_t aWindow);
@@ -902,12 +904,15 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "zone_mark_cap", aDropped.mZoneMarkCap,
                          JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(aCx, obj, "compare_site_cap",
-                         aDropped.mCompareSiteCap, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(aCx, obj, "compare_site_cap", aDropped.mCompareSiteCap,
+                         JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "lookup_site_cap", aDropped.mLookupSiteCap,
                          JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "lookup_budget", aDropped.mLookupBudget,
                          JSPROP_ENUMERATE) ||
+      (aDropped.mObjectNamesCap != 0 &&
+       !JS_DefineProperty(aCx, obj, "object_names_cap",
+                          aDropped.mObjectNamesCap, JSPROP_ENUMERATE)) ||
       (aDropped.mReflectionValues != 0 &&
        !JS_DefineProperty(aCx, obj, "reflection_values",
                           aDropped.mReflectionValues, JSPROP_ENUMERATE)) ||
@@ -1968,15 +1973,17 @@ void InputReportBuffer::CountLostBatch(size_t aCount, bool aSubframe) {
   mDroppedChanged = true;
 }
 
-void InputReportBuffer::AddZoneMarkDrops(uint32_t aCount) {
-  if (aCount != 0) {
-    mDropped.mZoneMarkCap += aCount;
+void InputReportBuffer::AddZoneDrops(uint32_t aMarks, uint32_t aFullNames) {
+  if (aMarks != 0 || aFullNames != 0) {
+    mDropped.mZoneMarkCap += aMarks;
+    mDropped.mObjectNamesCap += aFullNames;
     mDroppedChanged = true;
   }
 }
 
 void InputReportBuffer::NoteZoneMarkDrops(JS::Zone* aZone) {
-  AddZoneMarkDrops(JS::TakeDroppedZoneMarkCount(aZone));
+  AddZoneDrops(JS::TakeDroppedZoneMarkCount(aZone),
+               JS::TakeFullInputNamesCount(aZone));
 }
 
 void InputReportBuffer::Flush() {
@@ -2499,12 +2506,14 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
   } else if (!IsWorkerGlobal(global)) {
     return;
   }
-  uint32_t dropped = JS::TakeDroppedZoneMarkCount(JS::GetObjectZone(global));
-  if (dropped == 0) {
+  JS::Zone* zone = JS::GetObjectZone(global);
+  const uint32_t marks = JS::TakeDroppedZoneMarkCount(zone);
+  const uint32_t fullNames = JS::TakeFullInputNamesCount(zone);
+  if (marks == 0 && fullNames == 0) {
     return;
   }
   InputReportBuffer& buffer = aGlobal->EnsureInputReports();
-  buffer.AddZoneMarkDrops(dropped);
+  buffer.AddZoneDrops(marks, fullNames);
   buffer.Flush();
 }
 

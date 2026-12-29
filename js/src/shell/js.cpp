@@ -10271,6 +10271,12 @@ static bool TakeDroppedZoneMarkCount(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+static bool TakeFullInputNamesCount(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  args.rval().setNumber(JS::TakeFullInputNamesCount(cx->zone()));
+  return true;
+}
+
 static bool DefineStringProperty(JSContext* cx, HandleObject obj,
                                  const char* name, const char* value) {
   RootedString str(cx, JS_NewStringCopyZ(cx, value));
@@ -10457,6 +10463,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
     JS_FN_HELP("takeDroppedZoneMarkCount", TakeDroppedZoneMarkCount, 0, 0,
 "takeDroppedZoneMarkCount()",
 "  Foxhound: Return and reset the current zone's dropped mark-cap counter."),
+
+    JS_FN_HELP("takeFullInputNamesCount", TakeFullInputNamesCount, 0, 0,
+"takeFullInputNamesCount()",
+"  Drains and returns how many objects of the current zone got more names of\n"
+"  inputs than an object keeps."),
 
     JS_FN_HELP("drainInputRecords", DrainInputRecords, 0, 0,
 "drainInputRecords()",

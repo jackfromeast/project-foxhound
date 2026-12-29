@@ -46,6 +46,7 @@
 #include "js/Printf.h"
 #include "js/PropertyAndElement.h"  // JS_GetProperty
 #include "js/Stack.h"  // JS::NativeStackSize, JS::NativeStackLimit, JS::NativeStackLimitMin
+#include "proxy/Proxy.h"
 #include "util/DiagnosticAssertions.h"
 #include "util/DifferentialTesting.h"
 #include "util/DoubleToString.h"
@@ -1491,6 +1492,7 @@ bool JSContext::inAtomsZone() const { return zone_->isAtomsZone(); }
 void JSContext::trace(JSTracer* trc) {
   cycleDetectorVector().trace(trc);
   geckoProfiler().trace(trc);
+  js::AutoKeyOfTraps::trace(trc, keyOfTraps);
   if (isolate) {
     irregexp::TraceIsolate(trc, isolate.ref());
   }

@@ -126,6 +126,7 @@ bool js::obj_propertyIsEnumerable(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   /* Step 1. */
+  AutoKeyOfTraps keyOfTraps(cx, idValue);
   RootedId idRoot(cx);
   if (!ToPropertyKey(cx, idValue, &idRoot)) {
     return false;
@@ -1161,6 +1162,43 @@ static bool TryAssignNative(JSContext* cx, HandleObject to, HandleObject from,
   return true;
 }
 
+// Foxhound: the taint that the names of a copied object take with them, also to
+// a proxy and its traps.
+class MOZ_STACK_CLASS InputNamesOfCopy {
+ public:
+  InputNamesOfCopy(JSContext* cx, HandleObject from) : key_(cx) {
+    LookupInputNames(from, &names_, nullptr);
+  }
+
+  // Notes the name |id|, which is written to |to| now. The key is undefined
+  // when no input wrote it.
+  bool note(JSContext* cx, HandleObject to, MutableHandleId id) {
+    key_.setUndefined();
+    mark_.reset();
+    if (MOZ_LIKELY(names_.isNothing()) || id.isSymbol()) {
+      return true;
+    }
+    JSString* name = IdToString(cx, id);
+    if (!name) {
+      return false;
+    }
+    key_.setString(name);
+    return AddTaintOfName(cx, &key_, *names_) &&
+           ToPropertyKeyOfWrite(cx, key_, to, id, &mark_);
+  }
+  HandleValue key() const { return key_; }
+
+  bool finish(JSContext* cx, HandleObject to, HandleId id) {
+    return MOZ_LIKELY(!mark_) ||
+           MarkInputObjectOfWrite(cx, to, id, std::move(*mark_));
+  }
+
+ private:
+  Maybe<InputNameTaints> names_;
+  Maybe<InputObjectMetadata> mark_;
+  RootedValue key_;
+};
+
 static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
   // Step 4.b.ii.
   RootedIdVector keys(cx);
@@ -1172,6 +1210,7 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
   // Step 4.c.
   RootedId nextKey(cx);
   RootedValue propValue(cx);
+  InputNamesOfCopy names(cx, from);
   for (size_t i = 0, len = keys.length(); i < len; i++) {
     nextKey = keys[i];
 
@@ -1193,7 +1232,12 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
     }
 
     // Step 4.c.ii.2.
-    if (MOZ_UNLIKELY(!SetProperty(cx, to, nextKey, propValue))) {
+    if (!names.note(cx, to, &nextKey)) {
+      return false;
+    }
+    AutoKeyOfTraps keyOfTraps(cx, names.key());
+    if (MOZ_UNLIKELY(!SetProperty(cx, to, nextKey, propValue)) ||
+        !names.finish(cx, to, nextKey)) {
       return false;
     }
   }
@@ -1204,27 +1248,18 @@ static bool AssignSlow(JSContext* cx, HandleObject to, HandleObject from) {
 JS_PUBLIC_API bool JS_AssignObject(JSContext* cx, JS::HandleObject target,
                                    JS::HandleObject src) {
   bool optimized = false;
-  const bool targetWasMarked = target->hasFlag(ObjectFlag::IsInputObject);
+  InputMarkOfCopy mark(cx, target, src);
 
   if (!TryAssignPlain(cx, target, src, &optimized)) {
     return false;
   }
-  if (optimized) {
-    return PropagateInputObjectMark(cx, target, src,
-                                    InputMarkVia::ObjectAssign, !targetWasMarked);
-  }
-
-  if (!TryAssignNative(cx, target, src, &optimized)) {
+  if (!optimized && !TryAssignNative(cx, target, src, &optimized)) {
     return false;
   }
-  if (optimized) {
-    return PropagateInputObjectMark(cx, target, src,
-                                    InputMarkVia::ObjectAssign, !targetWasMarked);
+  if (!optimized && !AssignSlow(cx, target, src)) {
+    return false;
   }
-
-  return AssignSlow(cx, target, src) &&
-         PropagateInputObjectMark(cx, target, src, InputMarkVia::ObjectAssign,
-                                  !targetWasMarked);
+  return mark.finish(cx, target, InputMarkVia::ObjectAssign, optimized);
 }
 
 // ES2018 draft rev 48ad2688d8f964da3ea8c11163ef20eb126fb8a4
@@ -1329,7 +1364,7 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
   if (!props) {
     return false;
   }
-  const bool targetWasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
+  InputMarkOfCopy mark(cx, obj, props);
 
   // Step 3.
   RootedIdVector keys(cx);
@@ -1372,11 +1407,18 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
     }
   }
 
+  InputNamesOfCopy names(cx, props);
+
   // Step 6.
   *failedOnWindowProxy = false;
   for (size_t i = 0, len = descriptors.length(); i < len; i++) {
+    if (!names.note(cx, obj, descriptorKeys[i])) {
+      return false;
+    }
+    AutoKeyOfTraps keyOfTraps(cx, names.key());
     ObjectOpResult result;
-    if (!DefineProperty(cx, obj, descriptorKeys[i], descriptors[i], result)) {
+    if (!DefineProperty(cx, obj, descriptorKeys[i], descriptors[i], result) ||
+        !names.finish(cx, obj, descriptorKeys[i])) {
       return false;
     }
 
@@ -1389,8 +1431,7 @@ static bool ObjectDefineProperties(JSContext* cx, HandleObject obj,
     }
   }
 
-  return PropagateInputObjectMark(cx, obj, props, InputMarkVia::Key,
-                                  !targetWasMarked);
+  return mark.finish(cx, obj, InputMarkVia::Key);
 }
 
 // ES6 draft rev34 (2015/02/20) 19.1.2.2 Object.create(O [, Properties])
@@ -1522,6 +1563,7 @@ bool js::GetOwnPropertyDescriptorToArray(JSContext* cx, unsigned argc,
   }
 
   // Step 2.
+  AutoKeyOfTraps keyOfTraps(cx, args[1]);
   RootedId id(cx);
   if (!ToPropertyKey(cx, args[1], &id)) {
     return false;
@@ -1913,9 +1955,9 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
     return false;
   }
 
-  TaintFlow inputKeyFlow;
+  Maybe<InputNameTaints> nameTaints;
   if constexpr (kind == EnumerableOwnPropertiesKind::KeysAndValues) {
-    LookupInputKeyFlow(obj, &inputKeyFlow, "Object.entries");
+    LookupInputNames(obj, &nameTaints, "Object.entries");
   }
 
   RootedId id(cx);
@@ -1982,18 +2024,9 @@ static bool EnumerableOwnProperties(JSContext* cx, const JS::CallArgs& args) {
     if (kind == EnumerableOwnPropertiesKind::Values) {
       properties[out++].set(value);
     } else {
-      if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && key.isString() &&
-          key.toString()->length() > 0) {
-        Rooted<JSLinearString*> linearKey(cx,
-                                          key.toString()->ensureLinear(cx));
-        if (!linearKey) {
-          return false;
-        }
-        JSLinearString* cloned = CloneAndTaintKey(cx, linearKey, inputKeyFlow);
-        if (!cloned) {
-          return false;
-        }
-        key.setString(cloned);
+      if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+          !AddTaintOfName(cx, &key, *nameTaints)) {
+        return false;
       }
       if (!NewValuePair(cx, key, value, properties[out++])) {
         return false;
@@ -2116,12 +2149,12 @@ bool js::GetOwnPropertyKeys(JSContext* cx, HandleObject obj, unsigned flags,
 
   array->ensureDenseInitializedLength(0, keys.length());
 
-  TaintFlow inputKeyFlow;
+  Maybe<InputNameTaints> nameTaints;
   if (!(flags & JSITER_SYMBOLSONLY)) {
-    LookupInputKeyFlow(obj, &inputKeyFlow,
-                       (flags & JSITER_SYMBOLS)  ? "Reflect.ownKeys"
-                       : (flags & JSITER_HIDDEN) ? "Object.getOwnPropertyNames"
-                                                 : "Object.keys");
+    LookupInputNames(obj, &nameTaints,
+                     (flags & JSITER_SYMBOLS)  ? "Reflect.ownKeys"
+                     : (flags & JSITER_HIDDEN) ? "Object.getOwnPropertyNames"
+                                               : "Object.keys");
   }
 
   RootedValue val(cx);
@@ -2131,17 +2164,9 @@ bool js::GetOwnPropertyKeys(JSContext* cx, HandleObject obj, unsigned flags,
     if (!IdToStringOrSymbol(cx, keys[i], &val)) {
       return false;
     }
-    if (MOZ_UNLIKELY(inputKeyFlow.head() != nullptr) && val.isString() &&
-        val.toString()->length() > 0) {
-      Rooted<JSLinearString*> linearKey(cx, val.toString()->ensureLinear(cx));
-      if (!linearKey) {
-        return false;
-      }
-      JSLinearString* cloned = CloneAndTaintKey(cx, linearKey, inputKeyFlow);
-      if (!cloned) {
-        return false;
-      }
-      val.setString(cloned);
+    if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+        !AddTaintOfName(cx, &val, *nameTaints)) {
+      return false;
     }
     array->initDenseElement(i, val);
   }

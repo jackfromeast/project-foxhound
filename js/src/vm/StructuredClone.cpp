@@ -188,12 +188,17 @@ enum StructuredDataType : uint32_t {
 static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
 // Foxhound: precedes a marked PlainObject, Map, or Set in non-IndexedDB
 // structured clone buffers to preserve its attacker-source mask, with a bit
-// that says whether an attacker can have chosen a key.
+// that says whether an attacker can have chosen a key, and one for each key. In
+// the last case the taint record of a text of one character can stand between
+// the mark and the object, with the flow of that input. The keys whose own flow
+// is known have their taint as any other string.
 static constexpr uint32_t SCTAG_INPUT_OBJECT_MARK = 0xFFFF7F01;
 // Foxhound: precedes an ArrayBuffer whose bytes have taint.
 static constexpr uint32_t SCTAG_BYTES_TAINT = 0xFFFF7F02;
 static constexpr uint32_t kMarkHasInputKey = uint32_t{1} << 31;
-static_assert((kValidAttackerSourceMask & kMarkHasInputKey) == 0u);
+static constexpr uint32_t kMarkOfEveryKey = uint32_t{1} << 30;
+static_assert((kValidAttackerSourceMask &
+               (kMarkHasInputKey | kMarkOfEveryKey)) == 0u);
 
 // Foxhound: limits on the taint records of one clone buffer, so that a hostile
 // buffer fails the read rather than making the reader allocate without bound.
@@ -515,6 +520,9 @@ struct JSStructuredCloneReader {
   // Foxhound: what the taint records read so far were charged, see
   // kMaxTaintBytes.
   uint64_t taintCost = 0;
+  // Foxhound: the taint of the last name of an object that was read, which is
+  // an atom.
+  SafeStringTaint nameTaint;
   // Foxhound: the characters of the last string and the bytes of the last
   // operation name read from a record, followed by a NUL. Every count is read
   // into these fallible buffers before anything else is allocated for it.
@@ -722,6 +730,17 @@ struct JSStructuredCloneWriter {
   uint64_t taintCost = 0;
   bool writeBigInt(uint32_t tag, BigInt* bi);
   bool writeInputObjectMark(HandleObject obj);
+  // A buffer in the storage has no marks, only strings with taint.
+  bool writesMarks() {
+    return output().scope() !=
+           JS::StructuredCloneScope::DifferentProcessForIndexedDB;
+  }
+  bool findInputNames(JSObject* obj,
+                      mozilla::Maybe<InputNameTaints>* outTaints);
+  bool addTaintOfKey(HandleObject obj, HandleId id, MutableHandleValue key);
+
+  // Foxhound: whether an object so far has names to write with their taint.
+  bool hasInputNames = false;
   bool writeArrayBuffer(HandleObject obj);
   bool writeTypedArray(HandleObject obj);
   bool writeDataView(HandleObject obj);
@@ -2025,12 +2044,20 @@ static bool TryAppendNativeProperties(JSContext* cx, HandleObject obj,
 // ends with its end-of-children marker) and so it can be presented indented.
 // But see traverseMap below for how this looks different for Maps.
 bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
-  if (!InputObjectsEnabled() ||
-      output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB) {
+  if (MOZ_LIKELY(!InputObjectsEnabled() ||
+                 (!obj->is<ProxyObject>() &&
+                  !obj->hasFlag(ObjectFlag::IsInputObject)))) {
     return true;
   }
   JSObject* unwrapped = UnwrapInputObjectSource(obj);
   if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+    return true;
+  }
+  if (!hasInputNames && unwrapped->is<PlainObject>()) {
+    mozilla::Maybe<InputNameTaints> taints;
+    hasInputNames = findInputNames(unwrapped, &taints);
+  }
+  if (!writesMarks()) {
     return true;
   }
   const InputObjectMetadata* meta =
@@ -2041,30 +2068,62 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
   }
   taintCost += kTaintNodeCost;
   const uint64_t start = out.tell();
+  const bool ofEveryKey = meta->isEveryKeyInput;
+  const TaintFlow flow = meta->representativeFlow;
   if (!out.writePair(SCTAG_INPUT_OBJECT_MARK,
-                     meta->hasInputKey ? mask | kMarkHasInputKey : mask)) {
+                     mask | (meta->hasInputKey ? kMarkHasInputKey : 0u) |
+                         (ofEveryKey ? kMarkOfEveryKey : 0u))) {
     return false;
   }
   out.noteTaintSince(start);
+  // One source in the mask tells the flow.
+  const bool hasOneSource = (mask & (mask - 1)) == 0u;
+  return !ofEveryKey || hasOneSource || !flow.head() ||
+         writeTaintRecord(SafeStringTaint(flow, 1), 1);
+}
+
+// Foxhound: finds the taint of the names of |obj| that the buffer gets. When an
+// input can have chosen each name, the mark tells it, but a sink does not see a
+// mark.
+bool JSStructuredCloneWriter::findInputNames(
+    JSObject* obj, mozilla::Maybe<InputNameTaints>* outTaints) {
+  return obj->hasFlag(ObjectFlag::IsInputObject) &&
+         LookupInputNames(obj, outTaints, nullptr,
+                          writesMarks() && !cloneDataPolicy.taintSinkTexts());
+}
+
+// Foxhound: puts a string with its taint in the place of |key|, the name |id|
+// of |obj|, when an input wrote it.
+bool JSStructuredCloneWriter::addTaintOfKey(HandleObject obj, HandleId id,
+                                            MutableHandleValue key) {
+  JSObject* unwrapped = UnwrapInputObjectSource(obj);
+  mozilla::Maybe<InputNameTaints> taints;
+  if (!unwrapped || !findInputNames(unwrapped, &taints)) {
+    return true;
+  }
+  const SafeStringTaint taint = taints->taintOf(InputNameText::of(id));
+  if (!taint.hasTaint()) {
+    return true;
+  }
+  Rooted<JSLinearString*> name(context(), IdToString(context(), id));
+  if (!name) {
+    return false;
+  }
+  JSLinearString* copy = NameWithTaint(context(), name, taint);
+  if (!copy) {
+    return false;
+  }
+  key.setString(copy);
   return true;
 }
 
-static bool TaintIndexedDBCollectionKeys(JSContext* cx,
-                                         MutableHandle<GCVector<Value>> entries,
-                                         size_t stride, const TaintFlow& flow) {
+static bool TaintCollectionKeys(JSContext* cx,
+                                MutableHandle<GCVector<Value>> entries,
+                                size_t stride, InputNameTaints& taints) {
   for (size_t i = 0; i < entries.length(); i += stride) {
-    Value entry = entries[i];
-    if (entry.isString() && entry.toString()->length() > 0 &&
-        !entry.toString()->isTainted()) {
-      Rooted<JSLinearString*> key(cx, entry.toString()->ensureLinear(cx));
-      if (!key) {
-        return false;
-      }
-      JSLinearString* copy = CloneAndTaintKey(cx, key, flow);
-      if (!copy) {
-        return false;
-      }
-      entries[i].setString(copy);
+    if (entries[i].isString() && !entries[i].toString()->isTainted() &&
+        !AddTaintOfName(cx, entries[i], taints)) {
+      return false;
     }
   }
   return true;
@@ -2151,17 +2210,12 @@ bool JSStructuredCloneWriter::traverseObject(HandleObject obj, ESClass cls) {
 // value1 beginning and end.
 bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
   Rooted<GCVector<Value>> newEntries(context(), GCVector<Value>(context()));
-  TaintFlow idbKeyFlow;
-  const bool forIndexedDB =
-      output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB;
+  mozilla::Maybe<InputNameTaints> nameTaints;
   {
     // If there is no wrapper, the compartment munging is a no-op.
     Rooted<MapObject*> unwrapped(context(), obj->maybeUnwrapAs<MapObject>());
     MOZ_ASSERT(unwrapped);
-    if (forIndexedDB && InputObjectsEnabled() &&
-        unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Map.entries");
-    }
+    findInputNames(unwrapped, &nameTaints);
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->getKeysAndValuesInterleaved(&newEntries)) {
       return false;
@@ -2170,8 +2224,8 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
   if (!context()->compartment()->wrap(context(), &newEntries)) {
     return false;
   }
-  if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &newEntries, 2, idbKeyFlow)) {
+  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+      !TaintCollectionKeys(context(), &newEntries, 2, *nameTaints)) {
     return false;
   }
 
@@ -2197,17 +2251,12 @@ bool JSStructuredCloneWriter::traverseMap(HandleObject obj) {
 // before the next value is begun.
 bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
   Rooted<GCVector<Value>> keys(context(), GCVector<Value>(context()));
-  TaintFlow idbKeyFlow;
-  const bool forIndexedDB =
-      output().scope() == JS::StructuredCloneScope::DifferentProcessForIndexedDB;
+  mozilla::Maybe<InputNameTaints> nameTaints;
   {
     // If there is no wrapper, the compartment munging is a no-op.
     Rooted<SetObject*> unwrapped(context(), obj->maybeUnwrapAs<SetObject>());
     MOZ_ASSERT(unwrapped);
-    if (forIndexedDB && InputObjectsEnabled() &&
-        unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-      LookupInputKeyFlow(unwrapped, &idbKeyFlow, "Set.values");
-    }
+    findInputNames(unwrapped, &nameTaints);
     JSAutoRealm ar(context(), unwrapped);
     if (!unwrapped->keys(&keys)) {
       return false;
@@ -2216,8 +2265,8 @@ bool JSStructuredCloneWriter::traverseSet(HandleObject obj) {
   if (!context()->compartment()->wrap(context(), &keys)) {
     return false;
   }
-  if (MOZ_UNLIKELY(idbKeyFlow.head() != nullptr) &&
-      !TaintIndexedDBCollectionKeys(context(), &keys, 1, idbKeyFlow)) {
+  if (MOZ_UNLIKELY(nameTaints.isSome()) &&
+      !TaintCollectionKeys(context(), &keys, 1, *nameTaints)) {
     return false;
   }
 
@@ -2927,6 +2976,9 @@ bool JSStructuredCloneWriter::write(HandleValue v) {
         id = objectEntries.popCopy();
         key = IdToValue(id);
         checkStack();
+        if (MOZ_UNLIKELY(hasInputNames) && !addTaintOfKey(obj, id, &key)) {
+          return false;
+        }
 
         // If obj still has an own property named id, write it out.
         bool found;
@@ -3278,7 +3330,9 @@ JSString* JSStructuredCloneReader::readTaintedString(
     return nullptr;
   }
   // Atoms cannot carry taint, and object keys are atoms.
-  if (!atomize) {
+  if (atomize) {
+    nameTaint = std::move(taint);
+  } else {
     if (str->isAtom()) {
       str = NewDependentString(context(), str, 0, str->length());
       if (!str) {
@@ -3799,7 +3853,7 @@ bool JSStructuredCloneReader::startReadUnchecked(
       break;
 
     case SCTAG_INPUT_OBJECT_MARK: {
-      const uint32_t mask = data & ~kMarkHasInputKey;
+      const uint32_t mask = data & ~(kMarkHasInputKey | kMarkOfEveryKey);
       if (mask == 0u || (mask & ~kValidAttackerSourceMask) != 0u) {
         JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
                                   JSMSG_SC_BAD_SERIALIZED_DATA,
@@ -3809,11 +3863,26 @@ bool JSStructuredCloneReader::startReadUnchecked(
       if (!chargeTaint(kTaintNodeCost)) {
         return false;
       }
+      InputObjectMetadata mark;
+      mark.taintSourceMask = mask;
+      mark.hasInputKey = (data & (kMarkHasInputKey | kMarkOfEveryKey)) != 0u;
+      mark.isEveryKeyInput = (data & kMarkOfEveryKey) != 0u;
+      mark.via = mark.hasInputKey ? InputMarkVia::Clone : InputMarkVia::Value;
       uint32_t nextTag = 0;
       uint32_t nextData = 0;
       if (!in.readPair(&nextTag, &nextData)) {
         return false;
       }
+      SafeStringTaint flowTaint;
+      uint32_t flowEnd;
+      if (nextTag == SCTAG_STRING_TAINT &&
+          (!readStringTaint(nextData, flowTaint, &flowEnd) ||
+           !in.readPair(&nextTag, &nextData))) {
+        return false;
+      }
+      const TaintFlow* flow = flowTaint.at(0);
+      mark.representativeFlow =
+          flow ? *flow : SyntheticFlowForAttackerMask(mask);
       RootedObject obj(context());
       if (nextTag == SCTAG_OBJECT_OBJECT) {
         NewObjectKind kind =
@@ -3832,13 +3901,8 @@ bool JSStructuredCloneReader::startReadUnchecked(
       if (!obj) {
         return false;
       }
-      if (InputObjectsEnabled()) {
-        TaintFlow flow = SyntheticFlowForAttackerMask(mask);
-        if (!MaybeMarkInputObject(
-                context(), obj, mask, flow,
-                mask == data ? InputMarkVia::Value : InputMarkVia::Clone)) {
-          return false;
-        }
+      if (!MarkInputObject(context(), obj, std::move(mark))) {
+        return false;
       }
       if (!objs.append(ObjectValue(*obj))) {
         return false;
@@ -4772,15 +4836,10 @@ bool JSStructuredCloneReader::readObjectField(HandleObject obj,
     return false;
   }
 
+  SafeStringTaint keyTaint = std::move(nameTaint);
   RootedValue val(context());
   if (!startRead(&val)) {
     return false;
-  }
-
-  uint32_t keyMask = 0;
-  TaintFlow keyFlow;
-  if (InputObjectsEnabled() && key.isString() && key.toString()->isTainted()) {
-    keyMask = CollectAttackerSourceMask(key.toString()->taint(), &keyFlow);
   }
 
   RootedId id(context());
@@ -4819,9 +4878,13 @@ bool JSStructuredCloneReader::readObjectField(HandleObject obj,
     }
   }
 
-  if (keyMask != 0 && !MaybeMarkInputObject(context(), obj, keyMask, keyFlow,
-                                            InputMarkVia::Clone)) {
-    return false;
+  if (MOZ_UNLIKELY(CollectAttackerSourceMask(keyTaint) != 0u)) {
+    InputObjectMetadata mark;
+    mark.via = InputMarkVia::Clone;
+    mark.addKey(obj->zone(), InputNameText::of(id), keyTaint, true);
+    if (!MarkInputObject(context(), obj, std::move(mark))) {
+      return false;
+    }
   }
   return MaybeMarkInputObjectFromValue(context(), obj, val,
                                        InputMarkVia::Value);

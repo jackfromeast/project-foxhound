@@ -112,7 +112,8 @@ function testNonStringAndCyclicClones() {
   assertEq(isInputObject(clonedRemote), true);
   assertEq(clonedRemote.n, 7);
 
-  // Cookie source mask priority survives SCTAG_INPUT_OBJECT_MARK.
+  // The mask of a cookie survives SCTAG_INPUT_OBJECT_MARK, so that a number in
+  // its place is hidden, and the name still tells its own input.
   const mixed = {[attacker("q", "location.search")]: 1};
   mixed.c = attacker("secret", "document.cookie");
   mixed.c = 2;
@@ -120,8 +121,9 @@ function testNonStringAndCyclicClones() {
   assertEq(isInputObject(clonedMixed), true);
   const k = Object.keys(clonedMixed)[0];
   assertTainted(k);
-  assertEq(k.taint.some(r => r.flow.some(op => op.operation === "document.cookie")),
-           true, "synthetic flow must prioritize document.cookie");
+  const sourcesOf = text => text.taint.map(({flow}) => flow.at(-1).operation).join();
+  assertEq(sourcesOf(k), "location.search");
+  assertEq(sourcesOf(JSON.stringify(clonedMixed)).endsWith("document.cookie"), true);
 }
 
 function testPrefOffSkip() {

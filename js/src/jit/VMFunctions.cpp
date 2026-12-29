@@ -976,6 +976,7 @@ JSObject* NewStringObject(JSContext* cx, HandleString str) {
 
 bool OperatorIn(JSContext* cx, HandleValue key, HandleObject obj, bool* out) {
   AutoSuppressCookieKeyRecord suppress(cx, key);
+  AutoKeyOfTraps keyOfTraps(cx, key);
   RootedId id(cx);
   if (!ToPropertyKey(cx, key, &id) || !HasProperty(cx, obj, id, out)) {
     return false;
@@ -3483,10 +3484,7 @@ bool SetObjectDelete(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
 }
 
 bool SetObjectAdd(JSContext* cx, Handle<SetObject*> obj, HandleValue key) {
-  if (!obj->add(cx, key)) {
-    return false;
-  }
-  return MaybeMarkInputObjectFromValue(cx, obj, key, InputMarkVia::SetValue);
+  return SetObject::addOfPage(cx, obj, key);
 }
 
 bool SetObjectAddFromIC(JSContext* cx, Handle<SetObject*> obj, HandleValue key,
@@ -3531,11 +3529,7 @@ bool MapObjectDelete(JSContext* cx, Handle<MapObject*> obj, HandleValue key,
 
 bool MapObjectSet(JSContext* cx, Handle<MapObject*> obj, HandleValue key,
                   HandleValue val) {
-  if (!obj->set(cx, key, val)) {
-    return false;
-  }
-  return MaybeMarkInputObjectFromValue(cx, obj, key, InputMarkVia::MapKey) &&
-         MaybeMarkInputObjectFromValue(cx, obj, val, InputMarkVia::MapValue);
+  return MapObject::setOfPage(cx, obj, key, val);
 }
 
 bool MapObjectSetFromIC(JSContext* cx, Handle<MapObject*> obj, HandleValue key,

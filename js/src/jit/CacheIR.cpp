@@ -5226,13 +5226,18 @@ AttachDecision SetPropIRGenerator::tryAttachGenericProxy(
     writer.guardIsNotDOMProxy(objId);
   }
 
-  if (cacheKind_ == CacheKind::SetProp || mode_ == ICState::Mode::Specialized) {
+  // Foxhound: an id carries no taint, so a trap of the page gets the key
+  // itself.
+  const bool isKeyOfTrap =
+      cacheKind_ == CacheKind::SetElem && obj->handler()->isScripted();
+  if (cacheKind_ == CacheKind::SetProp ||
+      (mode_ == ICState::Mode::Specialized && !isKeyOfTrap)) {
     maybeEmitIdGuard(id);
     writer.proxySet(objId, id, rhsId, IsStrictSetPC(pc_));
   } else {
     // Attach a stub that handles every id.
     MOZ_ASSERT(cacheKind_ == CacheKind::SetElem);
-    MOZ_ASSERT(mode_ == ICState::Mode::Megamorphic);
+    MOZ_ASSERT(mode_ == ICState::Mode::Megamorphic || isKeyOfTrap);
     writer.proxySetByValue(objId, setElemKeyValueId(), rhsId,
                            IsStrictSetPC(pc_));
   }

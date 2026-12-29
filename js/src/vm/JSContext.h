@@ -48,6 +48,7 @@ struct DtoaState;
 namespace js {
 
 class AutoAllocInAtomsZone;
+class AutoKeyOfTraps;
 class AutoMaybeLeaveAtomsZone;
 class AutoRealm;
 struct PortableBaselineStack;
@@ -1115,6 +1116,10 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
   // Foxhound: see js/friend/TaintInputReport.h.
   const JS::InputReportCallbacks* inputReportCallbacks = nullptr;
   uint32_t taintReportDispatchDepth = 0;
+  // Foxhound: the innermost operation whose key is, or can give, a tainted
+  // text.
+  js::AutoKeyOfTraps* keyOfTraps = nullptr;
+
   uint32_t suppressInputObjectRecordDepth_ = 0;
   uint32_t suppressInputCompareRecordDepth_ = 0;
 

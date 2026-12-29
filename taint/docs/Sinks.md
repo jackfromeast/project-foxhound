@@ -109,7 +109,7 @@ A source in `kCompareOnlySources` (`taint/Taint.h`), today only
 has bit 31 of its cached source mask set (`TaintNode::compareOnlySourceMask`),
 outside the attacker bits. `JS_ReportTaintSink` reports a copy of the sink
 string without the ranges whose flow has that bit and no attacker source
-(`JS::StripCompareOnlyTaint`), and the canary fallback works on that copy. So
+(`JS::StripTaintHiddenFromSinks`), and the canary fallback works on that copy. So
 `iframe.src = e.origin + "/x"` and `innerHTML = e.origin` report nothing,
 `innerHTML = e.origin + e.data` reports the data ranges, and a token after an
 origin gets an `untainted` canary report. A range that also carries an

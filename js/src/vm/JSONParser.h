@@ -236,13 +236,44 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
 
   uint32_t jsonAttackerMask = 0;
   TaintFlow jsonRepresentativeFlow;
-  // Of the braces of objects and the names of members so far.
-  uint32_t jsonKeyMask = 0;
-  TaintFlow jsonKeyFlow;
+  // Foxhound: what a text with a brace or a name of an input tells.
+  struct InputNamesOfText {
+    // An open object that has one, |depth| objects and arrays deep.
+    struct Object {
+      explicit Object(size_t depth) : depth(depth) {}
+      size_t depth;
+      InputObjectMetadata mark;
+    };
+    // |flow| with the step of this parse. Each object of a list can have the
+    // same name.
+    const TaintFlow& withStep(const TaintFlow& flow) {
+      return steps.extend(flow, step);
+    }
+
+    // The outermost first.
+    Vector<Object, 1, SystemAllocPolicy> open;
+    // All names share it.
+    SharedTaintOperation step;
+    SharedSteps steps;
+    // Of the last brace. Those with the same sources share it, such as the rows
+    // of a list.
+    uint32_t braceSources = 0;
+    TaintFlow braceFlow;
+  };
+  // Whether an object of the text can get a mark.
+  bool marksObjects = false;
+  UniquePtr<InputNamesOfText> inputNames;
 
   AutoSelectGCHeap gcHeap;
 
  private:
+  // Whether a name or a brace with |sources| marks its object. Can collect
+  // garbage.
+  bool prepareInputNames(uint32_t sources);
+  // The mark of the object at |depth|, or null when there is no memory.
+  InputObjectMetadata* inputObjectAt(size_t depth);
+  bool markInputObject(HandleObject obj, size_t depth);
+
   // Unused element and property vectors for previous in progress arrays and
   // objects. These vectors are not freed until the end of the parse to avoid
   // unnecessary freeing and allocation.
@@ -279,6 +310,13 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
 
   inline JS::Value booleanValue(bool value) { return JS::BooleanValue(value); }
   inline JS::Value nullValue() { return JS::NullValue(); }
+
+  void noteInputBrace(const TaintFlow& flow, size_t depth);
+  bool isInputName(const StringTaint& taint) {
+    return MOZ_UNLIKELY(taint.hasTaint()) &&
+           prepareInputNames(CollectAttackerSourceMask(taint));
+  }
+  void noteInputName(JSAtom* name, const StringTaint& taint, size_t depth);
 
   inline bool objectOpen(Vector<StackEntry, 10>& stack,
                          PropertyVector** properties);
@@ -620,6 +658,7 @@ class MOZ_STACK_CLASS JSONParser
     if (InputObjectsEnabled() && parseType == ParseType::JSONParse) {
       this->handler.jsonAttackerMask = CollectAttackerSourceMask(
           taint, &this->handler.jsonRepresentativeFlow);
+      this->handler.marksObjects = this->handler.jsonAttackerMask != 0u;
     }
   }
 
@@ -677,6 +716,7 @@ class MOZ_STACK_CLASS JSONReviveParser
     if (InputObjectsEnabled()) {
       this->handler.jsonAttackerMask = CollectAttackerSourceMask(
           taint, &this->handler.jsonRepresentativeFlow);
+      this->handler.marksObjects = this->handler.jsonAttackerMask != 0u;
     }
   }
 

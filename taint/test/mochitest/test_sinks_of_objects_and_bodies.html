@@ -71,6 +71,29 @@
         }
       });
 
+      // An object knows which of its names an input wrote while there are input
+      // reports.
+      add_task(async function test_names_in_messages() {
+        await SpecialPowers.pushPrefEnv({set: [
+          ["tainting.input_report.enabled", true],
+          ["tainting.input_objects.enabled", true],
+        ]});
+        let [a, b, c] = [input(), input("location.hash"), input("window.name")];
+        for (let [what, message, expected] of [
+          ["the name of a field", {own: "own", [a]: "own"}, [a]],
+          ["names of several inputs", [{[a]: 1, own: 1}, {deep: {["x" + b]: c}}], [a, "x" + b, c]],
+          ["the names of a message",
+           {names: JSON.parse(String.tainted('{"fxname":1}', "location.hash"))}, ["fxname"]],
+          ["the keys of a Map", {map: new Map([["own", "own"], [a, b]])}, [a, b]],
+          ["the items of a Set", {set: new Set(["own", c])}, [c]],
+          ["names of the page", {own: 1, map: new Map([["own", 1]]), set: new Set(["own"])}, []],
+        ]) {
+          let got = await reportsOf(() => post(message));
+          is(got.sort().join(), expected.map(text => `window.postMessage: ${text}`).sort().join(), what);
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_a_message_that_arrives() {
         await hearOlderMessages();
         let text = input();

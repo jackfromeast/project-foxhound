@@ -87,8 +87,8 @@ add_task(async function test_a_name_after_another_input() {
     });
     is(records.filter(r => r.kind === "compare")
          .map(r => `${r.key} ${r.excerpt} ${r.taint_sources}`).join(),
-       "debug theme location.search,debug fxdecoy location.search",
-       "a comparison of a name is one of the address");
+       "debug fxdecoy location.search",
+       "a comparison of a name of the page is none of the address");
   } finally {
     localStorage.removeItem("fxstate");
   }

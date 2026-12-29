@@ -704,13 +704,13 @@ void JS::TaintFoxReport(JSContext* cx, const char* msg) {
   JS_ReportWarningUTF8(cx, "%s", msg);
 }
 
-void JS::StripCompareOnlyTaint(StringTaint& taint) {
-  if (!HasCompareOnlyRange(taint)) {
+void JS::StripTaintHiddenFromSinks(StringTaint& taint) {
+  if (!HasRangeHiddenFromSinks(taint)) {
     return;
   }
   SafeStringTaint kept;
   for (const TaintRange& range : taint) {
-    if (!IsCompareOnlyRange(range)) {
+    if (!IsHiddenFromSinks(range)) {
       kept.append(range);
     }
   }

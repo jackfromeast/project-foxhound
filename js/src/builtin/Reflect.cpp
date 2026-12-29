@@ -36,6 +36,7 @@ static bool Reflect_deleteProperty(JSContext* cx, unsigned argc, Value* vp) {
 
   // Steps 2-3.
   RootedValue propertyKey(cx, args.get(1));
+  AutoKeyOfTraps keyOfTraps(cx, propertyKey);
   RootedId key(cx);
   if (!ToPropertyKey(cx, propertyKey, &key)) {
     return false;
@@ -144,16 +145,15 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
 
   // Steps 2-3.
   RootedValue propertyKey(cx, args.get(1));
+  AutoKeyOfTraps keyOfTraps(cx, propertyKey);
   RootedId key(cx);
-  uint32_t keyMask = 0u;
-  TaintFlow keyFlow;
-  if (!ToPropertyKeyAndExtractTaint(cx, propertyKey, &key, &keyMask,
-                                    &keyFlow)) {
+  mozilla::Maybe<InputObjectMetadata> keyMark;
+  // Step 4, which nothing in between can see.
+  RootedValue receiver(cx, args.length() > 3 ? args[3] : args.get(0));
+  RootedObject written(cx, TargetOfWrite(receiver));
+  if (!ToPropertyKeyOfWrite(cx, propertyKey, written, &key, &keyMark)) {
     return false;
   }
-
-  // Step 4.
-  RootedValue receiver(cx, args.length() > 3 ? args[3] : args.get(0));
 
   // Step 5.
   ObjectOpResult result;
@@ -161,9 +161,9 @@ static bool Reflect_set(JSContext* cx, unsigned argc, Value* vp) {
   if (!SetProperty(cx, target, key, value, receiver, result)) {
     return false;
   }
-  if (MOZ_UNLIKELY(keyMask != 0u && result.ok())) {
-    if (!MaybeMarkInputObjectOnReceiver(cx, receiver, keyMask, keyFlow,
-                                        InputMarkVia::Key)) {
+  if (MOZ_UNLIKELY(keyMark.isSome() && result.ok()) && receiver.isObject()) {
+    if (!MarkInputObjectOfWrite(cx, &receiver.toObject(), key,
+                                std::move(*keyMark))) {
       return false;
     }
   }

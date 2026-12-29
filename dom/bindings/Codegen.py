@@ -6326,6 +6326,9 @@ def getJSToNativeConversionInfo(
             JS::Rooted<JS::Value> temp(cx);
             JS::Rooted<jsid> curId(cx);
             JS::Rooted<JS::Value> idVal(cx);
+            // Foxhound: the ids carry no taint, and an object can know which of
+            // them came out of an input.
+            const bool hasInputNames = JS::HasInputNames(recordObj);
             // Use a hashset to keep track of ids seen, to avoid
             // introducing nasty O(N^2) behavior scanning for them all the
             // time.  Ideally we'd use a data structure with O(1) lookup
@@ -6346,6 +6349,10 @@ def getJSToNativeConversionInfo(
               }
 
               idVal = js::IdToValue(curId);
+              if (MOZ_UNLIKELY(hasInputNames) &&
+                  !JS::AddTaintOfInputName(cx, recordObj, curId, &idVal)) {
+                $*{exceptionCode}
+              }
               ${keyType} propName;
               // This will just throw if idVal is a Symbol, like the spec says
               // to do.

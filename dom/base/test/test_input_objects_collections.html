@@ -305,8 +305,8 @@ add_task(async function test_collections_edge_cases_and_gczeal() {
       let sawOwn = false;
       for (const k in child) {
         sawOwn = true;
-        if (k !== "ownProp" || k.taint.length === 0) {
-          throw new Error("empty marked proto for...in key untainted");
+        if (k !== "ownProp" || k.taint.length !== 0) {
+          throw new Error("a name of the page has the taint of the prototype");
         }
       }
       if (!sawOwn || "ownProp".taint.length !== 0) {
@@ -366,10 +366,12 @@ add_task(async function test_collections_edge_cases_and_gczeal() {
       }
       liveMap.set(taintedKey, 1);
       const secondMapStep = nextMapKey(liveMapIt);
-      if (secondMapStep.value !== "second" || secondMapStep.value.taint.length === 0) {
-        throw new Error("post-mark live Map iterator key should be tainted");
+      if (secondMapStep.value !== "second" || secondMapStep.value.taint.length !== 0) {
+        throw new Error("a key of the page has no taint behind that of an input");
       }
-      nextMapKey(liveMapIt);
+      if (nextMapKey(liveMapIt).value.taint.length === 0) {
+        throw new Error("a live Map iterator gives the key of an input its taint");
+      }
       const mapDone1 = nextMapKey(liveMapIt);
       const mapDone2 = nextMapKey(liveMapIt);
       if (!mapDone1.done || !mapDone2.done) {
@@ -384,10 +386,12 @@ add_task(async function test_collections_edge_cases_and_gczeal() {
       }
       liveSet.add(taintedVal);
       const secondSetStep = nextSetVal(liveSetIt);
-      if (secondSetStep.value !== "sSecond" || secondSetStep.value.taint.length === 0) {
-        throw new Error("post-mark live Set iterator value should be tainted");
+      if (secondSetStep.value !== "sSecond" || secondSetStep.value.taint.length !== 0) {
+        throw new Error("an item of the page has no taint behind that of an input");
       }
-      nextSetVal(liveSetIt);
+      if (nextSetVal(liveSetIt).value.taint.length === 0) {
+        throw new Error("a live Set iterator gives the item of an input its taint");
+      }
       const setDone1 = nextSetVal(liveSetIt);
       const setDone2 = nextSetVal(liveSetIt);
       if (!setDone1.done || !setDone2.done) {
@@ -395,9 +399,9 @@ add_task(async function test_collections_edge_cases_and_gczeal() {
       }
 
       // Set.prototype.entries() taints both [v, v] slots without tainting atoms.
-      const pair = liveSet.entries().next().value;
-      if (pair[0] !== "sFirst" || pair[1] !== "sFirst" ||
-          pair[0].taint.length === 0 || pair[1].taint.length === 0) {
+      const pairs = [...liveSet.entries()];
+      if (pairs[0].some(item => item !== "sFirst" || item.taint.length !== 0) ||
+          pairs[2].some(item => item.taint.length === 0)) {
         throw new Error("Set.entries pair slots not both tainted");
       }
       if ("sFirst".taint.length !== 0 || "second".taint.length !== 0) {

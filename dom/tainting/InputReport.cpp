@@ -411,8 +411,9 @@ struct Suppliers {
   bool mFrames = false;
 
   static Suppliers Of(JSObject* aObject) {
-    JSObject* object =
-        js::UncheckedUnwrap(aObject, /* stopAtWindowProxy = */ false);
+    JS::Rooted<JSObject*> object(
+        RootingCx(),
+        js::UncheckedUnwrap(aObject, /* stopAtWindowProxy = */ false));
     if (js::IsWindow(object) || IS_INSTANCE_OF(HTMLDocument, object)) {
       return {true, true};
     }
@@ -426,8 +427,9 @@ struct Suppliers {
 // Whether elements are asked for a name of an object before its own names are
 // ([LegacyOverrideBuiltIns]).
 bool IsAnsweredByElements(JSObject* aObject) {
-  return IS_INSTANCE_OF(HTMLDocument, aObject) ||
-         IS_INSTANCE_OF(HTMLFormElement, aObject);
+  JS::Rooted<JSObject*> object(RootingCx(), aObject);
+  return IS_INSTANCE_OF(HTMLDocument, object) ||
+         IS_INSTANCE_OF(HTMLFormElement, object);
 }
 
 // The names of a place, or the places of a name, of which only the first ones

@@ -56,6 +56,14 @@ function recordsOf(state) {
   return state.events.flatMap(detail => detail.records);
 }
 
+// The lookups of names that others than the page can supply have lists of their
+// own: "undefined_property_lookups" and "dom_clobbering_properties".
+function lookupsOf(state, list, filter = {}) {
+  return state.events.flatMap(detail => detail[list] ?? []).filter(r =>
+    Object.entries(filter).every(([k, v]) => r[k] === v)
+  );
+}
+
 function findRecords(state, filter) {
   return recordsOf(state).filter(r =>
     Object.entries(filter).every(([k, v]) => r[k] === v)

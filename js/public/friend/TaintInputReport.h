@@ -17,6 +17,7 @@
 
 #include "mozilla/Attributes.h"
 #include "mozilla/HashFunctions.h"
+#include "mozilla/Span.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -24,8 +25,10 @@
 
 #include "jstypes.h"
 
+#include "js/Id.h"
 #include "js/RootingAPI.h"
 #include "js/TypeDecls.h"
+#include "js/Value.h"
 
 class StringTaint;
 class TaintLocation;
@@ -71,8 +74,10 @@ extern JS_PUBLIC_API bool GetInputReadSite(JSContext* cx, InputReadSite* site);
 // part of what GetInputReadCallers does. One that is known tells that the
 // places are known too. A new one tells nothing, since a function that is
 // compiled anew gives new ones. As it is a hash, two stacks can share one.
-// Never GCs.
-extern JS_PUBLIC_API uint32_t HashOfPageStack(JSContext* cx, size_t frames);
+// |reader| gets the realm of the innermost of these frames, or null when there
+// is none. Never GCs.
+extern JS_PUBLIC_API uint32_t HashOfPageStack(JSContext* cx, size_t frames,
+                                              JS::Realm** reader = nullptr);
 
 // Appends to |callers| the places of up to |max| frames below the frame of
 // GetInputReadSite, the nearest first. With |withOutermost| the last one is
@@ -176,6 +181,35 @@ struct InputRecord {
   const InputReadSite* site = nullptr;
 };
 
+// A lookup of a name that others than the page can supply. Either no object had
+// it, or something did that an element or a frame is, or comes before.
+struct NameLookup {
+  NameLookup(JS::HandleValue object, JS::HandleId id)
+      : object(object), id(id) {}
+
+  // How the page asked. "Call" is a function of the engine or of the browser
+  // that asked for the name when the page called it.
+  const char* operation = nullptr;
+  InputReadSite site;
+  // The object that was asked, or a primitive.
+  const JS::HandleValue object;
+  // The name, void for a loop over the names of |object|.
+  const JS::HandleId id;
+  bool hasKey = false;
+  // The start of its characters.
+  mozilla::Span<const char16_t> key;
+  // The class of |object|, as in lookup records.
+  mozilla::Span<const char16_t> table;
+  bool isFound = false;
+  // "PropertyDescriptor" for a field of one, which many places ask for, or
+  // null.
+  const char* options = nullptr;
+  // "element" or "frame" when one of these had the name.
+  const char* answeredBy = nullptr;
+  // Tells it from other lookups, for knowsNameLookup.
+  uint64_t hash = 0;
+};
+
 // A flow into a sink.
 struct TaintReport {
   JS::Handle<JSString*> str;
@@ -196,6 +230,14 @@ struct InputReportCallbacks {
   // exception pending. May be null.
   bool (*reportTaint)(JSContext* cx, const TaintReport& report,
                       JS::MutableHandle<JS::Value> detail);
+  // Takes a lookup of a name that others can supply. May be null.
+  void (*reportNameLookup)(JSContext* cx, const NameLookup& lookup);
+  // Whether a lookup by code of |reader| with this hash was reported before.
+  // May be null. Never GCs.
+  bool (*knowsNameLookup)(JSContext* cx, Realm* reader, uint64_t hash);
+  // Whether elements are asked for a name of |obj| before its own names are, as
+  // on a document or a form. May be null. Never GCs.
+  bool (*isAnsweredByElements)(JSObject* obj);
 };
 
 // Installs the callbacks of the context. They must outlive it.
@@ -252,6 +294,31 @@ extern JS_PUBLIC_API bool GetInputLookupsEnabled();
 // is not, because its source carries no taint.
 extern JS_PUBLIC_API void SetInputCompareCookies(bool enabled);
 extern JS_PUBLIC_API bool GetInputCompareCookies();
+
+// Mirrors tainting.active && tainting.input_report.enabled &&
+// tainting.undefined_property_lookups.enabled: a lookup that finds nothing up
+// to the Object.prototype of the page is recorded, on every object. Turning it
+// on needs FlushJITAndCachesForInputObjects, so that no stub or cache keeps the
+// answer.
+extern JS_PUBLIC_API void SetUndefinedLookupsEnabled(bool enabled);
+extern JS_PUBLIC_API bool GetUndefinedLookupsEnabled();
+
+// Mirrors tainting.active && tainting.input_report.enabled &&
+// tainting.dom_clobbering_properties.enabled: a lookup that an element or a
+// frame answers, or could answer, is recorded. Turning it on needs
+// FlushJITAndCachesForInputObjects as well.
+extern JS_PUBLIC_API void SetClobberingLookupsEnabled(bool enabled);
+extern JS_PUBLIC_API bool GetClobberingLookupsEnabled();
+
+// For the lookups of the browser's own objects. The first says that |object|
+// has no name |id| and that it asked its prototypes too, the second that it
+// has, and that an element or a frame answered (|answeredBy|), or something
+// else that these come before (null). Call them only while such lookups are
+// recorded. They never throw and run no code of the page.
+extern JS_PUBLIC_API void ReportUndefinedName(JSContext* cx,
+                                              HandleObject object, HandleId id);
+extern JS_PUBLIC_API void ReportFoundName(JSContext* cx, HandleObject object,
+                                          HandleId id, const char* answeredBy);
 
 // Discards JIT code, megamorphic property caches, and per-realm plain-object
 // assign caches after input-object tracking transitions from off to on.

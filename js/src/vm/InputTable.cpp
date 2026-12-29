@@ -308,3 +308,16 @@ bool InputTableReader::describe(JSContext* cx,
   }
   return constructor.get() != nullptr;
 }
+
+bool js::AppendNameOfTable(JSContext* cx, JSObject* table, size_t max,
+                           Vector<char16_t, 64, SystemAllocPolicy>* name) {
+  JS::AutoCheckCannotGC nogc;
+  if (JSAtom* constructor = ConstructorName(cx, table)) {
+    const size_t length = std::min(constructor->length(), max);
+    return constructor->hasLatin1Chars()
+               ? name->append(constructor->latin1Chars(nogc), length)
+               : name->append(constructor->twoByteChars(nogc), length);
+  }
+  const char* ofClass = NameOfClass(table);
+  return name->append(ofClass, std::min(strlen(ofClass), max));
+}

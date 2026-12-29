@@ -22,6 +22,7 @@
 #include "vm/JSONPrinter.h"  // js::JSONPrinter
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/TypedArrayObject.h"
+#include "vm/UndefinedLookup.h"
 #include "vm/Watchtower.h"
 #include "gc/Nursery-inl.h"
 #include "vm/JSObject-inl.h"
@@ -2325,6 +2326,10 @@ static inline bool GeneralizedGetProperty(
         return false;
       }
       if (!found) {
+        if (NameLookupsEnabled() && receiver.isObject()) {
+          RootedObject asked(cx, &receiver.toObject());
+          RecordUndefinedIn(cx, asked, id);
+        }
         ReportIsNotDefined(cx, id);
         return false;
       }
@@ -2449,6 +2454,13 @@ static MOZ_ALWAYS_INLINE bool NativeGetPropertyInline(
     // Step 2.b. The spec algorithm simply returns undefined if proto is
     // null, but see the comment on GetNonexistentProperty.
     if (!proto || prop.shouldIgnoreProtoChain()) {
+      if constexpr (allowGC == AllowGC::CanGC) {
+        if (NameLookupsEnabled() && !proto) {
+          RecordUndefinedLookup(cx, receiver, id, pobj);
+        }
+      } else if (MayRecordUndefinedLookup(id)) {
+        return false;
+      }
       if (!GetNonexistentProperty<allowGC>(cx, id, nameLookup, vp)) {
         return false;
       }
@@ -2526,10 +2538,17 @@ bool js::GetNameBoundInEnvironment(JSContext* cx, HandleObject envArg,
   RootedObject env(cx, MaybeUnwrapWithEnvironment(envArg));
   RootedValue receiver(cx, ObjectValue(*env));
   if (env->getOpsGetProperty()) {
-    return GeneralizedGetProperty<CanGC>(cx, env, id, receiver, NameLookup, vp);
+    if (!GeneralizedGetProperty<CanGC>(cx, env, id, receiver, NameLookup, vp)) {
+      return false;
+    }
+  } else if (!NativeGetPropertyInline<CanGC>(cx, env.as<NativeObject>(),
+                                             receiver, id, NameLookup, vp)) {
+    return false;
   }
-  return NativeGetPropertyInline<CanGC>(cx, env.as<NativeObject>(), receiver,
-                                        id, NameLookup, vp);
+  if (ClobberingLookupsEnabled()) {
+    RecordBoundName(cx, envArg, id);
+  }
+  return true;
 }
 
 /*** [[Set]] ****************************************************************/

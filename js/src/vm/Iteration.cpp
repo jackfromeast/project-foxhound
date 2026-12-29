@@ -38,6 +38,7 @@
 #include "vm/Shape.h"
 #include "vm/StringType.h"
 #include "vm/TypedArrayObject.h"
+#include "vm/UndefinedLookup.h"
 #include "vm/Watchtower.h"
 
 #include "gc/StoreBuffer-inl.h"
@@ -1737,6 +1738,9 @@ PropertyIteratorObject* js::ValueToIterator(JSContext* cx, HandleValue vp) {
     }
   }
 
+  if (UndefinedLookupsEnabled()) {
+    RecordLoopOverNames(cx, obj);
+  }
   return GetIterator(cx, obj);
 }
 

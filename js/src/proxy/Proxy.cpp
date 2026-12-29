@@ -22,6 +22,7 @@
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/JSObject.h"
+#include "vm/UndefinedLookup.h"
 #include "vm/WrapperObject.h"
 
 #include "gc/Marking-inl.h"
@@ -424,7 +425,13 @@ bool js::ProxyHas(JSContext* cx, HandleObject proxy, HandleValue idVal,
     return false;
   }
 
-  return Proxy::has(cx, proxy, id, result);
+  if (!Proxy::has(cx, proxy, id, result)) {
+    return false;
+  }
+  if (NameLookupsEnabled() && !*result) {
+    RecordUndefinedIn(cx, proxy, id);
+  }
+  return true;
 }
 
 bool Proxy::hasOwn(JSContext* cx, HandleObject proxy, HandleId id, bool* bp) {
@@ -572,6 +579,17 @@ bool AutoKeyOfTraps::giveTaint(JSContext* cx, MutableHandleValue name) {
   }
   name.setString(key);
   return true;
+}
+
+bool AutoKeyOfTraps::isNameOfOperation(JSContext* cx, JS::PropertyKey id) {
+  const AutoKeyOfTraps* operation = cx->keyOfTraps;
+  if (MOZ_LIKELY(!operation) || !operation->text_ || !id.isAtom() ||
+      operation->activation_ != cx->activation()) {
+    return false;
+  }
+  // A rope is flat once it was made into an atom, so another one is not known.
+  return !operation->text_->isLinear() ||
+         EqualStrings(&operation->text_->asLinear(), id.toAtom());
 }
 
 void AutoKeyOfTraps::noteText(JSContext* cx, HandleValue key,

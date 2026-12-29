@@ -28,6 +28,7 @@
 #include "mozilla/RandomNum.h"
 #include "mozilla/StaticPrefs_javascript.h"
 #include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/ThreadLocal.h"
 #include "mozilla/TimeStamp.h"
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/CustomEvent.h"
@@ -84,6 +85,25 @@ constexpr uint32_t kValuesAtOnce = 5;
 // (OwnBudget), and take nothing from those of the others.
 constexpr uint32_t kOwnRecords = 4096;
 constexpr size_t kOwnBytes = 1024 * 1024;
+// Of lookups of names that others can supply. A script asks for all its names
+// before the first event leaves.
+constexpr uint32_t kNameLookupRecords = 32768;
+constexpr size_t kNameLookupBytes = 32 * 1024 * 1024;
+constexpr uint32_t kNameLookupCallerLists = 65536;
+constexpr size_t kNameLookupCallerBytes = 64 * 1024 * 1024;
+// So many computed names of one place have a record, and then as many for each
+// kNamesCallers nearest callers: a cache is filled by the same ones, but a
+// function that reads all settings of a page has others for each name, behind
+// the two or three steps of a library, as get() and baseGet().
+constexpr uint32_t kMaxNamesPerPlace = 64;
+constexpr size_t kNamesCallers = 3;
+// And so many places of one name that a document or a form has itself, or that
+// is a field of a property descriptor.
+constexpr uint32_t kMaxPlacesPerName = 32;
+// Of the others so many are told apart, to count them.
+constexpr uint32_t kMaxOthers = 4096;
+constexpr uint32_t kMaxLeftOut = 65536;
+constexpr size_t kKnownLookups = 65536;
 // The places that a record tells below its own, how many different lists of
 // them a name at a place has, and how many stacks that led to one of these are
 // known.
@@ -169,6 +189,12 @@ struct Dropped {
   uint32_t mSenders = 0;
   uint32_t mStoredInputs = 0;
   uint32_t mCallers = 0;
+  uint32_t mUndefinedLookups = 0;
+  uint32_t mUndefinedNamesCap = 0;
+  uint32_t mUndefinedPlacesCap = 0;
+  uint32_t mClobbering = 0;
+  uint32_t mClobberingPlacesCap = 0;
+  uint32_t mNameLookupCallers = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -191,6 +217,12 @@ struct Dropped {
     mSenders += aOther.mSenders;
     mStoredInputs += aOther.mStoredInputs;
     mCallers += aOther.mCallers;
+    mUndefinedLookups += aOther.mUndefinedLookups;
+    mUndefinedNamesCap += aOther.mUndefinedNamesCap;
+    mUndefinedPlacesCap += aOther.mUndefinedPlacesCap;
+    mClobbering += aOther.mClobbering;
+    mClobberingPlacesCap += aOther.mClobberingPlacesCap;
+    mNameLookupCallers += aOther.mNameLookupCallers;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -232,6 +264,10 @@ const char* KindName(InputReportKind aKind) {
       return "reflection";
     case InputReportKind::Throw:
       return "throw";
+    case InputReportKind::UndefinedLookup:
+      return "undefined_property_lookup";
+    case InputReportKind::Clobbering:
+      return "dom_clobbering_property";
   }
   MOZ_CRASH("Unexpected input report kind");
 }
@@ -369,6 +405,41 @@ struct KnownCallers {
   }
 };
 
+// Who can supply a name that is asked on an object, beside its prototypes.
+struct Suppliers {
+  bool mElements = false;
+  bool mFrames = false;
+
+  static Suppliers Of(JSObject* aObject) {
+    JSObject* object =
+        js::UncheckedUnwrap(aObject, /* stopAtWindowProxy = */ false);
+    if (js::IsWindow(object) || IS_INSTANCE_OF(HTMLDocument, object)) {
+      return {true, true};
+    }
+    return {IS_INSTANCE_OF(HTMLFormElement, object) ||
+                IS_INSTANCE_OF(HTMLCollection, object) ||
+                IS_INSTANCE_OF(HTMLAllCollection, object),
+            false};
+  }
+};
+
+// Whether elements are asked for a name of an object before its own names are
+// ([LegacyOverrideBuiltIns]).
+bool IsAnsweredByElements(JSObject* aObject) {
+  return IS_INSTANCE_OF(HTMLDocument, aObject) ||
+         IS_INSTANCE_OF(HTMLFormElement, aObject);
+}
+
+// The names of a place, or the places of a name, of which only the first ones
+// have a record.
+struct LimitedGroup {
+  double mSeq = 0;
+  uint32_t mRecords = 0;
+  // Those without a record, by their hashes.
+  nsTHashSet<nsUint32HashKey> mOthers;
+  bool mGrew = false;
+};
+
 }  // namespace
 
 // One record, as an __inputreport event carries it.
@@ -432,6 +503,20 @@ struct InputReportRecord {
   // Whether it is a check of the origin or the source of a message.
   bool mIsOfMessage = false;
 
+  // Of a lookup of a name that others can supply. Bytes() leaves this out too,
+  // so that the other records have as much room as before.
+  struct NameLookup {
+    Suppliers mSuppliers;
+    const char* mAnsweredBy = nullptr;
+    // The dictionary that the browser read out of options of the page.
+    const char* mOptions = nullptr;
+  };
+  NameLookup mNameLookup;
+  bool IsNameLookup() const {
+    return mKind == InputReportKind::UndefinedLookup ||
+           mKind == InputReportKind::Clobbering;
+  }
+
   // Whether it has another input in place of a key.
   bool IsOfTwoInputs() const { return !mHasKey && !mOtherSources.IsEmpty(); }
   // Whether it is one of the few records whose callers cost little. Code that
@@ -456,7 +541,7 @@ struct InputReportRecord {
 
   size_t Bytes() const {
     size_t bytes =
-        sizeof(*this) - sizeof(mCallers) + mSite.Bytes() +
+        sizeof(*this) - sizeof(mCallers) - sizeof(mNameLookup) + mSite.Bytes() +
         2 * (mKey.Length() + mExcerpt.Length() + mOrigin.Length() +
              mInputUrl.Length() + mWorkerUrl.Length() + mCanary.Length() +
              mError.Length() + mTable.Length() + mOtherExcerpt.Length() +
@@ -537,8 +622,10 @@ size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
 struct OwnBudget {
   uint32_t mRecords = 0;
   size_t mBytes = 0;
+  uint32_t mMaxRecords = kOwnRecords;
+  size_t mMaxBytes = kOwnBytes;
 
-  bool HasRoom() const { return mRecords < kOwnRecords && mBytes < kOwnBytes; }
+  bool HasRoom() const { return mRecords < mMaxRecords && mBytes < mMaxBytes; }
   void Take(size_t aBytes) {
     mRecords++;
     mBytes += aBytes;
@@ -613,6 +700,10 @@ struct GrownCounts {
   ReadCounts mOtherKeys;
   // By the first record of an entry that further inputs share, theirs.
   ReadCounts mOtherInputs;
+  // By the first record of a place, its further names, and by the first record
+  // of a name, its further places, of which no record tells.
+  ReadCounts mOtherNames;
+  ReadCounts mOtherPlaces;
   // By the first record of a name at a place, callers that no record tells.
   nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
 };
@@ -648,6 +739,17 @@ class InputReportBuffer final {
   bool CountRepeatedCheck(JSContext* aCx, const RecentPlace& aCheck,
                           const nsString& aFrameName,
                           const nsString& aFrameSrc);
+  // Whether a lookup of a name with this hash came before.
+  bool KnowsNameLookup(uint64_t aHash) const {
+    return !mKnownLookups.IsEmpty() &&
+           mKnownLookups[aHash % kKnownLookups] == aHash;
+  }
+  void NoteNameLookup(uint64_t aHash) {
+    mKnownLookups.EnsureLengthAtLeast(kKnownLookups);
+    mKnownLookups[aHash % kKnownLookups] = aHash;
+  }
+  void AddNameLookup(JSContext* aCx, const JS::NameLookup& aLookup,
+                     Suppliers aSuppliers, const char* aOptions);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
   void AddReflectionDrops(const ReflectionDrops& aDrops);
   void AddStoredInputDrops(uint32_t aValues);
@@ -693,8 +795,18 @@ class InputReportBuffer final {
   void CountOtherValue(ReadPlace& aPlace, uint32_t aReads);
   void NoteGrown(ReadPlace& aPlace);
   void NoteCallers(JSContext* aCx, const InputRead& aRead,
-                   const CallersOfRead* aCallers, ReadPlace& aPlace);
-  Maybe<CallersOfRead> AdmitCallers(CallersOfRead&& aCallers);
+                   const CallersOfRead* aCallers, ReadPlace& aPlace,
+                   bool aOfNameLookup = false);
+  Maybe<CallersOfRead> AdmitCallers(CallersOfRead&& aCallers,
+                                    bool aOfNameLookup = false);
+  bool AdmitToGroup(JSContext* aCx, const JS::NameLookup& aLookup,
+                    const nsCString& aPlace, const nsCString& aName,
+                    uint64_t aSeq);
+  static bool TakeRoom(LimitedGroup& aGroup, uint32_t aMax, uint64_t aSeq);
+  std::pair<OwnBudget*, uint32_t*> BudgetOfNameLookup(
+      const InputReportRecord& aRecord);
+  std::pair<OwnBudget*, uint32_t*> BudgetOfWorkerRecord(
+      const InputReportRecord& aRecord);
   OwnBudget* BudgetFor(const InputReportRecord& aRecord, bool aIsLaterValue,
                        const Needle& aNeedle);
   GrownCounts TakeGrownCounts();
@@ -770,6 +882,20 @@ class InputReportBuffer final {
   // The needles of a place beyond those that one input can have.
   OwnBudget mFurtherNeedles;
   OwnBudget mCallerLists;
+  // The lookups of names that others can supply, by place and name. Each of the
+  // three kinds has room of its own: those that only Object.prototype could
+  // answer, those that an element could answer, and those with an answer.
+  nsClassHashtable<nsCStringHashKey, ReadPlace> mNameLookups;
+  nsClassHashtable<nsCStringHashKey, LimitedGroup> mLimitedGroups;
+  nsTArray<std::pair<LimitedGroup*, bool>> mGrownGroups;
+  nsTArray<uint64_t> mKnownLookups;
+  // Those without room, by the hashes of their place and name.
+  nsTHashSet<nsUint32HashKey> mLeftOutLookups;
+  OwnBudget mUndefinedLookups{0, 0, kNameLookupRecords, kNameLookupBytes};
+  OwnBudget mSuppliedLookups{0, 0, kNameLookupRecords, kNameLookupBytes};
+  OwnBudget mClobbering{0, 0, kNameLookupRecords, kNameLookupBytes};
+  OwnBudget mNameLookupCallers{0, 0, kNameLookupCallerLists,
+                               kNameLookupCallerBytes};
   Dropped mDropped;
   bool mDroppedChanged = false;
   bool mFlushQueued = false;
@@ -974,8 +1100,55 @@ bool DefineFrame(JSContext* aCx, JS::Handle<JSObject*> aObj,
          JS_DefineProperty(aCx, aObj, "key_frame", frame, JSPROP_ENUMERATE);
 }
 
+// A lookup of a name that others can supply has no input, and none of the
+// fields of one.
+bool NameLookupToJS(JSContext* aCx, const InputReportRecord& aRecord,
+                    int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
+  const bool isUndefined = aRecord.mKind == InputReportKind::UndefinedLookup;
+  nsTArray<nsCString> through;
+  if (aRecord.mNameLookup.mSuppliers.mElements) {
+    through.AppendElement("elements"_ns);
+  }
+  if (aRecord.mNameLookup.mSuppliers.mFrames) {
+    through.AppendElement("frames"_ns);
+  }
+  if (isUndefined) {
+    through.AppendElement("Object.prototype"_ns);
+  }
+  JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
+  if (!obj || !DefineAscii(aCx, obj, "kind", KindName(aRecord.mKind)) ||
+      !DefineAscii(aCx, obj, "operation", aRecord.mOperation) ||
+      (aRecord.mHasKey ? !DefineString(aCx, obj, "key", aRecord.mKey)
+                       : !DefineNull(aCx, obj, "key")) ||
+      (aRecord.mKeyCut && !DefineBool(aCx, obj, "key_cut", true)) ||
+      !DefineString(aCx, obj, "table", aRecord.mTable) ||
+      !DefineAsciiStrings(aCx, obj, "through", through) ||
+      (aRecord.mNameLookup.mOptions &&
+       !DefineAscii(aCx, obj, "options", aRecord.mNameLookup.mOptions))) {
+    return false;
+  }
+  if (!isUndefined && (aRecord.mNameLookup.mAnsweredBy
+                           ? !DefineAscii(aCx, obj, "answered_by",
+                                          aRecord.mNameLookup.mAnsweredBy)
+                           : !DefineNull(aCx, obj, "answered_by"))) {
+    return false;
+  }
+  if (!DefineSite(aCx, aRecord, obj) ||
+      (aWorker >= 0 &&
+       !JS_DefineProperty(aCx, obj, "worker", aWorker, JSPROP_ENUMERATE)) ||
+      !JS_DefineProperty(aCx, obj, "seq", double(aRecord.mSeq),
+                         JSPROP_ENUMERATE)) {
+    return false;
+  }
+  aOut.set(obj);
+  return true;
+}
+
 bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
                 int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
+  if (aRecord.IsNameLookup()) {
+    return NameLookupToJS(aCx, aRecord, aWorker, aOut);
+  }
   JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
   if (!obj || !DefineAscii(aCx, obj, "kind", KindName(aRecord.mKind)) ||
       !DefineAscii(aCx, obj, "source", aRecord.mSource) ||
@@ -1143,6 +1316,24 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
       (aDropped.mCallers != 0 &&
        !JS_DefineProperty(aCx, obj, "callers", aDropped.mCallers,
                           JSPROP_ENUMERATE)) ||
+      (aDropped.mUndefinedLookups != 0 &&
+       !JS_DefineProperty(aCx, obj, "undefined_property_lookups",
+                          aDropped.mUndefinedLookups, JSPROP_ENUMERATE)) ||
+      (aDropped.mUndefinedNamesCap != 0 &&
+       !JS_DefineProperty(aCx, obj, "undefined_names_cap",
+                          aDropped.mUndefinedNamesCap, JSPROP_ENUMERATE)) ||
+      (aDropped.mUndefinedPlacesCap != 0 &&
+       !JS_DefineProperty(aCx, obj, "undefined_places_cap",
+                          aDropped.mUndefinedPlacesCap, JSPROP_ENUMERATE)) ||
+      (aDropped.mClobbering != 0 &&
+       !JS_DefineProperty(aCx, obj, "dom_clobbering_properties",
+                          aDropped.mClobbering, JSPROP_ENUMERATE)) ||
+      (aDropped.mClobberingPlacesCap != 0 &&
+       !JS_DefineProperty(aCx, obj, "clobbering_places_cap",
+                          aDropped.mClobberingPlacesCap, JSPROP_ENUMERATE)) ||
+      (aDropped.mNameLookupCallers != 0 &&
+       !JS_DefineProperty(aCx, obj, "name_lookup_callers",
+                          aDropped.mNameLookupCallers, JSPROP_ENUMERATE)) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -1854,7 +2045,7 @@ void InputReportBuffer::NoteGrown(ReadPlace& aPlace) {
 // Notes the callers of a read that makes no record, when they are new.
 void InputReportBuffer::NoteCallers(JSContext* aCx, const InputRead& aRead,
                                     const CallersOfRead* aCallers,
-                                    ReadPlace& aPlace) {
+                                    ReadPlace& aPlace, bool aOfNameLookup) {
   KnownCallers* known = aPlace.mCallers.get();
   if (!known || known->mIsFull) {
     return;
@@ -1877,26 +2068,173 @@ void InputReportBuffer::NoteCallers(JSContext* aCx, const InputRead& aRead,
   }
   if (known->mLists.Length() >= kCallerLists) {
     known->mIsFull = true;
-    Drop(mDropped.mCallers);
+    Drop(aOfNameLookup ? mDropped.mNameLookupCallers : mDropped.mCallers);
     return;
   }
   known->mLists.AppendElement(callers.mHash);
-  if (Maybe<CallersOfRead> admitted = AdmitCallers(std::move(callers))) {
+  if (Maybe<CallersOfRead> admitted =
+          AdmitCallers(std::move(callers), aOfNameLookup)) {
     mOtherCallers.AppendElement(
         std::make_pair(aPlace.mValues[0].mSeq, std::move(*admitted)));
   }
 }
 
 // Takes room for the callers of one read, or gives nothing when there is none.
-Maybe<CallersOfRead> InputReportBuffer::AdmitCallers(CallersOfRead&& aCallers) {
+Maybe<CallersOfRead> InputReportBuffer::AdmitCallers(CallersOfRead&& aCallers,
+                                                     bool aOfNameLookup) {
   const size_t bytes = aCallers.Bytes();
   if (bytes != 0) {
-    if (!mCallerLists.HasRoom()) {
-      return Drop(mDropped.mCallers);
+    OwnBudget& budget = aOfNameLookup ? mNameLookupCallers : mCallerLists;
+    if (!budget.HasRoom()) {
+      return Drop(aOfNameLookup ? mDropped.mNameLookupCallers
+                                : mDropped.mCallers);
     }
-    mCallerLists.Take(bytes);
+    budget.Take(bytes);
   }
   return Some(std::move(aCallers));
+}
+
+// The budget of a lookup of a name, and what counts those without room.
+std::pair<OwnBudget*, uint32_t*> InputReportBuffer::BudgetOfNameLookup(
+    const InputReportRecord& aRecord) {
+  if (aRecord.mKind == InputReportKind::Clobbering) {
+    return {&mClobbering, &mDropped.mClobbering};
+  }
+  return {aRecord.mNameLookup.mSuppliers.mElements ? &mSuppliedLookups
+                                                   : &mUndefinedLookups,
+          &mDropped.mUndefinedLookups};
+}
+
+bool InputReportBuffer::TakeRoom(LimitedGroup& aGroup, uint32_t aMax,
+                                 uint64_t aSeq) {
+  if (aGroup.mRecords >= aMax) {
+    return false;
+  }
+  if (aGroup.mRecords++ == 0) {
+    aGroup.mSeq = double(aSeq);
+  }
+  return true;
+}
+
+// Whether a new pair of place and name has a record. A place can ask for names
+// without end when it computes them, and a page asks for a name of the document
+// and for the fields of a property descriptor at very many places. |aSeq| is
+// the number that its record would get.
+bool InputReportBuffer::AdmitToGroup(JSContext* aCx,
+                                     const JS::NameLookup& aLookup,
+                                     const nsCString& aPlace,
+                                     const nsCString& aName, uint64_t aSeq) {
+  const bool isOfName = aLookup.isFound || aLookup.options;
+  if (aLookup.answeredBy ||
+      (!isOfName && strcmp(aLookup.operation, "GetProp") == 0)) {
+    return true;
+  }
+  nsAutoCString key(aLookup.isFound ? "found|"
+                    : isOfName      ? "field|"
+                                    : "place|");
+  key.Append(isOfName ? aName : aPlace);
+  LimitedGroup* group = mLimitedGroups.GetOrInsertNew(key);
+  if (TakeRoom(*group, isOfName ? kMaxPlacesPerName : kMaxNamesPerPlace,
+               aSeq)) {
+    return true;
+  }
+  if (!isOfName) {
+    std::vector<TaintLocation> nearest;
+    JS::GetInputReadCallers(aCx, kNamesCallers, false, &nearest);
+    // Code in a timer has none, and its group is another one all the same.
+    key.AppendLiteral("|callers");
+    for (const TaintLocation& caller : nearest) {
+      key.AppendPrintf("|%u", CodePlace(caller).Hash());
+    }
+    if (TakeRoom(*mLimitedGroups.GetOrInsertNew(key), kMaxNamesPerPlace,
+                 aSeq)) {
+      return true;
+    }
+  }
+  const HashNumber other = HashString(isOfName ? aPlace : aName);
+  if (group->mOthers.Count() < kMaxOthers &&
+      group->mOthers.EnsureInserted(other)) {
+    if (!group->mGrew) {
+      group->mGrew = true;
+      mGrownGroups.AppendElement(std::make_pair(group, isOfName));
+    }
+    Drop(aLookup.isFound ? mDropped.mClobberingPlacesCap
+         : isOfName      ? mDropped.mUndefinedPlacesCap
+                         : mDropped.mUndefinedNamesCap);
+  }
+  return false;
+}
+
+void InputReportBuffer::AddNameLookup(JSContext* aCx,
+                                      const JS::NameLookup& aLookup,
+                                      Suppliers aSuppliers,
+                                      const char* aOptions) {
+  InputReportRecord record;
+  record.mKind = aLookup.isFound ? InputReportKind::Clobbering
+                                 : InputReportKind::UndefinedLookup;
+  record.mOperation = aLookup.operation;
+  record.mNameLookup = {aSuppliers, aLookup.answeredBy, aOptions};
+  record.mHasKey = aLookup.hasKey;
+  record.mKey.Assign(aLookup.key.data(), aLookup.key.size());
+  CutTo(record.mKey, kKeyCut, &record.mKeyCut);
+  record.mTable.Assign(aLookup.table.data(), aLookup.table.size());
+  CutTo(record.mTable, kTableNameCut);
+
+  // Where elements are asked, each class of objects has a record of its own:
+  // what an attacker has to write is another thing for a window, a document and
+  // a form. An element is told apart from other objects too, since in another
+  // browser its place can be taken by a list of elements.
+  const bool isOfElement = aLookup.object.isObject() && !aSuppliers.mElements &&
+                           IS_INSTANCE_OF(Element, &aLookup.object.toObject());
+  nsAutoCString place;
+  place.AppendPrintf(
+      "%s|%u:%u:%u|%d%d%d|%s|%s", aLookup.operation, aLookup.site.sourceId,
+      aLookup.site.sourceStart, aLookup.site.pcOffset, aLookup.isFound,
+      aSuppliers.mElements, isOfElement,
+      aLookup.answeredBy ? aLookup.answeredBy : "", aOptions ? aOptions : "");
+  if (aSuppliers.mElements) {
+    place.AppendLiteral("|");
+    AppendUTF16toUTF8(record.mTable, place);
+  }
+  nsAutoCString name;
+  AppendUTF16toUTF8(record.mKey, name);
+  nsAutoCString key(place);
+  key.AppendLiteral("|");
+  key.Append(name);
+
+  if (ReadPlace* known = mNameLookups.Get(key)) {
+    const size_t lists = mOtherCallers.Length();
+    NoteCallers(aCx, InputRead(), nullptr, *known, /* aOfNameLookup = */ true);
+    if (mOtherCallers.Length() != lists) {
+      QueueFlush();
+    }
+    return;
+  }
+  const auto [budget, dropped] = BudgetOfNameLookup(record);
+  if (!budget->HasRoom()) {
+    if (mLeftOutLookups.Count() < kMaxLeftOut &&
+        mLeftOutLookups.EnsureInserted(HashString(key))) {
+      Drop(*dropped);
+    }
+    return;
+  }
+  if (!AdmitToGroup(aCx, aLookup, place, name, mNextSeq)) {
+    return;
+  }
+  record.mSite = CodePlace(JS_GetTaintLocation(aCx));
+  record.mTier = aLookup.site.tier;
+  record.mHasOwnBudget = true;
+  record.mSeq = mNextSeq++;
+  budget->Take(record.Bytes());
+
+  ReadPlace* asked = mNameLookups.GetOrInsertNew(key);
+  CallersOfRead callers = CallersOfRead::Find(aCx, InputRead(), false);
+  asked->mCallers = MakeUnique<KnownCallers>();
+  asked->mCallers->mLists.AppendElement(callers.mHash);
+  asked->mValues.AppendElement(ReadPlace::Value{0, double(record.mSeq)});
+  record.mCallers =
+      AdmitCallers(std::move(callers), /* aOfNameLookup = */ true);
+  Store(std::move(record));
 }
 
 namespace {
@@ -2063,6 +2401,12 @@ GrownCounts InputReportBuffer::TakeGrownCounts() {
     place->mGrew = false;
   }
   mGrownComparePlaces.Clear();
+  for (const auto& [group, isOfName] : mGrownGroups) {
+    (isOfName ? grown.mOtherPlaces : grown.mOtherNames)
+        .AppendElement(std::make_pair(group->mSeq, group->mOthers.Count()));
+    group->mGrew = false;
+  }
+  mGrownGroups.Clear();
   grown.mOtherCallers = std::move(mOtherCallers);
   mOtherCallers.Clear();
   return grown;
@@ -2088,10 +2432,28 @@ nsTArray<InputReportRecord> InputReportBuffer::TakePending() {
 }
 
 void InputReportBuffer::ForgetPendingBytes() {
-  for (OwnBudget* budget : {&mLaterValues, &mLookups, &mComparedInputs,
-                            &mFurtherNeedles, &mCallerLists}) {
+  for (OwnBudget* budget :
+       {&mLaterValues, &mLookups, &mComparedInputs, &mFurtherNeedles,
+        &mCallerLists, &mUndefinedLookups, &mSuppliedLookups, &mClobbering,
+        &mNameLookupCallers}) {
     budget->mBytes = 0;
   }
+}
+
+// The budget of a record that a worker made, or null, and what counts those
+// without room.
+std::pair<OwnBudget*, uint32_t*> InputReportBuffer::BudgetOfWorkerRecord(
+    const InputReportRecord& aRecord) {
+  if (aRecord.IsNameLookup()) {
+    return BudgetOfNameLookup(aRecord);
+  }
+  if (aRecord.mKind == InputReportKind::Lookup) {
+    return {&mLookups, &mDropped.mLookupBudget};
+  }
+  if (aRecord.IsOfTwoInputs()) {
+    return {&mComparedInputs, &mDropped.mComparedInputsBudget};
+  }
+  return {nullptr, &mDropped.mBytes};
 }
 
 void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
@@ -2104,22 +2466,18 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
   mDroppedChanged = true;
   for (InputReportRecord& record : aRecords) {
     record.mWorkerUrl = url;
-    const bool isLookup = record.mKind == InputReportKind::Lookup;
-    OwnBudget* own = isLookup                 ? &mLookups
-                     : record.IsOfTwoInputs() ? &mComparedInputs
-                                              : nullptr;
+    const auto [own, dropped] = BudgetOfWorkerRecord(record);
     record.mHasOwnBudget = own != nullptr;
     size_t& pending = own ? own->mBytes : mBytes;
     size_t bytes = record.Bytes();
-    if (pending + bytes > (own ? kOwnBytes : kByteCap)) {
-      (isLookup ? mDropped.mLookupBudget
-       : own    ? mDropped.mComparedInputsBudget
-                : mDropped.mBytes)++;
+    if (pending + bytes > (own ? own->mMaxBytes : kByteCap)) {
+      (*dropped)++;
       continue;
     }
     record.mSeq = mNextSeq++;
     if (record.mCallers) {
-      record.mCallers = AdmitCallers(std::move(*record.mCallers));
+      record.mCallers =
+          AdmitCallers(std::move(*record.mCallers), record.IsNameLookup());
     }
     if (!mPending.AppendElement(std::move(record), fallible)) {
       mDropped.mOom++;
@@ -2314,7 +2672,8 @@ void InputReportBuffer::Flush() {
   if (JSObject* global = mGlobal->GetGlobalJSObjectPreserveColor()) {
     NoteZoneMarkDrops(JS::GetObjectZone(global));
   }
-  if (mPending.IsEmpty() && mGrownPlaces.IsEmpty() && !mDroppedChanged) {
+  if (mPending.IsEmpty() && mGrownPlaces.IsEmpty() && mOtherCallers.IsEmpty() &&
+      !mDroppedChanged) {
     return;
   }
   if (!NS_IsMainThread()) {
@@ -2382,11 +2741,21 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
         cx, hasComparedInputs ? JS::NewArrayObject(cx, 0) : nullptr);
     JS::Rooted<JSObject*> senderChecks(
         cx, hasSenderChecks ? JS::NewArrayObject(cx, 0) : nullptr);
+    auto newListOf = [&](InputReportKind aKind) {
+      const bool isNeeded = std::any_of(
+          aRecords.begin(), aRecords.end(),
+          [aKind](const auto& record) { return record.mKind == aKind; });
+      return isNeeded ? JS::NewArrayObject(cx, 0) : nullptr;
+    };
+    JS::Rooted<JSObject*> undefinedLookups(
+        cx, newListOf(InputReportKind::UndefinedLookup));
+    JS::Rooted<JSObject*> clobbering(cx,
+                                     newListOf(InputReportKind::Clobbering));
     JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> dropped(cx);
     if (!detail || !records || !throws || !workers ||
         (hasComparedInputs && !comparedInputs) ||
-        (hasSenderChecks && !senderChecks)) {
+        (hasSenderChecks && !senderChecks) || JS_IsExceptionPending(cx)) {
       JS_ClearPendingException(cx);
       CountLostBatch(aRecords.Length(), aSubframe);
       return;
@@ -2397,6 +2766,8 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     uint32_t throwCount = 0;
     uint32_t comparedCount = 0;
     uint32_t senderCount = 0;
+    uint32_t undefinedCount = 0;
+    uint32_t clobberingCount = 0;
     for (uint32_t i = 0; i < aRecords.Length(); i++) {
       int32_t worker = -1;
       if (!aRecords[i].mWorkerUrl.IsEmpty()) {
@@ -2411,13 +2782,21 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
       const bool isThrow = aRecords[i].mKind == InputReportKind::Throw;
       const bool isOfTwoInputs = aRecords[i].IsOfTwoInputs();
       const bool isSender = aRecords[i].mKind == InputReportKind::Sender;
+      const bool isUndefined =
+          aRecords[i].mKind == InputReportKind::UndefinedLookup;
+      const bool isClobbering =
+          aRecords[i].mKind == InputReportKind::Clobbering;
       JS::Handle<JSObject*> list = isThrow         ? throws
                                    : isOfTwoInputs ? comparedInputs
                                    : isSender      ? senderChecks
+                                   : isUndefined   ? undefinedLookups
+                                   : isClobbering  ? clobbering
                                                    : records;
       const uint32_t index = isThrow         ? throwCount++
                              : isOfTwoInputs ? comparedCount++
                              : isSender      ? senderCount++
+                             : isUndefined   ? undefinedCount++
+                             : isClobbering  ? clobberingCount++
                                              : recordCount++;
       if (!RecordToJS(cx, aRecords[i], worker, &record) ||
           !JS_DefineElement(cx, list, index, record, JSPROP_ENUMERATE)) {
@@ -2447,6 +2826,16 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
         (hasSenderChecks &&
          !JS_DefineProperty(cx, detail, "sender_checks", senderChecks,
                             JSPROP_ENUMERATE)) ||
+        (undefinedLookups &&
+         !JS_DefineProperty(cx, detail, "undefined_property_lookups",
+                            undefinedLookups, JSPROP_ENUMERATE)) ||
+        (clobbering &&
+         !JS_DefineProperty(cx, detail, "dom_clobbering_properties", clobbering,
+                            JSPROP_ENUMERATE)) ||
+        (!aGrown.mOtherNames.IsEmpty() &&
+         !DefineCounts(cx, detail, "other_names", aGrown.mOtherNames)) ||
+        (!aGrown.mOtherPlaces.IsEmpty() &&
+         !DefineCounts(cx, detail, "other_places", aGrown.mOtherPlaces)) ||
         !DefineCounts(cx, detail, "counts", aGrown.mCounts) ||
         !DefineCounts(cx, detail, "other_values", aGrown.mOthers) ||
         (!aGrown.mOtherKeys.IsEmpty() &&
@@ -2788,6 +3177,105 @@ void ReportInvalidURL(const nsACString& aText) {
   ReportInputRead(read);
 }
 
+namespace {
+
+// The browsing context of an object that is a window, or null.
+BrowsingContext* WindowOf(JSObject* aObject) {
+  if (IsRemoteObjectProxy(aObject, prototypes::id::Window)) {
+    return static_cast<BrowsingContext*>(
+        RemoteObjectProxyBase::GetNative(aObject));
+  }
+  nsGlobalWindowInner* window = xpc::WindowOrNull(
+      js::UncheckedUnwrap(aObject, /* stopAtWindowProxy = */ false));
+  return window ? window->GetBrowsingContext() : nullptr;
+}
+
+}  // namespace
+
+void NoteNameOfElement(JSContext* aCx, JS::Handle<JSObject*> aObject,
+                       JS::Handle<jsid> aId, JS::Handle<JS::Value> aAnswer) {
+  if (JS::GetClobberingLookupsEnabled() && Suppliers::Of(aObject).mElements &&
+      aAnswer.isObject()) {
+    JS::ReportFoundName(aCx, aObject, aId,
+                        WindowOf(&aAnswer.toObject()) ? "frame" : "element");
+  }
+}
+
+bool NoteAnswerOfNamedGetter(JSContext* cx, JS::Handle<JSObject*> proxy,
+                             JS::Handle<jsid> id,
+                             JS::Handle<JS::Value> answer) {
+  NoteNameOfElement(cx, proxy, id, answer);
+  return true;
+}
+
+bool NoteAnswerBehindNamedGetter(JSContext* cx, JS::Handle<JSObject*> proxy,
+                                 JS::Handle<jsid> id) {
+  if (JS::GetClobberingLookupsEnabled() && IsAnsweredByElements(proxy)) {
+    JS::ReportFoundName(cx, proxy, id, nullptr);
+  }
+  return true;
+}
+
+bool NoteUndefinedName(JSContext* cx, JS::Handle<JSObject*> proxy,
+                       JS::Handle<jsid> id) {
+  if (JS::GetUndefinedLookupsEnabled() || JS::GetClobberingLookupsEnabled()) {
+    JS::ReportUndefinedName(cx, proxy, id);
+  }
+  return true;
+}
+
+namespace {
+
+// The member of a dictionary that a function of the browser reads now.
+class MOZ_RAII AutoDictionaryRead {
+ public:
+  AutoDictionaryRead(JS::Handle<JSObject*> aObject, JS::Handle<jsid> aId,
+                     const char* aType)
+      : mObject(aObject), mId(aId), mType(aType), mOuter(sInnermost.get()) {
+    sInnermost.set(this);
+  }
+  ~AutoDictionaryRead() { sInnermost.set(mOuter); }
+
+  static bool Init() { return sInnermost.init(); }
+
+  // The type when |aLookup| is this read, and not one of a getter that runs for
+  // it, else null.
+  static const char* TypeOf(const JS::NameLookup& aLookup) {
+    const AutoDictionaryRead* read = sInnermost.get();
+    return read && aLookup.object.isObject() &&
+                   &aLookup.object.toObject() == read->mObject &&
+                   aLookup.id == read->mId
+               ? read->mType
+               : nullptr;
+  }
+
+  // One call can read two dictionaries that have a member in common, as
+  // element.animate({}, {}). So the type tells their lookups apart too.
+  static uint64_t AddTypeTo(uint64_t aHash) {
+    const AutoDictionaryRead* read = sInnermost.get();
+    return read ? aHash ^ HashGeneric(read->mType) : aHash;
+  }
+
+ private:
+  static MOZ_THREAD_LOCAL(const AutoDictionaryRead*) sInnermost;
+
+  const JS::Handle<JSObject*> mObject;
+  const JS::Handle<jsid> mId;
+  const char* const mType;
+  const AutoDictionaryRead* const mOuter;
+};
+
+MOZ_THREAD_LOCAL(const AutoDictionaryRead*) AutoDictionaryRead::sInnermost;
+
+}  // namespace
+
+bool GetRecordedDictionaryMember(JSContext* cx, JS::Handle<JSObject*> object,
+                                 JS::Handle<jsid> id, const char* type,
+                                 JS::MutableHandle<JS::Value> value) {
+  AutoDictionaryRead reading(object, id, type);
+  return JS_GetPropertyById(cx, object, id, value);
+}
+
 TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal) {
   InputReportBuffer& buffer = aGlobal->EnsureInputReports();
   return {buffer.DocId(), buffer.NextSeq()};
@@ -2851,17 +3339,6 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
 }
 
 namespace {
-
-// The browsing context of an object that is a window, or null.
-BrowsingContext* WindowOf(JSObject* aObject) {
-  if (IsRemoteObjectProxy(aObject, prototypes::id::Window)) {
-    return static_cast<BrowsingContext*>(
-        RemoteObjectProxyBase::GetNative(aObject));
-  }
-  nsGlobalWindowInner* window = xpc::WindowOrNull(
-      js::UncheckedUnwrap(aObject, /* stopAtWindowProxy = */ false));
-  return window ? window->GetBrowsingContext() : nullptr;
-}
 
 // What a window is to the reader, the first word that fits. A page that nobody
 // frames is its own parent and top.
@@ -3076,8 +3553,36 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
              reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
 }
 
-const JS::InputReportCallbacks kInputReportCallbacks = {ReportEngineRecord,
-                                                        SendTaintReport};
+void ReportNameLookup(JSContext* aCx, const JS::NameLookup& aLookup) {
+  if (!InputReportsEnabled()) {
+    return;
+  }
+  const Suppliers suppliers = aLookup.object.isObject()
+                                  ? Suppliers::Of(&aLookup.object.toObject())
+                                  : Suppliers();
+  if (!suppliers.mElements && !JS::GetUndefinedLookupsEnabled()) {
+    return;
+  }
+  if (Maybe<Reader> reader = FindReader(aCx, &aLookup.site)) {
+    InputReportBuffer& buffer = reader->mGlobal->EnsureInputReports();
+    buffer.NoteNameLookup(AutoDictionaryRead::AddTypeTo(aLookup.hash));
+    buffer.AddNameLookup(aCx, aLookup, suppliers,
+                         aLookup.options ? aLookup.options
+                                         : AutoDictionaryRead::TypeOf(aLookup));
+  }
+}
+
+bool KnowsNameLookup(JSContext* aCx, JS::Realm* aReader, uint64_t aHash) {
+  JSObject* object = JS::GetRealmGlobalOrNull(aReader);
+  nsIGlobalObject* global = object ? xpc::NativeGlobal(object) : nullptr;
+  InputReportBuffer* buffer = global ? global->GetInputReports() : nullptr;
+  return buffer &&
+         buffer->KnowsNameLookup(AutoDictionaryRead::AddTypeTo(aHash));
+}
+
+const JS::InputReportCallbacks kInputReportCallbacks = {
+    ReportEngineRecord, SendTaintReport, ReportNameLookup, KnowsNameLookup,
+    IsAnsweredByElements};
 
 constexpr const char* kInputObjectsPrefs[] = {
     "tainting.active",
@@ -3086,6 +3591,8 @@ constexpr const char* kInputObjectsPrefs[] = {
     "tainting.input_comparisons.enabled",
     "tainting.input_comparisons.cookies",
     "tainting.input_lookups.enabled",
+    "tainting.undefined_property_lookups.enabled",
+    "tainting.dom_clobbering_properties.enabled",
 };
 
 bool EffectiveInputObjectsEnabled() {
@@ -3106,6 +3613,18 @@ bool EffectiveInputLookupsEnabled() {
          StaticPrefs::tainting_input_lookups_enabled();
 }
 
+bool EffectiveUndefinedLookupsEnabled() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_input_report_enabled() &&
+         StaticPrefs::tainting_undefined_property_lookups_enabled();
+}
+
+bool EffectiveClobberingLookupsEnabled() {
+  return StaticPrefs::tainting_active() &&
+         StaticPrefs::tainting_input_report_enabled() &&
+         StaticPrefs::tainting_dom_clobbering_properties_enabled();
+}
+
 // Turning one of them on discards JIT code compiled without its checks.
 void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   MOZ_ASSERT(NS_IsMainThread());
@@ -3119,8 +3638,15 @@ void OnInputObjectsPrefChanged(const char* /* aPref */, void* aClosure) {
   bool nowLookingUp = EffectiveInputLookupsEnabled();
   JS::SetInputLookupsEnabled(nowLookingUp);
   JS::SetInputCompareCookies(StaticPrefs::tainting_input_comparisons_cookies());
+  bool wasUndefined = JS::GetUndefinedLookupsEnabled();
+  bool nowUndefined = EffectiveUndefinedLookupsEnabled();
+  JS::SetUndefinedLookupsEnabled(nowUndefined);
+  bool wasClobbering = JS::GetClobberingLookupsEnabled();
+  bool nowClobbering = EffectiveClobberingLookupsEnabled();
+  JS::SetClobberingLookupsEnabled(nowClobbering);
   if ((!wasEnabled && nowEnabled) || (!wasComparing && nowComparing) ||
-      (!wasLookingUp && nowLookingUp)) {
+      (!wasLookingUp && nowLookingUp) || (!wasUndefined && nowUndefined) ||
+      (!wasClobbering && nowClobbering)) {
     if (auto* cx = static_cast<JSContext*>(aClosure)) {
       JS::FlushJITAndCachesForInputObjects(cx);
     }
@@ -3145,9 +3671,12 @@ void OnCanaryPrefChanged(const char* /* aPref */, void* /* aClosure */) {
 void InstallInputReportCallbacks(JSContext* aCx) {
   JS::SetInputReportCallbacks(aCx, &kInputReportCallbacks);
   if (NS_IsMainThread()) {
+    MOZ_ALWAYS_TRUE(AutoDictionaryRead::Init());
     JS::SetInputObjectsEnabled(EffectiveInputObjectsEnabled());
     JS::SetInputComparisonsEnabled(EffectiveInputComparisonsEnabled());
     JS::SetInputLookupsEnabled(EffectiveInputLookupsEnabled());
+    JS::SetUndefinedLookupsEnabled(EffectiveUndefinedLookupsEnabled());
+    JS::SetClobberingLookupsEnabled(EffectiveClobberingLookupsEnabled());
     JS::SetInputCompareCookies(
         StaticPrefs::tainting_input_comparisons_cookies());
     for (const char* pref : kInputObjectsPrefs) {

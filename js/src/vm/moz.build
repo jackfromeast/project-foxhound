@@ -112,6 +112,7 @@ UNIFIED_SOURCES += [
     "UbiNode.cpp",
     "UbiNodeCensus.cpp",
     "UbiNodeShortestPaths.cpp",
+    "UndefinedLookup.cpp",
     "UsageStatistics.cpp",
     "Value.cpp",
     "Warnings.cpp",

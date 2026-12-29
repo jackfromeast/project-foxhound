@@ -40,6 +40,7 @@
 #include "vm/StaticStrings.h"
 #include "vm/TypedArrayObject.h"
 #include "vm/TypeofEqOperand.h"  // TypeofEqOperand
+#include "vm/UndefinedLookup.h"
 #include "vm/Watchtower.h"
 #include "vm/WrapperObject.h"
 #include "wasm/WasmGcObject.h"
@@ -984,6 +985,9 @@ bool OperatorIn(JSContext* cx, HandleValue key, HandleObject obj, bool* out) {
   if (MayRecordInputLookup(key)) {
     RecordInputLookup(cx, obj, key, mozilla::Some(*out), InputLookupOp::In);
   }
+  if (NameLookupsEnabled() && !*out) {
+    RecordUndefinedIn(cx, obj, id);
+  }
   return true;
 }
 
@@ -1923,6 +1927,9 @@ static MOZ_ALWAYS_INLINE bool MaybeGetNativePropertyAndWriteToCache(
 
     JSObject* proto = nobj->staticPrototype();
     if (!proto) {
+      if (MayRecordUndefinedLookup(key)) {
+        return false;
+      }
       cache.initEntryForMissingProperty(entry, receiverShape, key);
       vp->setUndefined();
       return true;
@@ -2319,6 +2326,11 @@ bool HasNativeDataPropertyPure(JSContext* cx, JSObject* obj,
   } while (obj);
 
   // Missing property.
+  if constexpr (!HasOwn) {
+    if (MayRecordUndefinedLookup(key)) {
+      return false;
+    }
+  }
   if (entry) {
     if constexpr (HasOwn) {
       cache.initEntryForMissingOwnProperty(entry, receiverShape, key);

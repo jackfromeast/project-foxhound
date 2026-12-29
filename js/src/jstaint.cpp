@@ -814,9 +814,17 @@ static mozilla::HashNumber HashOfScript(JSScript* script) {
                               script->toStringStart());
 }
 
-uint32_t JS::HashOfPageStack(JSContext* cx, size_t frames) {
+uint32_t JS::HashOfPageStack(JSContext* cx, size_t frames, JS::Realm** reader) {
   JS::AutoSuppressGCAnalysis nogc(cx);
   mozilla::HashNumber hash = 0;
+  auto noteReader = [&reader](JS::Realm* realm) {
+    if (reader && !*reader) {
+      *reader = realm;
+    }
+  };
+  if (reader) {
+    *reader = nullptr;
+  }
   for (js::ActivationIterator activation(cx); !activation.done();
        ++activation) {
     if (!activation->isJit()) {
@@ -826,6 +834,7 @@ uint32_t JS::HashOfPageStack(JSContext* cx, size_t frames) {
         JSScript* script = frame.frame()->script();
         hash = mozilla::AddToHash(hash, HashOfScript(script), frame.pc());
         if (!script->selfHosted()) {
+          noteReader(script->realm());
           frames--;
         }
       }
@@ -853,6 +862,9 @@ uint32_t JS::HashOfPageStack(JSContext* cx, size_t frames) {
       // function that was inlined. So it stands for all frames there.
       hash = mozilla::AddToHash(hash, frame.resumePCinCurrentFrame());
       if (!frame.isSelfHostedIgnoringInlining()) {
+        if (frame.isJSJit()) {
+          noteReader(frame.asJSJit().script()->realm());
+        }
         frames--;
       }
     }

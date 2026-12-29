@@ -16366,25 +16366,37 @@ class CGDOMJSProxyHandler_get(ClassMethod):
             getIndexedOrExpando = getUnforgeableOrExpando
 
         if self.descriptor.supportsNamedProperties():
-            getNamed = CGProxyNamedGetter(self.descriptor, templateValues)
+            namedValues = dict(
+                templateValues,
+                successCode="return !MayRecordNameLookups() || NoteAnswerOfNamedGetter(cx, proxy, id, vp);\n",
+            )
+            getNamed = CGProxyNamedGetter(self.descriptor, namedValues)
             if self.descriptor.supportsIndexedProperties():
                 getNamed = CGIfWrapper(getNamed, "!IsArrayIndex(index)")
             getNamed = getNamed.define() + "\n"
         else:
             getNamed = ""
 
-        getOnPrototype = fill(getOnPrototype, receiver="receiver") + dedent(
+        overridesBuiltins = self.descriptor.interface.getExtendedAttribute(
+            "LegacyOverrideBuiltIns"
+        )
+        getOnPrototype = fill(getOnPrototype, receiver="receiver") + fill(
             """
 
             if (foundOnPrototype) {
-              return true;
+              return ${found};
             }
 
             MOZ_ASSERT(vp.isUndefined());
-            """
+            """,
+            found=(
+                "!MayRecordNameLookups() || NoteAnswerBehindNamedGetter(cx, proxy, id)"
+                if overridesBuiltins
+                else "true"
+            ),
         )
 
-        if self.descriptor.interface.getExtendedAttribute("LegacyOverrideBuiltIns"):
+        if overridesBuiltins:
             getNamedOrOnPrototype = getNamed + getOnPrototype
         else:
             getNamedOrOnPrototype = getOnPrototype + getNamed
@@ -16398,7 +16410,7 @@ class CGDOMJSProxyHandler_get(ClassMethod):
             $*{indexedOrExpando}
 
             $*{namedOrOnPropotype}
-            return true;
+            return !MayRecordNameLookups() || NoteUndefinedName(cx, proxy, id);
             """,
             missingPropUseCounters=missingPropUseCounters,
             indexedOrExpando=getIndexedOrExpando,
@@ -18521,7 +18533,10 @@ class CGDictionary(CGThing):
                 replacements["haveValue"] = "!isNull && !temp->isUndefined()"
 
         propId = self.makeIdName(member.identifier.name)
-        propGet = "JS_GetPropertyById(cx, *object, atomsCache->%s, temp.ptr())" % propId
+        propGet = 'GetDictionaryMember(cx, *object, atomsCache->%s, "%s", temp.ptr())' % (
+            propId,
+            self.dictionary.identifier.name,
+        )
 
         conversionReplacements = {
             "prop": self.makeMemberName(member.identifier.name),

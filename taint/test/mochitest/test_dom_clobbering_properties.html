@@ -1,0 +1,205 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a lookup of a name that an element can supply is recorded</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const CLOBBERING = ["tainting.dom_clobbering_properties.enabled", true];
+      const UNDEFINED = ["tainting.undefined_property_lookups.enabled", true];
+
+      async function withFrame(run, prefs = [CLOBBERING]) {
+        await setInputPrefs(prefs);
+        let state = await openInputFrame();
+        try {
+          await run(state);
+        } finally {
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      }
+      const answered = (state, filter) => lookupsOf(state, "dom_clobbering_properties", filter);
+      const missed = (state, filter) => lookupsOf(state, "undefined_property_lookups", filter);
+      const told = records =>
+        records.map(r => `${r.operation} ${r.key} on ${r.table} by ${r.answered_by}, ${r.through.join("+")}`).join("; ");
+      function addHTML(state, html) {
+        state.win.document.body.insertAdjacentHTML("beforeend", html);
+      }
+
+      // Names of the document that an element would take.
+      add_task(async function test_names_of_the_document() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function ask() { return document.currentScript; }
+            for (let i = 0; i < 3000; i++) { ask(); }
+            const body = ["bo", "dy"].join(""); document[body]; document.location; document.fxmine = 1; document.fxmine; Reflect.get(document, "title");`);
+          await settle();
+          is(told(answered(state)), [
+            "GetProp currentScript on HTMLDocument by null, elements+frames", "GetElem body on HTMLDocument by null, elements+frames",
+            "Call title on HTMLDocument by null, elements+frames",
+          ].join("; "), "each place is told once, and names that no element can take are not");
+          let [record] = answered(state);
+          is(record.kind, "dom_clobbering_property", "of this kind");
+          is(Object.keys(record).join(), "kind,operation,key,table,through,answered_by,site,tier,callers,seq", "with these fields");
+          is(record.site.function, "ask", "at its place");
+          is(missed(state).length, 0, "nothing was undefined");
+        });
+      });
+
+      add_task(async function test_an_element_answers() {
+        await withFrame(async state => {
+          addHTML(state, `
+            <a id="fxlink"></a> <img name="currentScript"> <img name="fximage"> <iframe name="fxframe"></iframe>
+            <form id="fxform"><input name="action"><input id="fxcontrol"></form>`);
+          runInFrame(state, `
+            window.fxlink; typeof fxlink; fxlink; "fxlink" in window; window.fxframe;
+            document.currentScript; document.fximage; document.fxframe; document.fxform; document.fxlink;
+            const form = document.getElementById("fxform");
+            form.action; form.fxcontrol; form.method; form.fxmissing; form.elements.fxcontrol; form.elements.fxmissing;
+            document.forms.fxform; document.forms.fxmissing;`);
+          await settle();
+          is(told(answered(state)), [
+            "GetProp fxlink on Window by element, elements+frames", "Name fxlink on Window by element, elements+frames",
+            "Name fxlink on Window by element, elements+frames", "In fxlink on Window by element, elements+frames",
+            "GetProp fxframe on Window by frame, elements+frames",
+            "GetProp currentScript on HTMLDocument by element, elements+frames",
+            "GetProp fximage on HTMLDocument by element, elements+frames",
+            "GetProp fxframe on HTMLDocument by frame, elements+frames",
+            "GetProp getElementById on HTMLDocument by null, elements+frames",
+            "GetProp action on HTMLFormElement by element, elements", "GetProp fxcontrol on HTMLFormElement by element, elements",
+            "GetProp method on HTMLFormElement by null, elements",
+            "GetProp elements on HTMLFormElement by null, elements", "GetProp fxcontrol on HTMLFormControlsCollection by element, elements",
+            "GetProp elements on HTMLFormElement by null, elements",
+            "GetProp forms on HTMLDocument by null, elements+frames",
+            "GetProp fxform on HTMLCollection by element, elements", "GetProp forms on HTMLDocument by null, elements+frames",
+          ].join("; "), "and the record says so");
+          is(missed(state).map(r => `${r.key} on ${r.table}, ${r.through.join("+")}`).join("; "), [
+            "fxform on HTMLDocument, elements+frames+Object.prototype", "fxlink on HTMLDocument, elements+frames+Object.prototype",
+            "fxmissing on HTMLFormElement, elements+Object.prototype", "fxmissing on HTMLFormControlsCollection, elements+Object.prototype",
+            "fxmissing on HTMLCollection, elements+Object.prototype",
+          ].join("; "), "a form by its id and a link are no names of the document");
+        });
+      });
+
+      // This browser gives the first of two elements with one id, and a list of
+      // those with one name.
+      add_task(async function test_two_elements_with_one_name() {
+        await withFrame(async state => {
+          addHTML(state, `<a id="fxtwice"></a><a id="fxtwice" name="url" href="/x"></a>
+                          <img name="fxnamed"><img name="fxnamed" id="url">`);
+          runInFrame(state, "fxtwice.url; fxnamed.url; fxnamed.fxmissing; document.body.childNodes.fxmissing;");
+          await settle();
+          is(missed(state).map(r => `${r.key} on ${r.table}, ${r.through.join("+")}`).join("; "),
+             "url on HTMLAnchorElement, Object.prototype; fxmissing on HTMLCollection, elements+Object.prototype; fxmissing on NodeList, Object.prototype",
+             "a name that is asked on an element is told with its class");
+          is(answered(state, {key: "url"}).map(r => r.table).join(), "HTMLCollection", "and one of the list has an answer");
+        }, [CLOBBERING, UNDEFINED]);
+      });
+
+      // One place that asks different objects.
+      add_task(async function test_one_place_for_all() {
+        await withFrame(async state => {
+          addHTML(state, `<form id="fxform"></form>`);
+          runInFrame(state, `
+            function ask(object) { return object.fxconfig; }
+            for (let i = 0; i < 2000; i++) {
+              [document.forms, document.getElementById("fxform"), window, document, {}, document.body].forEach(ask);
+            }`);
+          await settle();
+          is(missed(state, {key: "fxconfig"}).map(r => `${r.table} ${r.through.join("+")}`).join("; "), [
+            "HTMLCollection elements+Object.prototype", "HTMLFormElement elements+Object.prototype",
+            "Window elements+frames+Object.prototype", "HTMLDocument elements+frames+Object.prototype",
+            "Object Object.prototype", "HTMLBodyElement Object.prototype",
+          ].join("; "), "tells each of them");
+        }, [CLOBBERING, UNDEFINED]);
+      });
+
+      // Code in an attribute asks the element, its form and the document before
+      // the window, so an element can take a name that the page has defined.
+      add_task(async function test_the_handler_of_an_attribute() {
+        await withFrame(async state => {
+          runInFrame(state, "function fxdefined() {} var fxvariable = 1;");
+          addHTML(state, `
+            <form><button type="button" id="fxbutton" onclick="fxdefined(); fxvariable; typeof fxmissing; let own = 1; own; method; id"></button></form>
+            <div id="fxdiv" onclick="fxdefined()"></div>`);
+          state.win.document.getElementById("fxbutton").click();
+          state.win.document.getElementById("fxdiv").click();
+          await settle();
+          is(told(answered(state)), [
+            "Name fxdefined on HTMLDocument by null, elements+frames", "Name fxvariable on HTMLDocument by null, elements+frames",
+            "Name method on HTMLFormElement by null, elements", "Name fxdefined on HTMLDocument by null, elements+frames",
+          ].join("; "), "a name of the page is asked on the document first");
+          is(missed(state).map(r => `${r.operation} ${r.key} on ${r.table}, ${r.through.join("+")}`).join("; "),
+             "Name fxmissing on Window, elements+frames+Object.prototype", "one that nothing has is told once");
+          addHTML(state, `<img name="fxdefined">`);
+          state.events.length = 0;
+          runInFrame(state, "onerror = () => true;");
+          state.win.document.getElementById("fxdiv").click();
+          await settle();
+          is(told(answered(state, {key: "fxdefined"})), "Name fxdefined on HTMLDocument by element, elements+frames",
+             "and an element that takes it is seen");
+        });
+      });
+
+      add_task(async function test_variables_and_writes() {
+        for (let html of ["", "<a id='fxvariable'></a><a id='fxfunction'></a><a id='fxlet'></a><a id='fxwritten'></a>"]) {
+          await withFrame(async state => {
+            addHTML(state, html);
+            runInFrame(state, `
+              var fxvariable = fxvariable || {};
+              function fxfunction() {}
+              fxfunction(); let fxlet = 1; fxlet;
+              window.fxwritten = 1; window.fxwritten;
+              Object.hasOwn(window, "fxnever");`);
+            await settle();
+            is(told([...answered(state), ...missed(state)].filter(r => r.key.startsWith("fx"))), "",
+               `no element can take what the page defines${html && ", also when one has the name"}`);
+            state.events.length = 0;
+            runInFrame(state, "window.fxlater = window.fxlater || {};");
+            await settle();
+            is(missed(state, {key: "fxlater"}).length, 1, "but a name that it asks for first");
+          });
+        }
+      });
+
+      // Each option by itself.
+      add_task(async function test_the_two_prefs() {
+        const CODE = "({}).fxobject; window.fxwindow; document.title; document.fxdocument; new Event('x', {});";
+        await withFrame(async state => {
+          runInFrame(state, CODE);
+          await settle();
+          is(missed(state).map(r => r.key).join(), "fxwindow,fxdocument", "only names that an element can supply");
+          is(answered(state).map(r => r.key).join(), "title", "and those that it can take");
+        }, [CLOBBERING]);
+        await withFrame(async state => {
+          runInFrame(state, CODE);
+          await settle();
+          is(missed(state).filter(r => !r.options).map(r => r.key).join(), "fxobject,fxwindow,fxdocument", "all undefined ones");
+          is(answered(state).length, 0, "and no found one");
+        }, [UNDEFINED]);
+        await withFrame(async state => {
+          runInFrame(state, CODE + "location.hash");
+          await settle();
+          ok(state.events.every(d => !("dom_clobbering_properties" in d) && !("undefined_property_lookups" in d)), "off, nothing");
+        }, []);
+      });
+
+      // A page asks for a name of the document at very many places.
+      add_task(async function test_many_places() {
+        await withFrame(async state => {
+          runInFrame(state, Array.from({length: 40}, () => "document.title;").join("\n") + "document.body;");
+          await settle();
+          let records = answered(state, {key: "title"});
+          is(records.length, 32, "the first ones have a record");
+          is(JSON.stringify(state.events.flatMap(d => d.other_places ?? []).at(-1)), JSON.stringify([records[0].seq, 8]),
+             "the number of the others stands beside the first");
+          is(state.events.at(-1).dropped.clobbering_places_cap, 8, "and in what was left out");
+          is(answered(state, {key: "body"}).length, 1, "another name has room of its own");
+        });
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -57,6 +57,7 @@
 #include "vm/SelfHosting.h"
 #include "vm/ThrowMsgKind.h"     // ThrowCondition
 #include "vm/TypeofEqOperand.h"  // TypeofEqOperand
+#include "vm/UndefinedLookup.h"
 #include "vm/Watchtower.h"
 #include "wasm/WasmInstance.h"
 
@@ -452,6 +453,11 @@ AttachDecision GetPropIRGenerator::tryAttachStub() {
     writer.setInputOperandId(2);
   }
 
+  // Every call of a bare name tells whether an element could take it.
+  if (ClobberingLookupsEnabled() && JSOp(*pc_) == JSOp::GetBoundName) {
+    return AttachDecision::NoAction;
+  }
+
   RootedId id(cx_);
   bool nameOrSymbol;
   if (!ValueToNameOrSymbolId(cx_, idVal_, &id, &nameOrSymbol)) {
@@ -676,7 +682,8 @@ static NativeGetPropKind CanAttachNativeGetProp(JSContext* cx, JSObject* obj,
   }
 
   if (!prop.isFound()) {
-    if (IsCacheableNoProperty(cx, nobj, *holder, id, pc)) {
+    if (!MayRecordUndefinedLookup(id) &&
+        IsCacheableNoProperty(cx, nobj, *holder, id, pc)) {
       return NativeGetPropKind::Missing;
     }
   }
@@ -1282,6 +1289,15 @@ AttachDecision GetPropIRGenerator::tryAttachNative(HandleObject obj,
 
       if (mode_ == ICState::Mode::Megamorphic &&
           JSOp(*pc_) != JSOp::GetBoundName) {
+        if (UndefinedLookupsEnabled()) {
+          // The other stub fails for each name that is missing, and leaves
+          // optimized code each time.
+          if (isSuper()) {
+            return AttachDecision::NoAction;
+          }
+          attachMegamorphicNativeSlotPermissive(objId, id);
+          return AttachDecision::Attach;
+        }
         attachMegamorphicNativeSlot(objId, id);
         return AttachDecision::Attach;
       }
@@ -2128,7 +2144,8 @@ AttachDecision GetPropIRGenerator::tryAttachProxy(HandleObject obj,
     return AttachDecision::NoAction;
   }
 
-  if (mode_ == ICState::Mode::Megamorphic) {
+  // The handler of a document or a form records what is asked there.
+  if (mode_ == ICState::Mode::Megamorphic || NameLookupsEnabled()) {
     return tryAttachGenericProxy(proxy, objId, id,
                                  /* handleDOMProxies = */ true);
   }
@@ -4109,7 +4126,8 @@ AttachDecision HasPropIRGenerator::tryAttachMegamorphic(ObjOperandId objId,
                                                         ValOperandId keyId) {
   bool hasOwn = (cacheKind_ == CacheKind::HasOwn);
 
-  if (mode_ != ICState::Mode::Megamorphic) {
+  if (mode_ != ICState::Mode::Megamorphic ||
+      (!hasOwn && UndefinedLookupsEnabled())) {
     return AttachDecision::NoAction;
   }
 
@@ -4201,7 +4219,8 @@ AttachDecision HasPropIRGenerator::tryAttachDoesNotExist(HandleObject obj,
       return AttachDecision::NoAction;
     }
   } else {
-    if (!CheckHasNoSuchProperty(cx_, obj, key)) {
+    if (MayRecordUndefinedLookup(key) ||
+        !CheckHasNoSuchProperty(cx_, obj, key)) {
       return AttachDecision::NoAction;
     }
   }
@@ -6058,7 +6077,8 @@ AttachDecision GetIteratorIRGenerator::tryAttachObject(ValOperandId valId) {
     return AttachDecision::NoAction;
   }
 
-  if (InputObjectsEnabled() && HasInputObjectOnProtoChain(&val_.toObject())) {
+  if (UndefinedLookupsEnabled() ||
+      (InputObjectsEnabled() && HasInputObjectOnProtoChain(&val_.toObject()))) {
     return AttachDecision::NoAction;
   }
 

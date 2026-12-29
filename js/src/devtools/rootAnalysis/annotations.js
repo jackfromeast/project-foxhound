@@ -399,10 +399,10 @@ function ignoreGCFunction(mangled, readableNames)
     if (fun.includes("UnwrapObjectInternal") && fun.includes("mayBeWrapper = false"))
         return true;
 
-    // Foxhound: the last reference to a taint goes away by a virtual call of
-    // std::shared_ptr. One of its targets closes a file of Skia, by the
-    // function pointer sk_fclose.
-    if (fun.includes("std::_Sp_counted_deleter<") && fun.includes("_Ptr = _IO_FILE*"))
+    // Foxhound: the last reference to an operation of a taint goes away by a
+    // virtual call of std::shared_ptr, which the analysis takes for a call of
+    // all its targets. This one frees strings.
+    if (/std::(__)?shared_ptr<[^(]*::(operator=|~(__)?shared_ptr)\(/.test(fun) && fun.includes("const TaintOperation"))
         return true;
 
     // These call through an 'op' function pointer.

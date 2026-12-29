@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inputs that are found because their bytes are equal</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+// Code of the page takes a text apart into numbers and puts it together again.
+// The new text has no taint. When a function of the browser makes bytes of it,
+// TextDecoder still finds the input, since these are equal to the bytes that the
+// input became before. So these functions must not say that they know the taint
+// of their bytes, though the text has none. The price is the last test.
+const encode = text => new TextEncoder().encode(text);
+const decode = bytes => new TextDecoder().decode(bytes);
+
+const isFound = text => text.taint.length === 1 && text.taint[0].begin === 0 &&
+  text.taint[0].end === text.length &&
+  text.taint[0].flow.some(({operation}) => operation === "location.search");
+
+const TEXTS = {
+  "fromCharCode(...bytes)": text => String.fromCharCode(...encode(text)),
+  "fromCharCode.apply() for each part": text => {
+    const bytes = encode(text);
+    let made = "";
+    for (let i = 0; i < bytes.length; i += 5) {
+      made += String.fromCharCode.apply(null, bytes.subarray(i, i + 5));
+    }
+    return made;
+  },
+  "fromCharCode() for each byte": text =>
+    encode(text).reduce((made, byte) => made + String.fromCharCode(byte), ""),
+  "fromCodePoint() and join()": text =>
+    Array.from(encode(text), byte => String.fromCodePoint(byte)).join(""),
+  "each character changed and back": text => {
+    encode(text);
+    const change = from => Array.from(from, c => String.fromCharCode(c.charCodeAt(0) ^ 7)).join("");
+    return change(change(text));
+  },
+};
+
+const hexOf = text => Array.from(encode(text), byte => byte.toString(16).padStart(2, "0")).join("");
+const SIGNS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function base64Of(text) {
+  const bytes = encode(text);
+  let made = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const bits = bytes[i] << 16 | (bytes[i + 1] ?? 0) << 8 | (bytes[i + 2] ?? 0);
+    made += SIGNS[bits >> 18] + SIGNS[bits >> 12 & 63] +
+      (i + 1 < bytes.length ? SIGNS[bits >> 6 & 63] : "=") +
+      (i + 2 < bytes.length ? SIGNS[bits & 63] : "=");
+  }
+  return made;
+}
+
+const inPart = write => {
+  const bytes = new Uint8Array(400);
+  return bytes.subarray(0, write(bytes).written);
+};
+const BYTES = {
+  "btoa() and fromBase64()": text => Uint8Array.fromBase64(btoa(text)),
+  "btoa() and setFromBase64()": text => inPart(bytes => bytes.setFromBase64(btoa(text))),
+  "btoa(), atob() and charCodeAt()": text =>
+    Uint8Array.from(atob(btoa(text)), c => c.charCodeAt(0)),
+  "encodeInto()": text => inPart(bytes => new TextEncoder().encodeInto(text, bytes)),
+  "Response.arrayBuffer()": text => new Response(text).arrayBuffer(),
+  "Request.bytes()": text => new Request("/", {method: "POST", body: text}).bytes(),
+  "Blob.arrayBuffer()": text => new Blob([text]).arrayBuffer(),
+};
+
+let count = 0;
+async function check(name, bytesOf) {
+  for (const length of [8, 40]) {
+    // Another value each time, so that none is found by an earlier one.
+    const value = `${++count}`.padStart(3, "0").padEnd(length, "input of the page, ");
+    const text = decode(await bytesOf(String.tainted(value, "location.search")));
+    is(text, value, `${name}: the same text of ${length} characters`);
+    ok(isFound(text), `${name}: the input is found in ${length} characters`);
+  }
+}
+
+add_task(async function test_texts_made_by_hand() {
+  for (const [first, textOf] of Object.entries(TEXTS)) {
+    const own = textOf(String.tainted(`${++count}, a text`, "location.search"));
+    is(own.taint.length, 0, `${first}: the text itself has no taint`);
+    for (const [then, bytesOf] of Object.entries(BYTES)) {
+      await check(`${first}, ${then}`, text => bytesOf(textOf(text)));
+    }
+  }
+});
+
+add_task(async function test_hex_and_base64_made_by_hand() {
+  await check("hex, fromHex()", text => Uint8Array.fromHex(hexOf(text)));
+  await check("hex, setFromHex()", text => inPart(bytes => bytes.setFromHex(hexOf(text))));
+  await check("hex, parseInt()", text =>
+    Uint8Array.from(hexOf(text).match(/../g), pair => parseInt(pair, 16)));
+  await check("base64, fromBase64()", text => Uint8Array.fromBase64(base64Of(text)));
+  await check("base64, atob() and charCodeAt()", text =>
+    Uint8Array.from(atob(base64Of(text)), c => c.charCodeAt(0)));
+});
+
+add_task(async function test_a_text_of_the_page_with_equal_bytes() {
+  encode(String.tainted("words of an input", "location.search"));
+  for (const [name, bytesOf] of Object.entries(BYTES)) {
+    todo_is(decode(await bytesOf("words of an input")).taint.length, 0,
+            `${name}: nobody can tell a text of the page from one that lost its taint`);
+  }
+});
+</script>

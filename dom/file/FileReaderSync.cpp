@@ -84,6 +84,7 @@ void FileReaderSync::ReadAsArrayBuffer(JSContext* aCx,
     return;
   }
 
+  const SafeStringTaint taint = aBlob.Impl()->Taint();
   JSObject* arrayBuffer = JS::NewArrayBufferWithContents(aCx, blobSize.value(),
                                                          std::move(bufferData));
   if (!arrayBuffer) {
@@ -91,7 +92,7 @@ void FileReaderSync::ReadAsArrayBuffer(JSContext* aCx,
     return;
   }
 
-  JS::SetTaintOfBytes(arrayBuffer, SIZE_MAX, aBlob.Impl()->Taint());
+  JS::SetTaintOfBytes(arrayBuffer, SIZE_MAX, taint);
   aRetval.set(arrayBuffer);
 }
 

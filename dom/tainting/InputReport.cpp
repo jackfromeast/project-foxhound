@@ -2911,7 +2911,8 @@ Maybe<Reader> FindReader(JSContext* aCx,
   if (nsContentUtils::ThreadsafeIsSystemCaller(aCx)) {
     return Nothing();
   }
-  JSObject* readerGlobalObject = JS::GetRealmGlobalOrNull(site.realm);
+  JS::Rooted<JSObject*> readerGlobalObject(
+      aCx, JS::GetRealmGlobalOrNull(site.realm));
   if (!readerGlobalObject) {
     return Nothing();
   }
@@ -3318,6 +3319,7 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
   if (!global) {
     return;
   }
+  JS::Zone* zone = JS::GetObjectZone(global);
   if (NS_IsMainThread()) {
     nsPIDOMWindowInner* inner = aGlobal->GetAsInnerWindow();
     nsIPrincipal* principal = aGlobal->PrincipalOrNull();
@@ -3329,7 +3331,6 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
   } else if (!IsWorkerGlobal(global)) {
     return;
   }
-  JS::Zone* zone = JS::GetObjectZone(global);
   const uint32_t marks = JS::TakeDroppedZoneMarkCount(zone);
   const uint32_t fullNames = JS::TakeFullInputNamesCount(zone);
   if (marks == 0 && fullNames == 0) {

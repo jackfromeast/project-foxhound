@@ -45,6 +45,9 @@ void TextEncoder::EncodeInto(JSContext* aCx, JS::Handle<JSString*> aSrc,
           const size_t written = std::get<1>(*partial);
           taint = TaintOfBytes({AsChars(aData).data(), written},
                                JS_GetStringTaint(aSrc), 0, written);
+          // The page can copy them on in ways that nobody sees, as WebAssembly
+          // does in its memory.
+          RememberTaintedBytes(aData.To(written), taint);
         }
         return partial;
       });

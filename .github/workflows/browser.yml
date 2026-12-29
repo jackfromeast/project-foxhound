@@ -82,14 +82,30 @@ jobs:
           bash build.sh -u -v
 
       - name: Build
+        id: build
         run: |
           bash build.sh -s -v
 
+      # mach ends with 0 when a test fails here, since the harness of Firefox leaves it
+      # to the reader of its log. It writes the lines of its output into the file, whatever
+      # format is asked for.
       - name: JavaScript Tests
         run: |
           ./mach jstestbrowser --log-xunit=jstest_output.xml --headless
+          if ! grep -aq '^REFTEST SUITE-END' jstest_output.xml; then
+            echo "::error::The JavaScript tests did not finish"
+            exit 1
+          fi
+          grep -aE '^REFTEST (TEST-UNEXPECTED|PROCESS-CRASH|ERROR|CRITICAL)' jstest_output.xml > unexpected.txt || true
+          if [ -s unexpected.txt ] || ! grep -aq '^REFTEST INFO | Unexpected: 0 ' jstest_output.xml; then
+            echo "::error::$(cut -d '|' -f 2 unexpected.txt | sort -u | wc -l) JavaScript tests have another result than expected, or the harness had an error"
+            { echo "### JavaScript tests with another result than expected"; echo '```'; head -n 200 unexpected.txt | cut -c1-600; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
+      # Also when a JavaScript test has failed.
       - name: Tainting Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           ./mach test --log-xunit=taint_test_output.xml --headless taint dom/base/test/test_input_*
 

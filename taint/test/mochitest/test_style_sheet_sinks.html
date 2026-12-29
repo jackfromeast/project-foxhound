@@ -1,0 +1,271 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the sinks of style sheets</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The text of a style sheet and the address of one. A text reports an input of
+      // an attacker or a token alone, and no text is reported twice.
+
+      const input = text => String.tainted(text, "location.hash");
+      const answer = text => String.tainted(text, "fetch.text()");
+      const RULE = "p { color: red }";
+      const SVG = "http://www.w3.org/2000/svg";
+
+      function reportsOf(f) {
+        const reports = [];
+        const listener = ({detail}) => reports.push(detail);
+        addEventListener("__taintreport", listener);
+        f();
+        removeEventListener("__taintreport", listener);
+        return reports;
+      }
+      const sinksOf = f => reportsOf(f).map(({sink}) => sink).join();
+
+      const make = (tag, properties = {}) => Object.assign(document.createElement(tag), properties);
+      const styleInPage = (text = "") => document.head.appendChild(make("style", {textContent: text}));
+      const svgStyleInPage = () => document.body.appendChild(document.createElementNS(SVG, "svg"))
+        .appendChild(document.createElementNS(SVG, "style"));
+
+      add_task(async function test_rules() {
+        const sheet = styleInPage("@media all { b {} } @keyframes own { from {} }").sheet;
+        const constructed = new CSSStyleSheet();
+        for (const [name, sink, write, text] of [
+          ["insertRule()", "CSSStyleSheet.insertRule", text => sheet.insertRule(text), RULE],
+          ["insertRule() of a group", "CSSStyleSheet.insertRule",
+           text => sheet.cssRules[sheet.cssRules.length - 2].insertRule(text), RULE],
+          ["appendRule() of keyframes", "CSSStyleSheet.insertRule",
+           text => sheet.cssRules[sheet.cssRules.length - 1].appendRule(text), "to { color: red }"],
+          ["addRule()", "CSSStyleSheet.insertRule", text => sheet.addRule("p", text), "color: red"],
+          ["insertRule() of an @import", "CSSStyleSheet.insertRule", text => sheet.insertRule(`@import "${text}";`), "own.css"],
+          ["replaceSync()", "CSSStyleSheet.replace", text => constructed.replaceSync(text), RULE],
+          ["replace()", "CSSStyleSheet.replace", text => new CSSStyleSheet().replace(text), RULE],
+        ]) {
+          const reports = reportsOf(() => write(input(text)));
+          is(reports.map(({sink}) => sink).join(), sink, `${name}: an input`);
+          ok(String(reports[0]?.str).includes(text), `${name}: the text`);
+          is(sinksOf(() => write(text)), "", `${name}: a text of the page`);
+          is(sinksOf(() => write(answer(text))), "", `${name}: a text of the server`);
+        }
+        is(sheet.cssRules.length > 6, true, "the rules are there");
+        is(constructed.cssRules.length, 1, "and in the constructed sheet");
+        is(sinksOf(() => { try { sheet.replaceSync(input(RULE)); } catch {} }), "", "a call that is refused");
+      });
+
+      // The page can change the sheet in the listener.
+      add_task(async function test_changes_in_the_listener() {
+        const sheet = styleInPage("@media all { b {} }").sheet;
+        const group = sheet.cssRules[0];
+        const listener = () => { while (sheet.cssRules.length) { sheet.deleteRule(0); } };
+        addEventListener("__taintreport", listener);
+        sheet.insertRule(input(RULE));
+        is(sheet.cssRules.length, 1, "insertRule() into a sheet that was emptied");
+        const inner = styleInPage("@media all { b {} }").sheet;
+        const emptied = () => inner.cssRules.length && inner.deleteRule(0);
+        addEventListener("__taintreport", emptied);
+        let error = "";
+        const rule = inner.cssRules[0];
+        try { rule.insertRule(input(RULE)); } catch (e) { error = e.name; }
+        is(inner.cssRules.length, 0, `insertRule() into a group that was taken out: ${error}`);
+        const constructed = new CSSStyleSheet();
+        const replaces = () => { removeEventListener("__taintreport", replaces); constructed.replace("b {}"); };
+        addEventListener("__taintreport", replaces);
+        error = "";
+        try { constructed.replaceSync(input(RULE)); } catch (e) { error = e.name; }
+        is(error, "NotAllowedError", "replaceSync() while the page replaces the sheet");
+        removeEventListener("__taintreport", listener);
+        removeEventListener("__taintreport", emptied);
+        ok(group, "the group");
+      });
+
+      add_task(async function test_text_of_a_style() {
+        for (const [kind, create] of [["HTML", () => styleInPage("b {}")], ["SVG", () => {
+          const style = svgStyleInPage();
+          style.textContent = "b {}";
+          return style;
+        }]]) {
+          for (const [name, write] of Object.entries({
+            "textContent": (style, text) => { style.textContent = text; },
+            ...kind === "HTML" ? {"innerText": (style, text) => { style.innerText = text; }} : {},
+            "data": (style, text) => { style.firstChild.data = text; },
+            "nodeValue": (style, text) => { style.firstChild.nodeValue = text; },
+            "textContent of the text": (style, text) => { style.firstChild.textContent = text; },
+            "appendData()": (style, text) => style.firstChild.appendData(text),
+            "insertData()": (style, text) => style.firstChild.insertData(0, text),
+            "replaceData()": (style, text) => style.firstChild.replaceData(0, 4, text),
+          })) {
+            const style = create();
+            is(sinksOf(() => write(style, input(RULE))), "style.textContent", `${kind}, ${name}: an input`);
+            is(getComputedStyle(document.body).display, "block", "the page is styled");
+            is(style.sheet.cssRules.length > 0, true, `${kind}, ${name}: the sheet`);
+            is(sinksOf(() => document.body.appendChild(style)), "", `${kind}, ${name}: told once, also when it moves`);
+            is(sinksOf(() => document.head.append(style)), "", `${kind}, ${name}: by append() too`);
+            is(sinksOf(() => write(create(), RULE)), "", `${kind}, ${name}: a text of the page`);
+            is(sinksOf(() => write(create(), answer(RULE))), "", `${kind}, ${name}: a text of the server`);
+          }
+        }
+      });
+
+      // The sink of the text does not tell an attribute.
+      add_task(async function test_an_id_beside_the_text() {
+        for (const [name, write] of Object.entries({
+          "textContent": style => { style.textContent = input(RULE); },
+          "data": style => { style.firstChild.data = input(RULE); },
+        })) {
+          const style = styleInPage("b {}");
+          style.id = input("own");
+          is(sinksOf(() => write(style)), "style.textContent", `${name}: the text`);
+          style.remove();
+          is(sinksOf(() => document.head.append(style)), "element.append", `${name}: the insertion tells the id`);
+          is(sinksOf(() => { style.remove(); document.head.append(style); }), "", `${name}: once`);
+        }
+      });
+
+      // What a listener takes out can be gone when the sink goes on. A synchronous
+      // request lets the browser clean up meanwhile.
+      add_task(async function test_nothing_is_left_after_the_report() {
+        const collect = () => {
+          for (let i = 0; i < 2; i++) {
+            SpecialPowers.forceGC?.();
+            SpecialPowers.forceCC?.();
+          }
+          const request = new XMLHttpRequest();
+          request.open("GET", "test_style_sheet_sinks.html", false);
+          request.send();
+        };
+        const takeOut = {
+          "the element": (frame, doc) => {
+            for (const element of doc.querySelectorAll("style, link")) {
+              element.firstChild?.remove();
+              element.remove();
+            }
+          },
+          "the document": (frame, doc) => { doc.open(); doc.close(); },
+          "the frame": frame => frame.remove(),
+        };
+        const writes = {
+          "textContent": doc => { doc.querySelector("style").textContent = input(RULE); },
+          "data": doc => { doc.querySelector("style").firstChild.data = input(RULE); },
+          "innerText": doc => { doc.querySelector("style").innerText = input(RULE); },
+          "href": doc => { doc.querySelector("link").href = input("own.css"); },
+          "insertRule()": doc => doc.querySelector("style").sheet.insertRule(input(RULE)),
+          "insertRule() of a group": doc => doc.querySelector("style").sheet.cssRules[0].insertRule(input(RULE)),
+          "replaceSync()": doc => new doc.defaultView.CSSStyleSheet().replaceSync(input(RULE)),
+        };
+        for (const [what, take] of Object.entries(takeOut)) {
+          for (const [name, write] of Object.entries(writes)) {
+            const frame = document.body.appendChild(document.createElement("iframe"));
+            const {contentDocument: doc} = frame;
+            doc.head.innerHTML = "<style>@media all { b {} }</style><link rel=stylesheet>";
+            let reports = 0;
+            const listener = () => {
+              if (!reports++) {
+                take(frame, doc);
+                collect();
+              }
+            };
+            // An empty document tells its parent, with and without input records.
+            addEventListener("__taintreport", listener);
+            // The call may fail then, as insertRule() of a sheet that is gone.
+            try { write(doc); } catch (e) { info(`${name}, ${what}: ${e.name}`); }
+            removeEventListener("__taintreport", listener);
+            is(reports, 1, `${name}, ${what} is gone`);
+            frame.remove();
+          }
+        }
+      });
+
+      // What had a sink before has the same one, and only that.
+      add_task(async function test_other_ways_into_a_style() {
+        for (const [name, sink, write] of [
+          ["innerHTML", "innerHTML", text => { styleInPage().innerHTML = text; }],
+          ["appendChild() of the style", "element.appendChild", text => styleInPageOf(text)],
+          ["append() of the style", "element.append", text => document.head.append(make("style", {textContent: text}))],
+          ["appendChild() of a text", "element.appendChild", text => styleInPage().appendChild(document.createTextNode(text))],
+          ["append() of a text", "element.append", text => styleInPage().append(text)],
+          ["innerHTML of the parent", "innerHTML", text => {
+            document.body.appendChild(make("div")).innerHTML = `<style>${text}</style>`;
+          }],
+          ["textContent outside of a document", "", text => { make("style").textContent = text; }],
+          ["textContent of another element", "", text => { document.body.appendChild(make("p")).textContent = text; }],
+          ["data of another text", "", text => { document.body.appendChild(make("p", {textContent: "own"})).firstChild.data = text; }],
+        ]) {
+          is(sinksOf(() => write(input(RULE))), sink, `${name}: an input`);
+        }
+        is(sinksOf(() => styleInPageOf(answer(RULE))), "element.appendChild", "a text of the server that is inserted");
+      });
+      const styleInPageOf = text => {
+        const style = make("style");
+        style.textContent = text;
+        return document.head.appendChild(style);
+      };
+
+      add_task(async function test_address() {
+        const url = "own.css";
+        const inPage = (properties = {rel: "stylesheet"}) => document.head.appendChild(make("link", properties));
+        for (const mark of [input, answer]) {
+          is(sinksOf(() => { inPage().href = mark(url); }), "link.href", "href in the page");
+          is(sinksOf(() => { inPage({}).href = mark(url); }), "", "a link without rel");
+          is(sinksOf(() => {
+            const link = inPage({});
+            link.href = mark(url);
+            link.rel = "stylesheet";
+          }), "link.href", "rel after href");
+          is(sinksOf(() => {
+            const link = inPage();
+            link.href = mark(url);
+            link.rel = "alternate stylesheet";
+            document.body.appendChild(link);
+          }), "link.href", "told once, also when rel changes and the link moves");
+          is(sinksOf(() => {
+            const link = inPage({});
+            link.href = mark(url);
+            for (const rel of ["stylesheet", "alternate stylesheet", "stylesheet alternate", "stylesheet preload", "stylesheet"]) {
+              link.rel = rel;
+            }
+            document.body.append(link);
+            link.remove();
+            document.body.appendChild(link);
+          }), "link.href", "told once, also when rel comes after href and changes");
+          is(sinksOf(() => {
+            const link = inPage();
+            link.href = mark(url);
+            link.href = mark("other.css");
+            document.body.append(link);
+          }), "link.href,link.href", "a new address");
+          is(sinksOf(() => document.head.appendChild(make("link", {rel: "stylesheet", href: mark(url)}))),
+             "element.appendChild", "a link that is inserted");
+          is(sinksOf(() => { inPage({rel: "icon"}).href = mark(url); }), "", "an icon");
+        }
+        is(sinksOf(() => { inPage().href = url; }), "", "an address of the page");
+        is(sinksOf(() => { inPage().setAttribute("href", answer(url)); }), "link.href", "setAttribute()");
+        is(sinksOf(() => {
+          document.body.appendChild(make("div")).innerHTML = answer(`<link rel="stylesheet" href="${url}">`);
+        }), "innerHTML", "by markup");
+      });
+
+      add_task(async function test_a_token() {
+        const token = `fx${"0123456789".repeat(3)}`;
+        is(sinksOf(() => styleInPage().sheet.insertRule(`p { --own: ${token} }`)), "CSSStyleSheet.insertRule", "in a rule");
+        is(sinksOf(() => { styleInPage().textContent = `p { --own: ${token} }`; }), "style.textContent", "in a <style>");
+      });
+
+      add_task(async function test_prefs() {
+        for (const [pref, write] of [
+          ["CSSStyleSheet.insertRule", () => styleInPage().sheet.insertRule(input(RULE))],
+          ["CSSStyleSheet.replace", () => new CSSStyleSheet().replaceSync(input(RULE))],
+          ["style.textContent", () => { styleInPage().textContent = input(RULE); }],
+          ["link.href", () => { document.head.appendChild(make("link", {rel: "stylesheet"})).href = input("own.css"); }],
+        ]) {
+          await SpecialPowers.pushPrefEnv({set: [[`tainting.sink.${pref}`, false]]});
+          is(sinksOf(write), "", `${pref}: off`);
+          await SpecialPowers.popPrefEnv();
+          is(sinksOf(write), pref, `${pref}: on again`);
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

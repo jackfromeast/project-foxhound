@@ -61,6 +61,12 @@ class MOZ_STACK_CLASS nsAttrValueOrString {
     return aOther.EqualsAsStrings(*mAttrValue);
   }
 
+  // Foxhound: whether the text has taint, without making a string of a value.
+  bool IsTainted() const {
+    return mStringPtr ? mStringPtr->isTainted()
+                      : mAttrValue && mAttrValue->IsTainted();
+  }
+
   /*
    * Returns true if the value stored is empty
    */

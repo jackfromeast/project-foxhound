@@ -15,6 +15,7 @@
 #include "Document.h"
 #include <inttypes.h>
 
+#include <array>
 #include <cstddef>
 #include <utility>
 
@@ -99,6 +100,7 @@
 #include "mozilla/dom/HTMLElement.h"
 #include "mozilla/dom/HTMLParagraphElement.h"
 #include "mozilla/dom/HTMLPreElement.h"
+#include "mozilla/dom/HTMLSharedElement.h"
 #include "mozilla/dom/HTMLSpanElement.h"
 #include "mozilla/dom/HTMLTableCellElement.h"
 #include "mozilla/dom/HTMLTemplateElement.h"
@@ -3540,6 +3542,50 @@ const nsAttrName* Element::InternalGetAttrNameFromQName(
   return val;
 }
 
+// Foxhound: the ranges that an attacker can fill, each with its sources.
+static nsTArray<std::array<uint32_t, 3>> InputsOf(const nsAString& aText) {
+  nsTArray<std::array<uint32_t, 3>> inputs;
+  for (const TaintRange& range : aText.Taint()) {
+    const TaintNode* head = range.flow().head();
+    if (const uint32_t sources = head ? head->attackerSourceMask() : 0) {
+      inputs.AppendElement(std::array{range.begin(), range.end(), sources});
+    }
+  }
+  return inputs;
+}
+
+// Foxhound: whether two equal texts have the same inputs at the same places.
+static bool HaveSameInputs(const nsAttrValueOrString& aNew,
+                           const nsAttrValue& aOld) {
+  if (!aNew.IsTainted() && !aOld.IsTainted()) {
+    return true;
+  }
+  nsAutoString old;
+  aOld.ToString(old);
+  return InputsOf(aNew.String()) == InputsOf(old);
+}
+
+// Foxhound: an attribute that is written with an equal text takes over its
+// inputs, and so does an address that is made of it and kept. A page must not
+// see that a text has taint, so nothing loads or is told here.
+static void TakeInputsOfEqualText(Element& aElement, int32_t aNamespaceID,
+                                  const nsAtom* aName,
+                                  const nsAttrValueOrString& aNew,
+                                  const nsAttrValue& aOld) {
+  if (HaveSameInputs(aNew, aOld)) {
+    return;
+  }
+  const_cast<nsAttrValue&>(aOld).TakeTaintOf(aNew.String());
+  if (aNamespaceID != kNameSpaceID_None || aName != nsGkAtoms::href) {
+    return;
+  }
+  if (nsCOMPtr<Link> link = do_QueryInterface(&aElement)) {
+    link->RefreshTaintOfURI();
+  } else if (aElement.IsHTMLElement(nsGkAtoms::base)) {
+    static_cast<HTMLSharedElement&>(aElement).RefreshTaintOfBase();
+  }
+}
+
 bool Element::MaybeCheckSameAttrVal(int32_t aNamespaceID, const nsAtom* aName,
                                     const nsAtom* aPrefix,
                                     const nsAttrValueOrString& aValue,
@@ -3570,6 +3616,7 @@ bool Element::MaybeCheckSameAttrVal(int32_t aNamespaceID, const nsAtom* aName,
       }
       bool valueMatches = aValue.EqualsAsStrings(*info.mValue);
       if (valueMatches && aPrefix == info.mName->GetPrefix()) {
+        TakeInputsOfEqualText(*this, aNamespaceID, aName, aValue, *info.mValue);
         return true;
       }
       modification = true;

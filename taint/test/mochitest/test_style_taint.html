@@ -1,0 +1,325 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the marks of the style of an element</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The style system keeps a style without marks and writes it anew. What the
+      // page reads has the marks of what it wrote, for each declaration by itself.
+
+      const input = text => String.tainted(text, "location.hash");
+
+      // The text with the characters that come from an input between < and >.
+      function marked(text) {
+        const ranges = text.taint.filter(({flow}) => flow.some(({operation}) => operation === "location.hash"));
+        return ranges.reduceRight((told, {begin, end}) =>
+          `${told.slice(0, begin)}<${told.slice(begin, end)}>${told.slice(end)}`, Array.from(text).join(""));
+      }
+
+      const styleOf = style => {
+        const element = document.createElement("p");
+        element.setAttribute("style", style);
+        return element.style;
+      };
+
+      add_task(async function test_a_property() {
+        for (const [name, value, expected] of [
+          ["--own", input("fxvalue"), "<fxvalue>"],
+          ["--own", `a ${input("fxvalue")} b`, "a <fxvalue> b"],
+          ["--own", ` ${input("fxvalue")} `, "<fxvalue>"],
+          ["--own", `é ${input("fxvalue")} é`, "é <fxvalue> é"],
+          ["color", input("RED"), "<red>"],
+          ["width", `${input("12")}px`, "<12>px"],
+          ["background-image", `url(/a/${input("fxvalue")}.png)`, 'url("/a/<fxvalue>.png")'],
+          ["font-family", `${input("fxvalue")}, serif`, "<fxvalue>, serif"],
+          ["margin", `1px ${input("2px")}`, "1px <2px>"],
+          ["color", "red", "red"],
+        ]) {
+          const {style} = document.createElement("p");
+          style.setProperty(name, value);
+          is(marked(style.getPropertyValue(name)), expected, `${name}: ${value}, by setProperty()`);
+          is(marked(style.cssText), `${name}: ${expected};`, `${name}: ${value}, in cssText`);
+          is(marked(styleOf(`${name}: ${value}`).getPropertyValue(name)), expected, `${name}: ${value}, by the attribute`);
+          const other = document.createElement("p").style;
+          other.cssText = `${name}:${value}`;
+          is(marked(other.getPropertyValue(name)), expected, `${name}: ${value}, by cssText`);
+        }
+        const {style} = document.createElement("p");
+        style.backgroundColor = input("blue");
+        is([style.backgroundColor, style["background-color"], style.item(0)].map(marked).join("|"),
+           "<blue>|<blue>|background-color", "by the names of the property");
+        is(marked(style.removeProperty("background-color")), "<blue>", "what removeProperty() gives");
+        is(style.cssText, "", "and then it is gone");
+      });
+
+      // Characters that stand more than once, or that the style system writes in
+      // another way, get no wrong mark.
+      add_task(async function test_no_wrong_marks() {
+        for (const [name, value, expected] of [
+          ["margin", `1px 2px 1px ${input("1")}px`, "1px 2px 1px <1>px"],
+          ["--own", `a ${input("a")} a`, "a <a> a"],
+          ["border", `${input("red")} 1px solid`, "1px solid <red>"],
+        ]) {
+          const {style} = document.createElement("p");
+          style.setProperty(name, value);
+          is(marked(style.getPropertyValue(name)), expected, `${name}: ${value}`);
+        }
+      });
+
+      // The input stands between < and >.
+      const read = text => text.split(/<([^>]*)>/).map((part, i) => i % 2 ? input(part) : part).reduce((all, part) => all + part);
+
+      add_task(async function test_which_declaration_counts() {
+        for (const [style, name, expected] of [
+          ["color: red; color: <notacolor>", "color", "red"],
+          ["color: red; color: <blue>", "color", "<blue>"],
+          ["color: red !important; color: <blue>", "color", "red"],
+          ["color: <red> !important; color: blue", "color", "<red>"],
+          ["color: red !important; color: <red>", "color", "red"],
+          ["border-radius: 5px; border: <5px> solid red", "border-radius", "5px"],
+          ["outline-offset: 2px; outline: <2px> solid", "outline-offset", "2px"],
+          ["background-color: blue; background: <red>", "background-color", "<red>"],
+          ["background: <red>; background-color: blue", "background-color", "blue"],
+          ["border: <1px solid red>; border-top: 2px dotted blue", "border-top-color", "blue"],
+        ]) {
+          is(marked(styleOf(read(style)).getPropertyValue(name)), expected, `${name} of ${style}`);
+        }
+        const {style} = document.createElement("p");
+        style.cssText = read("color: red; color: <notacolor>");
+        is(marked(style.cssText), "color: red;", "by cssText");
+      });
+
+      // A shorthand also gives values that it fills in.
+      add_task(async function test_which_words_set_a_part() {
+        for (const [style, name, expected] of [
+          ["margin: 0 <10px>", "margin-top", "0px"],
+          ["margin: 0 <10px>", "margin-left", "<10px>"],
+          ["margin: 5px <5px>", "margin-top", "5px"],
+          ["margin: 5px <5px>", "margin-right", "<5px>"],
+          ["transition: opacity <10s>", "transition-delay", "0s"],
+          ["transition: opacity <0s>", "transition-delay", "0s"],
+          ["transition: opacity 1s, color <1s>", "transition-duration", "1s, <1s>"],
+          ["background: url(/<scroll>.png)", "background-attachment", "scroll"],
+          ["background: url(/<scroll>.png)", "background-image", 'url("/<scroll>.png")'],
+          ["background: <red>", "background-color", "<red>"],
+          ["background: <red>", "background-image", "none"],
+          ["background: <#f00> url(a)", "background-color", "<rgb(255, 0, 0)>"],
+          ["border: <none>", "border-top-style", "<none>"],
+          ["border: <none>", "border-image-source", "none"],
+          ["border-width: <5px>", "border-top-width", "<5px>"],
+          ["border-color: <red>", "border-top-color", "<red>"],
+          ["border: 1px solid <red>", "border-color", "<red>"],
+          ["border-radius: <5px>", "border-top-left-radius", "<5px>"],
+          ["inset: <5px>", "top", "<5px>"],
+          ["gap: <5px>", "row-gap", "<5px>"],
+          ["font: 12px/<20px> serif", "line-height", "<20px>"],
+          ["font: 12px/<20px> serif, monospace", "line-height", "<20px>"],
+          ["font: 12px <foo>, serif", "font-family", "<foo>, serif"],
+          ["flex: <1>", "flex-shrink", "1"],
+          ["flex: <0> 1 0", "flex-grow", "<0>"],
+          ["flex: <0> 1 0", "flex-basis", "0px"],
+          ["flex: <50%>", "flex", "1 1 <50%>"],
+          ["columns: <1> <10px>", "columns", "<10px> <1>"],
+          ["margin-top: <1px>; margin-right: 2px; margin-bottom: 3px; margin-left: 4px", "margin", "<1px> 2px 3px 4px"],
+        ]) {
+          is(marked(styleOf(read(style)).getPropertyValue(name)), expected, `${name} of ${style}`);
+        }
+      });
+
+      add_task(async function test_a_part_of_a_shorthand_changes() {
+        for (const [style, name, value, expected] of [
+          ["border: 5px solid red;", "border-radius", "<5px>", "border: 5px solid red; border-radius: <5px>;"],
+          ["border: 1px solid <red>;", "border-radius", "5px", "border: 1px solid <red>; border-radius: 5px;"],
+          ['background: url("<a>") red;', "background-color", "blue", 'background: url("<a>") blue;'],
+          ['background: url("a") <red>;', "background-image", "none", "background: <red>;"],
+          ["margin: <1px>;", "margin-top", "<5px>", "margin: <5px> <1px> <1px>;"],
+          ["margin: <1px>;", "margin-top", "7px", "margin: 7px <1px> <1px>;"],
+        ]) {
+          const element = document.createElement("p");
+          element.setAttribute("style", read(style));
+          element.style.setProperty(name, read(value));
+          is(marked(element.getAttribute("style")), expected, `${style} with ${name}: ${value}`);
+        }
+      });
+
+      add_task(async function test_changes() {
+        const START = `--a: ${input("one")}; color: ${input("red")}; width: 1px`;
+        const CHANGES = {
+          "another property": [style => { style.height = "2px"; }, "--a: <one>; color: <red>; width: 1px; height: 2px;"],
+          "an input into another": [style => { style.height = input("2px"); }, "--a: <one>; color: <red>; width: 1px; height: <2px>;"],
+          "the same property": [style => { style.color = "blue"; }, "--a: <one>; color: blue; width: 1px;"],
+          "the same text by the page": [style => { style.color = "red"; }, "--a: <one>; color: <red>; width: 1px;"],
+          "removed": [style => { style.removeProperty("--a"); }, "color: <red>; width: 1px;"],
+          "removed by an empty text": [style => { style.color = ""; }, "--a: <one>; width: 1px;"],
+          "important": [style => { style.setProperty("color", input("blue"), "important"); }, "--a: <one>; color: <blue> !important; width: 1px;"],
+          "not valid": [style => { style.color = "no color"; }, "--a: <one>; color: <red>; width: 1px;"],
+          "a new text": [style => { style.cssText = `width: ${input("3px")}`; }, "width: <3px>;"],
+          "a new text of the page": [style => { style.cssText = "--a: one; color: red"; }, "--a: one; color: red;"],
+        };
+        for (const [name, [change, expected]] of Object.entries(CHANGES)) {
+          const style = styleOf(START);
+          change(style);
+          is(marked(style.cssText), expected, name);
+          const element = document.createElement("p");
+          element.setAttribute("style", START);
+          change(element.style);
+          is(marked(element.getAttribute("style")).replace(/;?$/, ";"), expected, `${name}, in the attribute`);
+        }
+      });
+
+      add_task(async function test_texts_that_are_hard_to_take_apart() {
+        for (const [style, name, expected] of [
+          [`--a: "x; --b: own"; --b: ${input("one")}`, "--b", "<one>"],
+          [`/* --b: own; */ --b: ${input("one")} /* ; */`, "--b", "<one> /* ; */"],
+          [`background-image: url(data:image/png;base64,${input("AAAA")}); --b: own`, "background-image", 'url("data:image/png;base64,<AAAA>")'],
+          [`--b: ${input("one")}; --b: two`, "--b", "two"],
+          [`--b: two; --b: ${input("one")}`, "--b", "<one>"],
+          [`--B: ${input("one")}; --b: one`, "--b", "one"],
+          [`COLOR: ${input("red")}`, "color", "<red>"],
+          [`-webkit-transform: rotate(${input("12")}deg)`, "transform", "rotate(<12>deg)"],
+        ]) {
+          is(marked(styleOf(style).getPropertyValue(name)), expected, `${name} of ${style}`);
+        }
+        // The page's value comes after a text with an open quote.
+        const style = styleOf(`--a: ${input("one")}; --c: "open`);
+        style.setProperty("--a", "own");
+        is(marked(style.getPropertyValue("--a")), "own", "a value of the page after an open quote");
+      });
+
+      // The sink has one report, also when the element is inserted later.
+      // What the parser said is kept until the style changes. A write to another
+      // property moves the marks by their place.
+      add_task(async function test_many_writes_and_reads() {
+        const style = styleOf(`color: ${input("red")}; margin: 1px; --own: a ${input("b")}`);
+        for (let i = 0; i < 30; i++) {
+          style.left = `${i * 7}px`;
+          style.setProperty(i % 2 ? "opacity" : "--other", i % 3 ? `0.${i}` : "");
+          const other = style.cssText.replace(/(color|--own): [^;]*;/g, "").includes("<");
+          is([marked(style.color), marked(style.getPropertyValue("--own")), marked(style.left), other].join(),
+             `<red>,a <b>,${i * 7}px,false`, `write ${i}`);
+          is(marked(style.cssText).match(/<[^>]*>/g).join(), "<red>,<b>", `write ${i}, the whole style`);
+        }
+        style.color = "blue";
+        is([marked(style.color), marked(style.getPropertyValue("--own"))].join(), "blue,a <b>", "the page writes a value itself");
+        style.color = "red";
+        is(marked(style.color), "red", "also when it is that of the input before");
+      });
+
+      add_task(async function test_the_text_of_an_input_by_the_page() {
+        const style = styleOf(`border-top: ${input("4")}px`);
+        style.left = "1px";
+        style.borderWidth = "4px";
+        is(marked(style.borderTopWidth), "4px", "the page writes the width that an input had");
+        is(marked(style.cssText).includes("<"), false, "and nothing of the style is an input");
+      });
+
+      add_task(async function test_a_committed_animation() {
+        const element = document.body.appendChild(document.createElement("p"));
+        element.style.cssText = `background: url("${input("x")}.png"); width: ${input("7px")}`;
+        const animation = element.animate({width: ["10px", "20px"]}, {duration: 1000, fill: "forwards"});
+        animation.finish();
+        animation.commitStyles();
+        is(marked(element.style.backgroundImage), 'url("<x>.png")', "a property that it does not touch");
+        is(marked(element.style.width), "20px", "the one that it wrote");
+        is(marked(element.getAttribute("style")).includes('url("<x>.png")'), true, "the attribute");
+        element.remove();
+      });
+
+      // An attribute that gets the text it has does not change, so it is taken off.
+      add_task(async function test_the_same_text_with_other_marks() {
+        const element = document.createElement("p");
+        element.setAttribute("style", `color: ${input("red")}; width: 1px`);
+        is(marked(element.style.color), "<red>", "an input");
+        element.removeAttribute("style");
+        element.setAttribute("style", `color: red; width: ${input("1px")}`);
+        is([marked(element.style.color), marked(element.style.width)].join(), "red,<1px>", "the same text, another input");
+        element.removeAttribute("style");
+        element.setAttribute("style", "color: red; width: 1px");
+        is([marked(element.style.color), marked(element.style.width)].join(), "red,1px", "the same text without one");
+        element.removeAttribute("style");
+        element.setAttribute("style", `color: ${input("red")}; width: 1px`);
+        const copy = element.cloneNode();
+        copy.style.width = "2px";
+        is([marked(element.style.cssText), marked(copy.style.cssText)].join(),
+           "color: <red>; width: 1px;,color: <red>; width: 2px;", "a copy of the element has its own");
+      });
+
+      // The style system writes a shorthand in another way when a part of it changes.
+      add_task(async function test_a_declaration_that_comes_anew() {
+        const style = styleOf(`border-right: ${input("1px")} solid blue; border-bottom: ${input("1px")} solid blue; ` +
+                              `border-left: ${input("1px")} solid blue; border-image: none`);
+        style.left = "1px";
+        style.borderTopWidth = "5px";
+        is(marked(style.borderRightWidth), "<1px>", "a side");
+        is(marked(style.cssText).includes("border-width: 5px <1px> <1px>"), style.cssText.includes("border-width: 5px 1px 1px"),
+           "the widths together, when they are written so");
+      });
+
+      // The text of an option has its white space drawn together, but its marks stay
+      // where they were, behind the end.
+      add_task(async function test_marks_that_are_not_in_the_text() {
+        const text = new Option(`a${" ".repeat(60)}${input("red")}`).text;
+        is(text, "a red", "the text of the option");
+        for (const value of [text, `x ${text} y`]) {
+          const style = styleOf("");
+          style.setProperty("--own", value);
+          style.width = "1px";
+          const read = style.getPropertyValue("--own");
+          is(read, value, `${value}: the value`);
+          ok(read.taint.every(({begin, end}) => begin < end && end <= read.length), `${value}: no mark behind the end`);
+        }
+      });
+
+      // The text of an answer has marks too. Its styles are the most of what pages
+      // write and read, so they go the way of plain ones.
+      add_task(async function test_an_answer_of_the_server() {
+        const answer = text => String.tainted(text, "fetch.text()");
+        const make = html => {
+          const div = document.createElement("div");
+          div.innerHTML = html;
+          return div.firstChild;
+        };
+        const marksOf = text => text.taint.map(({begin, end}) => `${begin}-${end}`).join();
+        const plain = make(answer("<p style='color: red; width: 1px'>1</p>"));
+        is(marksOf(plain.style.width), "", "a property that an answer gave");
+        is(marksOf(plain.style.cssText), "", "the whole style");
+        plain.style.left = answer("5px");
+        is(plain.style.cssText, "color: red; width: 1px; left: 5px;", "a write");
+        is(marksOf(plain.style.cssText), "", "a write of a text of the server");
+        const mixed = make(answer("<p style='color: red; width: ") + input("7px") + answer("'>1</p>"));
+        is(marked(mixed.style.width), "<7px>", "an input within an answer");
+        is(marksOf(mixed.style.color), "", "a property beside it");
+        mixed.style.left = "5px";
+        is(marked(mixed.style.cssText), "color: red; width: <7px>; left: 5px;", "and after a write");
+        is(mixed.style.cssText.taint.length, 1, "the input alone");
+      });
+
+      add_task(async function test_the_sink() {
+        const reports = [];
+        addEventListener("__taintreport", ({detail}) => reports.push(detail), true);
+        for (const [name, set] of Object.entries({
+          "setProperty()": style => style.setProperty("--a", input("fxsink")),
+          "a property": style => { style.color = input("red"); },
+          "cssText": style => { style.cssText = `--a: ${input("fxsink")}`; },
+        })) {
+          reports.length = 0;
+          const element = document.createElement("p");
+          set(element.style);
+          document.body.appendChild(element);
+          is(reports.map(({sink}) => sink).join(), "element.style", `${name}: one report`);
+          element.remove();
+        }
+
+        reports.length = 0;
+        const element = document.createElement("p");
+        element.style.color = input("red");
+        document.body.append(element);
+        is(reports.map(({sink}) => sink).join(), "element.style", "append() does not tell it again");
+        element.remove();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

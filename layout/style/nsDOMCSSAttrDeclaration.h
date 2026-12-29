@@ -43,6 +43,13 @@ class nsDOMCSSAttributeDeclaration final : public nsDOMCSSDeclaration {
 
   mozilla::css::Rule* GetParentRule() override { return nullptr; }
 
+  // Foxhound: these give the taint of the style attribute.
+  void GetCssText(nsACString& aCssText) override;
+  void GetPropertyValue(const NonCustomCSSPropertyId aPropId,
+                        nsACString& aValue) override;
+  void GetPropertyValue(const nsACString& aPropertyName,
+                        nsACString& aValue) override;
+
   nsINode* GetAssociatedNode() const override { return mElement; }
   nsINode* GetParentObject() const override { return mElement; }
 
@@ -84,6 +91,9 @@ class nsDOMCSSAttributeDeclaration final : public nsDOMCSSDeclaration {
   nsresult SetCSSDeclaration(
       Block* aDecl, mozilla::MutationClosureData* aClosureData) override;
   mozilla::dom::Document* DocToUpdate() final;
+
+  void AssignTaintOfProperty(const nsACString& aPropertyName,
+                             nsACString& aValue) const;
 
   RefPtr<Element> mElement;
 

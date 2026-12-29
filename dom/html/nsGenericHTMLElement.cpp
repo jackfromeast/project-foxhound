@@ -3486,6 +3486,7 @@ void nsGenericHTMLElement::SetInnerTextInternal(
     const nsAString& aValue, MutationEffectOnScript aMutationEffectOnScript) {
   RefPtr<nsINode> node = TextToNode(aValue, NodeInfo()->NodeInfoManager());
   ReplaceChildren(node, IgnoreErrors(), aMutationEffectOnScript);
+  ReportStyleTextSink(*this, aValue);
 }
 
 // https://html.spec.whatwg.org/#merge-with-the-next-text-node

@@ -61,6 +61,7 @@
 #include "nsNetUtil.h"
 #include "nsPresContext.h"
 #include "nsString.h"
+#include "nsTaintingUtils.h"
 #include "nsXULElement.h"
 #ifdef DEBUG
 #  include "nsRange.h"
@@ -1246,6 +1247,7 @@ void FragmentOrElement::SetTextContentInternal(
 
   aError = nsContentUtils::SetNodeTextContent(this, aTextContent, tryReuse,
                                               aMutationEffectOnScript);
+  ReportStyleTextSink(*this, aTextContent);
 }
 
 void FragmentOrElement::DestroyContent() {

@@ -6,11 +6,11 @@
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      const T = (value, source = "one") => String.tainted(value, source);
+      const T = (value, source = "window.name") => String.tainted(value, source);
 
       // The inputs of this test in a flow. The URL of a link also has the
       // source of its attribute.
-      const inputsOf = (flow, inputs = ["one", "two"]) =>
+      const inputsOf = (flow, inputs = ["window.name", "document.referrer"]) =>
         Array.from(flow, step => step.operation).filter(name => inputs.includes(name));
 
       // A string with the characters that come from an input between « and ».
@@ -79,6 +79,7 @@
         [START, u => { u.port = "00" + T("8") + "1/x"; }, "https://a.test:«8»1/p?q=«in»&z=1#h«ash»"],
         [START, u => { u.port = T("443"); }, "https://a.test/p?q=«in»&z=1#h«ash»"],
         [() => "https://" + T("[::1]") + "/" + T("p"), u => { u.port = T("81"); }, "https://«[::1]»:«81»/«p»"],
+        [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.port = "81"; }, "https://a.test:81/«p»"],
         [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.port = "82"; }, "https://a.test:82/«p»"],
         [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.port = ""; }, "https://a.test/«p»"],
         [() => "https://a.test:" + T("81") + "/" + T("p"), u => { u.host = "b.test:81"; }, "https://b.test:81/«p»"],
@@ -303,7 +304,7 @@
       add_task(function test_steps_of_a_rewritten_text() {
         // Each character has a range and a flow of its own.
         const byCharacter = text => Array.from(text, (_, i) => text.slice(i, i + 1)).join("");
-        const input = length => byCharacter(T("a".repeat(length))) + byCharacter(T("b".repeat(length), "two"));
+        const input = length => byCharacter(T("a".repeat(length))) + byCharacter(T("b".repeat(length), "document.referrer"));
         is(input(500).taint.length, 1000, "the input has a range for each character");
         const longest = Math.max(...Array.from(input(500).taint, ({flow}) => flow.length));
         const texts = {
@@ -313,7 +314,7 @@
         for (const [what, text] of Object.entries(texts)) {
           is(text.taint.length, 1, `${what} has one range`);
           const flow = text.taint[0]?.flow ?? [];
-          isDeeply([...new Set(inputsOf(flow))].sort(), ["one", "two"], `${what} has both inputs`);
+          isDeeply([...new Set(inputsOf(flow))].sort(), ["document.referrer", "window.name"], `${what} has both inputs`);
           ok(flow.length <= 2 * longest + 10, `${what} has ${flow.length} steps, a character of it had at most ${longest}`);
         }
       });
@@ -349,10 +350,10 @@
           const range = Array.from(str.taint).find(({begin, end}) => begin <= at && end >= at + text.length);
           return range ? inputsOf(range.flow).join() : "none";
         };
-        const u = new URL("https://a.test/" + T("keep", "one") + "/../" + T("keep", "two") + "?q=" + T("first", "one"));
-        u.searchParams.append("r", T("second", "two"));
-        u.hash = T("third", "one");
-        for (const [text, source] of [["keep", "two"], ["first", "one"], ["second", "two"], ["third", "one"]]) {
+        const u = new URL("https://a.test/" + T("keep", "window.name") + "/../" + T("keep", "document.referrer") + "?q=" + T("first", "window.name"));
+        u.searchParams.append("r", T("second", "document.referrer"));
+        u.hash = T("third", "window.name");
+        for (const [text, source] of [["keep", "document.referrer"], ["first", "window.name"], ["second", "document.referrer"], ["third", "window.name"]]) {
           is(sourceOf(u.href, text), source, `the input of ${text} in ${u.href}`);
         }
       });
@@ -416,6 +417,8 @@
         doc.head.append(base);
         const sourcesOf = str => Array.from(str.taint, ({flow}) => flow.filter(step => step.source).at(-1).operation);
         is([...new Set(sourcesOf(doc.baseURI))].join(), "document.baseURI", "the source of a base that the page wrote");
+        base.setAttribute("href", "https://a.test/" + T("dir") + "/");
+        is(marked(doc.baseURI), "https://a.test/«dir»/", "a base with an input");
         frame.remove();
       });
     </script>

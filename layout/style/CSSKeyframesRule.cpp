@@ -10,6 +10,7 @@
 #include "mozilla/dom/CSSKeyframesRuleBinding.h"
 #include "mozilla/dom/CSSRuleList.h"
 #include "nsCOMArray.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -280,13 +281,16 @@ void CSSKeyframesRule::SetName(const nsAString& aName) {
 }
 
 void CSSKeyframesRule::AppendRule(const nsAString& aRule) {
+  const NS_ConvertUTF16toUTF8 rule(aRule);
+  // Foxhound: a report runs code of the page, which can take the rule out.
+  ReportStyleSheetSink(rule, "CSSStyleSheet.insertRule");
+
   StyleSheet* sheet = GetStyleSheet();
   if (!sheet) {
     // We cannot parse the rule if we don't have a stylesheet.
     return;
   }
 
-  NS_ConvertUTF16toUTF8 rule(aRule);
   UpdateRule([this, sheet, &rule]() {
     bool parsedOk =
         Servo_KeyframesRule_AppendRule(mRawRule, sheet->RawContents(), &rule);

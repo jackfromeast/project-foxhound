@@ -1,0 +1,278 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that an attribute has the taint of the last text that was written, also when the texts are equal</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = (value, source = "location.hash") => String.tainted(value, source);
+
+      // The places of the inputs, with the source of each.
+      const inputs = str => Array.from(str.taint, ({begin, end, flow}) => {
+        const source = flow.find(({operation}) => ["location.hash", "location.search"].includes(operation));
+        return source && `${str.slice(begin, end)}@${begin}:${source.operation}`;
+      }).filter(Boolean).join();
+
+      const WAYS = {
+        "a property": ["title", (e, v) => { e.title = v; }],
+        "setAttribute": ["title", (e, v) => e.setAttribute("title", v)],
+        "an attribute that is an atom": ["id", (e, v) => { e.id = v; }],
+        "a list of classes": ["class", (e, v) => { e.className = v; }],
+        "an event handler": ["onclick", (e, v) => e.setAttribute("onclick", v)],
+        "an attribute node": ["title", (e, v) => {
+          const node = document.createAttribute("title");
+          node.value = v;
+          e.setAttributeNode(node);
+        }],
+        "setAttributeNS": ["title", (e, v) => e.setAttributeNS(null, "title", v)],
+      };
+
+      add_task(async function test_equal_texts() {
+        for (const [way, [name, write]] of Object.entries(WAYS)) {
+          for (const [what, before, after, expected] of [
+            ["an input after none", () => "abc", () => "a" + T("bc"), "bc@1:location.hash"],
+            ["none after an input", () => "a" + T("bc"), () => "abc", ""],
+            ["an input at another place", () => T("a") + "bc", () => "a" + T("bc"), "bc@1:location.hash"],
+            ["another input", () => T("abc"), () => T("abc", "location.search"), "abc@0:location.search"],
+            ["the same input", () => T("abc"), () => T("abc"), "abc@0:location.hash"],
+          ]) {
+            const element = document.createElement("p");
+            write(element, before());
+            write(element, after());
+            is(element.getAttribute(name), "abc", `the text, ${way}`);
+            is(inputs(element.getAttribute(name)), expected, `${way}: ${what}`);
+          }
+        }
+      });
+
+      // Values that are kept parsed, with a text that is too long for an atom. A
+      // clone shares the parsed value.
+      const PARSED = [
+        ["p", "style", "width: 100px; height: 1px"],
+        ["p", "tabindex", "1 and some more"],
+        ["p", "exportparts", "one: two, three: four"],
+        ["img", "width", "100 and some more"],
+        ["td", "width", "100 and some more"],
+        ["td", "colspan", "2 and some more"],
+        ["td", "bgcolor", "#112233445566"],
+        ["input", "maxlength", "9 and some more"],
+        ["svg:path", "d", "M 0 0 L 10 10 L 0 10 Z"],
+        ["svg:polygon", "points", "0,0 10,10 0,10"],
+        ["svg:g", "transform", "translate(10, 10)"],
+        ["svg:svg", "viewBox", "0 0 1000 1000"],
+        ["svg:svg", "preserveAspectRatio", "xMidYMid slice"],
+        ["svg:rect", "width", "100.0000000px"],
+        ["svg:text", "x", "10 20 30 40 50 60"],
+      ];
+
+      add_task(async function test_parsed_values() {
+        for (const [tag, name, text] of PARSED) {
+          const [head, tail] = [text.slice(0, -4), text.slice(-4)];
+          const expected = `${tail}@${head.length}:location.hash`;
+          const make = value => {
+            const element = tag.startsWith("svg:") ?
+              document.createElementNS("http://www.w3.org/2000/svg", tag.slice(4)) : document.createElement(tag);
+            element.setAttribute(name, value);
+            return element;
+          };
+          const read = element => inputs(element.getAttribute(name));
+
+          const marked = make(head + T(tail));
+          const clone = marked.cloneNode();
+          marked.setAttribute(name, text);
+          is(read(marked), "", `<${tag} ${name}>: none after an input`);
+          is(read(clone), expected, `<${tag} ${name}>: the clone has its own`);
+
+          const plain = make(text);
+          const plainClone = plain.cloneNode();
+          plain.setAttribute(name, head + T(tail));
+          is(read(plain), expected, `<${tag} ${name}>: an input after none`);
+          is(read(plainClone), "", `<${tag} ${name}>: the clone has none`);
+
+          const moved = make(T(head) + tail);
+          moved.setAttribute(name, head + T(tail));
+          is(read(moved), expected, `<${tag} ${name}>: an input at another place`);
+        }
+      });
+
+      add_task(async function test_long_input() {
+        const text = "x".repeat(20000);
+        const element = document.createElement("p");
+        element.title = text;
+        element.title = T(text);
+        is(element.title.taint[0]?.flow.some(({operation}) => operation == "location.hash"), true, "a long input after none");
+      });
+
+      // The parts of a link and the address of the page's base are kept, and made
+      // of the attribute anew.
+      add_task(async function test_addresses_made_of_an_attribute() {
+        for (const name of ["a", "area"]) {
+          const link = document.createElement(name);
+          link.href = "https://a.test/pq";
+          is(link.pathname, "/pq", "the path");
+          link.href = "https://a.test/p" + T("q");
+          is(inputs(link.pathname), "q@2:location.hash", `<${name}>: an input after none`);
+          link.href = "https://a.test/pq";
+          is(inputs(link.pathname), "", `<${name}>: none after an input`);
+        }
+      });
+
+      // A link outside of the document keeps its address when the base changes,
+      // and the input must not show the page another one.
+      add_task(async function test_link_that_keeps_its_address() {
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        const doc = frame.contentDocument;
+        const base = doc.head.appendChild(doc.createElement("base"));
+        for (const name of ["a", "area"]) {
+          for (const query of ["q", T("q")]) {
+            base.href = "https://a.test/one/";
+            const link = doc.createElement(name);
+            link.setAttribute("href", "x?q");
+            is(link.host, "a.test", "the host");
+            base.href = "https://b.test/two/";
+            link.setAttribute("href", "x?" + query);
+            const what = `<${name}>, ${query.taint.length ? "an" : "no"} input`;
+            is(link.host + link.pathname, "a.test/one/x", `the address that is kept, ${what}`);
+            link.search = "?z";
+            is(link.getAttribute("href"), "https://a.test/one/x?z", `the text that is made of it, ${what}`);
+          }
+        }
+        frame.remove();
+      });
+
+      // Its address was parsed with the old base. To parse it again would change
+      // the state of the link.
+      add_task(async function test_relative_link_of_an_equal_base() {
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        const doc = frame.contentDocument;
+        const base = doc.createElement("base");
+        base.setAttribute("href", "https://a.test/dir/");
+        doc.head.append(base);
+        const [before, after] = [0, 1].map(() => Object.assign(doc.createElement("a"), {href: "x"}));
+        is(before.pathname, "/dir/x", "the path of a relative link");
+        base.setAttribute("href", "https://a.test/" + T("dir") + "/");
+        is(inputs(after.pathname), "dir@1:location.hash", "a link that is read after the write");
+        todo_is(inputs(before.pathname), "dir@1:location.hash", "a link that was read before the write");
+        frame.remove();
+      });
+
+      // Until all that a write brings has come, and then a while for what must not.
+      async function waitFor(what, condition) {
+        for (let i = 0; i < 1200 && !condition(); i++) {
+          await new Promise(resolve => { setTimeout(resolve, 50); });
+        }
+        ok(condition(), `${what} has come`);
+        await new Promise(resolve => { setTimeout(resolve, 400); });
+      }
+
+      // How many loads and requests there are after each of three writes of the same
+      // text. A frame has one load before them, and an object fails once before.
+      const [NONE, ONE, EACH, ONE_AND_EACH] = [[0, 0, 0], [1, 1, 1], [1, 2, 3], [2, 3, 4]];
+
+      // Elements that act on a write: the loads and the requests, the attribute that
+      // is written, those that the element has before, its parent, and what is
+      // around the address.
+      const ACTING = {
+        "a stylesheet": [ONE, ONE, "link", "href", {rel: "stylesheet"}],
+        "a preload": [ONE, ONE, "link", "href", {rel: "preload", as: "fetch"}],
+        "a script": [ONE, ONE, "script", "src", {}, "p", ["missing.js?", ""]],
+        "a frame": [ONE_AND_EACH, EACH, "iframe", "src", {}],
+        "a frame with its text": [ONE_AND_EACH, NONE, "iframe", "srcdoc", {}],
+        "an embed": [EACH, EACH, "embed", "src", {type: "text/html"}],
+        "an object": [ONE_AND_EACH, EACH, "object", "data", {type: "text/html"}],
+        "an image": [EACH, EACH, "img", "src", {}],
+        "an image with sizes": [ONE, ONE, "img", "srcset", {}],
+        "an image button": [ONE, ONE, "input", "src", {type: "image"}],
+        "a video": [EACH, EACH, "video", "src", {}],
+        "a poster": [NONE, ONE, "video", "poster", {}],
+        "a track": [NONE, NONE, "track", "src", {default: ""}],
+        "a source": [ONE, ONE, "source", "src", {}, "video"],
+        "a refresh": [NONE, NONE, "meta", "content", {"http-equiv": "refresh"}, "p", ["99999;url=", ""]],
+        "a field": [NONE, NONE, "input", "value", {}],
+        "a link": [NONE, NONE, "a", "href", {}],
+        "a handler": [NONE, NONE, "p", "onclick", {}],
+        "a style": [NONE, ONE, "p", "style", {}, "p", ["background: url(", ")"]],
+        "a custom element": [NONE, NONE, "equal-attributes", "title", {}],
+      };
+      const EVENTS = ["load", "error", "loadstart", "emptied", "abort", "input", "change", "beforeunload", "securitypolicyviolation"];
+
+      // What the page sees of an element whose attribute gets the texts one after
+      // the other: events, records of an observer, calls of a custom element, and
+      // requests.
+      async function whatIsSeen([loads, requests, tag, attribute, attributes, parent, [before, after] = ["", ""]], address, texts) {
+        const loadsOf = () => seen.filter(what => what == "load" || what == "error").length;
+        const requestsOf = () => performance.getEntriesByType("resource").filter(({name}) => name.includes(address)).length;
+        const seen = [];
+        const element = document.createElement(tag);
+        element.onSeen = change => seen.push(`call ${change}`);
+        for (const [name, value] of Object.entries(attributes)) {
+          element.setAttribute(name, value);
+        }
+        for (const event of EVENTS) {
+          element.addEventListener(event, () => seen.push(event));
+        }
+        new MutationObserver(records => {
+          for (const {attributeName, oldValue} of records) {
+            seen.push(`record ${attributeName} ${oldValue}`);
+          }
+        }).observe(element, {attributes: true, attributeOldValue: true});
+        const host = parent ? document.body.appendChild(document.createElement(parent)) : document.body;
+        host.append(element);
+        for (const [i, text] of texts.entries()) {
+          element.setAttribute(attribute, before + text + after);
+          await waitFor(`<${tag} ${attribute}>, what write ${i + 1} brings`,
+                        () => loadsOf() >= loads[i] && requestsOf() >= requests[i]);
+        }
+        const inputsAtTheEnd = inputs(element.getAttribute(attribute));
+        (parent ? host : element).remove();
+        return [`${requestsOf()} requests, ${seen.join(", ")}`.replaceAll(address, "ADDRESS"), inputsAtTheEnd];
+      }
+
+      add_task(async function test_what_the_page_sees() {
+        SimpleTest.requestFlakyTimeout("Counts what does not happen.");
+        customElements.define("equal-attributes", class extends HTMLElement {
+          static observedAttributes = ["title"];
+          attributeChangedCallback(...change) {
+            this.onSeen(change.slice(0, 3).join());
+          }
+        });
+        performance.setResourceTimingBufferSize(1000);
+        await Promise.all(Object.entries(ACTING).map(async ([what, acting], i) => {
+          const [plain, other] = ["plain", "other"].map(name => `frame.html?${name}-${i}-`);
+          const [[control], [seen, last]] = await Promise.all([
+            whatIsSeen(acting, plain, [plain, plain, plain]),
+            whatIsSeen(acting, other, [other, T(other), other]),
+          ]);
+          is(seen, control, `${what}: the page sees the same with an input and without`);
+          is(last, "", `${what}: the last text has no input`);
+        }));
+      });
+
+      // A base that the policy of the page forbids is reported at each change of
+      // it. The taint is no change.
+      add_task(async function test_forbidden_base() {
+        const frame = document.createElement("iframe");
+        frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="base-uri 'none'">`;
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.append(frame);
+        await loaded;
+        const doc = frame.contentDocument;
+        let reports = 0;
+        doc.addEventListener("securitypolicyviolation", () => { reports++; });
+        const base = doc.createElement("base");
+        base.setAttribute("href", "https://a.test/dir/");
+        doc.head.append(base);
+        base.setAttribute("href", "https://a.test/" + T("dir") + "/");
+        await waitFor("the report of a base", () => reports);
+        is(reports, 1, "the reports of a base that is forbidden");
+        is(inputs(doc.baseURI), "", "a base that is forbidden");
+        frame.remove();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -28,6 +28,10 @@ class HTMLSharedElement final : public nsGenericHTMLElement {
 
   void UnbindFromTree(UnbindContext&) override;
 
+  // Foxhound: a <base> whose address has the same text with another taint gives
+  // it to the base URI of the document.
+  void RefreshTaintOfBase();
+
   nsresult Clone(dom::NodeInfo*, nsINode** aResult) const override;
 
   // WebIDL API

@@ -89,6 +89,9 @@ class Link : public nsISupports {
   void ResetLinkState(bool aNotify) {
     ResetLinkState(aNotify, ElementHasHref());
   }
+  // Foxhound: parses the URL again, whose attribute has the same text with
+  // another taint. The URL and the state of the link stay.
+  void RefreshTaintOfURI();
   void BindToTree(const BindContext&);
   void UnbindFromTree() { ResetLinkState(false); }
 

@@ -111,6 +111,10 @@
         frame.contentWindow.location.reload();
         await loaded;
         is(marked(bodyOf(frame).textContent), "a«in»", "after a reload");
+        loaded = loadOf(frame);
+        frame.srcdoc = "ain";
+        await loaded;
+        is(marked(bodyOf(frame).textContent), "ain", "after an equal text without an input");
       });
     </script>
   </head>

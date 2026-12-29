@@ -1,0 +1,127 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check the marks of the classes in a list</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A list of classes holds atoms, which have no marks. Each class has those
+      // that it has in the text of the attribute, also when the list changes.
+
+      const input = text => String.tainted(text, "location.hash");
+
+      // The text with the characters that come from an input between < and >.
+      function marked(text) {
+        const ranges = text.taint.filter(({flow}) => flow.some(({operation}) => operation === "location.hash"));
+        return ranges.reduceRight((told, {begin, end}) =>
+          `${told.slice(0, begin)}<${told.slice(begin, end)}>${told.slice(end)}`, Array.from(text).join(""));
+      }
+
+      function elementWith(className) {
+        const element = document.createElement("p");
+        element.className = className;
+        return element;
+      }
+
+      add_task(async function test_each_class() {
+        for (const [className, expected] of [
+          [`own ${input("one")} more`, "own|<one>|more"],
+          [`\t own  ${input("one")}\n${input("two")} `, "own|<one>|<two>"],
+          [`own-${input("part")}-end more`, "own-<part>-end|more"],
+          [input("one two"), "<one>|<two>"],
+          [input("single"), "<single>"],
+          [`own ${input("one")} own ${input("one")}`, "own|<one>"],
+          [`both ${input("both")} last`, "both|last"],
+          [`own more`, "own|more"],
+          [`a-long-name-of-the-page ${input("one")}-and-a-long-tail`, "a-long-name-of-the-page|<one>-and-a-long-tail"],
+        ]) {
+          const {classList} = elementWith(className);
+          is(Array.from(classList, marked).join("|"), expected, `each class of ${JSON.stringify(className)}`);
+          is(Array.from({length: classList.length}, (_, i) => marked(classList[i])).join("|"), expected, "by index");
+          is(Array.from({length: classList.length}, (_, i) => marked(classList.item(i))).join("|"), expected, "by item()");
+          const each = [];
+          classList.forEach(name => each.push(marked(name)));
+          is(each.join("|"), expected, "by forEach()");
+        }
+        is(elementWith("own").classList.item(1), null, "no class");
+        is(elementWith(" ").classList.length, 0, "no class in an empty text");
+      });
+
+      add_task(async function test_changes_of_the_list() {
+        const CHANGES = {
+          "add": [list => list.add("new", "last"), "own <one> more new last"],
+          "add an input": [list => list.add(input("two")), "own <one> more <two>"],
+          "add a class that is there": [list => list.add("more", input("own")), "own <one> more"],
+          "remove one before the input": [list => list.remove("own"), "<one> more"],
+          "remove one behind it": [list => list.remove("more"), "own <one>"],
+          "remove the input": [list => list.remove("one"), "own more"],
+          "remove what is not there": [list => list.remove("none"), "own <one> more"],
+          "replace": [list => list.replace("own", "new"), "new <one> more"],
+          "replace by an input": [list => list.replace("more", input("two")), "own <one> <two>"],
+          "replace the input": [list => list.replace("one", "new"), "own new more"],
+          "toggle on": [list => list.toggle("new"), "own <one> more new"],
+          "toggle an input on": [list => list.toggle(input("two")), "own <one> more <two>"],
+          "toggle off": [list => list.toggle("own"), "<one> more"],
+        };
+        for (const [name, [change, expected]] of Object.entries(CHANGES)) {
+          for (const spaces of [" ", "\t  "]) {
+            const element = elementWith(["own", input("one"), "more"].join(spaces));
+            change(element.classList);
+            // Without a change the attribute keeps its text.
+            is(marked(element.className).replace(/\s+/g, " "), expected, name);
+          }
+        }
+        const element = elementWith(input("one"));
+        element.classList.add("a");
+        element.classList.remove("a");
+        element.classList.toggle("b");
+        element.classList.replace("b", "c");
+        is(marked(element.className), "<one> c", "several changes");
+      });
+
+      // The text of an answer has marks too. Its classes are the most of what pages
+      // ask and change, so they go the way of plain ones.
+      add_task(async function test_an_answer_of_the_server() {
+        const answer = text => String.tainted(text, "fetch.text()");
+        const make = html => {
+          const div = document.createElement("div");
+          div.innerHTML = html;
+          return div.firstChild;
+        };
+        const marksOf = text => text.taint.filter(({flow}) => flow.some(({operation}) => operation === "fetch.text()")).length;
+        const plain = make(answer("<p class='own more'>1</p>"));
+        is(marksOf(plain.className), 1, "the attribute keeps its mark");
+        is(Array.from(plain.classList, marksOf).join(), "0,0", "a class of the list has none");
+        plain.classList.add(answer("new"));
+        is(plain.className, "own more new", "a change");
+        is(Array.from(plain.classList, marksOf).join(), "0,0,0", "and its classes");
+
+        const mixed = make(answer("<p class='own ") + input("one") + answer(" more'>1</p>"));
+        is(Array.from(mixed.classList, marked).join("|"), "own|<one>|more", "an input within an answer");
+        is(Array.from(mixed.classList, marksOf).join(), "0,0,0", "has the mark of the input alone");
+        mixed.classList.add("last");
+        mixed.classList.remove("own");
+        is(marked(mixed.className), "<one> more last", "and after two changes");
+      });
+
+      add_task(async function test_other_lists() {
+        const link = document.createElement("a");
+        link.setAttribute("rel", `noopener ${input("one")}`);
+        is(Array.from(link.relList, marked).join("|"), "noopener|<one>", "relList");
+        link.relList.add("nofollow");
+        is(marked(link.rel), "noopener <one> nofollow", "relList.add()");
+      });
+
+      // The text is gone through once for a change of the list.
+      add_task(async function test_a_long_list() {
+        const names = Array.from({length: 20000}, (_, i) => `c${i}`);
+        const element = elementWith(`${names.join(" ")} ${input("one")}`);
+        element.classList.add("last");
+        is(element.classList.length, 20002, "all classes");
+        is(marked(element.className.slice(-9)), " <one> last", "the marks at the end");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

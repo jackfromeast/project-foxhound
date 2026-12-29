@@ -8,41 +8,43 @@
  */
 
 #include "nsTaintingUtils.h"
-#include "mozilla/dom/ScriptSettings.h"
 
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
-#include "jsfriendapi.h"
-#include "js/friend/TaintCanary.h"
-#include "js/StructuredClone.h"
-#include "mozilla/dom/ToJSValue.h"
+
 #include "XPathGenerator.h"
-#include "nsContentUtils.h"
-#include "nsString.h"
-#include "nsReadableUtils.h"
-#include "mozilla/Logging.h"
-#include "mozilla/StaticPrefs_tainting.h"
-#include "mozilla/dom/CharacterDataBuffer.h"
-#include "mozilla/dom/FormData.h"
-#include "mozilla/dom/URLSearchParams.h"
-#include "nsGkAtoms.h"
+#include "js/StructuredClone.h"
+#include "js/friend/TaintCanary.h"
+#include "jsfriendapi.h"
 #include "mozilla/ClearOnShutdown.h"
-#include "mozilla/StaticPtr.h"
-#include "mozilla/dom/Document.h"
-#include "mozilla/dom/ShadowRoot.h"
+#include "mozilla/Logging.h"
 #include "mozilla/Preferences.h"
 #include "mozilla/Services.h"
 #include "mozilla/StaticMutex.h"
+#include "mozilla/StaticPrefs_tainting.h"
+#include "mozilla/StaticPtr.h"
+#include "mozilla/dom/CharacterDataBuffer.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/dom/FormData.h"
+#include "mozilla/dom/HTMLTemplateElement.h"
+#include "mozilla/dom/ScriptSettings.h"
+#include "mozilla/dom/ShadowRoot.h"
+#include "mozilla/dom/ToJSValue.h"
+#include "mozilla/dom/URLSearchParams.h"
+#include "nsContentUtils.h"
+#include "nsGkAtoms.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIObserverService.h"
 #include "nsNetUtil.h"
+#include "nsReadableUtils.h"
+#include "nsString.h"
 #include "nsThreadUtils.h"
 #include "xpcpublic.h"
-#include <string>
-#include <unordered_set>
 
 // Foxtrot coverage, defined in js/src/jsapi.cpp.
 JS_PUBLIC_API void JS_NoteSinkCoverage(JSContext* cx, const char* sink,
@@ -124,19 +126,30 @@ constexpr TaintPref kSourcePrefs[] = {
 };
 
 constexpr TaintPref kSinkPrefs[] = {
-    {"BroadcastChannel.postMessage", StaticPrefs::tainting_sink_BroadcastChannel_postMessage},
+    {"BroadcastChannel.postMessage",
+     StaticPrefs::tainting_sink_BroadcastChannel_postMessage},
+    {"CSSStyleSheet.insertRule",
+     StaticPrefs::tainting_sink_CSSStyleSheet_insertRule},
+    {"CSSStyleSheet.replace", StaticPrefs::tainting_sink_CSSStyleSheet_replace},
     {"EventSource", StaticPrefs::tainting_sink_EventSource},
     {"Function.ctor", StaticPrefs::tainting_sink_Function_ctor},
-    {"MessagePort.postMessage", StaticPrefs::tainting_sink_MessagePort_postMessage},
-    {"Range.createContextualFragment(fragment)", StaticPrefs::tainting_sink_Range_createContextualFragment_fragment},
+    {"MessagePort.postMessage",
+     StaticPrefs::tainting_sink_MessagePort_postMessage},
+    {"Range.createContextualFragment(fragment)",
+     StaticPrefs::tainting_sink_Range_createContextualFragment_fragment},
     {"WebSocket", StaticPrefs::tainting_sink_WebSocket},
     {"WebSocket.send", StaticPrefs::tainting_sink_WebSocket_send},
-    {"XMLHttpRequest.open(password)", StaticPrefs::tainting_sink_XMLHttpRequest_open_password},
-    {"XMLHttpRequest.open(url)", StaticPrefs::tainting_sink_XMLHttpRequest_open_url},
-    {"XMLHttpRequest.open(username)", StaticPrefs::tainting_sink_XMLHttpRequest_open_username},
+    {"XMLHttpRequest.open(password)",
+     StaticPrefs::tainting_sink_XMLHttpRequest_open_password},
+    {"XMLHttpRequest.open(url)",
+     StaticPrefs::tainting_sink_XMLHttpRequest_open_url},
+    {"XMLHttpRequest.open(username)",
+     StaticPrefs::tainting_sink_XMLHttpRequest_open_username},
     {"XMLHttpRequest.send", StaticPrefs::tainting_sink_XMLHttpRequest_send},
-    {"XMLHttpRequest.setRequestHeader(name)", StaticPrefs::tainting_sink_XMLHttpRequest_setRequestHeader_name},
-    {"XMLHttpRequest.setRequestHeader(value)", StaticPrefs::tainting_sink_XMLHttpRequest_setRequestHeader_value},
+    {"XMLHttpRequest.setRequestHeader(name)",
+     StaticPrefs::tainting_sink_XMLHttpRequest_setRequestHeader_name},
+    {"XMLHttpRequest.setRequestHeader(value)",
+     StaticPrefs::tainting_sink_XMLHttpRequest_setRequestHeader_value},
     {"a.href", StaticPrefs::tainting_sink_a_href},
     {"area.href", StaticPrefs::tainting_sink_area_href},
     {"button.formAction", StaticPrefs::tainting_sink_button_formAction},
@@ -150,10 +163,12 @@ constexpr TaintPref kSinkPrefs[] = {
     {"element.insertBefore", StaticPrefs::tainting_sink_element_insertBefore},
     {"element.prepend", StaticPrefs::tainting_sink_element_prepend},
     {"element.replaceChild", StaticPrefs::tainting_sink_element_replaceChild},
-    {"element.replaceChildren", StaticPrefs::tainting_sink_element_replaceChildren},
+    {"element.replaceChildren",
+     StaticPrefs::tainting_sink_element_replaceChildren},
     {"element.replaceWith", StaticPrefs::tainting_sink_element_replaceWith},
     {"element.setAttribute", StaticPrefs::tainting_sink_element_setAttribute},
-    {"element.setAttribute(name)", StaticPrefs::tainting_sink_element_setAttribute_name},
+    {"element.setAttribute(name)",
+     StaticPrefs::tainting_sink_element_setAttribute_name},
     {"element.style", StaticPrefs::tainting_sink_element_style},
     {"embed.src", StaticPrefs::tainting_sink_embed_src},
     {"eval", StaticPrefs::tainting_sink_eval},
@@ -171,8 +186,10 @@ constexpr TaintPref kSinkPrefs[] = {
     {"innerHTML", StaticPrefs::tainting_sink_innerHTML},
     {"insertAdjacentHTML", StaticPrefs::tainting_sink_insertAdjacentHTML},
     {"insertAdjacentText", StaticPrefs::tainting_sink_insertAdjacentText},
+    {"link.href", StaticPrefs::tainting_sink_link_href},
     {"localStorage.setItem", StaticPrefs::tainting_sink_localStorage_setItem},
-    {"localStorage.setItem(key)", StaticPrefs::tainting_sink_localStorage_setItem_key},
+    {"localStorage.setItem(key)",
+     StaticPrefs::tainting_sink_localStorage_setItem_key},
     {"location.assign", StaticPrefs::tainting_sink_location_assign},
     {"location.hash", StaticPrefs::tainting_sink_location_hash},
     {"location.host", StaticPrefs::tainting_sink_location_host},
@@ -184,20 +201,25 @@ constexpr TaintPref kSinkPrefs[] = {
     {"location.search", StaticPrefs::tainting_sink_location_search},
     {"media.src", StaticPrefs::tainting_sink_media_src},
     {"navigation.navigate", StaticPrefs::tainting_sink_navigation_navigate},
-    {"navigator.sendBeacon(body)", StaticPrefs::tainting_sink_navigator_sendBeacon_body},
-    {"navigator.sendBeacon(url)", StaticPrefs::tainting_sink_navigator_sendBeacon_url},
+    {"navigator.sendBeacon(body)",
+     StaticPrefs::tainting_sink_navigator_sendBeacon_body},
+    {"navigator.sendBeacon(url)",
+     StaticPrefs::tainting_sink_navigator_sendBeacon_url},
     {"object.data", StaticPrefs::tainting_sink_object_data},
     {"outerHTML", StaticPrefs::tainting_sink_outerHTML},
     {"script.innerHTML", StaticPrefs::tainting_sink_script_innerHTML},
     {"script.src", StaticPrefs::tainting_sink_script_src},
     {"script.text", StaticPrefs::tainting_sink_script_text},
     {"script.textContent", StaticPrefs::tainting_sink_script_textContent},
-    {"sessionStorage.setItem", StaticPrefs::tainting_sink_sessionStorage_setItem},
-    {"sessionStorage.setItem(key)", StaticPrefs::tainting_sink_sessionStorage_setItem_key},
+    {"sessionStorage.setItem",
+     StaticPrefs::tainting_sink_sessionStorage_setItem},
+    {"sessionStorage.setItem(key)",
+     StaticPrefs::tainting_sink_sessionStorage_setItem_key},
     {"setInterval", StaticPrefs::tainting_sink_setInterval},
     {"setTimeout", StaticPrefs::tainting_sink_setTimeout},
     {"source.src", StaticPrefs::tainting_sink_source_src},
     {"source.srcset", StaticPrefs::tainting_sink_source_srcset},
+    {"style.textContent", StaticPrefs::tainting_sink_style_textContent},
     {"track.src", StaticPrefs::tainting_sink_track_src},
     {"window.open", StaticPrefs::tainting_sink_window_open},
     {"window.postMessage", StaticPrefs::tainting_sink_window_postMessage},
@@ -948,22 +970,37 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
 
 // Sinks that report an attribute value of the node while it is set.
 constexpr std::string_view kAttributeSinks[] = {
-    "a.href",       "area.href",   "element.style", "embed.src",
-    "eventHandler", "form.action", "iframe.src",    "iframe.srcdoc",
-    "button.formAction",
-    "img.src",      "img.srcset",  "media.src",     "object.data",
-    "script.src",   "source.src",  "source.srcset", "track.src"};
+    "a.href",     "area.href",     "element.style",
+    "embed.src",  "eventHandler",  "form.action",
+    "iframe.src", "iframe.srcdoc", "button.formAction",
+    "img.src",    "img.srcset",    "link.href",
+    "media.src",  "object.data",   "script.src",
+    "source.src", "source.srcset", "track.src"};
+
+static bool HasRunOrLoadAttributeTaint(const Element& aElement,
+                                       const nsAString& aExcept);
 
 // The element's other attributes were not reported, so it is only marked
-// when none of them carries run-or-load taint.
-static void MarkAttributeSinkReported(const char* name, nsINode* node) {
+// when none of them carries run-or-load taint. The one of the sink has its old
+// value still.
+static void MarkAttributeSinkReported(const char* name, nsINode* node,
+                                      const nsAString& attr) {
   const Element* element = Element::FromNodeOrNull(node);
   if (element && isSinkActive(name) &&
       std::find(std::begin(kAttributeSinks), std::end(kAttributeSinks),
                 std::string_view(name)) != std::end(kAttributeSinks) &&
-      !HasRunOrLoadAttributeTaint(*element)) {
+      !HasRunOrLoadAttributeTaint(*element, attr)) {
     MarkTaintReported(*node);
   }
+}
+
+// The attribute of a sink such as "button.formAction".
+static nsString AttributeOfSink(const char* name) {
+  const std::string_view sink(name);
+  nsString attr;
+  CopyASCIItoUTF16(mozilla::Span(sink.substr(sink.find('.') + 1)), attr);
+  nsContentUtils::ASCIIToLower(attr);
+  return attr;
 }
 
 // Describes the element, an XPath, only once a report can go out.
@@ -984,6 +1021,8 @@ static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
     return rv;
   }
 
+  // The report runs code of the page.
+  const nsCOMPtr<nsINode> holdNode = node;
   nsAutoString elementDesc;
   if (node) {
     DescribeElement(node, elementDesc);
@@ -991,7 +1030,7 @@ static nsresult ReportTaintSinkAtNode(const nsAString& str, const char* name,
 
   rv = DispatchSinkString(cx, str, name, &elementDesc, aReported);
   if (*aReported) {
-    MarkAttributeSinkReported(name, node);
+    MarkAttributeSinkReported(name, node, AttributeOfSink(name));
   }
   return rv;
 }
@@ -1025,13 +1064,14 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
     return rv;
   }
 
+  const nsCOMPtr<nsINode> holdElement = element;
   nsTArray<nsString> args;
   DescribeElement(element, *args.AppendElement());
   args.AppendElement(attr);
 
   rv = DispatchSinkString(cx, str, name, &args, reported);
   if (*reported) {
-    MarkAttributeSinkReported(name, element);
+    MarkAttributeSinkReported(name, element, attr);
   }
   return rv;
 }
@@ -1105,7 +1145,8 @@ void ReportTaintAttributeWrite(Element& aElement, const nsAString& aName,
 
 // Whether a text holds an attacker's input, or a canary token that the fallback
 // reports.
-static bool IsInputForSink(const nsAString& str) {
+template <typename CharT>
+static bool IsInputForSink(const nsTSubstring<CharT>& str) {
   return (str.isTainted() && CollectAttackerSourceMask(str.Taint()) != 0u) ||
          MayHoldCanary(mozilla::Span(str.BeginReading(), str.Length()));
 }
@@ -1317,9 +1358,8 @@ static bool IsRunOrLoadAttribute(const Element& aElement, const nsAtom* aName) {
          (aElement.IsSVGElement() && IsOneOf(aName, kSVGAnimationAttributes));
 }
 
-// Atoms keep their taint in the nsAttrValue. Strings, and parsed values that
-// kept the string they were parsed from, keep it in their StringBuffer. A
-// style set through CSSOM has neither and is not serialized.
+// Atoms and parsed values keep their taint in the nsAttrValue, strings in their
+// StringBuffer. A style set through CSSOM has neither and is not serialized.
 static bool IsAttrValueTainted(const nsAttrValue& aValue) {
   if (HasSinkTaint(aValue.GetAtomTaint())) {
     return true;
@@ -1349,22 +1389,40 @@ static bool AttrValueMayHoldCanary(const nsAttrValue& aValue) {
   return false;
 }
 
-bool HasRunOrLoadAttributeTaint(const Element& aElement) {
+static bool HasRunOrLoadAttributeTaint(const Element& aElement,
+                                       const nsAString& aExcept) {
   for (uint32_t i = 0, count = aElement.GetAttrCount(); i < count; ++i) {
     BorrowedAttrInfo attr = aElement.GetAttrInfoAt(i);
-    if (IsRunOrLoadAttribute(aElement, attr.mName->LocalName()) &&
-        (IsAttrValueTainted(*attr.mValue) ||
-         AttrValueMayHoldCanary(*attr.mValue))) {
+    // Nearly every value is plain, and this runs at each insertion.
+    if ((IsAttrValueTainted(*attr.mValue) ||
+         AttrValueMayHoldCanary(*attr.mValue)) &&
+        IsRunOrLoadAttribute(aElement, attr.mName->LocalName()) &&
+        !(attr.mName->NamespaceEquals(kNameSpaceID_None) &&
+          attr.mName->LocalName()->Equals(aExcept))) {
       return true;
     }
   }
   return false;
 }
 
+bool HasRunOrLoadAttributeTaint(const Element& aElement) {
+  return HasRunOrLoadAttributeTaint(aElement, EmptyString());
+}
+
 static bool IsScriptOrStyle(const nsINode* aNode) {
   return aNode &&
          (aNode->IsAnyOfHTMLElements(nsGkAtoms::script, nsGkAtoms::style) ||
           aNode->IsAnyOfSVGElements(nsGkAtoms::script, nsGkAtoms::style));
+}
+
+static bool HoldsTaintInText(const nsINode& aNode) {
+  const CharacterDataBuffer* text = aNode.AsContent()->GetCharacterDataBuffer();
+  if (text->isTainted() && HasSinkTaint(text->Taint())) {
+    return true;
+  }
+  return text->Is2b()
+             ? MayHoldCanary(mozilla::Span(text->Get2b(), text->GetLength()))
+             : MayHoldCanary(mozilla::Span(text->Get1b(), text->GetLength()));
 }
 
 // Whether aNode itself holds tainted data, or a canary token the canary
@@ -1374,16 +1432,45 @@ static bool HoldsRunOrLoadTaint(const nsINode& aNode) {
   if (const Element* element = Element::FromNode(aNode)) {
     return HasRunOrLoadAttributeTaint(*element);
   }
-  if (!aNode.IsText() || !IsScriptOrStyle(aNode.GetParentNode())) {
+  return aNode.IsText() && IsScriptOrStyle(aNode.GetParentNode()) &&
+         HoldsTaintInText(aNode);
+}
+
+// AttrValueMayHoldCanary also for a value that is kept as a list, such as a
+// class. It writes the value, so it is for markup that has something to tell.
+static bool WrittenAttrValueMayHoldCanary(const nsAttrValue& aValue) {
+  if (!CanaryFallbackActive()) {
     return false;
   }
-  const CharacterDataBuffer* text = aNode.AsContent()->GetCharacterDataBuffer();
-  if (text->isTainted() && HasSinkTaint(text->Taint())) {
-    return true;
+  nsAutoString value;
+  aValue.ToString(value);
+  return MayHoldCanary(mozilla::Span(value.BeginReading(), value.Length()));
+}
+
+bool HoldsUnreportedTaint(nsINode& aRoot) {
+  for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
+    const bool isReported = IsTaintReported(*node);
+    if (const Element* element = Element::FromNode(node)) {
+      for (uint32_t i = 0, count = element->GetAttrCount(); i < count; ++i) {
+        const BorrowedAttrInfo attr = element->GetAttrInfoAt(i);
+        if ((IsAttrValueTainted(*attr.mValue) ||
+             WrittenAttrValueMayHoldCanary(*attr.mValue)) &&
+            !(isReported &&
+              IsRunOrLoadAttribute(*element, attr.mName->LocalName()))) {
+          return true;
+        }
+      }
+      // The markup shows what a template holds.
+      if (auto* holder = HTMLTemplateElement::FromNode(node);
+          holder && HoldsUnreportedTaint(*holder->Content())) {
+        return true;
+      }
+    } else if (node->IsCharacterData() && HoldsTaintInText(*node) &&
+               !(isReported && IsScriptOrStyle(node->GetParentNode()))) {
+      return true;
+    }
   }
-  return text->Is2b()
-             ? MayHoldCanary(mozilla::Span(text->Get2b(), text->GetLength()))
-             : MayHoldCanary(mozilla::Span(text->Get1b(), text->GetLength()));
+  return false;
 }
 
 // Visits aRoot and its descendants, including the content of shadow roots,
@@ -1435,6 +1522,20 @@ bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
   return FindUnreportedRunOrLoadTaintIn(aRoot, false, aInShadowRoots);
 }
 
+void FindUnreportedTaintInShadowRoots(
+    nsINode& aRoot, nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots) {
+  // A document knows the shadow roots in it, and most have none.
+  if (aRoot.IsInComposedDoc() &&
+      aRoot.OwnerDoc()->ComposedShadowRoots().IsEmpty()) {
+    return;
+  }
+  for (nsINode* node = &aRoot; node; node = node->GetNextNode(&aRoot)) {
+    if (ShadowRoot* shadow = node->GetShadowRoot()) {
+      FindUnreportedRunOrLoadTaintIn(*shadow, true, aInShadowRoots);
+    }
+  }
+}
+
 void MarkRunOrLoadTaintReported(nsINode& aRoot) {
   if (aRoot.OwnerDoc()->IsLoadedAsData()) {
     return;
@@ -1451,6 +1552,34 @@ void MarkParsedTaintReported(nsINode& aParent) {
   for (nsIContent* child = aParent.GetFirstChild(); child;
        child = child->GetNextSibling()) {
     MarkRunOrLoadTaintReported(*child);
+  }
+}
+
+void ReportStyleSheetSink(const nsACString& aText, const char* aName) {
+  if (!aText.isTainted() || IsInputForSink(aText)) {
+    ReportTaintSink(aText, aName);
+  }
+}
+
+void ReportStyleTextSink(nsINode& aNode, const nsAString& aText) {
+  // The report runs code of the page.
+  const nsCOMPtr<nsINode> node = &aNode;
+  const nsCOMPtr<nsINode> style =
+      node->IsText() ? node->GetParentNode() : node.get();
+  if (!style ||
+      !(style->IsHTMLElement(nsGkAtoms::style) ||
+        style->IsSVGElement(nsGkAtoms::style)) ||
+      !style->IsInComposedDoc() || !IsInputForSink(aText)) {
+    return;
+  }
+  if (!ReportedTaintSink(aText, "style.textContent", style)) {
+    return;
+  }
+  // The attributes of the style are not in the report.
+  if (node->IsText()) {
+    MarkRunOrLoadTaintReported(*node);
+  } else {
+    MarkParsedTaintReported(*style);
   }
 }
 

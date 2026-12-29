@@ -62,6 +62,15 @@ function findRecords(state, filter) {
   );
 }
 
+// Waits until so many records have come, since a worker may take long to start,
+// and then a while for records that must not come.
+async function untilRecords(state, filter, count = 1) {
+  await SimpleTest.promiseWaitForCondition(
+    () => findRecords(state, filter).length >= count,
+    `${count} of the records ${JSON.stringify(filter)}`, 50, 1200);
+  await settle(100);
+}
+
 function setInputPrefs(extra = []) {
   return SpecialPowers.pushPrefEnv({
     set: [["tainting.input_report.enabled", true], ...extra],

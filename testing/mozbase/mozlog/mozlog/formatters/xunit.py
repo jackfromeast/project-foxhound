@@ -62,7 +62,8 @@ class XUnitFormatter(base.BaseFormatter):
         test.attrib["classname"] = extra.get("class_name") or name
 
         if "subtest" in data:
-            test.attrib["name"] = data["subtest"]
+            # Foxhound: a page test tells the name of a check as its message.
+            test.attrib["name"] = data["subtest"] or data.get("message") or ""
             # We generally don't know how long subtests take
             test.attrib["time"] = "0"
         else:
@@ -108,8 +109,9 @@ class XUnitFormatter(base.BaseFormatter):
             "time": "%.2f" % ((data["time"] - self.suite_start_time) / 1000.0),
         })
         xml_string = ElementTree.tostring(self.root, encoding="utf8")
-        # Need to remove control characters as they confuse minidom
-        xml_string = re.sub(r'[\x00-\x1F]+', '', xml_string.decode())
+        # Need to remove control characters as they confuse minidom, and so do halves of
+        # surrogate pairs, which stand here as numbers.
+        xml_string = re.sub(r'[\x00-\x1F\uFFFE\uFFFF]+|&#5[5-7][0-9]{3};', '', xml_string.decode())
         # pretty printing can not be done from xml.etree
         from xml.dom import minidom
 

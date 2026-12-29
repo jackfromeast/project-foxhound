@@ -33,7 +33,8 @@ function makeGenericLinearStr() {
 
 function makeRopeStr(isLatin1) {
   var left = isLatin1 ? "1" : "一";
-  var right = isLatin1 ? "123456789*123456789*123456" :
+  // Foxhound: longer, since an inline string of ours has room for 32 of them.
+  var right = isLatin1 ? "123456789*123456789*123456789*123456" :
     					   "一二三四五六七八九*一二三四五六七八";
   return left + right;
 }

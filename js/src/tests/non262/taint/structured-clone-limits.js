@@ -1,3 +1,4 @@
+// |reftest| skip-if(!xulRuntime.shell) -- needs serialize
 // The taint records of a clone buffer are limited, so that a hostile buffer
 // fails the read instead of making the reader allocate without bound: at most
 // 1024 arguments per operation, and at most 256 MiB that the reader charges for

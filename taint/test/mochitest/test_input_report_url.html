@@ -137,7 +137,7 @@
           window.urlWorker = new Worker(URL.createObjectURL(new Blob([source])));
           urlWorker.postMessage(location.href);
         `);
-        await settle(500);
+        await untilRecords(state, {source: "URL", operation: "hash"});
         let search = findRecords(state, {source: "URL", operation: "search"});
         is(search.length, 1, "worker: URL.search reported to the owner window");
         is(search[0]?.present, true, "worker: present");

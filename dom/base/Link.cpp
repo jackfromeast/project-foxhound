@@ -272,13 +272,15 @@ void ReportLinkRead(const char* aOperation, const nsACString& aValue,
   }
 }
 
-// Foxhound: a link keeps its parsed URL, in which the step of the attribute has
-// the place of the code that had it parsed: another read, a write, or none. To
+// Foxhound: a link keeps its parsed URL, in which the steps of the attribute and
+// of the address of the page have the place of the code that had it parsed:
+// another read, a write, or none. To
 // ask for the place of the running code takes longer than the read, so a part
 // without an input keeps that place.
 void SetPlaceOfRead(nsACString& aValue) {
   if (CollectAttackerSourceMask(aValue.Taint())) {
-    MoveTaintOperationHere(aValue, "element.attribute");
+    MoveTaintOperationHere(
+        aValue, {"element.attribute", "location.href", "location.origin"});
   }
 }
 

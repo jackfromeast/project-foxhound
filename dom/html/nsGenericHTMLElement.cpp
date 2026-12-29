@@ -1958,6 +1958,8 @@ const nsAttrValue* nsGenericHTMLElement::GetURIAttr(nsAtom* aAttr,
   // Foxhound: need to add explicit source here
   SetTaintSourceGetAttr(aAttr, spec);
 
+  baseURI = BaseForReference(baseURI, spec, *OwnerDoc());
+
   // Don't care about return value.  If it fails, we still want to
   // return true, and *aURI will be null.
   nsContentUtils::NewURIWithDocumentCharset(aURI, spec,
@@ -3332,6 +3334,8 @@ void nsGenericHTMLFormControlElementWithState::GetFormAction(nsString& aValue) {
       }
 
       CopyUTF8toUTF16(spec, aValue);
+      aValue.AssignTaint(spec.Taint());
+      MarkAddressOfPage(aValue, *document);
     }
   } else {
     GetURIAttr(nsGkAtoms::formaction, nullptr, aValue);

@@ -596,7 +596,7 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString 
   return NS_OK;
 }
 
-void MoveTaintOperationHere(nsACString &str, const char* name)
+void MoveTaintOperationHere(nsACString &str, std::initializer_list<const char*> names)
 {
   JSContext* cx = nsContentUtils::GetCurrentJSContext();
   if (!cx || !str.isTainted()) {
@@ -610,13 +610,16 @@ void MoveTaintOperationHere(nsACString &str, const char* name)
   TaintFlow flow;
   for (const TaintRange& range : str.Taint()) {
     TaintNode* head = range.flow().head();
-    if (strcmp(head->operation().name(), name) != 0) {
+    const auto name = std::find_if(names.begin(), names.end(), [&](const char* one) {
+      return strcmp(head->operation().name(), one) == 0;
+    });
+    if (name == names.end()) {
       taint.append(range);
       continue;
     }
     if (head->sharedOperation() != oldStep) {
       oldStep = head->sharedOperation();
-      auto moved = std::make_shared<TaintOperation>(name, here, oldStep->arguments());
+      auto moved = std::make_shared<TaintOperation>(*name, here, oldStep->arguments());
       if (oldStep->isSource()) {
         moved->setSource();
       }
@@ -786,6 +789,60 @@ nsresult MarkTaintSourceAddress(nsACString &str, const char* name, nsIURI* uri, 
     return MarkTaintSourceAddress<char>(str, name, OwnOriginLength(uri, page));
   }
   return NS_OK;
+}
+
+// The document whose address the page of |document| has. A document without a
+// window, as of DOMParser, belongs to a page as well. One of srcdoc or
+// about:blank has the base of the page around it.
+static const Document* PageOf(const Document& document)
+{
+  nsIGlobalObject* global = document.GetScopeObject();
+  nsPIDOMWindowInner* window = global ? global->GetAsInnerWindow() : nullptr;
+  const Document* page = window ? window->GetExtantDoc() : nullptr;
+  while (page && page->GetInProcessParentDocument() &&
+         (page->IsSrcdocDocument() || NS_IsAboutBlank(page->GetDocumentURI()))) {
+    page = page->GetInProcessParentDocument();
+  }
+  return page;
+}
+
+// Not so for the document of an XMLHttpRequest, or a base that a <base> tells.
+static bool IsAddressOfPage(nsIURI* uri, const Document* page)
+{
+  bool isEqual = false;
+  return uri && page && net::SchemeIsHttpOrHttps(uri) &&
+         NS_SUCCEEDED(uri->EqualsExceptRef(page->GetDocumentURI(), &isEqual)) && isEqual;
+}
+
+void MarkAddressOfPage(nsAString& str, const Document& document)
+{
+  nsIURI* uri = document.GetDocumentURI();
+  if (IsAddressOfPage(uri, PageOf(document))) {
+    MarkTaintSourceAddress(str, "location.href", uri, document.NodePrincipal());
+  }
+}
+
+already_AddRefed<nsIURI> BaseForReference(nsIURI* base, const nsAString& reference, const Document& document)
+{
+  nsCOMPtr<nsIURI> result = base;
+  const auto isBlank = [](char16_t c) { return c <= ' '; };
+  const char16_t* first = std::find_if_not(reference.BeginReading(), reference.EndReading(), isBlank);
+  if (first != reference.EndReading() && *first != '#') {
+    return result.forget();
+  }
+  const Document* page = PageOf(document);
+  nsAutoCString spec;
+  nsCOMPtr<nsIURI> marked;
+  if (!IsAddressOfPage(base, page) || NS_FAILED(base->GetSpec(spec)) ||
+      // A script wrote a <base> with this address, which has its inputs already.
+      (base != page->GetDocumentURI() && CollectAttackerSourceMask(spec.Taint()))) {
+    return result.forget();
+  }
+  if (NS_SUCCEEDED(MarkTaintSourceAddress(spec, "location.href", base, document.NodePrincipal())) &&
+      NS_SUCCEEDED(NS_NewURI(getter_AddRefs(marked), spec))) {
+    result = std::move(marked);
+  }
+  return result.forget();
 }
 
 nsresult MarkTaintSource(nsAString &str, const char* name, const nsAString &arg)

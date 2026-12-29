@@ -1,0 +1,156 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the address of a page gets no taint from a link to a fragment of it</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="/tests/SimpleTest/EventUtils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("Waits for navigations that no event tells the end of.");
+
+      const PATH = "/tests/taint/test/mochitest/frame.html";
+      const T = value => String.tainted(value, "window.name");
+      const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+      // The attributes and the origin are no inputs of an attacker.
+      const NO_INPUTS = ["element.attribute", "location.origin"];
+
+      // The inputs of an address, the oldest first for each range.
+      const sources = str => [...new Set(Array.from(str.taint, ({flow}) =>
+        flow.filter(({source, operation}) => source && !NO_INPUTS.includes(operation))
+          .map(({operation}) => operation).reverse().join(" > ")).filter(Boolean))].join();
+      const line = str => str.taint[0].flow.findLast(({source}) => source).location.line;
+
+      const READS = {
+        "location.href": win => win.location.href,
+        "location.search": win => win.location.search,
+        "location.pathname": win => win.location.pathname,
+        "document.documentURI": win => win.document.documentURI,
+        "document.baseURI": win => win.document.baseURI,
+        "NavigationHistoryEntry.url": win => win.navigation.currentEntry.url,
+      };
+
+      async function openFrame(query = "?q=input") {
+        const frame = document.createElement("iframe");
+        frame.src = PATH + query;
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.append(frame);
+        await loaded;
+        // The page is no part of the history before that.
+        await wait(0);
+        return frame;
+      }
+
+      function linkTo(win, reference, tag = "a") {
+        const link = win.document.createElement(tag);
+        link.setAttribute("href", reference);
+        link.textContent = "a link";
+        win.document.body.append(link);
+        return link;
+      }
+
+      const click = async (win, reference) => {
+        const link = linkTo(win, reference);
+        // It has parsed its address before the click.
+        ok(link.href.endsWith(reference), "the address of the link");
+        synthesizeMouseAtCenter(link, {}, win);
+        await wait(50);
+        link.remove();
+      };
+      const WAYS = {
+        "a click by the mouse": click,
+        "a.click()": (win, reference) => linkTo(win, reference).click(),
+        "area.click()": (win, reference) => linkTo(win, reference, "area").click(),
+        "location.href = a.href": (win, reference) => { win.location.href = linkTo(win, reference).href; },
+        "location.href, cut and written": (win, reference) => { win.location.href = win.location.href.split("#")[0] + reference; },
+        "location.assign()": (win, reference) => win.location.assign(linkTo(win, reference).href),
+        "location.replace()": (win, reference) => win.location.replace(linkTo(win, reference).href),
+        "location.hash": (win, reference) => { win.location.hash = reference; },
+        "navigation.navigate()": (win, reference) => { win.navigation.navigate(linkTo(win, reference).href); },
+        "history.pushState()": (win, reference) => win.history.pushState(null, "", linkTo(win, reference).href),
+        "history.replaceState()": (win, reference) => win.history.replaceState(null, "", linkTo(win, reference).href),
+      };
+
+      add_task(async function test_each_way() {
+        for (const [way, go] of Object.entries(WAYS)) {
+          const frame = await openFrame();
+          const win = frame.contentWindow;
+          const seen = [];
+          win.navigation.addEventListener("navigate", ({destination}) => seen.push(`destination ${sources(destination.url)}`));
+          win.addEventListener("hashchange", ({newURL, oldURL}) => seen.push(`new ${sources(newURL)}`, `old ${sources(oldURL)}`));
+          for (const reference of ["#one", "#two", "#two", "#three"]) {
+            await go(win, reference);
+            await wait(50);
+            is(win.location.hash, reference, `${way}, the fragment`);
+            for (const [name, read] of Object.entries(READS)) {
+              is(sources(read(win)), name, `${way} to ${reference}, ${name}`);
+            }
+            const here = new Error().lineNumber + 1;
+            const search = win.location.search;
+            is(line(search), here, `${way} to ${reference}, the line of a read`);
+          }
+          const expected = ["destination NavigationDestination.url"];
+          if (!way.startsWith("history")) {
+            expected.push("new HashChangeEvent", "old HashChangeEvent");
+          }
+          SimpleTest.isDeeply([...new Set(seen)].sort(), expected, `${way}, what the events tell`);
+          frame.remove();
+        }
+      });
+
+      // An input that the page wrote into its address stays there.
+      add_task(async function test_inputs_of_the_page() {
+        for (const [way, go] of Object.entries(WAYS)) {
+          const frame = await openFrame();
+          const win = frame.contentWindow;
+          win.history.replaceState(null, "", `${PATH}?q=${T("value")}&r=own`);
+          await go(win, "#one");
+          await wait(50);
+          is(sources(win.location.search), "location.search,window.name > location.search", `${way}, an input in the address`);
+          is(win.location.search.slice(win.location.search.taint.find(({flow}) => flow.some(({operation}) => operation == "window.name")).begin).slice(0, 5), "value", `${way}, its place`);
+          win.location.hash = `#${T("part")}`;
+          await wait(50);
+          is(sources(win.location.hash), "location.hash,window.name > location.hash", `${way}, an input in the fragment`);
+          frame.remove();
+        }
+      });
+
+      // The text is that of the address, and another input came along.
+      add_task(async function test_an_input_that_comes_along() {
+        for (const [way, write] of Object.entries({
+          "location.href": (win, text) => { win.location.href = text; },
+          "location.replace()": (win, text) => win.location.replace(text),
+          "history.pushState()": (win, text) => win.history.pushState(null, "", text),
+        })) {
+          const frame = await openFrame();
+          const win = frame.contentWindow;
+          write(win, `${PATH}?q=${T("input")}#one`);
+          await wait(50);
+          is(sources(win.location.search), "location.search,window.name > location.search", `${way} takes a new input over`);
+          frame.remove();
+        }
+      });
+
+      add_task(async function test_the_same_page_anew() {
+        for (const [way, go] of Object.entries({
+          "a click on an empty reference": win => linkTo(win, "").click(),
+          "location.href = a.href": win => { win.location.href = linkTo(win, "").href; },
+          "location.reload()": win => win.location.reload(),
+        })) {
+          const frame = await openFrame();
+          let destination;
+          frame.contentWindow.navigation.addEventListener("navigate", event => { destination = sources(event.destination.url); });
+          const loaded = new Promise(resolve => { frame.onload = resolve; });
+          go(frame.contentWindow);
+          await loaded;
+          is(destination, "NavigationDestination.url", `${way}, what the event tells`);
+          for (const [name, read] of Object.entries(READS)) {
+            is(sources(read(frame.contentWindow)), name, `${way}, ${name}`);
+          }
+          frame.remove();
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

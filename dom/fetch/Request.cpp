@@ -80,6 +80,9 @@ already_AddRefed<nsIURI> ParseURL(nsIGlobalObject* aGlobal,
     nsCOMPtr<nsPIDOMWindowInner> inner(do_QueryInterface(aGlobal));
     Document* doc = inner ? inner->GetExtantDoc() : nullptr;
     baseURI = doc ? doc->GetBaseURI() : nullptr;
+    if (doc) {
+      baseURI = BaseForReference(baseURI, NS_ConvertUTF8toUTF16(aInput), *doc);
+    }
   } else {
     WorkerPrivate* worker = GetCurrentThreadWorkerPrivate();
     baseURI = worker->GetBaseURI();

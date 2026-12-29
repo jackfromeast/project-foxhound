@@ -1432,6 +1432,8 @@ void HTMLFormElement::GetAction(nsString& aValue) {
       }
 
       CopyUTF8toUTF16(spec, aValue);
+      aValue.AssignTaint(spec.Taint());
+      MarkAddressOfPage(aValue, *document);
     }
   } else {
     GetURIAttr(nsGkAtoms::action, nullptr, aValue);

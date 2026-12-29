@@ -10,6 +10,7 @@
 #ifndef nsTaintingUtils_h__
 #define nsTaintingUtils_h__
 
+#include <initializer_list>
 #include <string>
 
 #include "mozilla/dom/DOMString.h"
@@ -48,8 +49,8 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsTArray<ns
 nsresult MarkTaintOperation(nsCString &str, const char* name, const nsTArray<nsCString> &arg);
 
 // Gives the newest step of each range the place of the running code, if it is
-// |name|. For text that is kept with its step and read at other places.
-void MoveTaintOperationHere(nsACString &str, const char* name);
+// one of |names|. For text that is kept with its step and read at other places.
+void MoveTaintOperationHere(nsACString &str, std::initializer_list<const char*> names);
 
 // Foxhound: Add taint source information to a string
 nsresult MarkTaintSource(nsAString &str, const char* name);
@@ -73,6 +74,16 @@ nsresult MarkTaintSourceAddress(nsAString &str, const char* name, nsIURI* uri, n
 nsresult MarkTaintSourceAddress(nsACString &str, const char* name, nsIURI* uri, nsIPrincipal* page);
 // The same for a caller that knows the length of the origin, or 0.
 nsresult MarkTaintSourceAddress(nsAString &str, const char* name, uint32_t originLength);
+
+// Foxhound: gives |str|, the address of |document|, the taint of location.href when
+// it is that of the page too.
+void MarkAddressOfPage(nsAString& str, const mozilla::dom::Document& document);
+
+// Foxhound: the base for an element or a request of |document| to resolve
+// |reference| against, which is |base| or a copy with taint. A fragment and an
+// empty reference give the whole address of the page, so that has the taint of
+// location.href then. Any other reference takes at most the directory of it.
+already_AddRefed<nsIURI> BaseForReference(nsIURI* base, const nsAString& reference, const mozilla::dom::Document& document);
 
 // Foxhound: Add taint source information to a string
 nsresult MarkTaintSource(nsAString &str, const char* name, const nsAString &arg);

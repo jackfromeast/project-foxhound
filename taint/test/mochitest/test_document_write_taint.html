@@ -1,0 +1,166 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>The parser keeps the taint of what document.write() gives it while it waits</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const input = String.tainted("in put", "location.hash");
+      const amp = String.tainted("&am", "location.hash");
+      // The parser waits for a script that has an address. The frames use these too.
+      window.SCRIPT = `<script src="data:text/javascript,window.ran=(window.ran||0)+1"></` + "script>";
+      window.inline = (code) => `<script>${code}</` + "script>";
+
+      // The text with brackets around what comes from the input. Neighbors are one.
+      function shown(text) {
+        const isInput = Array(text.length).fill(false);
+        for (const {begin, end, flow} of text.taint) {
+          isInput.fill(["location.hash", "e2e"].includes(flow.at(-1).operation), begin, end);
+        }
+        let result = "";
+        for (let i = 0; i <= text.length; i++) {
+          const was = isInput[i - 1] ?? false, is = isInput[i] ?? false;
+          result += (was && !is ? "]" : "") + (is && !was ? "[" : "") + (text[i] ?? "");
+        }
+        return result;
+      }
+
+      // What each part of a document holds: values, texts, comments.
+      function partsOf(node) {
+        const own = node.nodeType === Node.ELEMENT_NODE
+          ? Array.from(node.attributes, ({name, value}) => `${name}=${shown(value)}`)
+          : [(node.nodeType === Node.COMMENT_NODE ? "#" : "") + shown(node.data)];
+        return node.localName === "script" ? [] : [...own, ...Array.from(node.childNodes, partsOf).flat()];
+      }
+
+      function newFrame() {
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        return frame;
+      }
+
+      // A document that a script opens, from these texts.
+      async function written(...texts) {
+        const frame = newFrame();
+        const doc = frame.contentDocument;
+        doc.open();
+        const isLoaded = new Promise((resolve) => { frame.onload = resolve; });
+        doc.write("<body>");
+        for (const text of texts) {
+          doc.write(text);
+        }
+        doc.close();
+        await isLoaded;
+        return doc;
+      }
+
+      // A document that comes with its text, where a script of it writes.
+      async function loaded(html) {
+        const frame = newFrame();
+        frame.srcdoc = `<body>${html}`;
+        await new Promise((resolve) => { frame.onload = resolve; });
+        return frame.contentDocument;
+      }
+
+      const KINDS = [
+        ["a value", `<b title='own `, ` own'></b>`, ["title=own [in put] own"]],
+        ["a value without quotes", `<b title=own`, `own></b>`, ["title=own[in]", "putown="]],
+        ["a handler", `<b onclick="own('`, `')"></b>`, ["onclick=own('[in put]')"]],
+        ["a text", `<b>own `, ` own</b>`, ["own [in put] own"]],
+        ["a comment", `<!--own `, ` own-->`, ["#own [in put] own"]],
+        ["the text of an element", `<textarea>own `, ` own</textarea>`, ["own [in put] own"]],
+      ];
+
+      async function check(name, doc, expected) {
+        doc = await doc;
+        SimpleTest.isDeeply(partsOf(doc.body), expected, name);
+        doc.defaultView.frameElement.remove();
+      }
+
+      add_task(async function test_behind_a_script() {
+        for (const [name, before, after, expected] of KINDS) {
+          const text = before + input + after;
+          await check(`${name}, no script`, written(text), expected);
+          await check(`${name}, behind a script`, written(SCRIPT + text), expected);
+          await check(`${name}, behind two scripts`, written(SCRIPT + text + SCRIPT + text), [...expected, ...expected]);
+          await check(`${name}, while the parser waits`, written(SCRIPT, text, text), [...expected, ...expected]);
+          await check(`${name}, in three parts while the parser waits`, written(SCRIPT, before, input, after), expected);
+          await check(`${name}, behind a return and a script`, written("\r", "\n" + SCRIPT + text), ["\n", ...expected]);
+        }
+      });
+
+      add_task(async function test_a_script_of_the_page_writes() {
+        for (const [name, before, after, expected] of KINDS) {
+          window.text = before + input + after;
+          await check(`${name}, written behind a script`,
+            loaded(inline(`document.write(parent.SCRIPT + parent.text)`) + "<i>own</i>"), [...expected, "own"]);
+          await check(`${name}, two writes`,
+            loaded(inline(`document.write(parent.SCRIPT); document.write(parent.text + parent.text)`)), [...expected, ...expected]);
+          await check(`${name}, written by a written script`,
+            loaded(inline(`document.write(parent.inline("document.write(parent.SCRIPT + parent.text)") + parent.text)`)),
+            [...expected, ...expected]);
+          await check(`${name}, written by a script with an address`,
+            loaded(`<script src="data:text/javascript,document.write(parent.SCRIPT%2bparent.text)"></` + `script><i>own</i>`),
+            [...expected, "own"]);
+          window.other = document.createElement("div");
+          await check(`${name}, other HTML is parsed in between`,
+            loaded(inline(`document.write(parent.SCRIPT + parent.text); parent.other.insertAdjacentHTML("beforeend", "<b title='x");` +
+              `parent.other.innerHTML = "<p title='own'>own"; document.write(parent.text)`)), [...expected, ...expected]);
+        }
+      });
+
+      // The script writes the begin, and the page goes on with its own text.
+      add_task(async function test_the_page_ends_what_a_script_began() {
+        for (const [name, before, after, expected] of KINDS) {
+          window.text = before + input;
+          await check(`${name}, ended by the page`, loaded(inline(`document.write(parent.text)`) + after), expected);
+        }
+        window.text = "<b title='" + input + amp;
+        await check("a reference in a value, ended by the page",
+          loaded(inline(`document.write(parent.text)`) + "p; own'></b>"), ["title=[in put&] own"]);
+        window.text = "<b title='" + input;
+        await check("a value, and formatting that is opened again",
+          loaded(inline(`document.write(parent.text)`) + "'><p>own</b>own</p>"), ["title=[in put]", "title=[in put]", "own", "own"]);
+      });
+
+      // Bytes that the parser had read ahead, with taint of their own.
+      async function answered(html, taint) {
+        const encoded = html.split("|").map((part) =>
+          Array.from(new TextEncoder().encode(part), (byte) => byte.toString(16).padStart(2, "0")).join(""));
+        const query = new URLSearchParams({type: "text/html; charset=utf-8", bytes: encoded.join() + (taint.cut ?? ""), taint: JSON.stringify(taint.ranges)});
+        const frame = newFrame();
+        frame.src = `file_answer_in_pieces.sjs?${query}`;
+        await new Promise((resolve) => { frame.onload = resolve; });
+        return frame.contentDocument;
+      }
+
+      add_task(async function test_what_was_read_ahead_is_forgotten() {
+        // The script writes when the first piece is read, and long before the next one.
+        const wait = "const end = performance.now() + 100; while (performance.now() < end);";
+        for (const [name, open, rest, expected] of [
+          ["a value", "<b title='", "'></b>", (all) => [`title=${all}`]],
+          ["a comment", "<!--", "-->", (all) => [`#${all}`]],
+        ]) {
+          for (const [ahead, behind, begin] of [["<i title=\"", "\"></i>", 10], ["<!--", "--><i></i>", 4]]) {
+            const start = "<body>" + inline(`${wait}document.write(${JSON.stringify(open)});`);
+            // "ma" is read ahead, "rk" comes 500 ms later, both have taint.
+            const html = `${start}${ahead}ma${"|".repeat(10)}rk${behind.replace("-->", "- ->")}${rest}`;
+            const at = start.length + begin;
+            const doc = await answered(html, {ranges: [{begin: at, end: at + 4, source: "e2e"}]});
+            const all = `${ahead}[mark]${behind.replace("-->", "- ->")}`;
+            SimpleTest.isDeeply(partsOf(doc.body), expected(all), `${name}, over ${ahead}`);
+            doc.defaultView.frameElement.remove();
+          }
+        }
+      });
+
+      add_task(async function test_a_character_that_the_page_cuts() {
+        const doc = await answered("<body>input", {cut: "c3", ranges: [{begin: 0, end: 11, source: "e2e"}]});
+        is(shown(doc.body.firstChild.data), "[input]\ufffd", "what stands for the cut character has no taint of a text before it");
+        doc.defaultView.frameElement.remove();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

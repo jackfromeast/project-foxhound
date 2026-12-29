@@ -10420,14 +10420,13 @@ class BulkAppender {
     mPosition += len;
   }
 
+  // Foxhound: |aFlow| is the taint of each character, null for none.
   template <int N>
-  void AppendLiteralTainted(const char16_t (&aStr)[N], const StringTaint& aTaint) {
-    size_t len = N - 1;
-    MOZ_ASSERT(mPosition + len <= mHandle.Length());
-    memcpy(mHandle.Elements() + mPosition, aStr, len * sizeof(char16_t));
-    // Foxhound: propagate taint
-    mTaint.concat(aTaint, mPosition);
-    mPosition += len;
+  void AppendLiteral(const char16_t (&aStr)[N], const TaintFlow* aFlow) {
+    if (aFlow) {
+      mTaint.append(TaintRange(mPosition, mPosition + N - 1, *aFlow));
+    }
+    AppendLiteral(aStr);
   }
 
   void Append(Span<const char16_t> aStr, const StringTaint& aTaint) {
@@ -10704,6 +10703,15 @@ class StringBuilder {
     size_t currentPosition = 0;
     const char16_t* ptr = aStr.Elements();
     const char16_t* end = ptr + aStr.Length();
+    // Foxhound: appends the text in front of an escaped character, and what stands
+    // for the character with its taint. Only here the taint is looked at.
+    const auto appendEscaped = [&](const auto& aEntity) {
+      aAppender.Append(aStr.FromTo(flushedUntil, currentPosition),
+                       encodedTaint.safeSubTaint(flushedUntil, currentPosition));
+      aAppender.AppendLiteral(aEntity, encodedTaint.at(currentPosition));
+      currentPosition++;
+      flushedUntil = currentPosition;
+    };
 
   // continue by label (committee proposal P3568) isn't in C++, yet, so
   // goto is used for what's logically continuing an outer loop.
@@ -10731,43 +10739,26 @@ class StringBuilder {
     while (ptr != end) {
       char16_t c = *ptr;
       ptr++;
-      TaintFlow flow(encodedTaint.atRef(currentPosition));
-      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
       switch (c) {
         case '"':
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&quot;", SafeStringTaint(flow, 6));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&quot;");
           goto outer;
         case '&':
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&amp;", SafeStringTaint(flow, 5));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&amp;");
           goto outer;
         case 0x00A0:
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&nbsp;", SafeStringTaint(flow, 6));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&nbsp;");
           goto outer;
         case '<':
           if (StaticPrefs::dom_security_html_serialization_escape_lt_gt()) {
-            aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-            aAppender.AppendLiteralTainted(u"&lt;", SafeStringTaint(flow, 4));
-            currentPosition++;
-            flushedUntil = currentPosition;
+            appendEscaped(u"&lt;");
           } else {
             currentPosition++;
           }
           goto outer;
         case '>':
           if (StaticPrefs::dom_security_html_serialization_escape_lt_gt()) {
-            aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-            aAppender.AppendLiteralTainted(u"&gt;", SafeStringTaint(flow, 4));
-            currentPosition++;
-            flushedUntil = currentPosition;
+            appendEscaped(u"&gt;");
           } else {
             currentPosition++;
           }
@@ -10792,6 +10783,15 @@ class StringBuilder {
     size_t currentPosition = 0;
     const T* ptr = aStr.Elements();
     const T* end = ptr + aStr.Length();
+    // Foxhound: appends the text in front of an escaped character, and what stands
+    // for the character with its taint. Only here the taint is looked at.
+    const auto appendEscaped = [&](const auto& aEntity) {
+      aAppender.Append(aStr.FromTo(flushedUntil, currentPosition),
+                       encodedTaint.safeSubTaint(flushedUntil, currentPosition));
+      aAppender.AppendLiteral(aEntity, encodedTaint.at(currentPosition));
+      currentPosition++;
+      flushedUntil = currentPosition;
+    };
 
   // continue by label (committee proposal P3568) isn't in C++, yet, so
   // goto is used for what's logically continuing an outer loop.
@@ -10818,32 +10818,18 @@ class StringBuilder {
     while (ptr != end) {
       T c = *ptr;
       ++ptr;
-      TaintFlow flow(encodedTaint.atRef(currentPosition));
-      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
       switch (c) {
         case '<':
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&lt;", SafeStringTaint(flow, 4));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&lt;");
           goto outer;
         case '>':
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&gt;", SafeStringTaint(flow, 4));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&gt;");
           goto outer;
         case '&':
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&amp;", SafeStringTaint(flow, 5));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&amp;");
           goto outer;
         case T(0xA0):
-          aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
-          aAppender.AppendLiteralTainted(u"&nbsp;", SafeStringTaint(flow, 6));
-          currentPosition++;
-          flushedUntil = currentPosition;
+          appendEscaped(u"&nbsp;");
           goto outer;
         default:
           currentPosition++;

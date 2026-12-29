@@ -26,5 +26,6 @@ nsHtml5DependentUTF16Buffer::FalliblyCopyAsOwningBuffer() {
   newObj->setEnd(newLength);
   memcpy(newObj->getBuffer(), getBuffer() + getStart(),
          newLength * sizeof(char16_t));
+  newObj->setTaint(getTaint().safeSubTaint(getStart(), getEnd()));
   return newObj.forget();
 }

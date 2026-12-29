@@ -276,6 +276,16 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
   if (!str)
     return false;
 
+  // Most texts have no taint, and pages ask each of theirs in a loop.
+  if (!str->isTainted()) {
+    JSObject* none = NewDenseEmptyArray(cx);
+    if (!none)
+      return false;
+
+    args.rval().setObject(*none);
+    return true;
+  }
+
   // Wrap all taint ranges of the string.
   RootedValueVector ranges(cx);
   RootedValueVector flows(cx);

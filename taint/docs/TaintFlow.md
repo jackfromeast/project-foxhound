@@ -97,13 +97,32 @@ Two nodes are the same step when all of this holds:
 
 A page also keeps its state as JSON in a store, and reads, parses, changes and writes it again and again. Each round gives a text back as it was, so a flow keeps four of these rounds too. A round has only operations that do not change the characters: those that move text, `JSON.parse`, `JSON.stringify`, `Object.keys`, `for...in` and the reads of `localStorage` and `sessionStorage`. Each `JSON.stringify` in it has its `JSON.parse`, so a text that is quoted again and again keeps every step. All steps of the last four rounds have to be the same, where the path of a `JSON.parse` does not count, and a round has at most 24 of them. Flows are looked at where a round ends, at `JSON.stringify` and at the read of a store. When a fifth round ends, the flow goes back to the same step of the fourth. So it always ends with the step that the text took last, and nothing that a round did for the first time is lost. The path of a `JSON.parse` can be that of an earlier round, such as `$.list[3]` for a text that stands at `$.list[2]` now. The nodes of these operations have `repeats: true` in the fourth round, the others do not.
 
-Every other operation has a node for each time that it ran, also in a loop: sources, sinks, encoders and decoders, `replace`, `trim`, `toLowerCase`, `match` and all others that change the characters or test them. By rule 4 the moves around it stay as well. So **a loop with one step that is no move still takes memory with the square of its rounds**, 48 bytes for each node, such as `s = s.trim() + part`.
+Every other operation has a node for each time that it ran, also in a loop: sources, sinks, encoders and decoders, `replace`, `trim`, `toLowerCase`, `match` and all others that change the characters or test them. By rule 4 the moves around it stay as well.
+
+**A loop with such a step** is bounded by a cut. That is a page that reads `localStorage`, an attribute, `innerHTML` or its own address, changes the text and writes it back, and also code alone, such as `s = s.trim() + part` or a copy by `JSON.parse(JSON.stringify(state))`. `TaintFlow::shorten()` cuts a flow of more than 48 steps before a step that is no move, and when the table of `localStorage` takes a text. These steps stay:
+
+1. The first 8, with the source.
+2. The newest 16.
+3. A read that brings a further input of an attacker.
+4. Each step whose operation does not come again at the same place in the code within the next 1,024 steps. For the read of a store, a move and a call the key, the separator and the function have to be the same too. So nothing that the page did is lost wholly, only how often it ran and with which other operands.
+
+The flow of the names of an object, which stands behind that of its text, is cut with it. When the newest rounds are all the same, with their operands, the flow goes back over them, and only its last step is made anew.
+
+The node behind steps that are left out has `gap: true`. A flow is left as it is when less than two fifths of its steps would go, since that is no loop. It is looked at again when it has 25 steps more, or half as many again when it is longer than 50. So a loop does not pay for it in each round, and nor does a text that is used often.
+
+| | The four rounds | The cut |
+|---|---|---|
+| Steps | Those that only move text | All |
+| When | At every such step | Before a step that is no move |
+| It says so by | `repeats: true` | `gap: true` |
+
+So a loop has at most two and a half times as many steps as stay. **A loop that only moves text has no bound when its operands are others in each round**, such as a template that splits by each of its names: rule 3 above keeps all of them.
 
 A node never changes once it is made, so a text that took a flow before the loop went on keeps it as it was.
 
 Ranges with the same flow share it after a step of the whole text too, such as the names of an object in a text of JSON, and `flow` in `taint` is the same list for them. The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A literal in evaluated code has one node of its own and shares all others with its code. A structured clone and a message do not share: each of their nodes has a copy of its own.
 
-A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
+A build without `repeats` or `gap` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
 
 ## Bytes
 

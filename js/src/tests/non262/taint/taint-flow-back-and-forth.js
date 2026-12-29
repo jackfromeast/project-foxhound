@@ -61,9 +61,9 @@ function theOrderStaysTrue() {
 function otherStepsStay() {
   const count = name => (text, at = 0) =>
       stepsOf(text, at).filter(step => step.operation === name).length;
-  const trimmed = store({own: input(" a ")}, 10, ({own}) => ({own: own.trim() + " "}));
-  assertEq(count("trim")(trimmed), 10);
-  assertEq(count("JSON.parse")(trimmed), 10);
+  const trimmed = store({own: input(" a ")}, 2 * ROUNDS, ({own}) => ({own: own.trim() + " "}));
+  assertEq(count("trim")(trimmed), 2 * ROUNDS);
+  assertEq(count("JSON.parse")(trimmed), 2 * ROUNDS);
 
   let quoted = input('"');
   for (let i = 0; i < 2 * ROUNDS; i++) {

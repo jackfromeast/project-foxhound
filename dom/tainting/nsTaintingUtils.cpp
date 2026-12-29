@@ -624,7 +624,7 @@ void MoveTaintOperationHere(nsACString &str, const char* name)
     }
     if (head != oldHead) {
       oldHead = head;
-      flow = TaintFlow(new TaintNode(head->parent(), step, head->repeats()));
+      flow = TaintFlow(new TaintNode(head->parent(), step, head->marks()));
     }
     taint.append(TaintRange(range.begin(), range.end(), flow));
   }

@@ -185,6 +185,9 @@ class TaintOperation {
   // (kNamesOperation).
   bool isOfNames() const { return isOfNames_; }
 
+  // Whether both have the same name and the same place in the code.
+  bool isAtSamePlaceAs(const TaintOperation& other) const;
+
   static void dump(const TaintOperation& op);
 
  private:
@@ -222,10 +225,19 @@ using SharedTaintOperation = std::shared_ptr<const TaintOperation>;
  */
 class TaintNode {
  public:
+  // What a node says beside its operation.
+  enum Mark : uint8_t {
+    // It also stands for all further rounds of its operation
+    // (TaintFlow::extend).
+    kRepeats = 1,
+    // Steps between it and its parent are left out (TaintFlow::shorten).
+    kAfterGap = 2,
+  };
+
   // Constructing a taint node sets the initial reference count to 1. The
   // parent of a root node is null.
   TaintNode(TaintNode* parent, SharedTaintOperation operation,
-            bool repeats = false);
+            uint8_t marks = 0);
 
   // Increments the reference count of this object by one.
   void addref();
@@ -255,9 +267,12 @@ class TaintNode {
   // Whether a step of kNamesOperation is on this node's ancestry chain.
   inline bool hasNames() const;
 
-  // Whether the node also stands for all further rounds of its operation
-  // (TaintFlow::extend).
-  bool repeats() const { return repeats_; }
+  uint8_t marks() const { return marks_; }
+  bool repeats() const { return marks_ & kRepeats; }
+  bool isAfterGap() const { return marks_ & kAfterGap; }
+
+  // The number of nodes from the root to this one, at most kMostSteps.
+  uint16_t steps() const { return steps_; }
 
  private:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
@@ -272,7 +287,14 @@ class TaintNode {
 
   uint32_t sourceMask_;
 
-  const bool repeats_;
+  const uint8_t marks_;
+  static constexpr uint16_t kMostSteps = UINT16_MAX - 1;
+  const uint16_t steps_;
+
+  // The number of steps at which TaintFlow::shorten() looks at the flow again.
+  // Flows are shared by threads.
+  std::atomic_uint16_t nextCut_;
+  friend class TaintFlow;
 
   // The operation that led to the creation of this node.
   SharedTaintOperation operation_;
@@ -498,7 +520,15 @@ class TaintFlow {
   TaintFlow& extend(TaintOperation operation);
 
   // As extend(), but always with a node. For flows that are copied.
-  TaintFlow& addNode(SharedTaintOperation operation, bool repeats = false);
+  TaintFlow& addNode(SharedTaintOperation operation, uint8_t marks = 0);
+
+  uint32_t steps() const { return head_ ? head_->steps() : 0; }
+
+  // Leaves steps out of the middle of a long flow, but only those that stand
+  // further on again. extend() does so before a step that is no move, append()
+  // before the source of a read, and whoever keeps a text for long
+  // (taint/docs/TaintFlow.md).
+  void shorten();
 
   // Iterator support
   //
@@ -538,6 +568,11 @@ class TaintFlow {
 
   // Adds the step of |node|, a node of another flow.
   void addStepOf(const TaintNode& node);
+
+  // The two ways of shorten(), for the nodes of this flow with the newest one
+  // first. Each tells whether the flow is worth it.
+  bool goBackOverRounds(const std::vector<TaintNode*>& nodes);
+  bool leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes);
 
   // The step of the same place in the code a round before |operation|, when
   // code gives a text back as it was in each round, and |rounds|, how many of

@@ -200,6 +200,10 @@ static JSObject* StepsOfFlow(JSContext* cx, const TaintFlow& from) {
         !JS_DefineProperty(cx, node, "repeats", JS::TrueHandleValue, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
       return nullptr;
 
+    if (taint_node.isAfterGap() &&
+        !JS_DefineProperty(cx, node, "gap", JS::TrueHandleValue, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+      return nullptr;
+
     // Wrap the location
     RootedObject location(cx, JS_NewObject(cx, nullptr));
     if (!location)

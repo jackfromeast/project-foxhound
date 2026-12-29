@@ -3,10 +3,9 @@
 // one.
 
 function freeDeepFlowTest() {
+    // A loop makes no such flow, since it is cut.
     let s = taint("abcdefgh");
-    for (let i = 0; i < 500000; i++) {
-        s = s.trim();
-    }
+    s.taint = [{begin: 0, end: 8, flow: Array(500001).fill({operation: "trim"})}];
     assertEq(s.taint[0].flow.length, 500001, "flow length");
     s = null;
     gc();

@@ -1,0 +1,181 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the address of the page has its taint when an element gives it back</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // As texts of the page, which have no taint.
+      const ORIGIN = "http://mochi.test:8888";
+      const PATH = "/tests/taint/test/mochitest/test_own_address_of_an_element.html";
+
+      // The characters of |str| whose source is |name|, and a dot for each other one.
+      function shown(str, name) {
+        const chars = Array(str.length).fill(".");
+        for (const {begin, end, flow} of str.taint) {
+          if (flow.findLast(({source}) => source).operation == name) {
+            chars.splice(begin, end - begin, ...str.slice(begin, end).split(""));
+          }
+        }
+        return chars.join("");
+      }
+
+      // An address that is taken apart has no marks on what stands between its
+      // parts, and that of an empty reference none on the origin.
+      function checkOwn(text, address, fragment, what) {
+        is(text, ORIGIN + address + fragment, `${what}, the text`);
+        is(shown(text, "location.href").replace("?", "."), ".".repeat(ORIGIN.length) + address.replace("?", ".") + ".".repeat(fragment.length), `${what}, location.href`);
+        ok(/^(http(:\/\/|\.\.\.)mochi\.test[:.]8888)?\.*$/.test(shown(text, "location.origin")), `${what}, only the origin has location.origin`);
+      }
+      const checkNone = (text, what) => is(shown(text, "location.href"), ".".repeat(text.length), what);
+
+      const attribute = (tag, name, property = name, own = {}) => reference => {
+        const element = Object.assign(document.createElement(tag), own);
+        element.setAttribute(name, reference);
+        return element[property];
+      };
+      const WAYS = {
+        "a.href": attribute("a", "href"),
+        "String(a)": reference => String(Object.assign(document.createElement("a"), {href: reference})),
+        "area.href": attribute("area", "href"),
+        "link.href": attribute("link", "href"),
+        "img.src": attribute("img", "src"),
+        "iframe.src": attribute("iframe", "src"),
+        "form.action": attribute("form", "action"),
+        "button.formAction": attribute("button", "formaction", "formAction"),
+        "input.formAction": attribute("input", "formaction", "formAction", {type: "submit"}),
+        "Request.url": reference => new Request(reference).url,
+      };
+
+      function checkWays(address, what) {
+        for (const [way, read] of Object.entries(WAYS)) {
+          for (const reference of ["", "#part", " \n#part"]) {
+            checkOwn(read(reference), address, reference.trim(), `${way} of ${JSON.stringify(reference)}, ${what}`);
+          }
+        }
+      }
+
+      add_task(function test_the_marks_of_the_address() {
+        checkWays(PATH, "without a query");
+        history.replaceState(null, "", "?q=input");
+        checkWays(`${PATH}?q=input`, "with a query");
+        history.pushState(null, "", "/other?r=input");
+        checkWays("/other?r=input", "after a change of the address");
+        history.replaceState(null, "", PATH);
+      });
+
+      add_task(function test_a_form_without_an_action() {
+        history.replaceState(null, "", "?q=input#start");
+        for (const [name, text] of Object.entries({"form.action": document.createElement("form").action, "button.formAction": document.createElement("button").formAction})) {
+          is(text, `${ORIGIN}${PATH}?q=input#start`, name);
+          is(shown(text, "location.href"), `${".".repeat(ORIGIN.length)}${PATH}?q=input#start`, `${name}, location.href`);
+          is(shown(text, "location.origin").replace(/\.+$/, ""), ORIGIN, `${name}, location.origin`);
+        }
+        history.replaceState(null, "", PATH);
+      });
+
+      add_task(function test_an_input_that_the_page_wrote_into_its_address() {
+        history.replaceState(null, "", `?q=${String.tainted("value", "window.name")}`);
+        for (const [way, read] of Object.entries(WAYS)) {
+          for (const reference of ["", "#part"]) {
+            const text = read(reference);
+            const parts = Array.from(text.taint).filter(({flow}) => flow.some(({operation}) => operation == "window.name"));
+            is(parts.map(({begin, end}) => text.slice(begin, end)).join(), "value", `${way} of "${reference}" keeps it`);
+          }
+        }
+        history.replaceState(null, "", PATH);
+      });
+
+      add_task(function test_the_parts_of_a_link() {
+        for (const query of ["?q=first", "?q=second"]) {
+          const a = document.createElement("a");
+          a.setAttribute("href", "#part");
+          history.replaceState(null, "", query);
+          is(shown(a.search, "location.href"), query.replace("?", "."), "a.search");
+          is(shown(a.pathname, "location.href"), PATH, "a.pathname");
+          checkNone(a.hash, "a.hash");
+        }
+        history.replaceState(null, "", PATH);
+      });
+
+      add_task(function test_the_place_of_each_read() {
+        const a = document.createElement("a");
+        a.setAttribute("href", "#part");
+        for (const time of ["first", "second"]) {
+          const line = new Error().lineNumber + 1;
+          const text = a.href;
+          const lines = Array.from(text.taint, ({flow}) => flow.findLast(({source}) => source).location.line);
+          SimpleTest.isDeeply([...new Set(lines)], [line], `the ${time} read`);
+        }
+      });
+
+      // What the page wrote stays its own, also when it is equal.
+      add_task(function test_what_has_no_marks() {
+        history.replaceState(null, "", "?q=input");
+        const base = document.createElement("base");
+        base.href = "/base?of=page";
+        for (const [way, read] of Object.entries(WAYS)) {
+          for (const reference of [`${ORIGIN}${PATH}?q=input`, "?q=input", "other.html", "/other#part", "//other.example/#part"]) {
+            checkNone(read(reference), `${way} of ${reference}`);
+          }
+          document.head.append(base);
+          checkNone(read("#part"), `${way} with a <base>`);
+          base.remove();
+          checkOwn(read("#part"), `${PATH}?q=input`, "#part", `${way} without it`);
+        }
+        // One with the address of the page has the inputs that it was written with.
+        base.href = location.href;
+        document.head.append(base);
+        for (const [way, read] of Object.entries(WAYS)) {
+          const flows = Array.from(read("#part").taint, ({flow}) => flow.filter(({operation}) => operation == "location.href").length);
+          is(Math.max(...flows), 1, `${way} with a <base> of location.href has that source once`);
+        }
+        base.remove();
+        history.replaceState(null, "", PATH);
+      });
+
+      add_task(async function test_a_document_that_the_page_wrote() {
+        history.replaceState(null, "", "?q=input");
+        const frame = document.createElement("iframe");
+        frame.srcdoc = "<a href='#part'>x</a>";
+        await new Promise(resolve => {
+          frame.onload = resolve;
+          document.body.append(frame);
+        });
+        checkOwn(frame.contentDocument.querySelector("a").href, `${PATH}?q=input`, "#part", "a link in srcdoc");
+        checkNone(frame.contentDocument.createElement("form").action, "about:srcdoc is no address of a page");
+        const parsed = new DOMParser().parseFromString("<a href='#part'>x</a>", "text/html");
+        checkOwn(parsed.querySelector("a").href, `${PATH}?q=input`, "#part", "a link that DOMParser made");
+        frame.remove();
+
+        // As a script makes one for its own elements.
+        const empty = document.createElement("iframe");
+        document.body.append(empty);
+        for (const reference of ["", "#part"]) {
+          const a = empty.contentDocument.createElement("a");
+          a.href = reference;
+          checkOwn(a.href, `${PATH}?q=input`, reference, `a link of ${JSON.stringify(reference)} in about:blank`);
+        }
+        empty.remove();
+        history.replaceState(null, "", PATH);
+      });
+
+      add_task(async function test_a_document_of_a_request() {
+        const request = new XMLHttpRequest();
+        request.open("GET", "file_own_address.html?of=request");
+        request.responseType = "document";
+        await new Promise(resolve => {
+          request.onload = resolve;
+          request.send();
+        });
+        const link = request.responseXML.querySelector("a");
+        is(link.href, `${ORIGIN}${PATH.replace(/[^/]*$/, "")}file_own_address.html?of=request#part`, "the address of the request");
+        checkNone(link.href, "it is not that of the page");
+        checkNone(request.responseXML.createElement("form").action, "nor is that of a form without an action");
+        checkNone(request.responseXML.createElement("button").formAction, "nor that of a button");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

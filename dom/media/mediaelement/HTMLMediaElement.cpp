@@ -2493,6 +2493,7 @@ void HTMLMediaElement::GetCurrentSrc(nsAString& aCurrentSrc) {
   nsAutoCString src;
   GetCurrentSpec(src);
   CopyUTF8toUTF16(src, aCurrentSrc);
+  aCurrentSrc.AssignTaint(src.Taint());
 }
 
 nsresult HTMLMediaElement::OnChannelRedirect(nsIChannel* aChannel,

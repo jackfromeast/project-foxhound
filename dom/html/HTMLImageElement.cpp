@@ -114,6 +114,7 @@ void HTMLImageElement::GetCurrentSrc(nsAString& aValue) {
     nsAutoCString spec;
     currentURI->GetSpec(spec);
     CopyUTF8toUTF16(spec, aValue);
+    aValue.AssignTaint(spec.Taint());
   } else {
     SetDOMStringToNull(aValue);
   }

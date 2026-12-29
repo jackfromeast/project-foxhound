@@ -1587,17 +1587,52 @@ void nsDocShell::SetCurrentURIInternal(nsIURI* aURI) {
   }
 }
 
+// Foxhound: the sources of an address that a page has itself. Pages write it
+// back, often only to change their state.
+static constexpr uint32_t kOwnAddress =
+    AttackerSourceBit("HashChangeEvent") |
+    AttackerSourceBit("NavigationDestination.url") |
+    AttackerSourceBit("NavigationHistoryEntry.url") |
+    AttackerSourceBit("document.baseURI") |
+    AttackerSourceBit("document.documentURI") |
+    AttackerSourceBit("location.hash") | AttackerSourceBit("location.href") |
+    AttackerSourceBit("location.pathname") |
+    AttackerSourceBit("location.search");
+
+// Foxhound: the address that a page goes to, |aNewURI|. A link to a fragment of
+// the page holds its whole address, with the taint of location.href. When that
+// became the address of the page, each later read of it would have that source
+// too. So the text before the fragment keeps the taint that it has in
+// |aCurrentURI|, unless the page brought another input along.
+static already_AddRefed<nsIURI> KeepTaintBeforeRef(nsIURI* aCurrentURI,
+                                                   nsIURI* aNewURI) {
+  nsCOMPtr<nsIURI> result = aNewURI;
+  bool isOwn = false;
+  nsAutoCString currentSpec;
+  nsAutoCString spec;
+  if (!aCurrentURI || !aNewURI ||
+      NS_FAILED(aCurrentURI->EqualsExceptRef(aNewURI, &isOwn)) || !isOwn ||
+      NS_FAILED(aNewURI->GetSpec(spec)) || !spec.isTainted() ||
+      NS_FAILED(aCurrentURI->GetSpec(currentSpec))) {
+    return result.forget();
+  }
+  const int32_t ref = spec.FindChar('#');
+  const uint32_t length = ref < 0 ? spec.Length() : uint32_t(ref);
+  SafeStringTaint taint = currentSpec.Taint().safeSubTaint(0, length);
+  const SafeStringTaint newTaint = spec.Taint().safeSubTaint(0, length);
+  if (!newTaint.hasTaint() || !HaveSameInputs(newTaint, taint, kOwnAddress)) {
+    return result.forget();
+  }
+  taint.concat(spec.Taint().safeSubTaint(length, spec.Length()), length);
+  spec.AssignTaint(taint);
+  nsCOMPtr<nsIURI> kept;
+  if (NS_SUCCEEDED(NS_MutateURI(aNewURI).SetSpec(spec).Finalize(kept))) {
+    result = std::move(kept);
+  }
+  return result.forget();
+}
+
 void nsDocShell::TakeInputsOfEqualURI(nsIURI* aURI) {
-  // Pages write their own address back, often only to change their state.
-  constexpr uint32_t kOwnAddress =
-      AttackerSourceBit("HashChangeEvent") |
-      AttackerSourceBit("NavigationDestination.url") |
-      AttackerSourceBit("NavigationHistoryEntry.url") |
-      AttackerSourceBit("document.baseURI") |
-      AttackerSourceBit("document.documentURI") |
-      AttackerSourceBit("location.hash") | AttackerSourceBit("location.href") |
-      AttackerSourceBit("location.pathname") |
-      AttackerSourceBit("location.search");
   bool isEqual = false;
   if (!mCurrentURI || NS_FAILED(mCurrentURI->Equals(aURI, &isEqual)) ||
       !isEqual) {
@@ -8545,6 +8580,9 @@ nsresult nsDocShell::InternalLoad(nsDocShellLoadState* aLoadState,
 
   MOZ_TRY(CheckDisallowedJavascriptLoad(aLoadState));
 
+  nsCOMPtr<nsIURI> ownURI = KeepTaintBeforeRef(mCurrentURI, aLoadState->URI());
+  aLoadState->SetURI(ownURI);
+
   // If we don't have a target, we're loading into ourselves, and our load
   // delegate may want to intercept that load.
   SameDocumentNavigationState sameDocumentNavigationState;
@@ -10976,6 +11014,7 @@ nsDocShell::AddState(JS::Handle<JS::Value> aData, const nsAString& aTitle,
     if (!document->CanRewriteURL(newURI)) {
       return NS_ERROR_DOM_SECURITY_ERR;
     }
+    newURI = KeepTaintBeforeRef(mCurrentURI, newURI);
 
     if (currentURI) {
       currentURI->Equals(newURI, &equalURIs);

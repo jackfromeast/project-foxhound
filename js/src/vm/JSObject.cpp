@@ -66,6 +66,7 @@
 #include "vm/SelfHosting.h"
 #include "vm/Shape.h"
 #include "vm/TypedArrayObject.h"
+#include "vm/UndefinedLookup.h"
 #include "vm/Watchtower.h"
 #include "vm/WrapperObject.h"
 #include "gc/StableCellHasher-inl.h"
@@ -259,6 +260,9 @@ static bool GetPropertyIfPresent(JSContext* cx, HandleObject obj, HandleId id,
     return false;
   }
   if (!*foundp) {
+    if (NameLookupsEnabled()) {
+      RecordUndefinedIn(cx, obj, id, "PropertyDescriptor");
+    }
     vp.setUndefined();
     return true;
   }
@@ -1165,11 +1169,17 @@ bool js::LookupName(JSContext* cx, Handle<PropertyName*> name,
       return false;
     }
     if (propp->isFound()) {
+      if (ClobberingLookupsEnabled()) {
+        RecordLookupOfName(cx, envChain, env, id);
+      }
       objp.set(env);
       return true;
     }
   }
 
+  if (NameLookupsEnabled()) {
+    RecordLookupOfName(cx, envChain, nullptr, id);
+  }
   objp.set(nullptr);
   pobjp.set(nullptr);
   propp->setNotFound();

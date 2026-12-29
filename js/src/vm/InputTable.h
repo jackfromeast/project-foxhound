@@ -21,6 +21,7 @@
 
 #include "js/friend/TaintInputReport.h"
 #include "js/RootingAPI.h"
+#include "js/Vector.h"
 
 namespace js {
 
@@ -56,6 +57,12 @@ class MOZ_STACK_CLASS InputTableReader final : public JS::InputTable {
   JS::HandleObject table_;
   InputTableNames names_;
 };
+
+// Appends up to |max| characters of the name that a record gives |table|: that
+// of the function that it inherits as its constructor, or else of its class.
+[[nodiscard]] bool AppendNameOfTable(
+    JSContext* cx, JSObject* table, size_t max,
+    Vector<char16_t, 64, SystemAllocPolicy>* name);
 
 // The tables that were read last, for code that looks one text after the other
 // up in them, as a decoder does with each character. All objects with the shape

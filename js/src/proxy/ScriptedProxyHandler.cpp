@@ -19,6 +19,7 @@
 #include "vm/JSFunction.h"
 #include "vm/JSObject.h"
 #include "vm/PlainObject.h"  // js::PlainObject
+#include "vm/UndefinedLookup.h"
 
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
@@ -179,6 +180,18 @@ JSObject* ScriptedProxyHandler::handlerObject(const JSObject* proxy) {
 // better error messages.
 static bool GetProxyTrap(JSContext* cx, HandleObject handler,
                          Handle<PropertyName*> name, MutableHandleValue func) {
+  // Foxhound: the page does not ask for a trap that it left out, and only a
+  // function would count as one.
+  if (UndefinedLookupsEnabled()) {
+    NativeObject* holder = nullptr;
+    PropertyResult prop;
+    if (LookupPropertyPure(cx, handler, NameToId(name), &holder, &prop) &&
+        prop.isNotFound()) {
+      func.setUndefined();
+      return true;
+    }
+  }
+
   // Steps 2, 5.
   if (!GetProperty(cx, handler, handler, name, func)) {
     return false;

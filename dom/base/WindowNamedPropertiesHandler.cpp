@@ -6,6 +6,7 @@
 
 #include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/dom/EventTargetBinding.h"
+#include "mozilla/dom/InputReport.h"
 #include "mozilla/dom/ProxyHandlerUtils.h"
 #include "mozilla/dom/WindowBinding.h"
 #include "mozilla/dom/WindowProxyHolder.h"
@@ -74,6 +75,13 @@ static bool ShouldExposeChildWindow(const nsString& aNameBeingResolved,
                              aNameBeingResolved, eCaseMatters);
 }
 
+// Foxhound: records the lookup of a name that an element or a frame has.
+static void NoteAnswer(JSContext* aCx, JS::Handle<JSObject*> aProxy,
+                       JS::Handle<jsid> aId, JS::Handle<JS::Value> aAnswer) {
+  JS::Rooted<JSObject*> window(aCx, JS::GetNonCCWObjectGlobal(aProxy));
+  NoteNameOfElement(aCx, window, aId, aAnswer);
+}
+
 bool WindowNamedPropertiesHandler::getOwnPropDescriptor(
     JSContext* aCx, JS::Handle<JSObject*> aProxy, JS::Handle<jsid> aId,
     bool /* unused */,
@@ -130,6 +138,7 @@ bool WindowNamedPropertiesHandler::getOwnPropDescriptor(
       aDesc.set(mozilla::Some(
           JS::PropertyDescriptor::Data(v, {JS::PropertyAttribute::Configurable,
                                            JS::PropertyAttribute::Writable})));
+      NoteAnswer(aCx, aProxy, aId, v);
       return true;
     }
   }
@@ -150,6 +159,7 @@ bool WindowNamedPropertiesHandler::getOwnPropDescriptor(
     aDesc.set(mozilla::Some(
         JS::PropertyDescriptor::Data(v, {JS::PropertyAttribute::Configurable,
                                          JS::PropertyAttribute::Writable})));
+    NoteAnswer(aCx, aProxy, aId, v);
     return true;
   }
 
@@ -163,6 +173,7 @@ bool WindowNamedPropertiesHandler::getOwnPropDescriptor(
     aDesc.set(mozilla::Some(
         JS::PropertyDescriptor::Data(v, {JS::PropertyAttribute::Configurable,
                                          JS::PropertyAttribute::Writable})));
+    NoteAnswer(aCx, aProxy, aId, v);
   }
   return true;
 }

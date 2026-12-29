@@ -65,6 +65,7 @@
 #include "vm/StringType.h"
 #include "vm/ThrowMsgKind.h"     // ThrowMsgKind
 #include "vm/TypeofEqOperand.h"  // TypeofEqOperand
+#include "vm/UndefinedLookup.h"
 #ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
 #  include "vm/UsingHint.h"
 #endif
@@ -2347,6 +2348,9 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
         if (MayRecordInputLookup(key)) {
           RecordInputLookup(cx, obj, key, mozilla::Some(found),
                             InputLookupOp::In);
+        }
+        if (NameLookupsEnabled() && !found) {
+          RecordUndefinedIn(cx, obj, id);
         }
       }
       TRY_BRANCH_AFTER_COND(found, 2);
@@ -4696,7 +4700,8 @@ bool js::GetProperty(JSContext* cx, HandleValue v, Handle<PropertyName*> name,
       return false;
     }
 
-    if (GetPropertyPure(cx, proto, NameToId(name), vp.address())) {
+    if (GetPropertyPure(cx, proto, NameToId(name), vp.address()) &&
+        !(UndefinedLookupsEnabled() && vp.isUndefined())) {
       return true;
     }
   }

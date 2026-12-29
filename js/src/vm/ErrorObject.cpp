@@ -52,6 +52,7 @@
 #include "vm/Stack.h"
 #include "vm/StringType.h"
 #include "vm/ToSource.h"  // js::ValueToSource
+#include "vm/UndefinedLookup.h"
 
 #include "vm/Compartment-inl.h"
 #include "vm/JSContext-inl.h"
@@ -279,6 +280,10 @@ static ErrorObject* CreateErrorObject(JSContext* cx, const CallArgs& args,
     bool hasCause = false;
     if (!HasProperty(cx, options, cx->names().cause, &hasCause)) {
       return nullptr;
+    }
+    if (NameLookupsEnabled() && !hasCause) {
+      RootedId name(cx, NameToId(cx->names().cause));
+      RecordUndefinedIn(cx, options, name);
     }
 
     if (hasCause) {

@@ -46,7 +46,10 @@ enum class InputReportKind : uint8_t {
   Reflection,
   // A comparison of the sender of a message with a window.
   Sender,
-  Throw
+  Throw,
+  // A name that nothing has, and one that an element has or comes before.
+  UndefinedLookup,
+  Clobbering
 };
 
 struct RecentPlace;
@@ -228,6 +231,12 @@ nsGlobalWindowInner* ParentCopyTarget(Document* aDoc);
 
 // Delivers the pending records of aGlobal now, or as soon as script may run.
 MOZ_CAN_RUN_SCRIPT_BOUNDARY void FlushInputReports(nsIGlobalObject* aGlobal);
+
+// Notes that |aAnswer|, an element, a list of elements or the window of a
+// frame, is what a window or an object with a named getter gave for the name
+// |aId|.
+void NoteNameOfElement(JSContext* aCx, JS::Handle<JSObject*> aObject,
+                       JS::Handle<jsid> aId, JS::Handle<JS::Value> aAnswer);
 
 // Installs the engine callbacks (js/friend/TaintInputReport.h) on a context.
 void InstallInputReportCallbacks(JSContext* aCx);

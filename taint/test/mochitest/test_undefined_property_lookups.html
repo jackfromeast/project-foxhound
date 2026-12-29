@@ -1,0 +1,385 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a lookup of a name that nothing has is recorded</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("workers of the page need time");
+
+      const ON = ["tainting.undefined_property_lookups.enabled", true];
+      const ALL = '["elements","frames","Object.prototype"]';
+      const ONLY_PROTOTYPE = '["Object.prototype"]';
+
+      async function withFrame(run, prefs = [ON]) {
+        await setInputPrefs(prefs);
+        let state = await openInputFrame();
+        try {
+          await run(state);
+        } finally {
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      }
+      const found = (state, filter) => lookupsOf(state, "undefined_property_lookups", filter);
+      const told = records => records.map(r => `${r.operation} ${r.key} on ${r.table}`).join("; ");
+      const last = (state, field) => state.events.at(-1).dropped[field] ?? 0;
+
+      add_task(async function test_the_form_of_a_record() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function ask(object) { return object.fxname; }
+            function asker() { ask({}); }
+            asker();`);
+          await settle();
+          let records = found(state, {key: "fxname"});
+          is(records.length, 1, "one record");
+          let [record] = records;
+          is(Object.keys(record).join(), "kind,operation,key,table,through,site,tier,callers,seq", "with these fields");
+          is(record.kind, "undefined_property_lookup", "of this kind");
+          is(told(records), "GetProp fxname on Object", "tells what was asked");
+          is(JSON.stringify(record.through), ONLY_PROTOTYPE, "and who could have answered");
+          is(record.site.function, "ask", "the place");
+          is(record.callers.map(place => place.function).slice(0, 2).join(), "asker,", "and who called it");
+          is(Object.getPrototypeOf(record), null, "nothing of the page shows through");
+          is(recordsOf(state).filter(r => r.kind === record.kind).length, 0, "no reader of the other records finds it");
+        });
+      });
+
+      add_task(async function test_off() {
+        const CODE = "({}).fxname; window.fxname; typeof fxname; document.fxname; new Event('x', {}); for (let a in {}) {}";
+        for (let prefs of [[], [["tainting.input_report.enabled", false], ON], [["tainting.active", false], ON]]) {
+          await withFrame(async state => {
+            runInFrame(state, CODE + "; location.hash");
+            await settle();
+            is(found(state).length, 0, `no record with ${JSON.stringify(prefs)}`);
+            ok(state.events.every(d => !("undefined_property_lookups" in d)), "and no list");
+          }, prefs);
+        }
+      });
+
+      add_task(async function test_a_window() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const two = ["fx", "two"].join("");
+            window.fxone; self[two]; typeof fxthree; try { fxfour } catch {} "fxfive" in window;
+            Reflect.get(window, "fxsix");`);
+          await settle();
+          let records = found(state).filter(r => r.key?.startsWith("fx"));
+          is(told(records), ["GetProp fxone", "GetElem fxtwo", "Name fxthree", "Name fxfour", "In fxfive", "Call fxsix"]
+             .map(text => `${text} on Window`).join("; "), "each way of asking is told once");
+          is([...new Set(records.map(r => JSON.stringify(r.through)))].join(), ALL,
+             "an element, a frame or the prototype can answer");
+        });
+      });
+
+      // A name in the window of a frame, and in that of the page around it.
+      add_task(async function test_other_windows() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const frame = document.body.appendChild(document.createElement("iframe"));
+            frame.contentWindow.fxinside; parent.fxaround; "fxin" in parent; frame.contentWindow.Object.create(null).fxnone;
+            new frame.contentWindow.Object().fxobject;`);
+          await settle();
+          let records = found(state).filter(r => r.key.startsWith("fx"));
+          is(told(records), "GetProp fxinside on Window; GetProp fxaround on Window; In fxin on Window; GetProp fxobject on Object",
+             "the document whose code asks has the record");
+        });
+      });
+
+      add_task(async function test_objects_of_the_browser() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            document.body.fxbody; document.body.dataset.fxdata; document.fxdocument; "fxin" in document;
+            document.forms.fxform; document.body.childNodes.fxlist; localStorage.fxstored; new URL("https://a.test/").fxurl;
+            document.createElement("a").fxlink;`);
+          await settle();
+          let records = found(state).filter(r => r.key.startsWith("fx"));
+          is(records.map(r => `${r.key} ${r.table} ${r.through.join("+")}`).join("; "), [
+            "fxbody HTMLBodyElement Object.prototype", "fxdata DOMStringMap Object.prototype",
+            "fxdocument HTMLDocument elements+frames+Object.prototype", "fxin HTMLDocument elements+frames+Object.prototype",
+            "fxform HTMLCollection elements+Object.prototype", "fxlist NodeList Object.prototype",
+            "fxstored Storage Object.prototype", "fxurl URL Object.prototype", "fxlink HTMLAnchorElement Object.prototype",
+          ].join("; "), "each object says who could have answered");
+        });
+      });
+
+      // Functions of the browser read the members of their options one by one. A
+      // proxy behind the options tells which.
+      const FUNCTIONS = {
+        RequestInit: "new Request('/', options)",
+        ResponseInit: "new Response('', options)",
+        AddEventListenerOptions: "addEventListener('fxevent', () => {}, options)",
+        EventInit: "new Event('fxevent', options)",
+        MutationObserverInit: "new MutationObserver(() => {}).observe(document, options)",
+        IntersectionObserverInit: "new IntersectionObserver(() => {}, options)",
+        ScrollToOptions: "scrollTo(options)",
+        ScrollIntoViewOptions: "document.body.scrollIntoView(options)",
+        BlobPropertyBag: "new Blob([], options)",
+        ShadowRootInit: "document.createElement('div').attachShadow(options)",
+        WindowPostMessageOptions: "postMessage(1, options)",
+        StructuredSerializeOptions: "structuredClone(1, options)",
+        TextDecoderOptions: "new TextDecoder('utf-8', options)",
+      };
+      add_task(async function test_options() {
+        await withFrame(async state => {
+          for (let [type, call] of Object.entries(FUNCTIONS)) {
+            state.win.asked = [];
+            runInFrame(state, `{
+              const note = new Proxy(Object.prototype, {
+                get(target, name) { if (typeof name === "string" && !(name in target)) { asked.push(name); } return target[name]; },
+              });
+              const options = Object.create(note);
+              try { ${call} } catch {}
+            }`);
+            await settle();
+            state.events.length = 0;
+            runInFrame(state, `{ const options = {}; try { ${call} } catch {} }`);
+            await settle();
+            let records = found(state).filter(r => r.options);
+            is(records.map(r => r.key).join(), [...new Set(state.win.asked)].join(), `the members of ${call}`);
+            ok(records.length && records.every(r => r.operation === "Call" && r.table === "Object"), "are asked by the function");
+            ok(records.some(r => r.options === type), `as ${[...new Set(records.map(r => r.options))]}`);
+          }
+        });
+      });
+
+      // The keyframes and the options of one call have two members in common.
+      add_task(async function test_two_options_of_one_call() {
+        await withFrame(async state => {
+          runInFrame(state, "document.body.animate({}, {});");
+          await settle();
+          let records = found(state).filter(r => ["composite", "easing"].includes(r.key));
+          is(records.map(r => `${r.options} ${r.key}`).sort().join(), ["BasePropertyIndexedKeyframe composite",
+             "BasePropertyIndexedKeyframe easing", "EffectTiming easing", "KeyframeEffectOptions composite"].join(),
+             "each has a record");
+        });
+      });
+
+      add_task(async function test_a_getter_in_options() {
+        await withFrame(async state => {
+          runInFrame(state, `new Event("fxevent", {get bubbles() { return ({}).fxinner || Reflect.get({}, "fxcalled"); }});`);
+          await settle();
+          let records = found(state);
+          is(told(records.filter(r => !r.options)), "GetProp fxinner on Object; Call fxcalled on Object",
+             "what the getter asks for is no option");
+          is(records.filter(r => r.options).map(r => `${r.options} ${r.key}`).join(), "EventInit cancelable,EventInit composed",
+             "the others are");
+        });
+      });
+
+      add_task(async function test_no_options() {
+        await withFrame(async state => {
+          runInFrame(state, "new Event('fxevent'); new Event('fxevent', undefined); new Event('fxevent', {bubbles: undefined, cancelable: 0, composed: 1});");
+          await settle();
+          is(told(found(state)), "", "nothing is asked, or everything is there");
+        });
+      });
+
+      add_task(async function test_a_loop() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function extend(to, from) { for (const name in from) { to[name] = from[name]; } }
+            for (let i = 0; i < 3000; i++) { extend({}, {a: 1}); }
+            for (const name in Object.create(null)) {}
+            for (const name in null) {}`);
+          await settle();
+          let records = found(state, {operation: "ForIn"});
+          is(records.length, 1, "a loop has one record");
+          is(records[0].key, null, "without a name");
+          is(records[0].site.function, "extend", "at its place");
+        });
+      });
+
+      // One function reads all settings of a page, in up to three steps as in many
+      // libraries, and a cache is filled at the same place before.
+      add_task(async function test_many_names_of_many_callers() {
+        for (let get of ["look(object, name)", "(() => look(object, name))()", "(() => { const inner = () => look(object, name); return inner(); })()"]) {
+          await withFrame(async state => {
+            runInFrame(state, `
+              function look(object, name) { return object[name]; }
+              function get(object, name) { return ${get}; }
+              function cache() { for (let i = 0; i < 500; i++) { look({}, "fxcached" + i); } }
+              cache();
+              const askers = Array.from({length: 200}, (_, i) =>
+                new Function("get", "return function ask" + i + "() { return get({}, 'fxname" + i + "'); }")(get));
+              for (const ask of askers) { ask(); }`);
+            await settle();
+            let names = found(state, {operation: "GetElem"}).map(r => r.key);
+            let isWithin = get.split("=>").length <= 2;
+            is(names.filter(name => name.startsWith("fxname")).length, isWithin ? 200 : 64, `each setting has its record: ${get}`);
+            is(names.filter(name => name.startsWith("fxcached")).length, 2 * 64, "the cache has those of the place and of its callers");
+            is(last(state, "undefined_names_cap"), 500 - 2 * 64 + (isWithin ? 0 : 136), "and the others are counted");
+          });
+        }
+      });
+
+      // A place that computes its names has the first 64, and as many for each
+      // caller.
+      add_task(async function test_many_names() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const cache = {};
+            function look(name) { return cache[name]; }
+            for (let round = 0; round < 20; round++) { for (let i = 0; i < 150; i++) { look("fxname" + i); } }
+            function other(name) { return cache[name]; }
+            other("fxname149");`);
+          await settle();
+          is(found(state).filter(r => r.site.function === "look").map(r => r.key).join(),
+             Array.from({length: 128}, (_, i) => `fxname${i}`).join(), "the first ones have a record");
+          is(found(state).filter(r => r.site.function === "other").length, 1, "another place has room of its own");
+          let [first] = found(state);
+          is(JSON.stringify(state.events.flatMap(d => d.other_names ?? []).at(-1)), JSON.stringify([first.seq, 22]),
+             "the number of the others stands beside the first");
+          is(last(state, "undefined_names_cap"), 22, "and in what was left out");
+        });
+      });
+
+      // Code that nobody calls has room behind the first names too.
+      add_task(async function test_many_names_without_a_caller() {
+        const LOOP = "for (let i = 0; i < 150; i++) { ({})['fxname' + i]; }";
+        const CODE = {
+          "a timer": `window.done = new Promise(resolve => setTimeout(() => { ${LOOP} resolve(); }));`,
+          "a script that was loaded": `window.done = new Promise(resolve => {
+            const script = document.createElement("script");
+            script.onload = resolve;
+            script.src = URL.createObjectURL(new Blob([${JSON.stringify(LOOP)}]));
+            document.head.append(script);
+          });`,
+        };
+        for (let [name, code] of Object.entries(CODE)) {
+          await withFrame(async state => {
+            runInFrame(state, code);
+            await state.win.done;
+            await settle();
+            let records = found(state, {operation: "GetElem"});
+            is(records.length, 128, `${name}: twice as many as a place has`);
+            is(records.at(-1).callers.length, 0, "without a caller");
+            is(last(state, "undefined_names_cap"), 22, "and the others are counted");
+          });
+        }
+      });
+
+      // A page makes properties at very many places.
+      add_task(async function test_property_descriptors() {
+        await withFrame(async state => {
+          runInFrame(state, Array.from({length: 40}, () => "Object.defineProperty({}, 'fx', {value: 1});").join("\n"));
+          await settle();
+          let records = found(state, {options: "PropertyDescriptor"});
+          is([...new Set(records.map(r => r.key))].join(), "enumerable,configurable,writable,get,set", "the fields");
+          is(records.length, 5 * 32, "each has a record for the first places");
+          let others = new Map(state.events.flatMap(d => d.other_places ?? []));
+          is(records.filter(r => others.get(r.seq) === 8).length, 5, "with the number of the others beside the first");
+          is(last(state, "undefined_places_cap"), 5 * 8, "and in what was left out");
+        });
+      });
+
+      // 33,000 names that stand in the code.
+      add_task(async function test_the_limit_of_a_document() {
+        await withFrame(async state => {
+          runInFrame(state, `const o = {}; for (let i = 0; i < 2; i++) { ${Array.from({length: 33000}, (_, i) => `o.fx${i};`).join("\n")} }
+            window.fxlast; document.fxlast;`);
+          await settle();
+          is(found(state, {table: "Object"}).length, 32768, "as many as there is room for");
+          is(last(state, "undefined_property_lookups"), 232, "each of the others is counted once");
+          is(told(found(state, {key: "fxlast"})), "GetProp fxlast on Window; GetProp fxlast on HTMLDocument",
+             "names that an element can supply have room of their own");
+          is(found(state).every(r => "callers" in r), true, "each has its callers");
+        });
+      });
+
+      add_task(async function test_callers() {
+        for (let rounds of [1, 2000]) {
+          await withFrame(async state => {
+            runInFrame(state, `
+              const settings = {};
+              function setting(name) { return settings[name]; }
+              const askers = Array.from({length: 60}, (_, i) =>
+                new Function("setting", "return function ask" + i + "() { return setting('fxname" + i + "'); }")(setting));
+              for (let round = 0; round < ${rounds}; round++) { for (const ask of askers) { ask(); } }`);
+            await settle();
+            let records = found(state).filter(r => r.key.startsWith("fxname"));
+            is(records.filter(r => r.callers[0].function === `ask${r.key.slice(6)}`).length, 60,
+               `${rounds} rounds: each name has its own caller`);
+            runInFrame(state, "function late() { return setting('fxname7'); } late(); late();");
+            await settle();
+            let {seq} = records.find(r => r.key === "fxname7");
+            is(state.events.flatMap(d => d.other_callers ?? []).filter(([of]) => of === seq)
+                 .map(([, places]) => places[0].function).join(), "late,late", "and later ones are told too");
+          });
+        }
+      });
+
+      add_task(async function test_names_out_of_a_cookie() {
+        document.cookie = "fxcookie=fxsecret";
+        await withFrame(async state => {
+          runInFrame(state, `
+            const name = document.cookie.split("fxcookie=")[1].split(";")[0];
+            for (let i = 0; i < 2000; i++) {
+              ({})[name]; name in {}; "text"[name]; window[name]; name in window; document[name]; name in document;
+              Reflect.get({}, name); Reflect.has({}, name); localStorage[name]; new Proxy({}, {})[name];
+            }
+            ({}).fxother;`);
+          await settle();
+          is(told(found(state)), "GetProp fxother on Object", "are not shown");
+        });
+        document.cookie = "fxcookie=; max-age=0";
+      });
+
+      add_task(async function test_a_worker() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const code = "function ask() { return self.fxworker || ({}).fxobject; } ask(); new Event('x', {}); postMessage(1);";
+            window.worker = new Worker(URL.createObjectURL(new Blob([code])));
+            window.answered = new Promise(resolve => { worker.onmessage = resolve; });`);
+          await state.win.answered;
+          await settle(50);
+          let records = found(state).filter(r => r.worker === 0);
+          is(told(records.slice(0, 2)), "GetProp fxworker on DedicatedWorkerGlobalScope; GetProp fxobject on Object",
+             "a record of a worker arrives");
+          is(records.map(r => JSON.stringify(r.through)).filter(text => text !== ONLY_PROTOTYPE).length, 0,
+             "where there are no elements");
+          is(records.filter(r => r.options === "EventInit").length, 3, "its options too");
+          state.win.worker.terminate();
+        });
+      });
+
+      // Code that was compiled before the pref was turned on.
+      add_task(async function test_turning_it_on() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function ask(object) { return [object.fxlate, "fxin" in object, window.fxwindow, typeof fxname]; }
+            for (let i = 0; i < 20000; i++) { ask({}); }`);
+          await settle();
+          is(found(state).length, 0, "nothing before");
+          await SpecialPowers.pushPrefEnv({set: [ON]});
+          runInFrame(state, "ask({});");
+          await settle();
+          is(told(found(state)), "GetProp fxlate on Object; In fxin on Object; GetProp fxwindow on Window; Name fxname on Window",
+             "all after");
+          await SpecialPowers.popPrefEnv();
+          runInFrame(state, "({}).fxagain;");
+          await settle();
+          is(found(state, {key: "fxagain"}).length, 0, "nothing when it is off again");
+        }, []);
+      });
+
+      // What the page put on its own Object.prototype is there.
+      add_task(async function test_a_name_that_was_supplied() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            Object.prototype.fxsupplied = 1;
+            ({}).fxsupplied; window.fxsupplied; typeof fxsupplied; "fxsupplied" in document; ({}).fxmissing;`);
+          await settle();
+          is(told(found(state)), "GetProp fxmissing on Object", "and makes no record");
+          runInFrame(state, "delete Object.prototype.fxsupplied; ({}).fxsupplied;");
+          await settle();
+          is(told(found(state, {key: "fxsupplied"})), "GetProp fxsupplied on Object", "until it is gone");
+        });
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

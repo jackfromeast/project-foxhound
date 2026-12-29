@@ -10062,6 +10062,37 @@ static void AppendSourceNames(uint32_t mask, std::vector<std::string>* names) {
   }
 }
 
+// Keeps |r| with its site.
+static void KeepInputRecord(JSContext* cx, ShellContext* sc,
+                            const JS::InputReadSite& site,
+                            ShellContext::InputRecord&& r) {
+  TaintLocation location = JS::TaintLocationFromContext(cx);
+  r.filename = site.filename ? site.filename : "";
+  r.line = location.line();
+  r.column = location.pos();
+  r.sourceId = site.sourceId;
+  r.sourceStart = site.sourceStart;
+  r.pcOffset = site.pcOffset;
+  r.tier = uint8_t(site.tier);
+  r.introducedByDebugger = site.introducedByDebugger;
+  if (sc->inputCallers != 0) {
+    std::vector<TaintLocation> callers;
+    JS::GetInputReadCallers(cx, sc->inputCallers, sc->withOutermostCaller,
+                            &callers);
+    for (const TaintLocation& caller : callers) {
+      std::string text;
+      for (char16_t unit : caller.function() + u"@" + caller.filename()) {
+        text += char(unit);
+      }
+      r.callers.push_back(text + ":" + std::to_string(caller.line()) + ":" +
+                          std::to_string(caller.pos()));
+    }
+    r.stackHash = JS::HashOfPageStack(
+        cx, sc->withOutermostCaller ? SIZE_MAX : sc->inputCallers + 1);
+  }
+  sc->inputRecords.push_back(std::move(r));
+}
+
 // Foxhound: the shell's side of input reports. It keeps each record with its
 // site, so that jstests can compare the site and the tier across JIT tiers.
 static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
@@ -10079,7 +10110,6 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
                       record.site->pcOffset == site.pcOffset &&
                       record.site->tier == site.tier &&
                       record.site->realm == site.realm));
-  TaintLocation location = JS::TaintLocationFromContext(cx);
   ShellContext::InputRecord r;
   r.kind = record.kind ? record.kind : "";
   r.source = record.source ? record.source : "";
@@ -10116,30 +10146,24 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   if (record.table && !ReadInputTable(cx, *record.table, &r)) {
     JS_ClearPendingException(cx);
   }
-  r.filename = site.filename ? site.filename : "";
-  r.line = location.line();
-  r.column = location.pos();
-  r.sourceId = site.sourceId;
-  r.sourceStart = site.sourceStart;
-  r.pcOffset = site.pcOffset;
-  r.tier = uint8_t(site.tier);
-  r.introducedByDebugger = site.introducedByDebugger;
-  if (sc->inputCallers != 0) {
-    std::vector<TaintLocation> callers;
-    JS::GetInputReadCallers(cx, sc->inputCallers, sc->withOutermostCaller,
-                            &callers);
-    for (const TaintLocation& caller : callers) {
-      std::string text;
-      for (char16_t unit : caller.function() + u"@" + caller.filename()) {
-        text += char(unit);
-      }
-      r.callers.push_back(text + ":" + std::to_string(caller.line()) + ":" +
-                          std::to_string(caller.pos()));
-    }
-    r.stackHash = JS::HashOfPageStack(
-        cx, sc->withOutermostCaller ? SIZE_MAX : sc->inputCallers + 1);
+  KeepInputRecord(cx, sc, site, std::move(r));
+}
+
+// Every lookup of a name that others can supply, also a repeated one.
+static void ShellNameLookup(JSContext* cx, const JS::NameLookup& lookup) {
+  ShellContext* sc = GetShellContext(cx);
+  if (!sc || !sc->inputRecording) {
+    return;
   }
-  sc->inputRecords.push_back(std::move(r));
+  ShellContext::InputRecord r{};
+  r.kind =
+      lookup.isFound ? "dom_clobbering_property" : "undefined_property_lookup";
+  r.operation = lookup.operation;
+  r.hasKey = lookup.hasKey;
+  r.key.assign(lookup.key.data(), lookup.key.size());
+  r.table.assign(lookup.table.data(), lookup.table.size());
+  r.present = lookup.isFound;
+  KeepInputRecord(cx, sc, lookup.site, std::move(r));
 }
 
 // Foxhound: the shell has no events. It hands a taint report to the function
@@ -10181,7 +10205,8 @@ static bool ShellTaintReport(JSContext* cx, const JS::TaintReport& report,
 }
 
 static const JS::InputReportCallbacks shellInputReportCallbacks = {
-    ShellInputReport, ShellTaintReport};
+    ShellInputReport, ShellTaintReport, ShellNameLookup,
+    /* knowsNameLookup = */ nullptr, /* isAnsweredByElements = */ nullptr};
 
 static bool SetInputRecording(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
@@ -10232,6 +10257,17 @@ static bool SetInputLookupsEnabled(JSContext* cx, unsigned argc, Value* vp) {
   bool enabled = ToBoolean(args.get(0));
   JS::SetInputLookupsEnabled(enabled);
   if (!wasEnabled && enabled) {
+    JS::FlushJITAndCachesForInputObjects(cx);
+  }
+  args.rval().setUndefined();
+  return true;
+}
+
+static bool SetNameLookupsEnabled(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  JS::SetUndefinedLookupsEnabled(ToBoolean(args.get(0)));
+  JS::SetClobberingLookupsEnabled(ToBoolean(args.get(1)));
+  if (ToBoolean(args.get(0)) || ToBoolean(args.get(1))) {
     JS::FlushJITAndCachesForInputObjects(cx);
   }
   args.rval().setUndefined();
@@ -10378,7 +10414,7 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
         !DefineStringProperty(cx, obj, "error", r.error.c_str())) {
       return false;
     }
-    if (r.kind == "lookup" && !DefineTable(cx, obj, r)) {
+    if (!r.table.empty() && !DefineTable(cx, obj, r)) {
       return false;
     }
     if (r.hasValue) {
@@ -10469,6 +10505,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "  Foxhound: Enable or disable records of kind lookup, flushing JIT code on an\n"
 "  off-to-on transition."),
 
+    JS_FN_HELP("setNameLookupsEnabled", SetNameLookupsEnabled, 2, 0,
+"setNameLookupsEnabled(undefinedOnes, clobberingOnes)",
+"  Foxhound: Record lookups of names that others than the page can supply: those\n"
+"  that find nothing up to Object.prototype, and those that an element can\n"
+"  answer. Turning one on discards JIT code compiled before."),
     JS_FN_HELP("setInputCompareCookies", SetInputCompareCookies, 1, 0,
 "setInputCompareCookies(on)",
 "  Foxhound: Record comparisons and lookups whose input carries only cookie\n"

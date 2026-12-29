@@ -29,6 +29,7 @@
 #include "mozilla/MemoryReporting.h"
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/SegmentedVector.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/dom/BindingCallContext.h"
 #include "mozilla/dom/BindingDeclarations.h"
@@ -2025,6 +2026,40 @@ bool GetPropertyOnPrototype(JSContext* cx, JS::Handle<JSObject*> proxy,
                             bool* found, JS::MutableHandle<JS::Value> vp);
 
 //
+// Foxhound: whether lookups of names that others than the page can supply may
+// be recorded (dom/tainting/InputReport.cpp).
+inline bool MayRecordNameLookups() {
+  return MOZ_UNLIKELY(
+      StaticPrefs::tainting_undefined_property_lookups_enabled() ||
+      StaticPrefs::tainting_dom_clobbering_properties_enabled());
+}
+
+// These say then how the handler of |proxy| answered the lookup of |id|: by its
+// named getter, by its prototypes though its named getter comes before them, or
+// not at all. All return true.
+bool NoteAnswerOfNamedGetter(JSContext* cx, JS::Handle<JSObject*> proxy,
+                             JS::Handle<jsid> id, JS::Handle<JS::Value> answer);
+bool NoteAnswerBehindNamedGetter(JSContext* cx, JS::Handle<JSObject*> proxy,
+                                 JS::Handle<jsid> id);
+bool NoteUndefinedName(JSContext* cx, JS::Handle<JSObject*> proxy,
+                       JS::Handle<jsid> id);
+
+// Reads the member |id| of the dictionary |type| from |object|, which the page
+// gave as options. Foxhound: the record of a member that is missing there names
+// the type, a string of static storage (dom/tainting/InputReport.cpp).
+bool GetRecordedDictionaryMember(JSContext* cx, JS::Handle<JSObject*> object,
+                                 JS::Handle<jsid> id, const char* type,
+                                 JS::MutableHandle<JS::Value> value);
+inline bool GetDictionaryMember(JSContext* cx, JS::Handle<JSObject*> object,
+                                JS::Handle<jsid> id, const char* type,
+                                JS::MutableHandle<JS::Value> value) {
+  if (MOZ_UNLIKELY(
+          StaticPrefs::tainting_undefined_property_lookups_enabled())) {
+    return GetRecordedDictionaryMember(cx, object, id, type, value);
+  }
+  return JS_GetPropertyById(cx, object, id, value);
+}
+
 bool HasPropertyOnPrototype(JSContext* cx, JS::Handle<JSObject*> proxy,
                             JS::Handle<jsid> id, bool* has);
 

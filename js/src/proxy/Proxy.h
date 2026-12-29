@@ -135,6 +135,9 @@ class MOZ_RAII JS_HAZ_ROOTED AutoKeyOfTraps {
   // when both are the same.
   [[nodiscard]] static bool giveTaint(JSContext* cx, MutableHandleValue name);
 
+  // Whether the operation of now looks |id| up because a tainted text says so.
+  static bool isNameOfOperation(JSContext* cx, JS::PropertyKey id);
+
   // Notes the |text| that the object |key| gave the operation.
   static void noteText(JSContext* cx, HandleValue key, HandleValue text);
 

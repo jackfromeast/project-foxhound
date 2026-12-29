@@ -19140,6 +19140,24 @@
   value: true
   mirror: always
 
+# Foxhound: record each name that code looks up in vain up to the
+# Object.prototype of the page, on every object, as kind
+# "undefined_property_lookup" in __inputreport when input reports are enabled. No
+# compiled code keeps the answer then, so a page runs slower.
+- name: tainting.undefined_property_lookups.enabled
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
+# Foxhound: record each name that an element or a frame answers, or could answer
+# by its id or name, on a window, a document, a form or a list of elements, as
+# kind "dom_clobbering_property" in __inputreport when input reports are enabled,
+# and as "undefined_property_lookup" when nothing has the name.
+- name: tainting.dom_clobbering_properties.enabled
+  type: RelaxedAtomicBool
+  value: false
+  mirror: always
+
 # Foxhound: also record comparisons and lookups whose input carries only
 # document.cookie or cookieStore.get taint. A cookie value never becomes a key.
 - name: tainting.input_comparisons.cookies

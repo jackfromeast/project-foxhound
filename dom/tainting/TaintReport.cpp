@@ -58,6 +58,7 @@ bool DefineFlow(JSContext* aCx, JS::Handle<JSObject*> aObj,
          JS_DefineProperty(aCx, aObj, "str", aReport.str, JSPROP_ENUMERATE) &&
          JS_DefineProperty(aCx, aObj, "sink", sink, JSPROP_ENUMERATE) &&
          JS_DefineProperty(aCx, aObj, "stack", stack, JSPROP_ENUMERATE) &&
+         (!aReport.isStackCut || Define(aCx, aObj, "stack_cut", true)) &&
          Define(aCx, aObj, "timestamp", aReport.timestamp);
 }
 
@@ -200,7 +201,15 @@ bool SendFromWindow(JSContext* aCx, nsGlobalWindowInner* aWindow, bool aHasIds,
 }
 
 // The parts of a report on its way from a worker to a window, in this order.
-enum PartOfReport : uint32_t { kText, kSink, kStack, kTime, kAddress, kParts };
+enum PartOfReport : uint32_t {
+  kText,
+  kSink,
+  kStack,
+  kIsStackCut,
+  kTime,
+  kAddress,
+  kParts
+};
 
 bool HasWindow(const WorkerPrivate& aWorker) {
   return aWorker.IsDedicatedWorker() && aWorker.WindowID() != UINT64_MAX;
@@ -232,6 +241,7 @@ void SendToWindows(JSContext* aCx, WorkerPrivate* aWorker,
     return;
   }
   parts[kStack].setString(stack);
+  parts[kIsStackCut].setBoolean(aReport.isStackCut);
   parts[kTime].setNumber(aReport.timestamp);
   JS::Rooted<JSObject*> list(aCx, JS::NewArrayObject(aCx, parts));
   if (!list) {
@@ -334,7 +344,8 @@ void SendTaintReportOfWorker(nsGlobalWindowInner* aWindow,
   JS::Rooted<JS::Value> detail(cx);
   JS::AutoTaintReportDispatch dispatching(cx);
   if (!SendFromWindow(cx, aWindow, InputReportsEnabled(),
-                      {text, sink.get(), nullptr, parts[kTime].toNumber()},
+                      {text, sink.get(), nullptr, parts[kTime].toNumber(),
+                       parts[kIsStackCut].isTrue()},
                       &worker, &detail)) {
     JS_ClearPendingException(cx);
   }

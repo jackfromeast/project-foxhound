@@ -85,6 +85,29 @@ names an element, since an input that is inserted as text, or as a `title`, can
 do nothing. The text of a `<script>` counts whatever its type, also
 `application/json`, since a page can change the type later.
 
+## The stack of a report
+
+`stack` has the frames of the flow, and behind them the part from before: who
+registered the listener, the timer or the promise that is running now. Firefox keeps
+that part when the page has a debugger, as under Playwright, or when
+`javascript.options.asyncstack_capture_debuggee_only` is off.
+
+Firefox loses it when the listener itself runs a loop of about ten rounds and more
+before the sink. The loop goes on in compiled code, and that has an activation of its
+own. A report has the part all the same (`SavedStacks::saveStackOfReport`). The stacks
+that a page asks for, as `Error().stack`, stay as Firefox gives them.
+
+A report behind such a loop looks for the part behind at most 500 frames, so that a deep
+recursion with a sink at each level stays fast. It also gives up when a debugger evaluates
+the sink in a function that it stopped. Then `stack_cut` is `true`: the part may be
+missing, and a real caller may stand in its place. Without `stack_cut` the search did not
+give up. The part can still be missing, because Firefox did not keep it or because the
+page called the function itself.
+
+One case is not told: a timer or a listener that is set behind such a loop takes the
+stack of that moment along, which is the one of the page. So a report tells of the
+listener that set the timer, and not who registered that listener.
+
 ## Cost
 
 With the pref off, a DOM sink pays up to two relaxed loads and a thread check

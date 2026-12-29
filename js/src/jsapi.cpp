@@ -5969,14 +5969,16 @@ static bool ReportTaintSink(JSContext* cx, JS::HandleString str,
 
   RootedValue detail(cx);
   if (cx->inputReportCallbacks && cx->inputReportCallbacks->reportTaint) {
-    RootedObject stack(cx);
-    if (!JS::CaptureCurrentStack(cx, &stack,
-                                 JS::StackCapture(JS::AllFrames()))) {
+    Rooted<SavedFrame*> stack(cx);
+    bool isStackCut;
+    if (!cx->realm()->savedStacks().saveStackOfReport(cx, &stack,
+                                                      &isStackCut)) {
       return dropReport();
     }
     JS::AutoTaintReportDispatch dispatching(cx);
     if (!cx->inputReportCallbacks->reportTaint(
-            cx, {reportStr, sink, stack, js::DateNow(cx).toDouble()},
+            cx,
+            {reportStr, sink, stack, js::DateNow(cx).toDouble(), isStackCut},
             &detail)) {
       JS_ClearPendingException(cx);
       detail.setUndefined();

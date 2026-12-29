@@ -170,6 +170,12 @@ class SavedStacks {
       JSContext* cx, MutableHandle<SavedFrame*> frame,
       JS::StackCapture&& capture = JS::StackCapture(JS::AllFrames()),
       HandleObject startAt = nullptr);
+  // Foxhound: the whole stack, for a taint report. It has the async stacks that
+  // saveCurrentStack misses. The stacks that a page asks for stay without them,
+  // as in Firefox. |isCut| tells that one may still be missing.
+  [[nodiscard]] bool saveStackOfReport(JSContext* cx,
+                                       MutableHandle<SavedFrame*> frame,
+                                       bool* isCut);
   [[nodiscard]] bool copyAsyncStack(
       JSContext* cx, HandleObject asyncStack, HandleString asyncCause,
       MutableHandle<SavedFrame*> adoptedStack,

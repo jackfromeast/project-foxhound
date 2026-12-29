@@ -98,7 +98,9 @@ ReflectionMatcher::ReflectionMatcher(
       index = needles.Length();
       needles.AppendElement(aNeedle);
       mOwners.AppendElement();
+      mGivesTaint.AppendElement(false);
     }
+    mGivesTaint[index] |= aCandidates[aCandidate].taint();
     mOwners[index].AppendElement(Owner{aCandidate, aSubToken});
   };
   for (uint32_t i = 0; i < aCandidates.Length(); i++) {
@@ -182,7 +184,8 @@ void ReflectionMatcher::Table<CharT>::Scan(Span<const CharT> aText,
   }
 }
 
-void ReflectionMatcher::KeepOutermost(nsTArray<Match>& aMatches, size_t aFrom) {
+void ReflectionMatcher::KeepOutermost(nsTArray<Match>& aMatches,
+                                      size_t aFrom) const {
   std::sort(aMatches.begin() + aFrom, aMatches.end(),
             [](const Match& aA, const Match& aB) {
               if (aA.mBegin != aB.mBegin) {
@@ -191,12 +194,19 @@ void ReflectionMatcher::KeepOutermost(nsTArray<Match>& aMatches, size_t aFrom) {
               return aA.mEnd > aB.mEnd;
             });
   uint32_t maxEnd = 0;
+  uint32_t maxEndWithTaint = 0;
   size_t kept = aFrom;
   for (size_t i = aFrom; i < aMatches.Length(); i++) {
-    if (kept > aFrom && aMatches[i].mEnd <= maxEnd) {
+    // A value of an earlier page gives no taint. The page can have one of its own
+    // in the same text.
+    const bool givesTaint = mGivesTaint[aMatches[i].mNeedle];
+    if (aMatches[i].mEnd <= (givesTaint ? maxEndWithTaint : maxEnd)) {
       continue;
     }
     maxEnd = std::max(maxEnd, aMatches[i].mEnd);
+    if (givesTaint) {
+      maxEndWithTaint = std::max(maxEndWithTaint, aMatches[i].mEnd);
+    }
     aMatches[kept++] = aMatches[i];
   }
   aMatches.TruncateLength(kept);

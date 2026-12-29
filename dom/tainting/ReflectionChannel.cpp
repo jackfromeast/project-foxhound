@@ -362,7 +362,7 @@ void ReflectionOnResponseHeaders(nsIChannel* aChannel,
     return;
   }
   net::ReflectionLoadData candidates;
-  BuildCandidates(aChannel, scope, candidates);
+  const uint32_t own = BuildCandidates(aChannel, scope, candidates);
   // The body of an answer is searched for the same values, and counts what it
   // leaves out. A redirect has none.
   const uint32_t leftOut =
@@ -370,6 +370,8 @@ void ReflectionOnResponseHeaders(nsIChannel* aChannel,
   if (candidates.candidates().IsEmpty() && leftOut == 0) {
     return;
   }
+  // The matcher keeps a value that gives taint within one that gives none.
+  SetTaintFlags(aChannel, scope, own, candidates);
   ReflectionMatcher matcher(candidates.candidates());
   net::ReflectionLoadData data;
   data.droppedCandidates() = leftOut;

@@ -151,6 +151,20 @@
       expectOne(records, "r", "Refresh", "fxrefresh2", "Refresh header");
     });
 
+    // A page before had a value that the header holds around the one of this page.
+    add_task(async function test_headers_with_a_value_of_an_earlier_page() {
+      for (const [query, match, key, where, value, before] of [
+        ["mode=headers&c=fxwithin02", "c=fxwithin02", "c", "Set-Cookie", "fxwithin02", "fxc=fxwithin02"],
+        ["mode=headers&r=fxwithin03", "r=fxwithin03", "r", "Refresh", "fxwithin03", "/x?to=fxwithin03"],
+        ["mode=redirect&to=fxwithin04", "ref=fxwithin04", "to", "Location", "fxwithin04", "mode=landing&ref=fxwithin04"],
+      ]) {
+        await reflectionsOf(`mode=text&earlier=${encodeURIComponent(before)}`);
+        const records = await headerReflectionsOf(query, match);
+        expectOne(records, key, where, value, "the value of this page");
+        expectOne(records, "earlier", where, before, "that of the earlier one");
+      }
+    });
+
     add_task(async function test_redirect() {
       const records = await headerReflectionsOf(
         "mode=redirect&to=fxredirect1", "mode=landing&ref=fxredirect1");

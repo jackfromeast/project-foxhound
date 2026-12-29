@@ -223,6 +223,23 @@ TEST(Reflection, ValueBeatsItsSubToken)
             nsTArray<Found>({{"fxa1b2c3d4e5f6g7h8i9j0k1l2m3n4o5"_ns, 1, 33}}));
 }
 
+TEST(Reflection, ValueWithTaintWithinOneWithout)
+{
+  for (const bool outer : {false, true}) {
+    for (const bool inner : {false, true}) {
+      nsTArray<ReflectionCandidate> candidates;
+      candidates.AppendElement(Candidate("next", "/list?q=fxcanary1"));
+      candidates.AppendElement(Candidate("q", "fxcanary1"));
+      candidates[0].taint() = outer;
+      candidates[1].taint() = inner;
+      nsTArray<Found> found = Scan16(candidates, u"to /list?q=fxcanary1.");
+      ASSERT_EQ(found.Length(), inner && !outer ? 2u : 1u);
+      EXPECT_EQ(found[0], (Found{"/list?q=fxcanary1"_ns, 3, 20}));
+      EXPECT_EQ(found.LastElement().mEnd, 20u);
+    }
+  }
+}
+
 TEST(Reflection, NeverMatchesAPrefix)
 {
   nsTArray<ReflectionCandidate> candidates;

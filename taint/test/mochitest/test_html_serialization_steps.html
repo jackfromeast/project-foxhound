@@ -2,66 +2,203 @@
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Check that the HTML of elements has the step of an encoder only where it encoded a text</title>
+    <title>Check that the HTML of elements has the step of the read alone</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      const ENCODERS = ["nsContentUtils::EncodeAttrString", "nsContentUtils::EncodeTextFragment"];
+      // A read of the HTML of an element is one step. That the browser writes the
+      // elements and escapes characters is none, also when a sink tells the HTML.
+
+      const SOURCE = "location.hash";
+      const input = text => String.tainted(text, SOURCE);
       const PLACES = {
         attribute: (element, value) => { element.title = value; },
         text: (element, value) => { element.textContent = value; },
       };
+      const READS = {
+        "element.innerHTML": element => element.innerHTML,
+        "element.outerHTML": element => element.outerHTML,
+        "element.getHTML": element => element.getHTML(),
+        "XMLSerializer.serializeToString": element => new XMLSerializer().serializeToString(element),
+      };
 
-      // The steps of each marked range of the HTML of an element that holds
-      // an element for each value.
-      function stepsOf(values, setValue) {
-        const box = document.createElement("div");
+      // The steps of each marked range, the newest first.
+      const stepsOf = text => Array.from(text.taint, ({flow}) =>
+        flow.map(({operation}) => operation).filter(name => name != "function").join(" < ")).join();
+
+      const make = tag => document.createElement(tag);
+      const inPage = tag => document.body.appendChild(make(tag));
+
+      // An element that holds one for each value.
+      function boxOf(values, setValue) {
+        const box = make("div");
         for (const value of values) {
-          setValue(box.appendChild(document.createElement("b")), value);
+          setValue(box.appendChild(make("b")), value);
         }
-        return Array.from(box.innerHTML.taint, ({flow}) => flow.map((step) => step.operation));
+        return box;
       }
 
-      const encoderSteps = (values, setValue) =>
-        stepsOf(values, setValue).map((steps) => steps.filter((step) => ENCODERS.includes(step)).length);
+      function reportsOf(f) {
+        const reports = [];
+        const listener = ({detail}) => reports.push(detail);
+        addEventListener("__taintreport", listener);
+        f();
+        removeEventListener("__taintreport", listener);
+        return reports;
+      }
 
-      for (const [place, setValue] of Object.entries(PLACES)) {
-        add_task(async function test_a_text_without_an_escape() {
-          SimpleTest.isDeeply(encoderSteps([String.tainted("input")], setValue), [0],
-            `${place}: no step without a character to escape`);
-          SimpleTest.isDeeply(encoderSteps([String.tainted("input"), "a & b", "c & d"], setValue), [0],
-            `${place}: no step from the texts behind it`);
-        });
+      function checkReport(name, reports, sink, text) {
+        is(reports.map(report => report.sink).join(), sink, `${name}: one report`);
+        is(String(reports[0]?.str), text, `${name}: the text`);
+        is(reports.length && stepsOf(reports[0].str), `${sink} < ${SOURCE}`, `${name}: no step between the input and the sink`);
+      }
 
-        // The steps have to grow with the texts and not with the square of
-        // them, which took gigabytes on large pages.
-        add_task(async function test_texts_with_an_escape() {
-          for (const count of [1, 200]) {
-            const values = Array.from({length: count}, () => String.tainted("in&put"));
-            SimpleTest.isDeeply(encoderSteps(values, setValue), Array(count).fill(1),
-              `${place}: one step for each of ${count} texts`);
+      add_task(async function test_a_read_is_one_step() {
+        for (const [place, setValue] of Object.entries(PLACES)) {
+          for (const [step, read] of Object.entries(READS)) {
+            for (const [name, values] of Object.entries({
+              "nothing to escape": [input("input")],
+              "an escape": [input("in&put")],
+              "escapes in plain texts beside it": ["a & b", input("in&put"), "c & d"],
+            })) {
+              is(stepsOf(read(boxOf(values, setValue))), `${step} < ${SOURCE}`, `${place}, ${step}: ${name}`);
+            }
+            // The steps have to grow with the texts and not with the square of
+            // them, which took gigabytes on large pages.
+            const many = stepsOf(read(boxOf(Array.from({length: 200}, () => input("in&put")), setValue))).split(",");
+            is(many.length, 200, `${place}, ${step}: 200 inputs`);
+            is([...new Set(many)].join(), `${step} < ${SOURCE}`, `${place}, ${step}: one step for each of them`);
           }
-        });
+        }
+      });
 
-        add_task(async function test_a_text_beside_plain_ones() {
-          SimpleTest.isDeeply(encoderSteps(["a & b", String.tainted("in&put"), "c & d"], setValue), [1],
-            `${place}: one step whatever stands beside the text`);
-        });
-
-        add_task(async function test_the_marked_characters() {
-          const element = document.createElement("b");
+      add_task(async function test_the_marked_characters() {
+        for (const [place, setValue] of Object.entries(PLACES)) {
+          const element = make("b");
           setValue(element, "x" + String.tainted("a&b") + "y&z" + String.tainted("&") + '"' + String.tainted("q\u00a0") + "p");
           const html = element.outerHTML;
-          SimpleTest.isDeeply(Array.from(html.taint, ({begin, end}) => html.slice(begin, end)), ["a&amp;b", "&amp;", "q&nbsp;"],
+          is(Array.from(html.taint, ({begin, end}) => html.slice(begin, end)).join(" "), "a&amp;b &amp; q&nbsp;",
             `${place}: the marks lie on the characters of the input and on their escapes`);
-        });
+        }
+      });
 
-        add_task(async function test_the_reading_is_one_step() {
-          const [steps] = stepsOf([String.tainted("input")], setValue);
-          const reading = steps.filter((step) => step.startsWith("element."));
-          todo_is(reading.join(), "element.innerHTML", `${place}: a read of innerHTML is one step`);
-        });
-      }
+      add_task(async function test_a_shadow_root() {
+        const host = make("div");
+        const root = host.attachShadow({mode: "open"});
+        root.appendChild(make("b")).textContent = input("in&put");
+        is(stepsOf(root.innerHTML), `element.innerHTML < ${SOURCE}`, "innerHTML of the root");
+        is(stepsOf(root.getHTML()), `element.getHTML < ${SOURCE}`, "getHTML() of the root");
+        is(stepsOf(host.getHTML({shadowRoots: [root]})), `element.getHTML < ${SOURCE}`, "getHTML() of its host");
+        is(host.getHTML(), "", "getHTML() of its host alone");
+      });
+
+      add_task(async function test_elements_that_hold_a_text() {
+        const style = make("style");
+        style.textContent = input("a > b {}");
+        is(style.innerHTML, "a > b {}", "the text of a style");
+        is(stepsOf(style.innerHTML), `element.innerHTML < ${SOURCE}`, "a style");
+        const script = make("script");
+        script.type = "text/plain";
+        script.textContent = "own";
+        is(stepsOf(script.innerHTML), "script.innerHTML", "a script is a source of its own");
+      });
+
+      add_task(async function test_a_text_that_is_read_as_it_stands() {
+        const element = make("b");
+        element.textContent = input("in&put");
+        is(stepsOf(element.textContent), SOURCE, "textContent");
+        is(stepsOf(element.firstChild.nodeValue), SOURCE, "nodeValue");
+        is(stepsOf(element.firstChild.data), SOURCE, "data");
+        document.body.append(element);
+        is(stepsOf(element.innerText), SOURCE, "innerText");
+        is(stepsOf(element.outerText), SOURCE, "outerText");
+        for (const [name, node] of [["an element", element], ["its text", element.firstChild]]) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          is(stepsOf(range.toString()), SOURCE, `toString() of a range over ${name}`);
+        }
+        getSelection().selectAllChildren(element);
+        is(stepsOf(getSelection().toString()), SOURCE, "toString() of a selection");
+      });
+
+      add_task(async function test_a_part_of_a_text() {
+        for (const [name, node] of Object.entries({
+          "a text": document.createTextNode(input("input")),
+          "a comment": document.createComment(input("input")),
+        })) {
+          for (const [count, part] of [[2, "np"], [9, "nput"], [-1, "nput"], [0, ""]]) {
+            const text = node.substringData(1, count);
+            is(text, part, `${name}: substringData(1, ${count})`);
+            is(stepsOf(text), part && `CharacterData.substringData < ${SOURCE}`, `${name}: its step for ${count}`);
+          }
+        }
+        const element = make("b");
+        const first = element.appendChild(document.createTextNode(input("input")));
+        is(stepsOf(first.splitText(2).data), SOURCE, "splitText() cuts nodes and gives no text");
+        const range = document.createRange();
+        range.setStart(first, 1);
+        range.setEnd(element, 2);
+        const copy = range.cloneContents().textContent;
+        is(copy, "nput", "the copy of a range");
+        is([...new Set(stepsOf(copy).split(","))].join(), SOURCE, "neither does cloneContents()");
+      });
+
+      const INSERTIONS = {
+        "element.append": (parent, node) => parent.append(node),
+        "element.prepend": (parent, node) => parent.prepend(node),
+        "element.before": (parent, node) => parent.firstChild.before(node),
+        "element.after": (parent, node) => parent.firstChild.after(node),
+        "element.replaceWith": (parent, node) => parent.firstChild.replaceWith(node),
+        "element.replaceChildren": (parent, node) => parent.replaceChildren(node),
+        "element.appendChild": (parent, node) => parent.appendChild(node),
+        "element.insertBefore": (parent, node) => parent.insertBefore(node, parent.firstChild),
+        "element.replaceChild": (parent, node) => parent.replaceChild(node, parent.firstChild),
+      };
+
+      add_task(async function test_the_insertion_of_an_element() {
+        for (const [sink, insert] of Object.entries(INSERTIONS)) {
+          const element = make("b");
+          element.id = input("in&put");
+          const parent = inPage("div");
+          parent.append("");
+          checkReport("an element", reportsOf(() => insert(parent, element)), sink, '<b id="in&amp;put"></b>');
+
+          const host = make("div");
+          const inner = host.attachShadow({mode: "closed"}).appendChild(make("b"));
+          inner.id = input("in&put");
+          const other = inPage("div");
+          other.append("");
+          checkReport("a shadow root", reportsOf(() => insert(other, host)), sink, '<div></div><b id="in&amp;put"></b>');
+        }
+      });
+
+      // The text of a style is written as it is, that of a textarea with escapes.
+      add_task(async function test_a_style_and_a_textarea() {
+        const RULE = "a > b {}";
+        for (const [tag, html] of [["style", RULE], ["textarea", "a &gt; b {}"]]) {
+          const element = make(tag);
+          element.textContent = input(RULE);
+          checkReport(tag, reportsOf(() => inPage("div").append(element)), "element.append", `<${tag}>${html}</${tag}>`);
+
+          for (const [name, setOwn] of [
+            ["that has no input", place => { place.textContent = "own {}"; }],
+            ["that has one", place => { place.textContent = input("i > u {}"); }],
+          ]) {
+            const place = inPage(tag);
+            setOwn(place);
+            checkReport(`a text into a ${tag} ${name}`, reportsOf(() => place.append(input(RULE))), "element.append", RULE);
+          }
+        }
+        const style = inPage("style");
+        style.textContent = input("i > u {}");
+        checkReport("a node of text into a style", reportsOf(() => style.appendChild(document.createTextNode(input(RULE)))),
+          "element.appendChild", RULE);
+        checkReport("a new text of a style", reportsOf(() => { style.textContent = input(RULE); }), "style.textContent", RULE);
+        const area = inPage("textarea");
+        area.textContent = input("i > u {}");
+        is(reportsOf(() => area.appendChild(document.createTextNode(input(RULE)))).length, 0,
+          "a node of text into a textarea runs nothing");
+      });
     </script>
   </head>
   <body></body>

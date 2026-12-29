@@ -9,6 +9,7 @@
 #include "mozilla/AlreadyAddRefed.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/ServoBindings.h"
+#include "mozilla/TextUtils.h"
 #include "mozilla/dom/BindingDeclarations.h"
 #include "mozilla/dom/CSSUnitValue.h"
 #include "mozilla/dom/Document.h"
@@ -16,6 +17,7 @@
 #include "mozilla/dom/HighlightRegistry.h"
 #include "nsContentUtils.h"
 #include "nsStyleUtil.h"
+#include "nsTaintingUtils.h"
 #include "xpcpublic.h"
 
 namespace mozilla::dom {
@@ -41,10 +43,31 @@ bool CSS::Supports(const GlobalObject& aGlobal, const nsACString& aCondition) {
   return Servo_CSSSupports(&aCondition, &params, urlData);
 }
 
+// Foxhound: how many characters of |aEscaped| stand for one of the text, from
+// |aPlace| on. A number ends with a space, as in "\\31 " for a digit in front.
+static uint32_t LengthOfEscape(const nsAString& aEscaped, uint32_t aPlace) {
+  if (aEscaped.CharAt(aPlace) != '\\') {
+    return 1;
+  }
+  uint32_t length = 2;
+  if (IsAsciiHexDigit(aEscaped.CharAt(aPlace + 1))) {
+    while (aEscaped.CharAt(aPlace + length - 1) != ' ') {
+      length++;
+    }
+  }
+  return length;
+}
+
 /* static */
 void CSS::Escape(const GlobalObject&, const nsAString& aIdent,
                  nsAString& aReturn) {
   nsStyleUtil::AppendEscapedCSSIdent(aIdent, aReturn);
+  if (aIdent.isTainted()) {
+    aReturn.AssignTaint(TaintOfEscapedText(
+        aIdent.Taint(), aIdent.Length(),
+        [&](uint32_t aPlace) { return LengthOfEscape(aReturn, aPlace); }));
+    MarkTaintOperation(aReturn, "CSS.escape");
+  }
 }
 
 /* static */

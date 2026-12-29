@@ -64,6 +64,7 @@
 #include "vm/AsyncFunction.h"
 #include "vm/AsyncIteration.h"
 #include "vm/BigIntType.h"
+#include "vm/BoundFunctionObject.h"
 #include "vm/Compression.h"
 #include "vm/DateObject.h"
 #include "vm/ErrorReporting.h"  // js::MaybePrintAndClearPendingException
@@ -1537,6 +1538,17 @@ static JSString* CopyWithTaintOperation(JSContext* cx, HandleString str,
   return copy;
 }
 
+// Foxhound: The name of an operation that self-hosted code gives, or |method| when
+// it gives null, which stands for the method that the page called.
+static UniqueChars TaintOperationName(JSContext* cx, HandleValue value,
+                                      const char* method) {
+  if (value.isNull()) {
+    return DuplicateString(cx, method);
+  }
+  RootedString name(cx, value.toString());
+  return JS_EncodeStringToUTF8(cx, name);
+}
+
 // Foxhound: Gives the result of a string method, a copy with the operation when
 // it has taint and the string itself when not. The operation has the text of
 // each argument that follows, with Full the whole text.
@@ -1544,7 +1556,7 @@ template <bool Full>
 static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
   // String, operation, args...
   CallArgs args = CallArgsFromVp(argc, vp);
-  MOZ_ASSERT(args.length() >= 2 && args[0].isString() && args[1].isString());
+  MOZ_ASSERT(args.length() >= 2 && args[0].isString());
 
   RootedString str(cx, args[0].toString());
   if (!str->isTainted()) {
@@ -1552,8 +1564,8 @@ static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
     return true;
   }
 
-  RootedString opName(cx, args[1].toString());
-  UniqueChars op_chars = JS_EncodeStringToUTF8(cx, opName);
+  UniqueChars op_chars = TaintOperationName(
+      cx, args[1], args[1].isNull() ? StepOfRegExpMatch(cx) : nullptr);
   if (!op_chars) {
     return false;
   }
@@ -1574,41 +1586,109 @@ static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
   return true;
 }
 
+// Foxhound: The object with the named groups in the result of a match, or null.
+static PlainObject* GroupsOfMatch(JSContext* cx, ArrayObject* array) {
+  mozilla::Maybe<PropertyInfo> prop = array->lookupPure(cx->names().groups);
+  if (prop.isNothing() || !prop->isDataProperty()) {
+    return nullptr;
+  }
+  const Value& groups = array->getSlot(prop->slot());
+  if (!groups.isObject() || !groups.toObject().is<PlainObject>() ||
+      !groups.toObject().as<PlainObject>().isExtensible()) {
+    return nullptr;
+  }
+  return &groups.toObject().as<PlainObject>();
+}
+
+// Foxhound: Whether the method that a page's object gave for Symbol.match or
+// Symbol.split is the one of RegExp.prototype, of any compartment or bound.
+static bool IsMethodOfRegExp(const Value& method) {
+  JSObject* obj = CheckedUnwrapStatic(&method.toObject());
+  while (obj && obj->is<BoundFunctionObject>()) {
+    obj = CheckedUnwrapStatic(obj->as<BoundFunctionObject>().getTarget());
+  }
+  if (!obj || !obj->is<JSFunction>()) {
+    return false;
+  }
+  PropertyName* name = GetClonedSelfHostedFunctionName(&obj->as<JSFunction>());
+  return name && (StringEqualsLiteral(name, "RegExpMatch") ||
+                  StringEqualsLiteral(name, "RegExpSplit"));
+}
+
+// Foxhound: Whether a RegExp of this realm has made |array| for its match, and not
+// the page.
+static bool IsMatchResult(JSContext* cx, ArrayObject* array) {
+  const RegExpRealm& realm = cx->global()->regExpRealm();
+  return array->shape() ==
+             realm.maybeMatchResultShape(RegExpRealm::ResultShapeKind::Normal) ||
+         array->shape() == realm.maybeMatchResultShape(
+                               RegExpRealm::ResultShapeKind::WithIndices);
+}
+
 // Foxhound: Adds an operation to the flows of the strings in the result of a
 // match or a split, with the argument, the string and its index. The result of
 // a page's own Symbol.match or Symbol.split can be anything, so only the dense
-// elements of an array are looked at, which calls nothing.
+// elements of an array are looked at, which calls nothing. With the method that
+// gave the result, that of the page's own object is left alone. With null for the
+// name of the operation the result is for the function of a replace, and has to be
+// the engine's.
 static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
                                               Value* vp) {
-  // Result, operation, argument
+  // Result, operation, argument, method
   CallArgs args = CallArgsFromVp(argc, vp);
-  MOZ_ASSERT(args.length() == 3 && args[1].isString());
+  MOZ_ASSERT(args.length() >= 3);
+  args.rval().setUndefined();
 
-  if (!args[0].isObject() || !args[0].toObject().is<ArrayObject>()) {
+  if (!args[0].isObject() ||
+      (args.length() > 3 &&
+       !(args[2].isObject() && args[2].toObject().is<RegExpObject>()) &&
+       !IsMethodOfRegExp(args[3]))) {
     return true;
   }
-
-  Rooted<ArrayObject*> array(cx, &args[0].toObject().as<ArrayObject>());
+  // The array of a RegExp of another compartment is behind a wrapper.
+  JSObject* unwrapped = CheckedUnwrapStatic(&args[0].toObject());
+  if (!unwrapped || !unwrapped->is<ArrayObject>()) {
+    return true;
+  }
+  Rooted<ArrayObject*> array(cx, &unwrapped->as<ArrayObject>());
   if (array->denseElementsAreFrozen()) {
     return true;
   }
-  RootedString str(cx);
-  UniqueChars op_chars;
-  std::u16string argument;
-  for (uint32_t i = 0; i < array->getDenseInitializedLength(); i++) {
+  auto isTainted = [&](uint32_t i) {
     const Value& element = array->getDenseElement(i);
-    if (!element.isString() || !element.toString()->isTainted()) {
+    return element.isString() && element.toString()->isTainted();
+  };
+  uint32_t i = 0;
+  while (i < array->getDenseInitializedLength() && !isTainted(i)) {
+    i++;
+  }
+  if (i == array->getDenseInitializedLength()) {
+    return true;
+  }
+
+  // What a direct call of Symbol.replace gives its function has the step of exec.
+  const bool isForFunction = args[1].isNull();
+  const char* method = isForFunction ? StringMethodOfRegExp(cx) : nullptr;
+  if (isForFunction && !method) {
+    return true;
+  }
+  UniqueChars op_chars = TaintOperationName(cx, args[1], method);
+  std::u16string argument;
+  if (!op_chars || !TaintArgumentText<true>(cx, args[2], &argument)) {
+    return false;
+  }
+
+  AutoRealm ar(cx, array);
+  if (isForFunction && !IsMatchResult(cx, array)) {
+    return true;
+  }
+  Rooted<PlainObject*> groups(cx, GroupsOfMatch(cx, array));
+  RootedString str(cx);
+  for (; i < array->getDenseInitializedLength(); i++) {
+    if (!isTainted(i)) {
       continue;
     }
-    str = element.toString();
-
-    if (!op_chars) {
-      RootedString opName(cx, args[1].toString());
-      op_chars = JS_EncodeStringToUTF8(cx, opName);
-      if (!op_chars || !TaintArgumentText<true>(cx, args[2], &argument)) {
-        return false;
-      }
-    }
+    str = array->getDenseElement(i).toString();
     JSString* copy = CopyWithTaintOperation(
         cx, str, op_chars.get(),
         {argument, taintarg_full(cx, str), taintarg(cx, int32_t(i))});
@@ -1616,6 +1696,12 @@ static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
       return false;
     }
     array->setDenseElement(i, StringValue(copy));
+    // The named groups hold the same strings.
+    for (uint32_t j = 0; groups && j < groups->slotSpan(); j++) {
+      if (groups->getSlot(j) == StringValue(str)) {
+        groups->setSlot(j, StringValue(copy));
+      }
+    }
   }
   return true;
 }

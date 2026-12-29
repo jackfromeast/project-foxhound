@@ -7591,8 +7591,14 @@ bool CacheIRCompiler::emitArrayJoinResult(ObjOperandId objId,
   Address elementAddr(scratch, 0);
   masm.branchTestString(Assembler::NotEqual, elementAddr, &vmCall);
 
+  // Foxhound: the VM gives a text with taint its step.
+  masm.unboxString(elementAddr, scratch);
+  masm.branchPtr(Assembler::NotEqual,
+                 Address(scratch, JSString::offsetOfTaint()), ImmPtr(nullptr),
+                 &vmCall);
+
   // Store the value.
-  masm.loadValue(elementAddr, callvm.outputValueReg());
+  masm.tagValue(JSVAL_TYPE_STRING, scratch, callvm.outputValueReg());
   masm.jump(&finished);
 
   // Otherwise call into the VM.

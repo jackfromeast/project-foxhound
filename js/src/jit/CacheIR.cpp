@@ -8146,7 +8146,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachGetFirstDollarIndex() {
 // Foxhound: a string without taint gets no operation, so the stub gives it back
 // and leaves a tainted one to the native.
 AttachDecision InlinableNativeIRGenerator::tryAttachAddTaintOperation() {
-  // Self-hosted code calls this with (string, string, ...) arguments.
+  // Self-hosted code calls this with (string, string or null, ...) arguments.
   MOZ_ASSERT(argsLength() >= 2);
   MOZ_ASSERT(arg(0).isString());
 

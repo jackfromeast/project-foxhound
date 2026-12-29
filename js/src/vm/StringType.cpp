@@ -40,6 +40,7 @@
 #include "util/Identifier.h"  // js::IsIdentifierNameOrPrivateName
 #include "util/Unicode.h"
 #include "vm/GeckoProfiler.h"
+#include "vm/InputCompare.h"
 #include "vm/JSONPrinter.h"  // js::JSONPrinter
 #include "vm/StaticStrings.h"
 #include "vm/ToSource.h"  // js::ValueToSource
@@ -1430,8 +1431,27 @@ JSString* js::ConcatStrings(
     typename MaybeRooted<JSString*, allowGC>::HandleType right,
     gc::Heap heap) {
 
-  // Foxhound: nothing to record for strings without taint.
+  // Foxhound: nothing to record for strings without taint, nor for a join that
+  // the engine makes within a method of the page's call.
   if (!left->isTainted() && !right->isTainted()) {
+    return ConcatStringsQuiet<allowGC>(cx, left, right, heap);
+  }
+  if (IsJoinOfStringMethod(cx)) {
+    // Else each join of a long replace holds the one before it, and each of them
+    // has a list of all ranges so far. Not at each join, since the collector
+    // follows the new texts from each part that has left one behind.
+    constexpr ptrdiff_t kMaxRangesOfRope = 64;
+    constexpr uint32_t kMaxJoins = 32;
+    if (left->taint().end() - left->taint().begin() > kMaxRangesOfRope) {
+      uint32_t joins = 0;
+      for (JSString* str = left; str->isRope() && joins < kMaxJoins;
+           str = str->asRope().leftChild()) {
+        joins++;
+      }
+      if (joins == kMaxJoins && !EnsureLinear<allowGC>(cx, left)) {
+        return nullptr;
+      }
+    }
     return ConcatStringsQuiet<allowGC>(cx, left, right, heap);
   }
 

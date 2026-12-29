@@ -35,10 +35,8 @@ function String_match(regexp) {
         RegExpSymbolProtocolOnPrimitiveCounter();
       }
       var ret = callContentFunction(matcher, regexp, this);
-      // Foxhound: what a method of the page gives is the page's own array.
-      if (IsRegExpObject(regexp)) {
-        AddTaintOperationToElements(ret, "match", regexp);
-      }
+      // Foxhound: not for a method of the page, which gives the page's own array.
+      AddTaintOperationToElements(ret, "match", regexp, matcher);
       return ret;
     }
   }
@@ -168,10 +166,8 @@ function String_pad(maxLength, fillString, padEnd) {
   var fillLen = intMaxLength - strLen;
 
   // Step 10.
-  // Perform an int32 division to ensure String_repeat is not called with a
-  // double to avoid repeated bailouts in ToInteger.
-  var truncatedStringFiller = callFunction(
-    String_repeat,
+  // Foxhound: not by String_repeat, which notes a step.
+  var truncatedStringFiller = RepeatString(
     filler,
     (fillLen / filler.length) | 0
   );
@@ -529,10 +525,8 @@ function String_split(separator, limit) {
     // Step 2.b.
     if (splitter !== undefined) {
       var ret = callContentFunction(splitter, separator, this, limit);
-      // Foxhound: what a method of the page gives is the page's own array.
-      if (IsRegExpObject(separator)) {
-        AddTaintOperationToElements(ret, "split", separator);
-      }
+      // Foxhound: not for a method of the page, which gives the page's own array.
+      AddTaintOperationToElements(ret, "split", separator, splitter);
       return ret;
     }
   }
@@ -555,7 +549,7 @@ function String_split(separator, limit) {
 
     // Step 11.
     if (separator === undefined) {
-      return [S];
+      return [AddTaintOperation(S, "split", separator)];
     }
 
     // Steps 4, 8, 12-18.
@@ -567,7 +561,7 @@ function String_split(separator, limit) {
 
   // Step 11.
   if (separator === undefined) {
-    return [S];
+    return [AddTaintOperation(S, "split", separator)];
   }
 
   // Optimized path.
@@ -797,6 +791,11 @@ function String_repeat(count) {
   n = n & (MAX_STRING_LENGTH + 1);
 
   // Steps 6-7.
+  return AddTaintOperation(RepeatString(S, n), "repeat", count);
+}
+
+// Foxhound: steps 6-7 of String.prototype.repeat, also for padStart and padEnd.
+function RepeatString(S, n) {
   var T = "";
   for (;;) {
     if (n & 1) {
@@ -810,7 +809,7 @@ function String_repeat(count) {
     }
   }
 
-  return AddTaintOperation(T, "repeat", count);
+  return T;
 }
 
 // ES6 draft specification, section 21.1.3.27, version 2013-09-27.
@@ -927,7 +926,7 @@ function String_big() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("big", this);
   }
-  return "<big>" + ToString(this) + "</big>";
+  return AddTaintOperation("<big>" + ToString(this) + "</big>", "big");
 }
 
 // ES6 draft 2014-04-27 B.2.3.4
@@ -935,7 +934,7 @@ function String_blink() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("blink", this);
   }
-  return "<blink>" + ToString(this) + "</blink>";
+  return AddTaintOperation("<blink>" + ToString(this) + "</blink>", "blink");
 }
 
 // ES6 draft 2014-04-27 B.2.3.5
@@ -943,7 +942,7 @@ function String_bold() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("bold", this);
   }
-  return "<b>" + ToString(this) + "</b>";
+  return AddTaintOperation("<b>" + ToString(this) + "</b>", "bold");
 }
 
 // ES6 draft 2014-04-27 B.2.3.6
@@ -951,7 +950,7 @@ function String_fixed() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("fixed", this);
   }
-  return "<tt>" + ToString(this) + "</tt>";
+  return AddTaintOperation("<tt>" + ToString(this) + "</tt>", "fixed");
 }
 
 // ES6 draft 2014-04-27 B.2.3.9
@@ -959,7 +958,7 @@ function String_italics() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("italics", this);
   }
-  return "<i>" + ToString(this) + "</i>";
+  return AddTaintOperation("<i>" + ToString(this) + "</i>", "italics");
 }
 
 // ES6 draft 2014-04-27 B.2.3.11
@@ -967,7 +966,7 @@ function String_small() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("small", this);
   }
-  return "<small>" + ToString(this) + "</small>";
+  return AddTaintOperation("<small>" + ToString(this) + "</small>", "small");
 }
 
 // ES6 draft 2014-04-27 B.2.3.12
@@ -975,7 +974,7 @@ function String_strike() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("strike", this);
   }
-  return "<strike>" + ToString(this) + "</strike>";
+  return AddTaintOperation("<strike>" + ToString(this) + "</strike>", "strike");
 }
 
 // ES6 draft 2014-04-27 B.2.3.13
@@ -983,7 +982,7 @@ function String_sub() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("sub", this);
   }
-  return "<sub>" + ToString(this) + "</sub>";
+  return AddTaintOperation("<sub>" + ToString(this) + "</sub>", "sub");
 }
 
 // ES6 draft 2014-04-27 B.2.3.14
@@ -991,13 +990,12 @@ function String_sup() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("sup", this);
   }
-  return "<sup>" + ToString(this) + "</sup>";
+  return AddTaintOperation("<sup>" + ToString(this) + "</sup>", "sup");
 }
 
 function EscapeAttributeValue(v) {
   var inputStr = ToString(v);
-  var ret = StringReplaceAllString(inputStr, '"', "&quot;");
-  return AddTaintOperationFull(ret, "replaceAll", '"', "&quot;");
+  return StringReplaceAllString(inputStr, '"', "&quot;");
 }
 
 // ES6 draft 2014-04-27 B.2.3.2
@@ -1006,7 +1004,8 @@ function String_anchor(name) {
     ThrowIncompatibleMethod("anchor", this);
   }
   var S = ToString(this);
-  return '<a name="' + EscapeAttributeValue(name) + '">' + S + "</a>";
+  var ret = '<a name="' + EscapeAttributeValue(name) + '">' + S + "</a>";
+  return AddTaintOperation(ret, "anchor", name);
 }
 
 // ES6 draft 2014-04-27 B.2.3.7
@@ -1015,7 +1014,8 @@ function String_fontcolor(color) {
     ThrowIncompatibleMethod("fontcolor", this);
   }
   var S = ToString(this);
-  return '<font color="' + EscapeAttributeValue(color) + '">' + S + "</font>";
+  var ret = '<font color="' + EscapeAttributeValue(color) + '">' + S + "</font>";
+  return AddTaintOperation(ret, "fontcolor", color);
 }
 
 // ES6 draft 2014-04-27 B.2.3.8
@@ -1024,7 +1024,8 @@ function String_fontsize(size) {
     ThrowIncompatibleMethod("fontsize", this);
   }
   var S = ToString(this);
-  return '<font size="' + EscapeAttributeValue(size) + '">' + S + "</font>";
+  var ret = '<font size="' + EscapeAttributeValue(size) + '">' + S + "</font>";
+  return AddTaintOperation(ret, "fontsize", size);
 }
 
 // ES6 draft 2014-04-27 B.2.3.10
@@ -1033,5 +1034,6 @@ function String_link(url) {
     ThrowIncompatibleMethod("link", this);
   }
   var S = ToString(this);
-  return '<a href="' + EscapeAttributeValue(url) + '">' + S + "</a>";
+  var ret = '<a href="' + EscapeAttributeValue(url) + '">' + S + "</a>";
+  return AddTaintOperation(ret, "link", url);
 }

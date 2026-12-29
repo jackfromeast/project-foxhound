@@ -45,7 +45,6 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString 
 nsresult MarkTaintOperation(nsAString &str, const char* name, const nsTArray<nsString> &arg);
 nsresult MarkTaintOperation(nsACString &str, const char* name, const nsTArray<nsString> &arg);
 nsresult MarkTaintOperation(nsCString &str, const char* name, const nsTArray<nsCString> &arg);
-nsresult MarkTaintOperation(StringTaint& aTaint, const char* name);
 
 // Gives the newest step of each range the place of the running code, if it is
 // |name|. For text that is kept with its step and read at other places.

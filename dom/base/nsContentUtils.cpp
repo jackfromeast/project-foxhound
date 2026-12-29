@@ -10665,8 +10665,6 @@ class StringBuilder {
         }
       }
     }
-    // Foxhound: Add the taint operation to all flows
-    MarkTaintOperation(appender.Taint(), "element.textContent");
     appender.Finish();
     aOut.AssignTaint(appender.Taint());
     return true;
@@ -10686,19 +10684,8 @@ class StringBuilder {
     aFirst->mLast = this;
   }
 
-  // Foxhound: the taint of a text with the step of its encoder. Marking the
-  // appender instead would add the step to everything written before the text.
-  static SafeStringTaint EncodedTaint(const StringTaint& aTaint,
-                                      const char* aOperation) {
-    SafeStringTaint taint(aTaint);
-    MarkTaintOperation(taint, aOperation);
-    return taint;
-  }
-
   template <class S>
   void EncodeAttrString(Span<const char16_t> aStr, BulkAppender& aAppender, const StringTaint& aTaint) {
-    const SafeStringTaint encodedTaint =
-        EncodedTaint(aTaint, "nsContentUtils::EncodeAttrString");
     size_t flushedUntil = 0;
     size_t currentPosition = 0;
     const char16_t* ptr = aStr.Elements();
@@ -10707,8 +10694,8 @@ class StringBuilder {
     // for the character with its taint. Only here the taint is looked at.
     const auto appendEscaped = [&](const auto& aEntity) {
       aAppender.Append(aStr.FromTo(flushedUntil, currentPosition),
-                       encodedTaint.safeSubTaint(flushedUntil, currentPosition));
-      aAppender.AppendLiteral(aEntity, encodedTaint.at(currentPosition));
+                       aTaint.safeSubTaint(flushedUntil, currentPosition));
+      aAppender.AppendLiteral(aEntity, aTaint.at(currentPosition));
       currentPosition++;
       flushedUntil = currentPosition;
     };
@@ -10770,15 +10757,13 @@ class StringBuilder {
     }
     // Logically the outer loop ends here.
     if (currentPosition > flushedUntil) {
-      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
+      SafeStringTaint taint = aTaint.safeSubTaint(flushedUntil, currentPosition);
       aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
     }
   }
 
   template <class S, class T>
   void EncodeTextFragment(Span<const T> aStr, BulkAppender& aAppender, const StringTaint& aTaint) {
-    const SafeStringTaint encodedTaint =
-        EncodedTaint(aTaint, "nsContentUtils::EncodeTextFragment");
     size_t flushedUntil = 0;
     size_t currentPosition = 0;
     const T* ptr = aStr.Elements();
@@ -10787,8 +10772,8 @@ class StringBuilder {
     // for the character with its taint. Only here the taint is looked at.
     const auto appendEscaped = [&](const auto& aEntity) {
       aAppender.Append(aStr.FromTo(flushedUntil, currentPosition),
-                       encodedTaint.safeSubTaint(flushedUntil, currentPosition));
-      aAppender.AppendLiteral(aEntity, encodedTaint.at(currentPosition));
+                       aTaint.safeSubTaint(flushedUntil, currentPosition));
+      aAppender.AppendLiteral(aEntity, aTaint.at(currentPosition));
       currentPosition++;
       flushedUntil = currentPosition;
     };
@@ -10838,7 +10823,7 @@ class StringBuilder {
     }
     // Logically the outer loop ends here.
     if (currentPosition > flushedUntil) {
-      SafeStringTaint taint = encodedTaint.safeSubTaint(flushedUntil, currentPosition);
+      SafeStringTaint taint = aTaint.safeSubTaint(flushedUntil, currentPosition);
       aAppender.Append(aStr.FromTo(flushedUntil, currentPosition), taint);
     }
   }

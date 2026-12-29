@@ -15,6 +15,18 @@ that are used often by the application will likely not show up in the trace.
 
 ## String operations
 
+**A step is what code of the page did with the text.** What the engine does by itself on the way is none (`StepOfRegExpMatch` and `IsJoinOfStringMethod` in `InputCompare.cpp`):
+
+1. `match`, `matchAll`, `replace`, `replaceAll` and `split` run a regular expression and leave their own step alone, and no `RegExp.prototype.exec`. That goes for the named groups of a match too, and for a pattern of another compartment or behind a proxy, as long as its methods are those of the engine.
+2. What a function in `replace` or `replaceAll` gets has the step of that method, with the pattern, the text and the number of the group. The page called it to cut this text out, and the function may use it for something else than its result. What the function gives back goes into the result, so a text that it hands on has the step twice.
+3. `replace`, `replaceAll`, `padStart`, `padEnd`, `repeat`, the methods for HTML such as `link` and `bold`, and `toLocaleString` of an array join their result, and none of these joins is a `concat`. So neighbours in the result with the same flow are one range, such as both copies of `text.repeat(2)`.
+4. What has no other step keeps the one of the engine: a call of `exec`, a direct call of `Symbol.replace`, `Symbol.match` or `Symbol.split`, and the joins of `String.raw`.
+5. A call of a method that makes a text is a step, whether the text changed or not: `replace` and `split` that find nothing, `trim` and `toLowerCase` with nothing to do, `slice(0)`, `toWellFormed()`, and the `join` of an array with one text, also by `toString()` or `String([text])`. The result is a copy, so the text that the page had is left alone. A join with an empty text (`'' + text`, `` `${text}` ``, `text.concat('')`) and a conversion (`String(text)`, `text.toString()`, `text.valueOf()`) are none, since they give the text as it stands.
+6. `JSON.parse` stands in what `response.json()` and `XMLHttpRequest` with `responseType = "json"` give, though the page did not call it. Its argument is the place of the value in the answer, such as `$.items[0].name`, which nothing else tells.
+7. A read that gives the text of a node leaves no step: `textContent`, `nodeValue`, `data`, `innerText` and `outerText`, and `toString()` of a range and of a selection, which give it for a part of the document. One that writes a node as markup leaves one step with its own name: `element.innerHTML`, `element.outerHTML`, `element.getHTML` and `XMLSerializer.serializeToString`, or the source `script.innerHTML`. So does `CharacterData.substringData`, which cuts a text. That the browser puts the markup together and escapes characters for it is none (`StringBuilder` in `nsContentUtils.cpp`), so it is not told when a sink of an insertion reports the HTML of what was inserted.
+
+Known gaps. The items of `a.union(b)` have the step `Set.values` twice when they come from `b`, since the engine calls its `keys()`. The names that one input wrote in one object share the steps of the first (`InputReports.md`, "Names of an object").
+
 These are added during processing of JSString objects in native C++ code. They should be available for most (ideally all) of the String.prototype methods.
 A step has the place of its operation in the page's code. In optimized code the frame shows the last place at which that code can be left, so an operation that is no call there names its own place: `newPlace()` in `WarpCacheIRTranspiler.cpp` and `AutoTaintSite` in `VMFunctions.cpp`, for joins and for `toLowerCase` and `toUpperCase`. The optimizing compiler may join two operations into one, or move one out of a function that it inlined. Two joins or changes of case at different places stay two.
 
@@ -69,7 +81,7 @@ A text of a page or of a document takes only ranges that are places in it: each 
 
 ## What a flow leaves out
 
-Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.
+Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces.
 
 So a flow keeps four rounds of a step that only moves text. The fourth node has `repeats: true`, which says that the step ran four times or more. Further rounds add no node, and their operands are not kept. The operations that only move text are `concat`, `slice`, `split`, `substr`, `substring`, `Array.join` and the `function` nodes of calls.
 

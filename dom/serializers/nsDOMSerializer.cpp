@@ -11,6 +11,7 @@
 #include "nsError.h"
 #include "nsIDocumentEncoder.h"
 #include "nsINode.h"
+#include "nsTaintingUtils.h"
 
 using namespace mozilla;
 
@@ -80,7 +81,9 @@ void nsDOMSerializer::SerializeToString(nsINode& aRoot, nsAString& aStr,
   nsresult rv = encoder->EncodeToString(aStr);
   if (NS_FAILED(rv)) {
     aRv.Throw(rv);
+    return;
   }
+  MarkTaintOperation(aStr, "XMLSerializer.serializeToString");
 }
 
 void nsDOMSerializer::SerializeToStream(nsINode& aRoot,

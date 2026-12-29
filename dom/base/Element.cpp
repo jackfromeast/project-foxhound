@@ -5552,7 +5552,6 @@ void Element::GetInnerHTML(OwningTrustedHTMLOrNullIsEmptyString& aInnerHTML,
                            OOMReporter& aError) {
   nsString& aStr = aInnerHTML.SetAsNullIsEmptyString();
   GetInnerHTML(aStr, aError);
-  MarkTaintOperation(aStr, "element.innerHTML");  
 }
 
 void Element::SetInnerHTML(const TrustedHTMLOrNullIsEmptyString& aInnerHTML,
@@ -6660,6 +6659,7 @@ void Element::GetHTML(const GetHTMLOptions& aOptions, nsAString& aResult) {
         this, true, aResult, aOptions.mSerializableShadowRoots,
         aOptions.mShadowRoots);
   }
+  MarkTaintOperation(aResult, "element.getHTML");
 }
 
 StylePropertyMapReadOnly* Element::ComputedStyleMap() {

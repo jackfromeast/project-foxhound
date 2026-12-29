@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Check that texts keep their marks when a document is written as XML or a selection as text</title>
+    <title>Check that texts keep their marks when a document is written as XML, a selection as text, or a part of a text is read</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
@@ -18,6 +18,18 @@
         element.setAttribute("title", String.tainted("value"));
         return element;
       }
+
+      // A count that goes beyond 2^32 with the offset is all of the rest.
+      add_task(async function test_a_part_of_a_text() {
+        const value = "own " + String.tainted("inp\u20acut") + " own";
+        for (const node of [document.createTextNode(value), document.createComment(value)]) {
+          for (const [offset, count, expected] of [
+            [0, 6, "in"], [5, 2, "np"], [5, 100, "np\u20acut"], [5, -1, "np\u20acut"], [1, -1, "inp\u20acut"], [10, -1, ""],
+          ]) {
+            is(marked(node.substringData(offset, count)), expected, `${node.nodeName}: substringData(${offset}, ${count})`);
+          }
+        }
+      });
 
       add_task(async function test_xml() {
         const xml = document.implementation.createDocument(XHTML, "div");

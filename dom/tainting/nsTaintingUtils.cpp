@@ -474,15 +474,6 @@ TaintLocation GetTaintLocation() {
   return JS_GetTaintLocation(nsContentUtils::GetCurrentJSContext());
 }
 
-nsresult MarkTaintOperation(StringTaint& aTaint, const char* name) {
-  if (aTaint.hasTaint()) {
-    JSContext *cx = nsContentUtils::GetCurrentJSContext();
-    auto op = GetTaintOperation(cx, name);
-    aTaint.extend(op);
-  }
-  return NS_OK;
-}
-
 static nsresult MarkTaintOperation(JSContext *cx, nsACString &str, const char* name)
 {
   if (str.isTainted()) {

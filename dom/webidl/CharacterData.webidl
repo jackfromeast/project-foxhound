@@ -15,7 +15,7 @@ interface CharacterData : Node {
   attribute [LegacyNullToEmptyString] DOMString data;
   [Pure]
   readonly attribute unsigned long length;
-  [Throws]
+  [Throws, BinaryName="substringDataFromJS"]
   DOMString substringData(unsigned long offset, unsigned long count);
   [Throws]
   undefined appendData(DOMString data);

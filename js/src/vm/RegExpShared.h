@@ -418,6 +418,11 @@ class RegExpRealm {
     return createMatchResultShape(cx, kind);
   }
 
+  // Foxhound: that shape, or null before the first match.
+  SharedShape* maybeMatchResultShape(ResultShapeKind kind) const {
+    return matchResultShapes_[kind];
+  }
+
   static constexpr size_t offsetOfRegExpStatics() {
     return offsetof(RegExpRealm, regExpStatics);
   }

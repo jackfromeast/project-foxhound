@@ -269,12 +269,14 @@
             state.count++;
             if (i == 3) {
               state.rows[7] = String.tainted(state.rows[7], "document.referrer");
+              state.rows[8] = String.tainted(state.rows[8], "fetch.text()");
             }
             localStorage.setItem(KEY, JSON.stringify(state));
           }
           is(fewest, rows, `the marks of ${rows} texts in ${rounds} rounds`);
           await snapshotEnds();
           is(from(localStorage.getItem(KEY), "document.referrer"), 1, `a further input in one of ${rows}`);
+          is(from(localStorage.getItem(KEY), "fetch.text()"), 1, `an answer of a server in one of ${rows}`);
           localStorage.clear();
         }
       });

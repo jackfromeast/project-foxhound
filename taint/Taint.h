@@ -524,9 +524,10 @@ class TaintFlow {
 
   uint32_t steps() const { return head_ ? head_->steps() : 0; }
 
-  // Keeps the first step, those that bring a further input, and the newest one,
-  // which tells of the gap. For a text that there is no room for otherwise.
-  void keepOnlyInputs();
+  // Keeps the first step, each source that the flow did not have before, and the
+  // newest step, which tells of the gap. For a text that there is no room for
+  // otherwise.
+  void keepOnlySources();
 
   // Iterator support
   //
@@ -586,6 +587,20 @@ class TaintFlow {
 
   // Last (newest) node of this flow.
   TaintNode* head_;
+};
+
+/*
+ * Foxhound: tells, from the oldest node of a flow to the newest one, which of
+ * them stay when there is no room for the others: the first one, each source
+ * that the flow did not have before, and what hides the names of an object.
+ */
+class NewSources {
+ public:
+  bool hasToStay(TaintNode& node);
+
+ private:
+  // Of the sources so far. The nodes own them.
+  std::vector<std::string_view> names_;
 };
 
 /*

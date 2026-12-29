@@ -34,7 +34,7 @@ struct Item : LinkedListElement<Item> {
   // A void one when it has no input.
   nsString mValue;
   size_t mSize = 0;
-  // Whether its flows have only their inputs left.
+  // Whether its flows have only their sources left.
   bool mIsShort = false;
 };
 
@@ -86,7 +86,7 @@ void ShortenFlows(Item& aItem) {
   aItem.mIsShort = true;
   for (nsString* text : {&aItem.mKey, &aItem.mValue}) {
     for (TaintRange& range : text->Taint()) {
-      range.flow().keepOnlyInputs();
+      range.flow().keepOnlySources();
     }
   }
   Measure(aItem);

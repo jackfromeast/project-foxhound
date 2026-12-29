@@ -605,14 +605,6 @@ bool TaintFlow::goBackOverRounds(const std::vector<TaintNode*>& nodes,
   return false;
 }
 
-// Whether node |i|, which is not the first step, is a read that brings a further
-// input, or hides the names of an object, also when the text of that object is a
-// name itself.
-static bool HasToStay(const std::vector<TaintNode*>& nodes, size_t i) {
-  return nodes[i]->sourceMask() != nodes[i + 1]->sourceMask() ||
-         nodes[i]->operation().isOfNames();
-}
-
 void TaintFlow::leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes) {
   // A loop with more steps in a round is not found.
   constexpr size_t kLongestRound = 1024;
@@ -641,7 +633,10 @@ void TaintFlow::leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes) {
   std::vector<bool> goes(nodes.size());
   size_t gone = 0;
   for (size_t i = kNewestSteps; i < first; i++) {
-    goes[i] = !HasToStay(nodes, i) && comesAgain(i);
+    // A read that brings a further input stays, and so does what hides the names
+    // of an object, also when the text of that object is a name itself.
+    goes[i] = nodes[i]->sourceMask() == nodes[i + 1]->sourceMask() &&
+              !nodes[i]->operation().isOfNames() && comesAgain(i);
     gone += goes[i];
   }
   if (!IsWorthACut(gone, nodes.size())) {
@@ -652,18 +647,33 @@ void TaintFlow::leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes) {
   leaveOut(nodes, goes);
 }
 
-void TaintFlow::keepOnlyInputs() {
+void TaintFlow::keepOnlySources() {
   const std::vector<TaintNode*> nodes = nodesOfFlow();
+  // The names would leave a step of kNamesOperation out, with its gap.
+  const size_t newest = head_ && head_->operation().isOfNames() ? 1 : 0;
   std::vector<bool> goes(nodes.size());
-  bool hasNewest = false;
-  for (size_t i = 0; i + 1 < nodes.size(); i++) {
-    goes[i] = hasNewest && !HasToStay(nodes, i);
-    // The names would leave a step of kNamesOperation out, with its gap.
-    hasNewest = hasNewest || !nodes[i]->operation().isOfNames();
+  NewSources sources;
+  for (size_t i = nodes.size(); i-- > 0;) {
+    goes[i] = !sources.hasToStay(*nodes[i]) && i != newest;
   }
   if (std::find(goes.begin(), goes.end(), true) != goes.end()) {
     leaveOut(nodes, goes);
   }
+}
+
+bool NewSources::hasToStay(TaintNode& node) {
+  const TaintOperation& operation = node.operation();
+  if (operation.isOfNames()) {
+    // The steps since then are a flow of their own.
+    names_.clear();
+    return true;
+  }
+  if (operation.isSource() && std::find(names_.begin(), names_.end(),
+                                        operation.name()) == names_.end()) {
+    names_.push_back(operation.name());
+    return true;
+  }
+  return !node.parent();
 }
 
 void TaintFlow::leaveOut(const std::vector<TaintNode*>& nodes,

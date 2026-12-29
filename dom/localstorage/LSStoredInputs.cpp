@@ -34,16 +34,17 @@ struct Item : LinkedListElement<Item> {
   // A void one when it has no input.
   nsString mValue;
   size_t mSize = 0;
+  // Whether its flows have only their inputs left.
+  bool mIsShort = false;
 };
 
 bool HasInput(const nsAString& aText) {
   return (CollectAttackerSourceMask(aText.Taint()) & ~kOwnSource) != 0;
 }
 
-size_t ShortenAndMeasure(nsString& aText) {
+size_t SizeOf(const nsString& aText) {
   size_t size = aText.Length() * sizeof(char16_t);
-  for (TaintRange& range : aText.Taint()) {
-    range.flow().shorten();
+  for (const TaintRange& range : aText.Taint()) {
     size += range.flow().steps() * kStepSize;
   }
   return size;
@@ -70,6 +71,77 @@ void Remove(const Item& aItem) {
   sTable->mCount--;
   sTable->mSize -= aItem.mSize;
   sTable->mOrigins.Lookup(aItem.mOrigin)->Remove(aItem.mKey);
+}
+
+void Measure(Item& aItem) {
+  sTable->mSize -= aItem.mSize;
+  aItem.mSize = SizeOf(aItem.mKey) + SizeOf(aItem.mValue);
+  sTable->mSize += aItem.mSize;
+}
+
+void ShortenFlows(Item& aItem) {
+  if (aItem.mIsShort) {
+    return;
+  }
+  aItem.mIsShort = true;
+  for (nsString* text : {&aItem.mKey, &aItem.mValue}) {
+    for (TaintRange& range : text->Taint()) {
+      range.flow().keepOnlyInputs();
+    }
+  }
+  Measure(aItem);
+}
+
+// Gives whether the item stays, for an input in its name.
+bool ForgetValue(Item& aItem) {
+  aItem.mValue.SetIsVoid(true);
+  Measure(aItem);
+  if (HasInput(aItem.mKey) && aItem.mSize <= kMaxSize) {
+    return true;
+  }
+  Remove(aItem);
+  return false;
+}
+
+// Gives the number of items whose inputs are forgotten, the oldest ones first.
+// Each one gives up the steps of its flows before any loses an input, and its
+// value before its name.
+uint32_t KeepLimits(Item& aNew) {
+  uint32_t forgotten = 0;
+  // No other one makes room for an item that is too large by itself.
+  if (aNew.mSize > kMaxSize) {
+    ShortenFlows(aNew);
+  }
+  if (aNew.mSize > kMaxSize) {
+    forgotten++;
+    if (!ForgetValue(aNew)) {
+      return forgotten;
+    }
+  }
+  if (sTable->mCount > kMaxValues) {
+    Remove(*sTable->mByAge.getFirst());
+    forgotten++;
+  }
+  const auto fromTheOldest = [](auto&& aGiveUp) {
+    Item* next = sTable->mByAge.getFirst();
+    while (next && sTable->mSize > kMaxSize) {
+      Item& item = *next;
+      next = item.getNext();
+      aGiveUp(item);
+    }
+  };
+  fromTheOldest(ShortenFlows);
+  fromTheOldest([&](Item& aItem) {
+    if (!aItem.mValue.IsVoid()) {
+      ForgetValue(aItem);
+      forgotten++;
+    }
+  });
+  fromTheOldest([&](Item& aItem) {
+    Remove(aItem);
+    forgotten++;
+  });
+  return forgotten;
 }
 
 // The end of the last private window takes the values of private windows.
@@ -141,22 +213,13 @@ uint32_t Store(const nsACString& aOrigin, const nsAString& aKey,
   if (hasInput) {
     item->mValue = aValue;
   }
-  item->mSize = ShortenAndMeasure(item->mKey) + ShortenAndMeasure(item->mValue);
-  if (item->mSize > kMaxSize) {
-    return 1;
-  }
-  uint32_t forgotten = 0;
-  while (sTable->mCount == kMaxValues ||
-         sTable->mSize + item->mSize > kMaxSize) {
-    Remove(*sTable->mByAge.getFirst());
-    forgotten++;
-  }
+  Item& added = *item;
   sTable->mCount++;
-  sTable->mSize += item->mSize;
-  sTable->mByAge.insertBack(item.get());
+  sTable->mByAge.insertBack(&added);
   key.AssignTaint(EmptyTaint);
   sTable->mOrigins.LookupOrInsert(aOrigin).InsertOrUpdate(key, std::move(item));
-  return forgotten;
+  Measure(added);
+  return KeepLimits(added);
 }
 
 void Clear(const nsACString& aOrigin) {

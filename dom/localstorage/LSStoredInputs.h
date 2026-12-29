@@ -15,7 +15,7 @@
 //
 // So an equal text that another process stored has the inputs of this one, as
 // long as this process has read no other text in between. There are at most
-// 1,000 items of 32 MB together with their taint. The oldest goes first.
+// 1,000 items of 32 MB together with their taint. The oldest ones make room.
 namespace mozilla::dom::StoredInputs {
 
 // |aValue| is the new value of the item, a void one for an item without any. A

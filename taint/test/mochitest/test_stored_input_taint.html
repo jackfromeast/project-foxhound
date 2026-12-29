@@ -235,6 +235,50 @@
         }
       });
 
+      // key() leaves no step of its own, so the steps of the page have to cut the flow.
+      add_task(async function test_a_name_that_is_written_again_in_each_round() {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+        for (const [way, nameOf] of Object.entries(NAMES)) {
+          localStorage.setItem(T("name"), "value");
+          let most = 0;
+          for (let i = 0; i < 200; i++) {
+            const name = nameOf(localStorage);
+            most = Math.max(most, longest(name));
+            localStorage.removeItem(name);
+            localStorage.setItem(` ${name}`.trim(), "value");
+          }
+          ok(most < 60, `the steps after 200 rounds by ${way}: ${most}`);
+          is(inputs(nameOf(localStorage)), "name@0:window.name", `the input after 200 rounds by ${way}`);
+          localStorage.clear();
+        }
+        await SpecialPowers.popPrefEnv();
+      });
+
+      // Its steps soon need more room than there is, so they go, and no mark does. In
+      // one snapshot the page would read its own text again.
+      add_task(async function test_a_large_state_in_each_round() {
+        const from = (text, source) => Array.from(text.taint).filter(({flow}) => flow.some(({operation}) => operation == source)).length;
+        for (const [rows, rounds] of [[1500, 18], [4000, 8]]) {
+          localStorage.setItem(KEY, JSON.stringify({count: 0, rows: Array.from({length: rows}, (_, i) => T(`v${i}`))}));
+          let fewest = rows;
+          for (let i = 0; i < rounds; i++) {
+            await snapshotEnds();
+            const text = localStorage.getItem(KEY);
+            fewest = Math.min(fewest, from(text, "window.name"));
+            const state = JSON.parse(text);
+            state.count++;
+            if (i == 3) {
+              state.rows[7] = String.tainted(state.rows[7], "document.referrer");
+            }
+            localStorage.setItem(KEY, JSON.stringify(state));
+          }
+          is(fewest, rows, `the marks of ${rows} texts in ${rounds} rounds`);
+          await snapshotEnds();
+          is(from(localStorage.getItem(KEY), "document.referrer"), 1, `a further input in one of ${rows}`);
+          localStorage.clear();
+        }
+      });
+
       add_task(async function test_the_end_of_the_last_private_window() {
         localStorage.setItem(KEY, T("abc"));
         await snapshotEnds();
@@ -303,6 +347,7 @@
         let forgotten = 0;
         window.addEventListener("__inputreport", ({detail}) => { forgotten = detail.dropped.stored_inputs ?? 0; });
         const marked = key => localStorage.getItem(key).taint.filter(({flow}) => flow.some(({operation}) => operation == "window.name")).length;
+        const stepsOf = key => Math.max(...Array.from(localStorage.getItem(key).taint, ({flow}) => flow.length));
         // Each range has 22 steps with the join, at 512 bytes for each.
         const text = ranges => Array.from({length: ranges}, (_, i) => {
           let part = T(`part ${i}`);
@@ -324,17 +369,40 @@
         is(forgotten, 0, "nothing is forgotten for it");
         localStorage.removeItem("a name");
 
-        localStorage.setItem("above", text(3100));
-        await snapshotEnds();
-        is(marked("above"), 0, "a value above it");
-        is(marked("below"), 2900, "it takes the place of no other");
-        is(forgotten, 1, "it is counted");
-
+        // The steps go before an input does. The read is one more.
         localStorage.setItem("next", text(300));
         await snapshotEnds();
-        is(marked("next"), 300, "a value that has no room any more");
-        SimpleTest.isDeeply([marked("small"), marked("below")], [0, 0], "the oldest ones make room");
-        is(forgotten, 3, "they are counted");
+        SimpleTest.isDeeply(["small", "below", "next"].map(marked), [1, 2900, 300], "a value that has no room any more");
+        SimpleTest.isDeeply(["below", "next"].map(stepsOf), [3, 23], "the oldest ones make room");
+        localStorage.setItem("above", text(3100));
+        await snapshotEnds();
+        SimpleTest.isDeeply(["small", "below", "next", "above"].map(marked), [1, 2900, 300, 3100], "a value above the limit");
+        SimpleTest.isDeeply(["next", "above"].map(stepsOf), [23, 3], "it makes room itself");
+        is(localStorage.getItem("above").taint[0].flow[1].gap, true, "the steps that are left out");
+        is(forgotten, 0, "no input is forgotten");
+
+        // Each range has the source and the join, so there is nothing to leave out.
+        const short = ranges => Array.from({length: ranges}, () => T("x")).join("");
+        localStorage.setItem(T("too large"), short(40000));
+        await snapshotEnds();
+        SimpleTest.isDeeply(["small", "below", "next", "above", "too large"].map(marked), [1, 2900, 300, 3100, 0], "a value above it with the inputs alone");
+        const nameOf = key => Object.keys(localStorage).find(name => name == key);
+        is(inputs(nameOf("too large")), "too large@0:window.name", "its name");
+        is(forgotten, 1, "it is counted");
+
+        localStorage.setItem(T("named"), short(9000));
+        localStorage.setItem("last", short(14000));
+        await snapshotEnds();
+        SimpleTest.isDeeply(["small", "below", "next", "above", "named", "last"].map(marked), [1, 2900, 300, 3100, 9000, 14000], "all have room");
+        localStorage.setItem("last but one", short(9000));
+        await snapshotEnds();
+        SimpleTest.isDeeply(["small", "below", "next", "above", "named", "last", "last but one"].map(marked), [0, 0, 0, 0, 9000, 14000, 9000], "the oldest ones make room");
+        is(forgotten, 5, "they are counted");
+        localStorage.setItem("one more", short(9000));
+        await snapshotEnds();
+        SimpleTest.isDeeply(["named", "last", "last but one", "one more"].map(marked), [0, 14000, 9000, 9000], "a value gives up its inputs");
+        is(inputs(nameOf("named")), "named@0:window.name", "and keeps its name");
+        is(forgotten, 6, "it is counted");
         localStorage.clear();
 
         for (let i = 0; i < 1010; i++) {
@@ -347,7 +415,7 @@
         const kept = Array.from({length: 1010}, (_, i) => marked(`item ${i}`) == 1);
         is(kept.filter(Boolean).length, 1000, "1,000 values keep their inputs");
         SimpleTest.isDeeply(kept.flatMap((isKept, i) => isKept ? [] : [i]), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "the ones that were written first do not");
-        is(forgotten, 13, "they are counted too");
+        is(forgotten, 16, "they are counted too");
         localStorage.clear();
         await SpecialPowers.popPrefEnv();
       });

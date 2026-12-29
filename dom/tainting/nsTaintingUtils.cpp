@@ -36,7 +36,9 @@
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/ShadowRoot.h"
 #include "mozilla/dom/ToJSValue.h"
+#include "mozilla/dom/TrustedScriptURL.h"
 #include "mozilla/dom/URLSearchParams.h"
+#include "mozilla/dom/UnionTypes.h"
 #include "nsContentUtils.h"
 #include "nsGkAtoms.h"
 #include "nsGlobalWindowInner.h"
@@ -128,6 +130,7 @@ constexpr TaintPref kSourcePrefs[] = {
 };
 
 constexpr TaintPref kSinkPrefs[] = {
+    {"Blob", StaticPrefs::tainting_sink_Blob},
     {"BroadcastChannel.postMessage",
      StaticPrefs::tainting_sink_BroadcastChannel_postMessage},
     {"CSSStyleSheet.insertRule",
@@ -142,8 +145,12 @@ constexpr TaintPref kSinkPrefs[] = {
     {"Range.insertNode", StaticPrefs::tainting_sink_Range_insertNode},
     {"Range.surroundContents",
      StaticPrefs::tainting_sink_Range_surroundContents},
+    {"SharedWorker", StaticPrefs::tainting_sink_SharedWorker},
     {"WebSocket", StaticPrefs::tainting_sink_WebSocket},
     {"WebSocket.send", StaticPrefs::tainting_sink_WebSocket_send},
+    {"WebTransport", StaticPrefs::tainting_sink_WebTransport},
+    {"Worker", StaticPrefs::tainting_sink_Worker},
+    {"Worklet.addModule", StaticPrefs::tainting_sink_Worklet_addModule},
     {"XMLHttpRequest.open(password)",
      StaticPrefs::tainting_sink_XMLHttpRequest_open_password},
     {"XMLHttpRequest.open(url)",
@@ -156,10 +163,15 @@ constexpr TaintPref kSinkPrefs[] = {
     {"XMLHttpRequest.setRequestHeader(value)",
      StaticPrefs::tainting_sink_XMLHttpRequest_setRequestHeader_value},
     {"a.href", StaticPrefs::tainting_sink_a_href},
+    {"a.ping", StaticPrefs::tainting_sink_a_ping},
     {"area.href", StaticPrefs::tainting_sink_area_href},
+    {"area.ping", StaticPrefs::tainting_sink_area_ping},
+    {"base.href", StaticPrefs::tainting_sink_base_href},
     {"button.formAction", StaticPrefs::tainting_sink_button_formAction},
     {"client.navigate", StaticPrefs::tainting_sink_client_navigate},
     {"clients.openWindow", StaticPrefs::tainting_sink_clients_openWindow},
+    {"cookieStore.delete", StaticPrefs::tainting_sink_cookieStore_delete},
+    {"cookieStore.set", StaticPrefs::tainting_sink_cookieStore_set},
     {"document.cookie", StaticPrefs::tainting_sink_document_cookie},
     {"document.execCommand", StaticPrefs::tainting_sink_document_execCommand},
     {"document.write", StaticPrefs::tainting_sink_document_write},
@@ -188,12 +200,17 @@ constexpr TaintPref kSinkPrefs[] = {
     {"fetch.header(value)", StaticPrefs::tainting_sink_fetch_header_value},
     {"fetch.url", StaticPrefs::tainting_sink_fetch_url},
     {"form.action", StaticPrefs::tainting_sink_form_action},
+    {"frame.src", StaticPrefs::tainting_sink_frame_src},
+    {"history.pushState", StaticPrefs::tainting_sink_history_pushState},
+    {"history.replaceState", StaticPrefs::tainting_sink_history_replaceState},
     {"iframe.src", StaticPrefs::tainting_sink_iframe_src},
     {"iframe.srcdoc", StaticPrefs::tainting_sink_iframe_srcdoc},
     {"img.src", StaticPrefs::tainting_sink_img_src},
     {"img.srcset", StaticPrefs::tainting_sink_img_srcset},
+    {"import()", StaticPrefs::tainting_sink_import},
     {"importScripts", StaticPrefs::tainting_sink_importScripts},
     {"innerHTML", StaticPrefs::tainting_sink_innerHTML},
+    {"input.src", StaticPrefs::tainting_sink_input_src},
     {"insertAdjacentHTML", StaticPrefs::tainting_sink_insertAdjacentHTML},
     {"insertAdjacentText", StaticPrefs::tainting_sink_insertAdjacentText},
     {"link.href", StaticPrefs::tainting_sink_link_href},
@@ -203,6 +220,7 @@ constexpr TaintPref kSinkPrefs[] = {
     {"location.assign", StaticPrefs::tainting_sink_location_assign},
     {"location.hash", StaticPrefs::tainting_sink_location_hash},
     {"location.host", StaticPrefs::tainting_sink_location_host},
+    {"location.hostname", StaticPrefs::tainting_sink_location_hostname},
     {"location.href", StaticPrefs::tainting_sink_location_href},
     {"location.pathname", StaticPrefs::tainting_sink_location_pathname},
     {"location.port", StaticPrefs::tainting_sink_location_port},
@@ -215,6 +233,10 @@ constexpr TaintPref kSinkPrefs[] = {
      StaticPrefs::tainting_sink_navigator_sendBeacon_body},
     {"navigator.sendBeacon(url)",
      StaticPrefs::tainting_sink_navigator_sendBeacon_url},
+    {"navigator.serviceWorker.register(scope)",
+     StaticPrefs::tainting_sink_navigator_serviceWorker_register_scope},
+    {"navigator.serviceWorker.register(url)",
+     StaticPrefs::tainting_sink_navigator_serviceWorker_register_url},
     {"object.data", StaticPrefs::tainting_sink_object_data},
     {"outerHTML", StaticPrefs::tainting_sink_outerHTML},
     {"script.innerHTML", StaticPrefs::tainting_sink_script_innerHTML},
@@ -225,12 +247,14 @@ constexpr TaintPref kSinkPrefs[] = {
      StaticPrefs::tainting_sink_sessionStorage_setItem},
     {"sessionStorage.setItem(key)",
      StaticPrefs::tainting_sink_sessionStorage_setItem_key},
+    {"setHTMLUnsafe", StaticPrefs::tainting_sink_setHTMLUnsafe},
     {"setInterval", StaticPrefs::tainting_sink_setInterval},
     {"setTimeout", StaticPrefs::tainting_sink_setTimeout},
     {"source.src", StaticPrefs::tainting_sink_source_src},
     {"source.srcset", StaticPrefs::tainting_sink_source_srcset},
     {"style.textContent", StaticPrefs::tainting_sink_style_textContent},
     {"track.src", StaticPrefs::tainting_sink_track_src},
+    {"video.poster", StaticPrefs::tainting_sink_video_poster},
     {"window.open", StaticPrefs::tainting_sink_window_open},
     {"window.postMessage", StaticPrefs::tainting_sink_window_postMessage},
 };
@@ -1002,14 +1026,26 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
   return ReportTaintSink(TaintSinkContext(), str, name, arg);
 }
 
+nsresult ReportTaintSinkHeader(const nsACString& aValue, const char* aName,
+                               const nsAString& aArg) {
+  // Nearly every header is plain, and needs no copy.
+  if (!NeedsTaintSinkCheck(aValue)) {
+    return ReportTaintSink(aValue, aName, aArg);
+  }
+  // It widens each byte, in spite of its name, and keeps the marks.
+  return ReportTaintSink(NS_ConvertASCIItoUTF16(aValue), aName, aArg);
+}
+
 // Sinks that report an attribute value of the node while it is set.
 constexpr std::string_view kAttributeSinks[] = {
-    "a.href",     "area.href",     "element.style",
-    "embed.src",  "eventHandler",  "form.action",
-    "iframe.src", "iframe.srcdoc", "button.formAction",
-    "img.src",    "img.srcset",    "link.href",
-    "media.src",  "object.data",   "script.src",
-    "source.src", "source.srcset", "track.src"};
+    "a.href",            "a.ping",       "area.href",
+    "area.ping",         "base.href",    "element.style",
+    "embed.src",         "eventHandler", "form.action",
+    "frame.src",         "iframe.src",   "iframe.srcdoc",
+    "button.formAction", "img.src",      "img.srcset",
+    "input.src",         "link.href",    "media.src",
+    "object.data",       "script.src",   "source.src",
+    "source.srcset",     "track.src",    "video.poster"};
 
 static bool HasRunOrLoadAttributeTaint(const Element& aElement,
                                        const nsAString& aExcept);
@@ -1101,6 +1137,14 @@ nsresult ReportTaintSink(const nsAString &str, const char* name, nsINode* node)
 {
   bool reported;
   return ReportTaintSinkAtNode(str, name, node, &reported);
+}
+
+void ReportTaintSink(const TrustedScriptURLOrUSVString& aURL,
+                     const char* aName) {
+  const nsAString& url = aURL.IsUSVString()
+                             ? aURL.GetAsUSVString()
+                             : aURL.GetAsTrustedScriptURL().mData;
+  ReportTaintSink(url, aName);
 }
 
 nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
@@ -1499,8 +1543,7 @@ static bool HasRunOrLoadAttributeTaint(const Element& aElement,
     if ((IsAttrValueTainted(*attr.mValue) ||
          AttrValueMayHoldCanary(*attr.mValue)) &&
         IsRunOrLoadAttribute(aElement, attr.mName->LocalName()) &&
-        !(attr.mName->NamespaceEquals(kNameSpaceID_None) &&
-          attr.mName->LocalName()->Equals(aExcept))) {
+        !attr.mName->LocalName()->Equals(aExcept)) {
       return true;
     }
   }
@@ -1674,16 +1717,16 @@ void ReportStyleSheetSink(const nsACString& aText, const char* aName) {
 }
 
 void ReportStyleTextSink(nsINode& aNode, const nsAString& aText) {
-  // The report runs code of the page.
-  const nsCOMPtr<nsINode> node = &aNode;
-  const nsCOMPtr<nsINode> style =
-      node->IsText() ? node->GetParentNode() : node.get();
-  if (!style ||
-      !(style->IsHTMLElement(nsGkAtoms::style) ||
-        style->IsSVGElement(nsGkAtoms::style)) ||
-      !style->IsInComposedDoc() || !IsInputForSink(aText)) {
+  nsINode* written = aNode.IsText() ? aNode.GetParentNode() : &aNode;
+  if (!written ||
+      !(written->IsHTMLElement(nsGkAtoms::style) ||
+        written->IsSVGElement(nsGkAtoms::style)) ||
+      !written->IsInComposedDoc() || !IsInputForSink(aText)) {
     return;
   }
+  // The report runs code of the page.
+  const nsCOMPtr<nsINode> node = &aNode;
+  const nsCOMPtr<nsINode> style = written;
   if (!ReportedTaintSink(aText, "style.textContent", style)) {
     return;
   }

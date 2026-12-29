@@ -467,10 +467,13 @@ void WorkletFetchHandler::ResolvePromises() {
 nsresult WorkletFetchHandler::StartFetch(JSContext* aCx, nsIURI* aURI,
                                          nsIURI* aReferrer) {
   RequestOrUTF8String requestInput;
-  nsresult res = aURI->GetSpec(requestInput.SetAsUTF8String());
+  nsACString& address = requestInput.SetAsUTF8String();
+  nsresult res = aURI->GetSpec(address);
   if (NS_WARN_IF(NS_FAILED(res))) {
     return NS_ERROR_FAILURE;
   }
+  // Foxhound: addModule() has told the address, and fetch() would tell it again.
+  address.Taint().clear();
 
   RootedDictionary<RequestInit> requestInit(aCx);
   requestInit.mCredentials.Construct(mCredentials);

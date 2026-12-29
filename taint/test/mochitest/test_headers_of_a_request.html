@@ -1,0 +1,132 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that each header of a request is reported once, when the page gives it to the request</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = text => String.tainted(text, "window.name");
+      const SERVER = new URL("fetch_server.sjs?text", location).href;
+      const VALUE = "caf\u00e9";
+
+      async function reportsOf(f) {
+        const reports = [];
+        const listener = ({detail: {sink, str}}) => {
+          if (sink.startsWith("fetch.header")) {
+            reports.push({sink, str: String(str), address: str.taint[0].flow[0].arguments[0]});
+          }
+        };
+        addEventListener("__taintreport", listener);
+        await f();
+        removeEventListener("__taintreport", listener);
+        return reports;
+      }
+      const toldBy = async f => (await reportsOf(f)).map(({sink, str}) => `${sink} ${str}`).join();
+
+      const requestWith = value => {
+        const request = new Request(SERVER);
+        request.headers.set("X-Own", value);
+        return request;
+      };
+      const headersWith = value => {
+        const headers = new Headers();
+        headers.set("X-Own", value);
+        return headers;
+      };
+      // Each sends the header once.
+      const WAYS = {
+        "fetch() with headers": value => fetch(SERVER, {headers: {"X-Own": value}}),
+        "fetch() with Headers": value => fetch(SERVER, {headers: headersWith(value)}),
+        "fetch() with Headers of Headers": value => fetch(SERVER, {headers: new Headers(headersWith(value))}),
+        "fetch() of a request with headers": value => fetch(new Request(SERVER, {headers: {"X-Own": value}})),
+        "fetch() of a request, and headers": value => fetch(new Request(SERVER), {headers: {"X-Own": value}}),
+        "set() on a request": value => fetch(requestWith(value)),
+        "append() on a request": value => {
+          const request = new Request(SERVER, {headers: {"X-Page": "own"}});
+          request.headers.append("X-Own", value);
+          return fetch(request);
+        },
+        "a request made of one": value => fetch(new Request(requestWith(value))),
+        "a request made of one with another method": value => fetch(new Request(requestWith(value), {method: "POST"})),
+        "a clone": value => fetch(requestWith(value).clone()),
+        "set() on a clone": value => {
+          const request = new Request(SERVER).clone();
+          request.headers.set("X-Own", value);
+          return fetch(request);
+        },
+      };
+
+      add_task(async function test_each_way_tells_once() {
+        for (const [way, send] of Object.entries(WAYS)) {
+          const reports = await reportsOf(() => send(T(VALUE)));
+          is(reports.map(({sink, str}) => `${sink} ${str}`).join(), `fetch.header(value) ${VALUE}`, way);
+          is(reports[0]?.address, SERVER, `${way}: the address of the request`);
+          is(await toldBy(() => send(VALUE)), "", `${way}: a text of the page`);
+        }
+      });
+
+      add_task(async function test_when_it_is_told() {
+        is(await toldBy(() => requestWith(T("in"))), "fetch.header(value) in", "set() tells, though the request is never sent");
+        is(await toldBy(() => headersWith(T("in"))), "", "Headers of no request tell nothing");
+        const request = requestWith(T("in"));
+        is(await toldBy(() => fetch(request)), "", "fetch() does not tell it again");
+        is(await toldBy(() => fetch(SERVER, {headers: request.headers})), "fetch.header(value) in", "another request tells it for itself");
+        is(await toldBy(() => new Response("", {headers: {"X-Own": T("in")}}).headers.set("X-Own", T("in"))), "", "an answer sends nothing");
+      });
+
+      add_task(async function test_names_and_refused_headers() {
+        const {headers} = new Request(SERVER);
+        is(await toldBy(() => headers.append(T("X-In"), T("in"))), "fetch.header(key) X-In,fetch.header(value) in", "a name and a value");
+        for (const [name, value] of [["no name", "in"], ["X-Own", "in\nin"]]) {
+          is(await toldBy(() => { try { headers.set(name, T(value)); } catch {} }), "", `${name}: a call that throws`);
+        }
+      });
+
+      add_task(async function test_white_space() {
+        const value = ` ${T("in")}\t`;
+        for (const [way, write] of Object.entries({
+          "the second argument": () => new Request(SERVER, {headers: {"X-Own": value}}),
+          "set()": () => requestWith(value),
+          "append()": () => new Request(SERVER).headers.append("X-Own", value),
+        })) {
+          is(await toldBy(write), "fetch.header(value) in", `${way}: the value as it is sent`);
+        }
+      });
+
+      // The report is the last thing of the call.
+      add_task(async function test_a_listener_that_acts() {
+        const request = new Request(SERVER);
+        let reports = 0;
+        const listener = () => {
+          request.headers.delete("X-Own");
+          if (!reports++) {
+            request.headers.set("X-Own", T("again"));
+          }
+        };
+        addEventListener("__taintreport", listener);
+        request.headers.set("X-Own", T("in"));
+        removeEventListener("__taintreport", listener);
+        is(reports, 2, "a header that a listener sets is told too");
+        is(request.headers.get("X-Own"), null, "the listener has the last word");
+      });
+
+      add_task(async function test_a_worker() {
+        const code = `onmessage = ({data}) => {
+          const texts = [];
+          addEventListener("__taintreport", ({detail: {sink, str}}) => texts.push(sink + " " + str));
+          new Request(data).headers.set("X-Own", String.tainted("in", "window.name"));
+          postMessage(texts);
+        };`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const texts = await new Promise(resolve => {
+          worker.onmessage = ({data}) => resolve(data);
+          worker.postMessage(SERVER);
+        });
+        is(texts.join(), "fetch.header(value) in", "a worker");
+        worker.terminate();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

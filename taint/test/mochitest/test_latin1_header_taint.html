@@ -1,0 +1,118 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a header with letters outside of ASCII is reported as the page wrote it</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // The bytes of a header are Latin-1. Read as UTF-8, most of them are no text,
+      // and some are another one.
+      const T = text => String.tainted(text, "window.name");
+      const SERVER = "fetch_server.sjs?text";
+      const TOKEN = "fx" + "a1b2c3".repeat(5);
+
+      const xhr = headers => {
+        const request = new XMLHttpRequest();
+        request.open("GET", SERVER);
+        for (const [name, value] of Object.entries(headers)) {
+          request.setRequestHeader(name, value);
+        }
+        request.send();
+      };
+      const WAYS = {
+        "fetch() with an object": [headers => fetch(SERVER, {headers}), "fetch.header(value)"],
+        "fetch() with Headers": [headers => fetch(SERVER, {headers: new Headers(headers)}), "fetch.header(value)"],
+        "new Request()": [headers => new Request(SERVER, {headers}), "fetch.header(value)"],
+        "XMLHttpRequest": [xhr, "XMLHttpRequest.setRequestHeader(value)"],
+      };
+      const VALUES = {
+        "a letter": T("caf\u00e9"),
+        "a letter beside an input": "\u00e9" + T("in") + "\u00ff",
+        "bytes that are UTF-8 too": T("caf\u00c3\u00a9"),
+        "a long text": T("\u00e9".repeat(3000)),
+        "ASCII": "own " + T("in"),
+      };
+
+      // The text with the parts of an input between « and ».
+      function marked(str) {
+        let out = "";
+        let at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          if (flow.at(-1).operation === "window.name") {
+            out += `${str.slice(at, begin)}«${str.slice(begin, end)}»`;
+            at = end;
+          }
+        }
+        return out + str.slice(at);
+      }
+
+      async function reportsOf(f, sink) {
+        const reports = [];
+        const listener = ({detail}) => {
+          if (detail.sink === sink) {
+            reports.push(detail.str);
+          }
+        };
+        addEventListener("__taintreport", listener);
+        await f();
+        removeEventListener("__taintreport", listener);
+        return reports;
+      }
+
+      add_task(async function test_values() {
+        for (const [way, [send, sink]] of Object.entries(WAYS)) {
+          for (const [what, value] of Object.entries(VALUES)) {
+            const reports = await reportsOf(() => send({"X-Own": value}), sink);
+            is(reports.map(marked).join(), marked(value), `${way}: ${what}`);
+          }
+          is((await reportsOf(() => send({"X-Own": "caf\u00e9"}), sink)).length, 0, `${way}: a text of the page`);
+        }
+      });
+
+      add_task(async function test_a_token_without_its_marks() {
+        for (const [way, [send, sink]] of Object.entries(WAYS)) {
+          const reports = await reportsOf(() => send({"X-Own": `${TOKEN}\u00e9`}), sink);
+          is(reports.map(String).join(), `${TOKEN}\u00e9`, `${way}: a token beside a letter`);
+        }
+      });
+
+      add_task(async function test_a_worker() {
+        const code = `onmessage = async ({data}) => {
+          const texts = [];
+          addEventListener("__taintreport", ({detail: {sink, str}}) => {
+            if (/header/i.test(sink)) {
+              texts.push(sink + " " + str + " " + Array.from(str.taint, ({begin, end}) => begin + "-" + end));
+            }
+          });
+          const value = "\\u00e9" + String.tainted("in", "window.name");
+          await fetch(data, {headers: {"X-Own": value}});
+          const request = new XMLHttpRequest();
+          request.open("GET", data);
+          request.setRequestHeader("X-Own", value);
+          postMessage(texts);
+        };`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const texts = await new Promise(resolve => {
+          worker.onmessage = ({data}) => resolve(data);
+          worker.postMessage(new URL(SERVER, location).href);
+        });
+        is(texts.join(), "fetch.header(value) \u00e9in 1-3,XMLHttpRequest.setRequestHeader(value) \u00e9in 1-3", "a worker");
+        worker.terminate();
+      });
+
+      // The source of an answer has the headers of the request in its arguments.
+      add_task(async function test_the_source_of_an_answer() {
+        const request = new XMLHttpRequest();
+        const loaded = new Promise(resolve => { request.onload = resolve; });
+        request.open("GET", SERVER);
+        request.setRequestHeader("X-Own", "caf\u00e9");
+        request.send();
+        await loaded;
+        const source = request.responseText.taint[0].flow.find(({operation}) => operation === "XMLHttpRequest.response");
+        ok(source?.arguments[1].toLowerCase().includes("x-own: caf\u00e9"), `the headers of the request: ${source?.arguments[1]}`);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -38,10 +38,15 @@ class Headers final : public nsISupports, public nsWrapperCache {
  private:
   nsCOMPtr<nsISupports> mOwner;
   RefPtr<InternalHeaders> mInternalHeaders;
+  // Foxhound: void for headers that belong to no request.
+  const nsCString mRequestAddress;
 
  public:
-  explicit Headers(nsISupports* aOwner, InternalHeaders* aInternalHeaders)
-      : mOwner(aOwner), mInternalHeaders(aInternalHeaders) {}
+  explicit Headers(nsISupports* aOwner, InternalHeaders* aInternalHeaders,
+                   const nsACString& aRequestAddress = VoidCString())
+      : mOwner(aOwner),
+        mInternalHeaders(aInternalHeaders),
+        mRequestAddress(aRequestAddress) {}
 
   explicit Headers(const Headers& aOther) = delete;
 
@@ -64,9 +69,7 @@ class Headers final : public nsISupports, public nsWrapperCache {
       ErrorResult& aRv);
 
   void Append(const nsACString& aName, const nsACString& aValue,
-              ErrorResult& aRv) {
-    mInternalHeaders->Append(aName, aValue, aRv);
-  }
+              ErrorResult& aRv);
 
   void Delete(const nsACString& aName, ErrorResult& aRv) {
     mInternalHeaders->Delete(aName, aRv);
@@ -91,9 +94,12 @@ class Headers final : public nsISupports, public nsWrapperCache {
   }
 
   void Set(const nsACString& aName, const nsACString& aValue,
-           ErrorResult& aRv) {
-    mInternalHeaders->Set(aName, aValue, aRv);
-  }
+           ErrorResult& aRv);
+
+  // Foxhound: the fetch.header sinks, for a header that a page has given to the
+  // request of this address.
+  static void ReportToSinks(const nsACString& aName, const nsACString& aValue,
+                            const nsAString& aRequestAddress);
 
   uint32_t GetIterableLength() const {
     return mInternalHeaders->GetIterableLength();
@@ -118,6 +124,8 @@ class Headers final : public nsISupports, public nsWrapperCache {
 
  private:
   virtual ~Headers();
+
+  void ReportWritten(const nsACString& aName, const nsACString& aValue) const;
 
   InternalHeaders* GetInternalHeaders() const { return mInternalHeaders; }
 };

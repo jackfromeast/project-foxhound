@@ -86,6 +86,9 @@ nsresult HTMLAreaElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aN
   if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::href) {
     ReportTaintSink(aValue, "area.href", this);
   }
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::ping) {
+    ReportTaintSink(aValue, "area.ping", this);
+  }
 
   return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName, aValue);
 }

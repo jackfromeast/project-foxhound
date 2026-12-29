@@ -37,6 +37,7 @@
 #include "nsNetUtil.h"
 #include "nsPIDOMWindow.h"
 #include "nsServiceManagerUtils.h"
+#include "nsTaintingUtils.h"
 #include "nsThreadUtils.h"
 
 // This is defined to something else on Windows
@@ -165,6 +166,14 @@ already_AddRefed<Promise> ServiceWorkerContainer::Register(
     const RegistrationOptions& aOptions, nsIPrincipal* aSubjectPrincipal,
     ErrorResult& aRv) {
   AUTO_PROFILER_MARKER_UNTYPED("SWC Register", DOM, {});
+
+  // Foxhound: navigator.serviceWorker.register sinks. The worker runs the script
+  // at this address, for all pages of the scope.
+  ReportTaintSink(aScriptURL, "navigator.serviceWorker.register(url)");
+  if (aOptions.mScope.WasPassed()) {
+    ReportTaintSink(aOptions.mScope.Value(),
+                    "navigator.serviceWorker.register(scope)");
+  }
 
   // Note, we can't use GetGlobalIfValid() from the start here.  If we
   // hit a storage failure we want to log a message with the final

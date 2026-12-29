@@ -9,6 +9,7 @@
 #include "mozilla/dom/Document.h"
 #include "nsContentUtils.h"
 #include "nsIContentInlines.h"
+#include "nsIScriptElement.h"
 #include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
@@ -47,6 +48,11 @@ void AppendMarkup(nsINode& aNode, nsAString& aMarkup) {
     aNode.AsContent()->GetTextForTaintCheck(markup);
   }
   aMarkup.Append(markup);
+}
+
+bool HasScriptStarted(nsINode& aScript) {
+  const nsCOMPtr<nsIScriptElement> script = do_QueryInterface(&aScript);
+  return script && script->HasStarted();
 }
 
 }  // namespace
@@ -118,6 +124,20 @@ void MarkupSink::Report() {
   }
   for (nsINode* node : mInserted) {
     MarkRunOrLoadTaintReported(*node);
+  }
+}
+
+void ScriptTextSink::Watch(nsINode& aText, nsINode& aScript) {
+  if (!HasScriptStarted(aScript)) {
+    mText = &aText;
+    mScript = &aScript;
+  }
+}
+
+void ScriptTextSink::ReportWhenStarted(const nsAString& aWritten) {
+  if (HasScriptStarted(*mScript) &&
+      ReportedTaintSink(aWritten, "script.textContent", mScript)) {
+    MarkRunOrLoadTaintReported(*mText);
   }
 }
 

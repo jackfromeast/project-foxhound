@@ -79,6 +79,7 @@
     // One driver per tainting.sink.* sink. Each passes VALUE, or a string with
     // TOKEN where VALUE is not a valid argument, to the sink once.
     const SINKS = {
+      "Blob": () => new Blob([VALUE]),
       "BroadcastChannel.postMessage": () => {
         const channel = new BroadcastChannel("canary");
         channel.postMessage(VALUE);
@@ -93,11 +94,13 @@
         document.createRange().createContextualFragment(VALUE),
       "Range.insertNode": () => rangeIn(host()).insertNode(parsedScript()),
       "Range.surroundContents": () => rangeIn(host()).surroundContents(named()),
+      "SharedWorker": () => new SharedWorker("x?" + TOKEN).port.close(),
       "WebSocket": () => new WebSocket("ws://mochi.test:8888/" + TOKEN).close(),
       "WebSocket.send": () => {
         const ws = new WebSocket("ws://mochi.test:8888/");
         try { ws.send(VALUE); } finally { ws.close(); }
       },
+      "Worker": () => new Worker("x?" + TOKEN).terminate(),
       "XMLHttpRequest.open(password)": () =>
         new XMLHttpRequest().open("GET", "x", true, "u", VALUE),
       "XMLHttpRequest.open(url)": () => new XMLHttpRequest().open("GET", "x?" + TOKEN),
@@ -120,7 +123,10 @@
         xhr.setRequestHeader("x-a", VALUE);
       },
       "a.href": () => { document.createElement("a").href = "x?" + TOKEN; },
+      "a.ping": () => { document.createElement("a").ping = "x?" + TOKEN; },
       "area.href": () => { document.createElement("area").href = "x?" + TOKEN; },
+      "area.ping": () => { document.createElement("area").ping = "x?" + TOKEN; },
+      "base.href": () => { document.createElement("base").href = "x?" + TOKEN; },
       "button.formAction": () => { document.createElement("button").formAction = "x?" + TOKEN; },
       "document.cookie": () => {
         document.cookie = "fxc=" + TOKEN;
@@ -173,11 +179,16 @@
       "fetch.header(value)": () => new Request("x", {headers: {"x-a": VALUE}}),
       "fetch.url": () => fetch("x?" + TOKEN).catch(() => {}),
       "form.action": () => { document.createElement("form").action = "x?" + TOKEN; },
+      "frame.src": () => { document.createElement("frame").src = "x?" + TOKEN; },
+      "history.pushState": () => listenIn(frame.contentWindow).history.pushState(null, "", "#h" + TOKEN),
+      "history.replaceState": () => listenIn(frame.contentWindow).history.replaceState(null, "", "#r" + TOKEN),
       "iframe.src": () => { document.createElement("iframe").src = "about:blank#" + TOKEN; },
       "iframe.srcdoc": () => { document.createElement("iframe").srcdoc = VALUE; },
       "img.src": () => { document.createElement("img").src = "x?" + TOKEN; },
       "img.srcset": () => { document.createElement("img").srcset = "x?" + TOKEN + " 1x"; },
+      "import()": () => import(`data:text/javascript,/*${TOKEN}*/`),
       "innerHTML": () => { document.createElement("div").innerHTML = VALUE; },
+      "input.src": () => { document.createElement("input").src = "x?" + TOKEN; },
       "insertAdjacentHTML": () => host().insertAdjacentHTML("beforeend", VALUE),
       "insertAdjacentText": () => host().insertAdjacentText("beforeend", VALUE),
       "link.href": () => {
@@ -223,6 +234,7 @@
         sessionStorage.setItem(VALUE, "v");
         sessionStorage.removeItem(VALUE);
       },
+      "setHTMLUnsafe": () => document.createElement("div").setHTMLUnsafe(VALUE),
       "setInterval": () => clearInterval(setInterval(`/*${VALUE}*/`, 0)),
       "setTimeout": () => clearTimeout(setTimeout(`/*${VALUE}*/`, 0)),
       "source.src": () => { document.createElement("source").src = "x?" + TOKEN; },
@@ -231,6 +243,7 @@
         host().appendChild(document.createElement("style")).textContent = `b { --own: ${TOKEN} }`;
       },
       "track.src": () => { document.createElement("track").src = "x?" + TOKEN; },
+      "video.poster": () => { document.createElement("video").poster = "x?" + TOKEN; },
       "window.open": () => {
         const w = window.open("about:blank#" + TOKEN);
         if (w) {
@@ -240,18 +253,24 @@
       "window.postMessage": () => window.postMessage(VALUE, "*"),
     };
 
-    // The last three navigate the frame away from the test server.
     const NOT_DRIVEN = {
+      "WebTransport": "it needs a secure context",
+      "Worklet.addModule": "it needs a secure context, test_sinks_that_load.html has it",
       "client.navigate": "the fallback leaves workers out",
       "clients.openWindow": "the fallback leaves workers out",
+      "cookieStore.delete": "it needs a secure context, test_sinks_that_load.html has it",
+      "cookieStore.set": "it needs a secure context",
       "importScripts": "the fallback leaves workers out",
       "location.host": "a new host leaves the test server",
+      "location.hostname": "a new host leaves the test server",
       "location.port": "a new port leaves the test server",
       "location.protocol": "a new scheme leaves the test server",
+      "navigator.serviceWorker.register(scope)": "it needs a secure context",
+      "navigator.serviceWorker.register(url)": "it needs a secure context",
     };
 
     function prefOf(sink) {
-      return "tainting.sink." + sink.replace(/\((\w+)\)$/, ".$1");
+      return "tainting.sink." + sink.replace("()", "").replace(/\((\w+)\)$/, ".$1");
     }
 
     async function drive(sink) {

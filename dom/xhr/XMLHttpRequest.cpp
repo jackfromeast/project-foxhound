@@ -86,7 +86,8 @@ void XMLHttpRequest::ReportRequestHeader(const nsACString& aName,
                                          const nsACString& aValue,
                                          nsIURI* aURL) {
   const NS_ConvertUTF8toUTF16 address(AddressOf(aURL));
-  ReportTaintSink(aValue, "XMLHttpRequest.setRequestHeader(value)", address);
+  ReportTaintSinkHeader(aValue, "XMLHttpRequest.setRequestHeader(value)",
+                        address);
   ReportTaintSink(aName, "XMLHttpRequest.setRequestHeader(name)", address);
 }
 

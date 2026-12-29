@@ -7,6 +7,7 @@
 #include "WorkletThread.h"
 #include "mozilla/dom/WorkletFetchHandler.h"
 #include "mozilla/dom/WorkletImpl.h"
+#include "nsTaintingUtils.h"
 #include "xpcprivate.h"
 
 using JS::loader::ResolveError;
@@ -93,6 +94,10 @@ already_AddRefed<Promise> Worklet::AddModule(JSContext* aCx,
                                              CallerType aCallerType,
                                              ErrorResult& aRv) {
   MOZ_ASSERT(NS_IsMainThread());
+
+  // Foxhound: Worklet.addModule sink. The worklet runs the module at this address.
+  ReportTaintSink(aModuleURL, "Worklet.addModule");
+
   if (mLocalizedStrings.IsEmpty()) {
     bool result = LoadLocalizedStrings(mLocalizedStrings);
     if (!result) {

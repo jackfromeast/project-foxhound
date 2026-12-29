@@ -183,6 +183,9 @@ nsresult HTMLAnchorElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* 
   if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::href) {
     ReportTaintSink(aValue, "a.href", this);
   }
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::ping) {
+    ReportTaintSink(aValue, "a.ping", this);
+  }
 
   return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName, aValue);
 }

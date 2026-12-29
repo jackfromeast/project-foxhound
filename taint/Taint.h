@@ -616,14 +616,40 @@ class StringTaint {
   // clear() before the object goes out of scope to prevent memory leaks
   ~StringTaint() = default;
 
-  StringTaint(const StringTaint& other);
-  StringTaint(StringTaint&& other) noexcept;
-  StringTaint& operator=(const StringTaint& other);
-  StringTaint& operator=(StringTaint&& other) noexcept;
+  // Every string of the browser is copied, assigned, cut and cleared by the
+  // functions below. The test for taint is inline in each of them, so that one
+  // without any makes no call.
+  StringTaint(const StringTaint& other)
+      : ranges_(other.ranges_ ? copyOf(*other.ranges_) : nullptr) {}
+  StringTaint(StringTaint&& other) noexcept : ranges_(other.ranges_) {
+    other.ranges_ = nullptr;
+  }
+  StringTaint& operator=(const StringTaint& other) {
+    // The same pointer is no taint in both, or an assignment to itself.
+    if (ranges_ != other.ranges_) {
+      clear();
+      ranges_ = other.ranges_ ? copyOf(*other.ranges_) : nullptr;
+    }
+    return *this;
+  }
+  StringTaint& operator=(StringTaint&& other) noexcept {
+    if (this != &other) {
+      clear();
+      ranges_ = other.ranges_;
+      other.ranges_ = nullptr;
+    }
+    return *this;
+  }
 
   // Create subtaint
-  StringTaint(const StringTaint& other, uint32_t begin, uint32_t end);
-  StringTaint(const StringTaint& other, uint32_t index);
+  StringTaint(const StringTaint& other, uint32_t begin, uint32_t end)
+      : ranges_(nullptr) {
+    if (other.ranges_) {
+      assignFromSubTaint(other, begin, end);
+    }
+  }
+  StringTaint(const StringTaint& other, uint32_t index)
+      : StringTaint(other, index, index + 1) {}
 
   // Returns true if any characters are tainted.
   bool hasTaint() const { return !!ranges_; }
@@ -632,11 +658,19 @@ class StringTaint {
   explicit operator bool() const { return hasTaint(); }
 
   // Removes all taint information.
-  void clear();
+  void clear() {
+    if (ranges_) {
+      deleteRanges();
+    }
+  }
 
   // Removes all taint information for the characters in the provided range.
   // TODO rename to clearRange
-  void clearBetween(uint32_t begin, uint32_t end);
+  void clearBetween(uint32_t begin, uint32_t end) {
+    if (ranges_) {
+      clearRangesBetween(begin, end);
+    }
+  }
 
   // Removes all taint information starting at the given index.
   void clearAfter(uint32_t index) { clearBetween(index, -1); }
@@ -646,13 +680,21 @@ class StringTaint {
 
   // Shifts all taint information after the given index by the given amount
   // to the right.
-  void shift(uint32_t index, int amount);
+  void shift(uint32_t index, int amount) {
+    if (ranges_) {
+      shiftRanges(index, amount);
+    }
+  }
 
   // Inserts new taint information at the given offset.
   //
   // The ranges must not overlap, i.e. the range [index, length of given taint)
   // must be empty before inserting. Use shift() to achieve this if required.
-  void insert(uint32_t index, const StringTaint& taint);
+  void insert(uint32_t index, const StringTaint& taint) {
+    if (taint.ranges_) {
+      insertRanges(index, taint);
+    }
+  }
 
   // Replaces taint in the provided range.
   //
@@ -679,7 +721,9 @@ class StringTaint {
 
   // Returns the taint flow associated with the character at the given index
   // or nullptr if the character is not tainted.
-  const TaintFlow* at(uint32_t index) const;
+  const TaintFlow* at(uint32_t index) const {
+    return ranges_ ? flowAt(index) : nullptr;
+  }
   const TaintFlow* operator[](uint32_t index) const { return at(index); }
   const TaintFlow& atRef(uint32_t index) const;
 
@@ -740,7 +784,11 @@ class StringTaint {
   // All new ranges will be offsetted by the given factor, which must be
   // larger or equal to the end of the current last range.
   // TODO rename to append
-  void concat(const StringTaint& other, uint32_t offset);
+  void concat(const StringTaint& other, uint32_t offset) {
+    if (other.ranges_) {
+      concatRanges(other, offset);
+    }
+  }
 
   // Creates a new taint range for a single character and appends it at offset
   void concat(const TaintFlow& other, uint32_t offset);
@@ -756,11 +804,21 @@ class StringTaint {
   std::vector<TaintRange>::const_iterator begin() const;
   std::vector<TaintRange>::const_iterator end() const;
 
-  SafeStringTaint safeCopy() const;
-  SafeStringTaint safeSubTaint(uint32_t begin, uint32_t end) const;
-  SafeStringTaint safeSubTaint(uint32_t index) const;
+  inline SafeStringTaint safeCopy() const;
+  inline SafeStringTaint safeSubTaint(uint32_t begin, uint32_t end) const;
+  inline SafeStringTaint safeSubTaint(uint32_t index) const;
 
  private:
+  static std::vector<TaintRange>* copyOf(const std::vector<TaintRange>& ranges);
+
+  // The parts of the functions above for a string with taint.
+  void deleteRanges();
+  void clearRangesBetween(uint32_t begin, uint32_t end);
+  void shiftRanges(uint32_t index, int amount);
+  void insertRanges(uint32_t index, const StringTaint& taint);
+  void concatRanges(const StringTaint& other, uint32_t offset);
+  const TaintFlow* flowAt(uint32_t index) const;
+
   // Assign a new range vector and delete the old one.
   void assign(std::vector<TaintRange>* ranges);
 
@@ -881,6 +939,20 @@ class SafeStringTaint : public StringTaint {
     return *this;
   }
 };
+
+inline SafeStringTaint StringTaint::safeCopy() const {
+  return SafeStringTaint(*this);
+}
+
+// Creates the subtaint directly, without a copy of the entire range vector.
+inline SafeStringTaint StringTaint::safeSubTaint(uint32_t begin,
+                                                 uint32_t end) const {
+  return SafeStringTaint(*this, begin, end);
+}
+
+inline SafeStringTaint StringTaint::safeSubTaint(uint32_t index) const {
+  return SafeStringTaint(*this, index);
+}
 
 /*
  * Base class for taint aware string-like objects.
@@ -1030,29 +1102,5 @@ StringTaint ParseStringTaintForE2E(const std::string& input);
  */
 std::string SerializeStringTaintForE2E(const StringTaint& taint,
                                        bool addSinks = false);
-
-StringTaint ParseStringTaint(std::string aInput);
-
-std::string SerializeStringTaint(const StringTaint& aTaint);
-
-StringTaint LoadStringTaintFromJSON(const json& aData);
-
-json DumpStringTaintAsJSON(const StringTaint& aTaint);
-
-TaintRange LoadTaintRangeFromJSON(const json& aData);
-
-json DumpTaintRangeAsJSON(const TaintRange& aRange);
-
-TaintFlow LoadTaintFlowFromJSON(const json& aData);
-
-json DumpTaintFlowAsJSON(const TaintFlow& aFlow);
-
-TaintOperation LoadTaintOperationFromJSON(const json& aData);
-
-json DumpTaintOperationAsJSON(const TaintOperation& aOperation);
-
-TaintLocation LoadTaintLocationFromJSON(const json& aData);
-
-json DumpTaintLocationAsJSON(const TaintLocation& aLocation);
 
 #endif

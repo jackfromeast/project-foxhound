@@ -269,23 +269,37 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
 
   RootedString function(cx);
 
+  // Foxhound: optimised code can move an operation out of a function that it
+  // inlined, and then the frame is that of another function. So the place of
+  // page code comes from the site alone.
+  const JSContext::TaintSite* site = cx->taintSite;
+  const bool hasPageSite = site && !site->script->selfHosted();
+
   for (js::AllFramesIter i(cx); !i.done(); ++i) {
+    function = i.maybeFunctionDisplayAtom();
     if (i.hasScript()) {
       // Get source
       JSScript* script = i.script();
+      jsbytecode* bytecode = i.pc();
+      if (hasPageSite) {
+        bytecode = site->pc;
+        if (site->script != script) {
+          script = site->script;
+          function = script->function() ? script->function()->fullDisplayAtom()
+                                        : nullptr;
+        }
+      }
       js::ScriptSource* ss = script->scriptSource();
       if (ss) {
         scriptStartline = ss->startLine();
         hash = ss->md5Checksum(cx);
       }
-      filename = JS_GetScriptFilename(i.script());
-      const JSContext::TaintSite* site = cx->taintSite;
-      jsbytecode* pc = site && site->script == script ? site->pc : i.pc();
+      filename = JS_GetScriptFilename(script);
       JS::LimitedColumnNumberOneOrigin column;
-      line = PCToLineNumber(i.script(), pc, &column);
+      line = PCToLineNumber(script, bytecode, &column);
       pos = column.oneOriginValue();
 
-      next_line = PCToNextLineNumber(i.script(), pc, &column);
+      next_line = PCToNextLineNumber(script, bytecode, &column);
       next_pos = column.oneOriginValue();
 
     } else {
@@ -295,9 +309,7 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
       pos = column.oneOriginValue();
     }
 
-    if (i.maybeFunctionDisplayAtom()) {
-      function = i.maybeFunctionDisplayAtom();
-    } else {
+    if (!function) {
       function = cx->emptyString();
     }
 

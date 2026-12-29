@@ -611,18 +611,18 @@ StringTaint::StringTaint(const TaintFlow& flow, uint32_t length)
   }
 }
 
-StringTaint::StringTaint(const StringTaint& other) : ranges_(nullptr) {
-  if (other.ranges_) {
-    MOZ_COUNT_CTOR(StringTaint);
-    ranges_ = new std::vector<TaintRange>(*other.ranges_);
-  }
-  CHECK_RANGES(ranges_);
+std::vector<TaintRange>* StringTaint::copyOf(
+    const std::vector<TaintRange>& ranges) {
+  MOZ_COUNT_CTOR(StringTaint);
+  auto* copy = new std::vector<TaintRange>(ranges);
+  CHECK_RANGES(copy);
+  return copy;
 }
 
 void StringTaint::assignFromSubTaint(const StringTaint& other, uint32_t begin,
                                      uint32_t end) {
   // Nothing can be selected, so don't allocate a vector just to throw it away.
-  if (!other.ranges_ || end <= begin) {
+  if (end <= begin) {
     clear();
     return;
   }
@@ -654,79 +654,18 @@ void StringTaint::assignFromSubTaint(const StringTaint& other, uint32_t begin,
   CHECK_RANGES(ranges_);
 }
 
-StringTaint::StringTaint(const StringTaint& other, uint32_t begin, uint32_t end)
-    : ranges_(nullptr) {
-  assignFromSubTaint(other, begin, end);
+void StringTaint::deleteRanges() {
+  delete ranges_;
+  ranges_ = nullptr;
+  MOZ_COUNT_DTOR(StringTaint);
 }
 
-StringTaint::StringTaint(const StringTaint& other, uint32_t index)
-    : ranges_(nullptr) {
-  assignFromSubTaint(other, index, index + 1);
-}
-
-StringTaint::StringTaint(StringTaint&& other) noexcept : ranges_(nullptr) {
-  ranges_ = other.ranges_;
-  other.ranges_ = nullptr;
-  CHECK_RANGES(ranges_);
-}
-
-StringTaint& StringTaint::operator=(const StringTaint& other) {
-  if (this == &other) {
-    return *this;
-  }
-
-  clear();
-
-  if (other.ranges_) {
-    MOZ_COUNT_CTOR(StringTaint);
-    ranges_ = new std::vector<TaintRange>(*other.ranges_);
-  } else {
-    ranges_ = nullptr;
-  }
-  CHECK_RANGES(ranges_);
-  return *this;
-}
-
-StringTaint& StringTaint::operator=(StringTaint&& other) noexcept {
-  if (this == &other) {
-    return *this;
-  }
-
-  clear();
-
-  ranges_ = other.ranges_;
-  other.ranges_ = nullptr;
-
-  CHECK_RANGES(ranges_);
-  return *this;
-}
-
-void StringTaint::clear() {
-  if (ranges_ != nullptr) {
-    delete ranges_;
-    ranges_ = nullptr;
-    MOZ_COUNT_DTOR(StringTaint);
-  }
-}
-
-SafeStringTaint StringTaint::safeCopy() const { return SafeStringTaint(*this); }
-
-SafeStringTaint StringTaint::safeSubTaint(uint32_t begin, uint32_t end) const {
-  // Create subtaint directly instead of having to copy entire range vector
-  return SafeStringTaint(*this, begin, end);
-}
-
-SafeStringTaint StringTaint::safeSubTaint(uint32_t index) const {
-  // Create subtaint directly instead of having to copy entire range vector
-  return SafeStringTaint(*this, index);
-}
-
-void StringTaint::clearBetween(uint32_t begin, uint32_t end) {
+void StringTaint::clearRangesBetween(uint32_t begin, uint32_t end) {
   MOZ_ASSERT(begin <= end);
 
   // Ranges are kept sorted and disjoint, so the affected ones form a
   // contiguous run that can be trimmed in place without reallocating.
-  if (!ranges_ || begin == end) {
+  if (begin == end) {
     return;
   }
 
@@ -771,10 +710,10 @@ void StringTaint::clearBetween(uint32_t begin, uint32_t end) {
   CHECK_RANGES(ranges_);
 }
 
-void StringTaint::shift(uint32_t index, int amount) {
+void StringTaint::shiftRanges(uint32_t index, int amount) {
   MOZ_ASSERT(index + amount >= 0);  // amount can be negative
 
-  if (0 == amount || !ranges_) {
+  if (0 == amount) {
     return;
   }
 
@@ -802,11 +741,7 @@ void StringTaint::shift(uint32_t index, int amount) {
   CHECK_RANGES(ranges_);
 }
 
-void StringTaint::insert(uint32_t index, const StringTaint& taint) {
-  if (!taint.ranges_) {
-    return;
-  }
-
+void StringTaint::insertRanges(uint32_t index, const StringTaint& taint) {
   // Inserting a taint into itself would read from the vector while it is
   // being resized, so work from a copy.
   if (&taint == this) {
@@ -844,10 +779,7 @@ const StringTaint& EmptyTaintRef() {
   return sEmptyTaint;
 }
 
-const TaintFlow* StringTaint::at(uint32_t index) const {
-  if (!ranges_) {
-    return nullptr;
-  }
+const TaintFlow* StringTaint::flowAt(uint32_t index) const {
   auto rangeItr = std::lower_bound(ranges_->begin(), ranges_->end(), index);
   if (rangeItr != ranges_->end()) {
     if (rangeItr->contains(index)) {
@@ -1017,13 +949,10 @@ StringTaint& StringTaint::append(TaintRange range) {
   return *this;
 }
 
-void StringTaint::concat(const StringTaint& other, uint32_t offset) {
+void StringTaint::concatRanges(const StringTaint& other, uint32_t offset) {
   MOZ_ASSERT_IF(ranges_ && ranges_->size() > 0,
                 ranges_->back().end() <= offset);
 
-  if (!other.ranges_) {
-    return;
-  }
   // No reserve() here: append() merges adjacent ranges sharing a flow, so
   // growing to an exact size on each call would defeat geometric growth.
   for (const auto& range : *other.ranges_) {
@@ -1272,97 +1201,4 @@ std::string SerializeStringTaintForE2E(const StringTaint& taint,
   }
 
   return data.dump();
-}
-
-StringTaint ParseStringTaint(std::string aInput) {
-  json data = json::parse(aInput, nullptr, false);
-  if (data.is_discarded()) {
-    return EmptyTaint;
-  }
-  return LoadStringTaintFromJSON(data);
-}
-
-std::string SerializeStringTaint(const StringTaint& aTaint) {
-  return DumpStringTaintAsJSON(aTaint).dump();
-}
-
-StringTaint LoadStringTaintFromJSON(const json& aData) {
-  StringTaint taint;
-  for (const auto& elem : aData) {
-    taint.append(LoadTaintRangeFromJSON(elem));
-  }
-  return taint;
-}
-
-json DumpStringTaintAsJSON(const StringTaint& aTaint) {
-  json data = json::array();
-  for (const auto& range : aTaint) {
-    data.push_back(DumpTaintRangeAsJSON(range));
-  }
-  return data;
-}
-
-TaintRange LoadTaintRangeFromJSON(const json& aData) {
-  return TaintRange(aData[0].get<uint32_t>(), aData[1].get<uint32_t>(),
-                    LoadTaintFlowFromJSON(aData[2]));
-}
-
-json DumpTaintRangeAsJSON(const TaintRange& aRange) {
-  return json::array(
-      {aRange.begin(), aRange.end(), DumpTaintFlowAsJSON(aRange.flow())});
-}
-
-TaintFlow LoadTaintFlowFromJSON(const json& aData) {
-  TaintFlow flow;
-  for (auto it = aData.rbegin(); it != aData.rend(); ++it) {
-    const json& node = it.value();
-    flow.addNode(std::make_shared<const TaintOperation>(
-                     LoadTaintOperationFromJSON(node)),
-                 node.size() > 4 && node[4].get<bool>());
-  }
-  return flow;
-}
-
-json DumpTaintFlowAsJSON(const TaintFlow& aFlow) {
-  json data = json::array();
-  for (const auto& node : aFlow) {
-    json operation = DumpTaintOperationAsJSON(node.operation());
-    operation.push_back(node.repeats());
-    data.push_back(std::move(operation));
-  }
-  return data;
-}
-
-TaintOperation LoadTaintOperationFromJSON(const json& aData) {
-  TaintOperation op(aData[0].get<std::string>().c_str(),
-                    LoadTaintLocationFromJSON(aData[1]),
-                    aData[2].get<std::vector<std::u16string>>());
-  if (aData[3].get<bool>()) {
-    op.setSource();
-  }
-  return op;
-}
-
-json DumpTaintOperationAsJSON(const TaintOperation& aOperation) {
-  return json::array({
-      aOperation.name(),
-      DumpTaintLocationAsJSON(aOperation.location()),
-      aOperation.arguments(),
-      aOperation.isSource(),
-  });
-}
-
-TaintLocation LoadTaintLocationFromJSON(const json& aData) {
-  return TaintLocation(
-      aData[0].get<std::u16string>(), aData[1].get<uint32_t>(),
-      aData[2].get<std::uint32_t>(), aData[3].get<std::uint32_t>(),
-      aData[4].get<std::uint32_t>(), aData[5].get<std::uint32_t>(),
-      aData[6].get<TaintMd5>(), aData[7].get<std::u16string>());
-}
-
-json DumpTaintLocationAsJSON(const TaintLocation& aLocation) {
-  return json::array({aLocation.filename(), aLocation.line(), aLocation.pos(),
-                      aLocation.next_line(), aLocation.next_pos(),
-                      aLocation.scriptStartLine(), aLocation.scriptHash(),
-                      aLocation.function()});
 }

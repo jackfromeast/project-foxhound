@@ -2171,7 +2171,10 @@ class JSScript : public js::BaseScript {
     MOZ_ASSERT(js::JOF_OPTYPE((JSOp)*pc) == JOF_STRING);
     js::GCThingIndex index = GET_GCTHING_INDEX(pc);
     JSString* str = getString(index);
-    if (str->isAtom()) {
+    // Foxhound: an atom holds no taint, so a literal that an attacker can fill
+    // stays as it is. The others become atoms: each join with a tainted literal
+    // is a call, and the code of whole pages comes from a fetch.
+    if (str->isAtom() || CollectAttackerSourceMask(str->taint()) != 0u) {
       return true;
     }
     JSAtom* atom = js::AtomizeString(cx, str);

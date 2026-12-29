@@ -397,6 +397,10 @@ bool StringsCompare(JSContext* cx, HandleString lhs, HandleString rhs,
 JSString* ArrayJoin(JSContext* cx, HandleObject array, HandleString sep);
 JSString* ConcatStringsAt(JSContext* cx, HandleString left, HandleString right,
                           HandleScript script, uint32_t pcOffset);
+JSLinearString* StringToLowerCaseAt(JSContext* cx, HandleString str,
+                                    HandleScript script, uint32_t pcOffset);
+JSLinearString* StringToUpperCaseAt(JSContext* cx, HandleString str,
+                                    HandleScript script, uint32_t pcOffset);
 [[nodiscard]] bool SetArrayLength(JSContext* cx, HandleObject obj,
                                   HandleValue value, bool strict);
 

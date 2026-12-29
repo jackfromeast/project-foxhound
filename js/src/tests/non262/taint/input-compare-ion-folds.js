@@ -47,6 +47,8 @@ function charAtSecond(s) { return s.charAt(1) === "v"; }
 function prefixSubstring(s) { return s.substring(0, 5) === "?view"; }
 function suffixSlice(s) { return s.slice(-2) === "=1"; }
 function lastAt(s) { return s.at(-1) === "1"; }
+function firstSlice(s) { return s.slice(0, 1) === "?"; }
+function lastSubstr(s) { return s.substr(-1) === "1"; }
 function isEmpty(s) { return s === ""; }
 
 function foldTest() {
@@ -60,6 +62,9 @@ function foldTest() {
                   "substring miss");
   assertEveryCall(warm(suffixSlice, present), "=1", true, "slice");
   assertEveryCall(warm(lastAt, present), "1", true, "at");
+  assertEveryCall(warm(firstSlice, present), "?", true, "slice of one");
+  assertEveryCall(warm(firstSlice, absent), "?", false, "slice of one, miss");
+  assertEveryCall(warm(lastSubstr, present), "1", true, "substr of one");
   assertEq(warm(isEmpty, present).length, 0, "empty needle");
 }
 

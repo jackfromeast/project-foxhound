@@ -16,6 +16,14 @@ that are used often by the application will likely not show up in the trace.
 ## String operations
 
 These are added during processing of JSString objects in native C++ code. They should be available for most (ideally all) of the String.prototype methods.
+A step has the place of its operation in the page's code. In optimized code the frame shows the last place at which that code can be left, so an operation that is no call there names its own place: `newPlace()` in `WarpCacheIRTranspiler.cpp` and `AutoTaintSite` in `VMFunctions.cpp`, for joins and for `toLowerCase` and `toUpperCase`. The optimizing compiler may join two operations into one, or move one out of a function that it inlined. Two joins or changes of case at different places stay two.
+
+The string methods that are written in script, such as `slice` and `replace`, note their step with `AddTaintOperation`. It gives a text without taint back as it is, and for one with taint a copy that has the step. So the page's own text never gets a step of a method, also when it is the whole result, and two calls may share a string. A sink adds its step to the string that it gets.
+
+A literal of code with taint is a string of the script with the taint of its place in the code. When the code is optimized, the literals become atoms, which hold no taint. Only a literal with a source that an attacker can fill (`CollectAttackerSourceMask`), such as a reflected parameter, stays as it is and keeps its taint for good. For the compiler each constant is a text without taint, so this literal is no constant there (`MTaintedLiteral`). The literals of code that came by `fetch` or `XMLHttpRequest` have taint only until the code is optimized. Each join with them is a call that notes a step, and a page can fetch all of its code.
+
+Numbers hold no taint. So the compiler must not make a character of a text out of its number: `charAt`, `s[i]` and `at` test the text for taint first, and a slice of one character stays a slice. `String.fromCharCode(s.charCodeAt(0))` has no taint in any code.
+
 In theory, they should still be available during JIT execution, however, a few methods are actually "inlined" by the JIT compiler and will thus not be recorded.
 
 ## Operands
@@ -53,6 +61,20 @@ Every other operation has a node for each time that it ran, also in a loop: sour
 
 A node never changes once it is made, so a text that took a flow before the loop went on keeps it as it was.
 
-The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A structured clone, a message and a literal in evaluated code do not share: each of their nodes has a copy of its own.
+The nodes that one operation adds to the ranges of a text share one copy of the operation. A join of two texts with taint has two, which name the side of the range (`tainted:LR:L` and `tainted:LR:R`), and a third one for a range across both. A literal in evaluated code has one node of its own and shares all others with its code. A structured clone and a message do not share: each of their nodes has a copy of its own.
 
 A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
+
+
+## Text without taint
+
+Nearly every text of a page has no taint, so such a text costs one test and nothing else. Code that changes a text follows these rules:
+
+1. Ask `isTainted()` before a `TaintOperation` or its arguments are made. The place in the script alone takes longer than most string methods.
+2. Do not copy a text only to add an operation to the copy, when there is none to add.
+3. A stub of compiled code tests with `guardNotTaintedString`, and leaves a tainted text to the native that records the operation.
+4. The functions of `StringTaint` that every string runs through have the test in the header, so a string without taint makes no call.
+
+A script that writes `text.taint = [...]` changes the string itself, so each variable that holds this string sees the ranges. By rule 2 the result of a `replace` without a match, or of a `padStart` with nothing to fill, is the string that it was called on. A character of `split("")` or of a `for...of` loop is an atom, and a write to its `taint` does nothing. `String.tainted(text)` gives a string of its own.
+
+What stays: a `JSString` is one pointer larger, and each short-lived one that C++ makes is noted for the next minor collection, which frees its taint.

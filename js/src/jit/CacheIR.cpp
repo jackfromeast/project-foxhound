@@ -8138,6 +8138,30 @@ AttachDecision InlinableNativeIRGenerator::tryAttachGetFirstDollarIndex() {
   return AttachDecision::Attach;
 }
 
+// Foxhound: a string without taint gets no operation, so the stub gives it back
+// and leaves a tainted one to the native.
+AttachDecision InlinableNativeIRGenerator::tryAttachAddTaintOperation() {
+  // Self-hosted code calls this with (string, string, ...) arguments.
+  MOZ_ASSERT(argsLength() >= 2);
+  MOZ_ASSERT(arg(0).isString());
+
+  if (arg(0).toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
+  // Initialize the input operand.
+  initializeInputOperand();
+
+  // Note: we don't need to call emitNativeCalleeGuard for intrinsics.
+
+  ValOperandId arg0Id = loadArgumentIntrinsic(ArgumentKind::Arg0);
+  writer.guardNotTaintedString(arg0Id);
+  writer.loadOperandResult(arg0Id);
+
+  trackAttached("AddTaintOperation");
+  return AttachDecision::Attach;
+}
+
 AttachDecision InlinableNativeIRGenerator::tryAttachSubstringKernel() {
   // Self-hosted code calls this with (string, int32, int32) arguments.
   MOZ_ASSERT(argsLength() == 3);
@@ -8798,6 +8822,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringTrim() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: the native records the operation of a tainted string.
+  if (thisval_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -8806,6 +8835,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringTrim() {
 
   // Guard this is a string.
   ValOperandId thisValId = loadThis(calleeId);
+  writer.guardNotTaintedString(thisValId);
   StringOperandId strId = writer.guardToString(thisValId);
 
   writer.stringTrimResult(strId);
@@ -8825,6 +8855,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringTrimStart() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: the native records the operation of a tainted string.
+  if (thisval_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -8833,6 +8868,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringTrimStart() {
 
   // Guard this is a string.
   ValOperandId thisValId = loadThis(calleeId);
+  writer.guardNotTaintedString(thisValId);
   StringOperandId strId = writer.guardToString(thisValId);
 
   writer.stringTrimStartResult(strId);
@@ -8852,6 +8888,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringTrimEnd() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: the native records the operation of a tainted string.
+  if (thisval_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -8860,6 +8901,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringTrimEnd() {
 
   // Guard this is a string.
   ValOperandId thisValId = loadThis(calleeId);
+  writer.guardNotTaintedString(thisValId);
   StringOperandId strId = writer.guardToString(thisValId);
 
   writer.stringTrimEndResult(strId);
@@ -13360,6 +13402,8 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStub() {
       return tryAttachGuardToClass(native);
     case InlinableNative::IntrinsicSubstringKernel:
       return tryAttachSubstringKernel();
+    case InlinableNative::IntrinsicAddTaintOperation:
+      return tryAttachAddTaintOperation();
     case InlinableNative::IntrinsicIsConstructing:
       return tryAttachIsConstructing();
     case InlinableNative::IntrinsicNewArrayIterator:

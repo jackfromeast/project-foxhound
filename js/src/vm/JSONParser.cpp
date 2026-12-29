@@ -891,7 +891,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
     CharPtr start, size_t length, mozilla::Span<const CharT>&& source,
     const StringTaint& taint, const ParserT* parser) {
 
-  TaintOperation op("JSON.parse");
+  mozilla::Maybe<TaintOperation> op;
   // Foxhound: propagate taint.
   if (ST != JSONStringType::PropertyName && taint.hasTaint()) {
     JSString* path = parser->CurrentJsonPath();
@@ -899,7 +899,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
       return false;
     }
     RootedString jsonPath(cx, path);
-    op = TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath);
+    op.emplace(TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath));
   }
 
   JSString* str;
@@ -915,9 +915,9 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
   }
 
   // Foxhound: propagate taint.
-  if (ST != JSONStringType::PropertyName && taint.hasTaint()) {
+  if (op) {
     str->setTaint(cx, taint);
-    str->taint().extend(op);
+    str->taint().extend(std::move(*op));
   }
 
   v = JS::StringValue(str);
@@ -929,7 +929,7 @@ template <JSONStringType ST, typename ParserT>
 inline bool JSONFullParseHandler<CharT>::setStringValue(
     JSONStringBuilder& builder, mozilla::Span<const CharT>&& source, const ParserT* parser) {
 
-  TaintOperation op("JSON.parse");
+  mozilla::Maybe<TaintOperation> op;
   // Foxhound: propagate taint.
   if (ST != JSONStringType::PropertyName && builder.buffer.taint()) {
     JSString* path = parser->CurrentJsonPath();
@@ -937,7 +937,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
       return false;
     }
     RootedString jsonPath(cx, path);
-    op = TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath);
+    op.emplace(TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath));
   }
 
   JSString* str;
@@ -954,8 +954,8 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
   }
 
   // Foxhound: Add taint operation.
-  if (str->taint().hasTaint()) {
-    str->taint().extend(op);
+  if (op) {
+    str->taint().extend(std::move(*op));
   }
 
   v = JS::StringValue(str);

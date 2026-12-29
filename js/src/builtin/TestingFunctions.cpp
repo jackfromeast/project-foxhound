@@ -8041,7 +8041,7 @@ static bool CompileToStencil(JSContext* cx, uint32_t argc, Value* vp) {
     return false;
   }
   JS::SourceText<char16_t> srcBuf;
-  if (!srcBuf.initMaybeBorrowed(cx, linearChars)) {
+  if (!srcBuf.initMaybeBorrowed(cx, linearChars, src->taint())) {
     return false;
   }
 
@@ -8212,7 +8212,7 @@ static bool CompileToStencilXDR(JSContext* cx, uint32_t argc, Value* vp) {
     return false;
   }
   JS::SourceText<char16_t> srcBuf;
-  if (!srcBuf.initMaybeBorrowed(cx, linearChars)) {
+  if (!srcBuf.initMaybeBorrowed(cx, linearChars, src->taint())) {
     return false;
   }
 

@@ -1377,10 +1377,6 @@ JSString* js::ConcatStringsQuiet(
 
     AutoCheckCannotGC nogc;
 
-    // Foxhound: compute the taint here
-    SafeStringTaint newTaint = left->taint().safeCopy();
-    newTaint.concat(right->taint(), left->length());
-
     JSLinearString* leftLinear = EnsureLinear<allowGC>(cx, left);
     if (!leftLinear) {
       return nullptr;
@@ -1408,8 +1404,10 @@ JSString* js::ConcatStringsQuiet(
       }
     }
     // Foxhound: Propagate taint
-    if (str->length() > 0) {
-        str->setTaint(cx, newTaint);
+    if (left->isTainted() || right->isTainted()) {
+      SafeStringTaint newTaint = left->taint().safeCopy();
+      newTaint.concat(right->taint(), leftLen);
+      str->setTaint(cx, newTaint);
     }
     return str;
   }
@@ -1432,14 +1430,14 @@ JSString* js::ConcatStrings(
     typename MaybeRooted<JSString*, allowGC>::HandleType right,
     gc::Heap heap) {
 
-  TaintOperation op("concat");
-  bool bothTainted = false;
-  size_t leftLength = 0;
-  if ((left && right) && (left->taint().hasTaint() || right->taint().hasTaint())) {
-    op = JS::TaintOperationConcat(cx, "concat", left, right);
-    bothTainted = left->taint().hasTaint() && right->taint().hasTaint();
-    leftLength = left->length();
+  // Foxhound: nothing to record for strings without taint.
+  if (!left->isTainted() && !right->isTainted()) {
+    return ConcatStringsQuiet<allowGC>(cx, left, right, heap);
   }
+
+  TaintOperation op = JS::TaintOperationConcat(cx, "concat", left, right);
+  const bool bothTainted = left->isTainted() && right->isTainted();
+  const size_t leftLength = left->length();
 
   JSString* str = ConcatStringsQuiet<allowGC>(cx, left, right, heap);
 

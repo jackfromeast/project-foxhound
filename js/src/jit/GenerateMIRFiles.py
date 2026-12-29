@@ -150,6 +150,7 @@ mir_base_class = [
 
 gc_pointer_types = [
     "JSObject*",
+    "JSString*",
     "NativeObject*",
     "JSFunction*",
     "BaseScript*",

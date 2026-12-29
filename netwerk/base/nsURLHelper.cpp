@@ -1202,12 +1202,14 @@ void URLParams::Append(const nsACString& aName, const nsACString& aValue) {
   param->mKey = aName;
   param->mValue = aValue;
 
-  nsTArray<nsCString> args;
-  args.AppendElement(param->mKey);
-  args.AppendElement(param->mValue);
+  if (param->mKey.isTainted() || param->mValue.isTainted()) {
+    nsTArray<nsCString> args;
+    args.AppendElement(param->mKey);
+    args.AppendElement(param->mValue);
 
-  MarkTaintOperation(param->mKey, "URLParams(key)", args);
-  MarkTaintOperation(param->mValue, "URLParams(value)", args);
+    MarkTaintOperation(param->mKey, "URLParams(key)", args);
+    MarkTaintOperation(param->mValue, "URLParams(value)", args);
+  }
 }
 
 void URLParams::Set(const nsACString& aName, const nsACString& aValue) {

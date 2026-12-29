@@ -1600,11 +1600,13 @@
   possibly_calls: true
   generate_lir: true
 
+# Foxhound: |place| is the place of the call in the page's code, as in MConcat.
 - name: StringConvertCase
   operands:
     string: String
   arguments:
     stringCase: StringCase
+    place: const BytecodeSite*
   result_type: String
   movable: true
   possibly_calls: true
@@ -1820,18 +1822,28 @@
 - name: StringReplace
   gen_boilerplate: false
 
+# Foxhound: does not fold to a character code for one character, since a number
+# holds no taint.
 - name: Substr
   operands:
     string: String
     begin: Int32
     length: Int32
   result_type: String
-  folds_to: custom
   congruent_to: if_operands_equal
   alias_set: none
   can_recover: true
   generate_lir: true
   lir_temps: 3
+
+# Foxhound: a literal of code with taint. It is not a constant, since each string
+# constant is an atom, and the compiler takes an atom for a string without taint.
+- name: TaintedLiteral
+  arguments:
+    literal: JSString*
+  result_type: String
+  alias_set: none
+  generate_lir: true
 
 - name: ModuleMetadata
   arguments:

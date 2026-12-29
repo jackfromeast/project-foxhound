@@ -881,6 +881,13 @@ bool WarpBuilder::build_BigInt(BytecodeLocation loc) {
 }
 
 bool WarpBuilder::build_String(BytecodeLocation loc) {
+  if (auto* snapshot = getOpSnapshot<WarpTaintedLiteral>(loc)) {
+    auto* ins = MTaintedLiteral::New(alloc(), snapshot->literal());
+    current->add(ins);
+    current->push(ins);
+    return true;
+  }
+
   JSString* str = loc.getString(script_);
   pushConstant(StringValue(str));
   return true;

@@ -101,7 +101,6 @@ namespace jit {
   _(Compare)                      \
   _(StrictConstantCompareInt32)   \
   _(StrictConstantCompareBoolean) \
-  _(Concat)                       \
   _(StringLength)                 \
   _(ArgumentsLength)              \
   _(Floor)                        \
@@ -634,14 +633,6 @@ class RStrictConstantCompareBoolean final : public RInstruction {
 
  public:
   RINSTRUCTION_HEADER_NUM_OP_(StrictConstantCompareBoolean, 1)
-
-  [[nodiscard]] bool recover(JSContext* cx,
-                             SnapshotIterator& iter) const override;
-};
-
-class RConcat final : public RInstruction {
- public:
-  RINSTRUCTION_HEADER_NUM_OP_(Concat, 2)
 
   [[nodiscard]] bool recover(JSContext* cx,
                              SnapshotIterator& iter) const override;

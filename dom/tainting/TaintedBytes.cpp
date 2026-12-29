@@ -294,8 +294,8 @@ StreamedBodyTaint::StreamedBodyTaint(ReflectionData* aData)
 StreamedBodyTaint::~StreamedBodyTaint() = default;
 
 void StreamedBodyTaint::TaintNextPiece(nsIGlobalObject* aGlobal,
-                                       JSObject* aView, size_t aLength,
-                                       bool aIsNew) {
+                                       JS::Handle<JSObject*> aView,
+                                       size_t aLength, bool aIsNew) {
   const uint64_t begin = mRead;
   mRead += aLength;
   if (!mScanner) {
@@ -311,14 +311,18 @@ void StreamedBodyTaint::TaintNextPiece(nsIGlobalObject* aGlobal,
     }
     return;
   }
-  JS::AutoCheckCannotGC nogc;
-  bool isShared;
-  const Span<const uint8_t> piece(
-      static_cast<uint8_t*>(JS_GetArrayBufferViewData(aView, &isShared, nogc)),
-      aLength);
+  const auto pieceOf = [&](const JS::AutoRequireNoGC& aNoGC) {
+    bool isShared;
+    return Span<const uint8_t>(static_cast<uint8_t*>(JS_GetArrayBufferViewData(
+                                   aView, &isShared, aNoGC)),
+                               aLength);
+  };
   const size_t before = mTail.Length();
-  mTail.AppendElements(
-      piece.To(std::min<uint64_t>(aLength, kTaintedBytesMax - begin)));
+  {
+    JS::AutoCheckCannotGC nogc;
+    mTail.AppendElements(
+        pieceOf(nogc).To(std::min<uint64_t>(aLength, kTaintedBytesMax - begin)));
+  }
   nsPIDOMWindowInner* inner = aGlobal ? aGlobal->GetAsInnerWindow() : nullptr;
   SafeStringTaint taint;
   mScanner->TaintBytes(inner ? inner->GetExtantDoc() : nullptr, mTail, before,
@@ -327,7 +331,10 @@ void StreamedBodyTaint::TaintNextPiece(nsIGlobalObject* aGlobal,
   if (mTail.Length() > kReflectionMaxValueBytes) {
     mTail.RemoveElementsAt(0, mTail.Length() - kReflectionMaxValueBytes);
   }
-  RememberTaintedAnswer(piece, own);
+  {
+    JS::AutoCheckCannotGC nogc;
+    RememberTaintedAnswer(pieceOf(nogc), own);
+  }
   if (aIsNew) {
     TaintNewBytes(aView, own);
   } else {

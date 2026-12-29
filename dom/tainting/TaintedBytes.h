@@ -81,8 +81,8 @@ class StreamedBodyTaint {
 
   // The next |aLength| bytes of the body have been written to the start of
   // |aView|, a new array or one that the page handed over.
-  void TaintNextPiece(nsIGlobalObject* aGlobal, JSObject* aView, size_t aLength,
-                      bool aIsNew);
+  void TaintNextPiece(nsIGlobalObject* aGlobal, JS::Handle<JSObject*> aView,
+                      size_t aLength, bool aIsNew);
 
  private:
   SafeStringTaint mTaint;

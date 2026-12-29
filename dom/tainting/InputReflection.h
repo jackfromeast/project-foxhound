@@ -112,6 +112,8 @@ class ReflectionScanner final {
   // and taints them.
   void TaintBytes(Document* aDoc, Span<const uint8_t> aBytes, uint32_t aMinEnd,
                   StringTaint& aTaint);
+  // Both for the value of a header of the answer.
+  void TaintHeader(Document* aDoc, nsACString& aValue);
 
  private:
   const ReflectionMatcher& Matcher();
@@ -134,8 +136,10 @@ class ReflectionScanner final {
 
   RefPtr<ReflectionData> mData;
   UniquePtr<ReflectionMatcher> mMatcher;
-  // One flow per candidate and where, keyed by candidate * 8 + where.
+  // One flow per candidate and where, keyed by candidate << 8 | where.
   nsTArray<std::pair<uint32_t, TaintFlow>> mFlows;
+  // The values of headers that were searched, with what was found.
+  nsTArray<nsCString> mHeaders;
 };
 
 // A network-loaded document's Wave 4 state: the scanner of its own response,

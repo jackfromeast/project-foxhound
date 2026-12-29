@@ -17,7 +17,7 @@ struct ParamTraits<mozilla::dom::ReflectionWhere>
     : public ContiguousEnumSerializerInclusive<
           mozilla::dom::ReflectionWhere,
           mozilla::dom::ReflectionWhere::Location,
-          mozilla::dom::ReflectionWhere::ResponseBody> {};
+          mozilla::dom::ReflectionWhere::ResponseHeader> {};
 
 }  // namespace IPC
 

@@ -6,8 +6,11 @@
 
 #include "mozilla/ErrorResult.h"
 #include "mozilla/Preferences.h"
+#include "mozilla/dom/Document.h"
+#include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/WorkerPrivate.h"
 #include "nsNetUtil.h"
+#include "nsPIDOMWindow.h"
 #include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
@@ -20,6 +23,12 @@ NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(Headers)
   NS_WRAPPERCACHE_INTERFACE_MAP_ENTRY
   NS_INTERFACE_MAP_ENTRY(nsISupports)
 NS_INTERFACE_MAP_END
+
+Headers::Headers(nsISupports* aOwner, InternalHeaders* aInternalHeaders,
+                 const nsACString& aRequestAddress)
+    : mOwner(aOwner),
+      mInternalHeaders(aInternalHeaders),
+      mRequestAddress(aRequestAddress) {}
 
 // static
 already_AddRefed<Headers> Headers::Constructor(
@@ -109,6 +118,23 @@ void Headers::ReportWritten(const nsACString& aName,
   nsAutoCString value;
   NS_TrimHTTPWhitespace(aValue, value);
   ReportToSinks(aName, value, NS_ConvertUTF8toUTF16(mRequestAddress));
+}
+
+void Headers::Search(nsACString& aValue) const {
+  // Null in a worker, whose answers have taint but no records.
+  nsCOMPtr<nsPIDOMWindowInner> inner = do_QueryInterface(mOwner);
+  mScanner->TaintHeader(inner ? inner->GetExtantDoc() : nullptr, aValue);
+}
+
+const nsString Headers::GetValueAtIndex(unsigned aIndex) const {
+  nsString value(mInternalHeaders->GetValueAtIndex(aIndex));
+  if (MOZ_UNLIKELY(mScanner)) {
+    // Headers are Latin-1.
+    NS_LossyConvertUTF16toASCII bytes(value);
+    Search(bytes);
+    value.AssignTaint(bytes.Taint());
+  }
+  return value;
 }
 
 JSObject* Headers::WrapObject(JSContext* aCx,

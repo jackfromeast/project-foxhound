@@ -1,0 +1,241 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>The headers of an answer are searched for the inputs of the page</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <script src="input_report_utils.js"></script>
+  <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    const SERVER = "file_answer_headers.sjs";
+
+    // Values of earlier pages are looked for as well, so each case has its own.
+    let last = 100;
+    const newValue = () => `fxheader${last++}`;
+
+    // The parts of a text that came back from the server, and the keys and places of the marks.
+    function marksOf(text) {
+      return Array.from(text.taint).flatMap(({begin, end, flow}) => {
+        const {arguments: args} = Array.from(flow).find(({operation}) => operation == "server.reflection") ?? {};
+        return args ? [`${text.slice(begin, end)}|${args[0]}|${args[1]}`] : [];
+      }).join();
+    }
+
+    const READERS = {
+      "getResponseHeader": `(await request(url)).getResponseHeader("x-echo")`,
+      "getAllResponseHeaders": `(await request(url)).getAllResponseHeaders()`,
+      "headers.get": `(await fetch(url)).headers.get("x-echo")`,
+      "headers.entries": `[...(await fetch(url)).headers.entries()].find(([name]) => name == "x-echo")[1]`,
+      "headers.values": `[...(await fetch(url)).headers.values()].find(text => text.startsWith("before"))`,
+      "headers.forEach": `await new Promise(async resolve =>
+        (await fetch(url)).headers.forEach((text, name) => { if (name == "x-echo") { resolve(text); } }))`,
+      "a walk through the headers": `Object.fromEntries((await fetch(url)).headers)["x-echo"]`,
+      "a copy of the headers": `new Headers((await fetch(url)).headers).get("x-echo")`,
+      "the headers of a clone": `(await fetch(url)).clone().headers.get("x-echo")`,
+      "the headers of an answer that was cloned": `await (async () => {
+        const answer = await fetch(url);
+        answer.clone();
+        return answer.headers.get("x-echo");
+      })()`,
+      "a request whose headers have just come": `await new Promise(resolve => {
+        const request = new XMLHttpRequest();
+        request.onreadystatechange = () => {
+          if (request.readyState == XMLHttpRequest.HEADERS_RECEIVED) { resolve(request.getResponseHeader("x-echo")); }
+        };
+        request.open("GET", url);
+        request.send();
+      })`,
+      "a second reading of a request": `await (async () => {
+        const answer = await request(url);
+        answer.getResponseHeader("X-Echo");
+        return answer.getResponseHeader("x-echo");
+      })()`,
+      "a second reading of an answer": `await (async () => {
+        const {headers} = await fetch(url);
+        headers.get("X-Echo");
+        return headers.get("x-echo");
+      })()`,
+    };
+
+    const REQUEST = `function request(url) {
+      return new Promise(resolve => {
+        const request = new XMLHttpRequest();
+        request.onload = () => resolve(request);
+        request.open("GET", url);
+        request.send();
+      });
+    }`;
+
+    // What |code| gives in a page with |query|, and the reflections that the page hears of.
+    async function runIn(query, url, code) {
+      const state = await openInputFrame(query);
+      const text = await state.win.eval(`${REQUEST} (async url => ${code})`)(url);
+      await settle();
+      const records = findRecords(state, {kind: "reflection"}).map(record =>
+        `${record.key}|${record.where}|${record.canary}|${record.taint_sources.join()}`);
+      const {seq} = findRecords(state, {kind: "reflection"})[0] ?? {};
+      const times = new Map(state.events.flatMap(({counts = []}) => counts)).get(seq) ?? 1;
+      closeInputFrame(state);
+      return {text, records, times};
+    }
+
+    add_task(setInputPrefs);
+
+    add_task(async function test_readers() {
+      for (const [name, code] of Object.entries(READERS)) {
+        const value = newValue();
+        const {text, records} = await runIn(`?q=${value}`, `${SERVER}?q=${value}`, code);
+        const isWhole = name == "getAllResponseHeaders";
+        ok(isWhole ? text.includes(`x-echo: before ${value} after\r\n`) : text == `before ${value} after`, `${name}: ${text}`);
+        const mark = `${value}|q|response header`;
+        is(marksOf(text), isWhole ? `${mark},${mark}` : mark, `${name}: the marks`);
+        is(records.join(), `q|response header|${value}|server.reflection`, `${name}: the record`);
+      }
+    });
+
+    add_task(async function test_a_header_is_one_reflection() {
+      const READS = "for (const _ of [1, 2, 3]) { answer.getResponseHeader?.('x-echo') ?? answer.headers.get('x-echo'); }";
+      for (const [name, ask] of [["XMLHttpRequest", "request"], ["fetch()", "fetch"]]) {
+        for (const answers of [1, 2]) {
+          const value = newValue();
+          const {times} = await runIn(`?q=${value}`, `${SERVER}?q=${value}`, `await (async () => {
+            for (let i = 0; i < ${answers}; i++) { const answer = await ${ask}(url); ${READS} }
+          })()`);
+          is(times, answers, `${name}: three reads of each of ${answers} answers`);
+        }
+      }
+    });
+
+    add_task(async function test_two_inputs_in_one_header() {
+      const [q, r] = [newValue(), newValue()];
+      for (const code of [`(await request(url)).getResponseHeader("x-two")`, `(await fetch(url)).headers.get("x-two")`]) {
+        const {text} = await runIn(`?q=${q}&r=${r}`, `${SERVER}?q=${q}&r=${r}`, code);
+        is(text, `${q}, ${r}`, "the header");
+        is(marksOf(text), `${q}|q|response header,${r}|r|response header`, "a mark for each");
+      }
+    });
+
+    add_task(async function test_what_has_no_mark() {
+      for (const all of [`(await request(url)).getAllResponseHeaders()`,
+                         `[...(await fetch(url)).headers].map(entry => entry.join(": ")).join("\\r\\n")`]) {
+        const own = newValue();
+        const ofPage = await runIn("", `${SERVER}?q=${own}`, all);
+        ok(ofPage.text.includes(own), "the header has a value that no link carried");
+        is(marksOf(ofPage.text), "", "it has no mark");
+        is(ofPage.records.join(), `q|response header|${own}|`, "its record has no source");
+
+        const name = `x-${newValue()}`;
+        const ofName = await runIn(`?name=${name}`, `${SERVER}?name=${name}`, all);
+        ok(ofName.text.includes(`${name}: 1`), "the name of the header is an input");
+        is(marksOf(ofName.text), "", "names are not searched");
+        is(ofName.records.join(), "", "and have no record");
+      }
+      const value = newValue();
+      const {records} = await runIn(`?q=${value}`, `${SERVER}?q=${value}`, `(await (await fetch(url)).text())`);
+      is(records.join(), "", "headers that nobody reads have no record");
+    });
+
+    add_task(async function test_another_origin() {
+      const url = `http://example.org/tests/taint/test/mochitest/${SERVER}?cors=1`;
+      for (const [code, hidden] of [
+        [`(await request(url)).getResponseHeader("x-echo")`, `(await request(url)).getResponseHeader("x-two")`],
+        [`(await fetch(url)).headers.get("x-echo")`, `(await fetch(url)).headers.get("x-two")`],
+      ]) {
+        const value = newValue();
+        const {text} = await runIn(`?q=${value}`, `${url}&q=${value}`, code);
+        is(marksOf(text), `${value}|q|response header`, "a header that the page may read");
+        const {text: none, records} = await runIn(`?q=${value}`, `${url}&q=${value}`, hidden);
+        is(none, null, "one that it may not");
+        is(records.join(), "", "it has no record");
+      }
+    });
+
+    add_task(async function test_a_cached_answer() {
+      const value = newValue();
+      const url = `${SERVER}?cached=1&q=${value}`;
+      for (const [reader, body] of [["(await request(url))", "responseText"], ["(await fetch(url))", "text()"]]) {
+        const {text} = await runIn(`?q=${value}`, url, `await (async () => {
+          const bodies = [];
+          let header;
+          for (let i = 0; i < 2; i++) {
+            const answer = ${reader};
+            bodies.push(await answer.${body});
+            header = answer.getResponseHeader?.("x-echo") ?? answer.headers.get("x-echo");
+          }
+          return bodies[0] == bodies[1] ? header : "not cached";
+        })()`);
+        is(marksOf(text), `${value}|q|response header`, `a header out of the cache: ${text}`);
+      }
+    });
+
+    // As with the body: a worker has no document that takes the record, and its
+    // XMLHttpRequest is not searched.
+    add_task(async function test_a_worker() {
+      const REQUEST = `new Promise(resolve => {
+        const request = new XMLHttpRequest();
+        request.onload = () => resolve(request.getResponseHeader("x-echo"));
+        request.open("GET", data);
+        request.send();
+      })`;
+      for (const [name, read, isMarked] of [["fetch()", `(await fetch(data)).headers.get("x-echo")`, true],
+                                            ["XMLHttpRequest", `await ${REQUEST}`, false]]) {
+        const value = newValue();
+        const code = `onmessage = async ({data}) => postMessage(${read});`;
+        const {text, records} = await runIn(`?q=${value}`, new URL(`${SERVER}?q=${value}`, location).href, `await new Promise(resolve => {
+          const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(code)}])));
+          worker.onmessage = ({data}) => { worker.terminate(); resolve(data); };
+          worker.postMessage(url);
+        })`);
+        is(String(text), `before ${value} after`, `${name} in a worker: the header`);
+        is(marksOf(text), isMarked ? `${value}|q|response header` : "", `${name} in a worker: the mark`);
+        is(records.join(), "", `${name} in a worker: no record`);
+      }
+    });
+
+    add_task(async function test_the_headers_stay_as_they_are() {
+      const value = newValue();
+      const {text} = await runIn(`?q=${value}`, `${SERVER}?q=${value}`, `await (async () => {
+        const {headers} = await fetch(url);
+        const names = [...headers.keys()].join();
+        let error = "";
+        try { headers.set("x-echo", "other"); } catch (e) { error = e.name; }
+        return [names == [...headers.keys()].join(), error, headers.get("x-echo")].join();
+      })()`);
+      is(text, `true,TypeError,before ${value} after`, "their names, and that nobody can change them");
+    });
+
+    // The headers are searched before the page hears of them. What a listener does
+    // with its request then has the outcome that it has in Firefox.
+    add_task(async function test_a_listener_that_uses_its_request_again() {
+      const AGAIN = isAsync => `request.open("GET", "${SERVER}?body=again&q=" + other, ${isAsync}); request.send(); inside = request.responseText;`;
+      for (const [name, code, inside, body, state, status, isAgain, isMarked] of [
+        // Firefox empties the new answer when the listener has returned.
+        ["sent again, and waited for", AGAIN(false), "again", "", 4, 200, true, true],
+        ["sent again", AGAIN(true), "", "again", 4, 200, true, true],
+        ["given up", "request.abort();", "", "", 0, 0, false, false],
+        ["left alone", "", "", "first", 4, 200, false, true],
+      ]) {
+        const [value, other] = [newValue(), newValue()];
+        const {text: outcome} = await runIn(`?q=${value}&other=${other}`, `${SERVER}?body=first&q=${value}`, `await new Promise(resolve => {
+          const other = "${other}", request = new XMLHttpRequest();
+          let isFirst = true, inside = "";
+          request.onreadystatechange = () => {
+            if (request.readyState == XMLHttpRequest.HEADERS_RECEIVED && isFirst) { isFirst = false; ${code} }
+          };
+          // Behind the listener, in which a request that is waited for ends.
+          request.onloadend = () => setTimeout(() => resolve(
+            [inside, request.responseText, request.readyState, request.status, request.getResponseHeader("x-echo")]));
+          request.open("GET", url);
+          request.send();
+        })`);
+        const inHeader = isAgain ? other : value;
+        SimpleTest.isDeeply(outcome, [inside, body, state, status, `before ${inHeader} after`], `a request that is ${name}`);
+        is(marksOf(outcome[4]), isMarked ? `${inHeader}|q|response header` : "", `a request that is ${name}: the mark of the header`);
+      }
+    });
+  </script>
+</head>
+<body></body>
+</html>

@@ -1,0 +1,193 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sinks that get bytes report the text in them</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+let reports = [];
+addEventListener("__taintreport", e => reports.push(e.detail), true);
+
+let count = 0;
+const input = (source = "location.search") => String.tainted(`fxbytes${count++}`, source);
+const encode = text => new TextEncoder().encode(text);
+
+// Each report as its text, with what is marked in brackets, and the rest of what
+// the step of the sink tells.
+async function reportsOf(sink, run) {
+  reports = [];
+  await run();
+  return reports.filter(report => report.sink === sink).map(({str}) => {
+    let text = "";
+    let end = 0;
+    for (const range of str.taint) {
+      text += `${str.slice(end, range.begin)}[${str.slice(range.begin, range.end)}]`;
+      end = range.end;
+    }
+    const step = str.taint[0].flow.find(({operation}) => operation === sink);
+    return [text + str.slice(end), ...step.arguments.slice(1)].join("; ");
+  }).sort();
+}
+
+// One array of all of these, texts and arrays.
+function join(...parts) {
+  const arrays = parts.map(part => typeof part === "string" ? encode(part) : part);
+  const all = new Uint8Array(arrays.reduce((sum, {length}) => sum + length, 0));
+  let at = 0;
+  for (const array of arrays) {
+    all.set(array, at);
+    at += array.length;
+  }
+  return all;
+}
+
+const nextMessage = (target = window) => new Promise(resolve => {
+  target.addEventListener("message", ({data}) => resolve(data), {once: true});
+});
+
+// Messages arrive in their order, so behind its own the page has heard all.
+async function answerTo(message, send = data => postMessage(data, "*"), target = window) {
+  const own = `own${count++}`;
+  send(own);
+  while (await nextMessage(target) !== own) {}
+  const answer = nextMessage(target);
+  send(message);
+  return answer;
+}
+
+const {port1, port2} = new MessageChannel();
+port2.start();
+const channel = new BroadcastChannel("fxbytes");
+let socket;
+const SINKS = {
+  "fetch.body": body => { new Request("fetch_server.sjs", {method: "POST", body}); },
+  "XMLHttpRequest.send": body => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "fetch_server.sjs");
+    request.send(body);
+    request.abort();
+  },
+  "navigator.sendBeacon(body)": body => { navigator.sendBeacon("fetch_server.sjs", body); },
+  "WebSocket.send": body => socket.send(body),
+  "window.postMessage": data => postMessage(data, "*"),
+  "MessagePort.postMessage": data => port1.postMessage(data),
+  "BroadcastChannel.postMessage": data => channel.postMessage(data),
+};
+const sendsMessage = sink => sink.endsWith("postMessage");
+
+add_task(async function test_all_sinks() {
+  socket = await connectWebSocket("ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket");
+  for (const [sink, send] of Object.entries(SINKS)) {
+    const got = body => reportsOf(sink, () => send(body));
+    const text = input();
+    const bytes = encode(`own ${text} \u00e9\u20ac\u{1f600} ${text}`);
+    const wanted = `own [${text}] \u00e9\u20ac\u{1f600} [${text}]`;
+    is((await got(bytes)).join(), wanted, `${sink}: an array`);
+    is((await got(bytes.buffer)).join(), wanted, `${sink}: a buffer`);
+    is((await got(new DataView(bytes.buffer))).join(), wanted, `${sink}: a DataView`);
+    is((await got(encode("own"))).length, 0, `${sink}: no input`);
+    is((await got(encode(String.tainted("text", "fetch.text()")))).length, 0, `${sink}: no attacker's input`);
+    is((await got(new Uint8Array())).length, 0, `${sink}: no bytes`);
+    // A message has the whole buffer of an array, a body only what the array shows.
+    is((await got(bytes.subarray(6, 9))).join(),
+       sendsMessage(sink) ? wanted : `[${text.slice(2, 5)}]`, `${sink}: a part of an array`);
+
+    // Text among other bytes, as in a packed message.
+    const packed = join(new Uint8Array([255, 0, 200]), text, new Uint8Array([254]));
+    is((await got(packed)).join(), `[${text}]; bytes 3 to ${3 + text.length} of ${packed.length}`,
+       `${sink}: only the input is a text`);
+    const longer = String.tainted("a longer input", "location.search");
+    const two = join(new Uint8Array([255]), text, new Uint8Array([255]), longer, new Uint8Array([255]));
+    is((await got(two)).join(),
+       `[${longer}]; bytes ${text.length + 2} to ${two.length - 1} of ${two.length}, ` +
+         "1 more with the same sources", `${sink}: of two inputs the longer one`);
+  }
+});
+
+// Of many bytes a report shows what stands around the first input of each source.
+add_task(async function test_many_bytes() {
+  const [a, b] = [input(), input("window.name")];
+  const fill = "\u20ac".repeat(30000);
+  const body = encode(`${fill}${a}${fill}${a}${fill}${b}`);
+  is(body.length, 270000 + 3 * a.length, "more bytes than a report shows");
+  for (const [sink, send] of Object.entries(SINKS)) {
+    const got = await reportsOf(sink, () => send(body));
+    is(got.length, 2, `${sink}: a report for each source`);
+    for (const [i, text, place] of [[0, a, 90000], [1, b, 270000 + 2 * a.length]]) {
+      const [shown, note] = got.find(report => report.includes(text)).split("; ");
+      const [, begin, end, all] = /^bytes (\d+) to (\d+) of (\d+)$/.exec(note).map(Number);
+      is(all, body.length, `${sink}: report ${i} tells of all bytes`);
+      ok(begin < place && place - begin <= 256 && end - begin <= 4096, `${sink}: report ${i} begins shortly before`);
+      const before = "\u20ac".repeat((place - begin) / 3);
+      ok(shown.startsWith(`${before}[${text}]`), `${sink}: report ${i} has whole characters`);
+    }
+  }
+});
+
+// An input that begins right before the end of what a report shows.
+add_task(async function test_an_input_at_the_end() {
+  const [a, b] = [input(), String.tainted("fxother".padEnd(400, "o"), "window.name")];
+  for (const place of [3800, 3840, 3841, 4090, 4095, 4096]) {
+    const body = encode(a + "x".repeat(place - a.length) + b + "x".repeat(5000));
+    const got = await reportsOf("fetch.body", () => SINKS["fetch.body"](body));
+    const shown = got.map(report => /\[(fxother[^\]]*)\]/.exec(report)?.[1].length ?? 0).sort((one, two) => one - two);
+    // It is shown from 256 characters on, or whole in a report of its own.
+    is(shown.join(), place <= 3840 ? `${4096 - place}` : "0,400", `an input at ${place}`);
+  }
+});
+
+add_task(async function test_a_message_that_goes_on() {
+  const data = await answerTo(encode("a message"));
+  for (const sink of ["fetch.body", "WebSocket.send", "MessagePort.postMessage"]) {
+    is((await reportsOf(sink, () => SINKS[sink](data))).join(), "[a message]", `${sink}: all of it is an input`);
+  }
+  const noText = await answerTo(new Uint8Array(5000).fill(200));
+  is((await reportsOf("fetch.body", () => SINKS["fetch.body"](noText))).length, 0, "no text");
+});
+
+add_task(async function test_what_a_message_carries() {
+  const text = input();
+  const other = input("window.name");
+  const bytes = encode(text);
+  let answer;
+  is((await reportsOf("MessagePort.postMessage", async () => {
+    answer = await answerTo({deep: [bytes], text: other},
+      data => port1.postMessage(data, data.deep ? [bytes.buffer] : []), port2);
+  })).join(), [`[${text}]`, `[${other}]`].sort().join(), "bytes that move, and a text");
+  const sent = new TextDecoder().decode(answer.deep[0]);
+  is(sent, String(text), "the bytes arrive");
+  is(sent.taint[0].flow.filter(({operation}) => operation === "MessagePort.postMessage").length, 1,
+     "with the step of the sink");
+  is((await reportsOf("MessagePort.postMessage", () => {
+    try {
+      port1.postMessage({bytes: encode(text), own() {}});
+    } catch {}
+  })).length, 0, "what cannot be sent makes no report");
+});
+
+// The report comes before the bytes are read.
+add_task(async function test_a_listener_that_takes_the_bytes() {
+  for (const sink of ["fetch.body", "XMLHttpRequest.send", "WebSocket.send"]) {
+    const bytes = encode(input());
+    addEventListener("__taintreport", () => bytes.buffer.transfer(), {once: true});
+    is((await reportsOf(sink, () => SINKS[sink](bytes))).length, 1, sink);
+  }
+});
+
+add_task(async function test_a_worker() {
+  const code = `onmessage = ({data}) => {
+    const texts = [];
+    addEventListener("__taintreport", ({detail}) => texts.push(detail.sink + ": " + detail.str));
+    new Request("${new URL("fetch_server.sjs", location.href)}", {method: "POST", body: data});
+    postMessage(texts);
+  };`;
+  const worker = new Worker(URL.createObjectURL(new Blob([code])));
+  const text = input();
+  const answer = nextMessage(worker);
+  worker.postMessage(encode(text));
+  is((await answer).join(), `fetch.body: ${text}`, "a request of a worker");
+  worker.terminate();
+  socket.close();
+});
+</script>

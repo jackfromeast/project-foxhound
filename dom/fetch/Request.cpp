@@ -466,6 +466,10 @@ SafeRefPtr<Request> Request::Constructor(
         ReportTaintSinkBody(bodyInit.GetAsFormData(), "fetch.body", url);
       } else if (bodyInit.IsURLSearchParams()) {
         ReportTaintSinkBody(bodyInit.GetAsURLSearchParams(), "fetch.body", url);
+      } else if (bodyInit.IsArrayBuffer()) {
+        ReportTaintSinkBytes(bodyInit.GetAsArrayBuffer().Obj(), "fetch.body", url);
+      } else if (bodyInit.IsArrayBufferView()) {
+        ReportTaintSinkBytes(bodyInit.GetAsArrayBufferView().Obj(), "fetch.body", url);
       }
       aRv = ExtractByteStreamFromBody(bodyInit, getter_AddRefs(stream),
                                       contentTypeWithCharset, contentLength);

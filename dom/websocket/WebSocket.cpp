@@ -9,6 +9,7 @@
 
 #include "ErrorList.h"
 #include "js/ColumnNumber.h"  // JS::ColumnNumberOneOrigin
+#include "js/friend/BufferTaint.h"
 #include "jsapi.h"
 #include "jsfriendapi.h"
 #include "mozilla/Atomics.h"
@@ -2054,8 +2055,13 @@ nsresult WebSocket::CreateAndDispatchMessageEvent(const nsACString& aData,
     if (mBinaryType == dom::BinaryType::Blob) {
       messageType = nsIWebSocketEventListener::TYPE_BLOB;
 
+      // Foxhound: a Blob does not change, so it gets its taint here.
+      nsCString data(aData);
+      if (data.Length() <= JS::kMaxTaintedMessage) {
+        MarkTaintSource(data, "WebSocket.MessageEvent.data");
+      }
       RefPtr<Blob> blob =
-          Blob::CreateStringBlob(GetRelevantGlobal(), aData, u""_ns);
+          Blob::CreateStringBlob(GetRelevantGlobal(), data, u""_ns);
       if (NS_WARN_IF(!blob)) {
         return NS_ERROR_FAILURE;
       }
@@ -2071,6 +2077,9 @@ nsresult WebSocket::CreateAndDispatchMessageEvent(const nsACString& aData,
       JS::Rooted<JSObject*> arrayBuf(cx, ArrayBuffer::Create(cx, aData, rv));
       RETURN_NSRESULT_ON_FAILURE(rv);
       jsData.setObject(*arrayBuf);
+      nsString url;
+      GetUrl(url);
+      MarkTaintSource(cx, &jsData, "WebSocket.MessageEvent.data", url);
     } else {
       MOZ_CRASH("Unknown binary type!");
       return NS_ERROR_UNEXPECTED;
@@ -2088,12 +2097,12 @@ nsresult WebSocket::CreateAndDispatchMessageEvent(const nsACString& aData,
 
     // Foxhound: Propagate Taint
     JS_SetStringTaint(cx, jsString, aData.Taint());
+    jsData.setString(jsString);
+
     // Foxhound: WebSocket.MessageEvent.data
     nsString url;
     GetUrl(url);
-    MarkTaintSource(cx, jsString, "WebSocket.MessageEvent.data", url);
-
-    jsData.setString(jsString);
+    MarkTaintSource(cx, &jsData, "WebSocket.MessageEvent.data", url);
   }
 
   mImpl->mService->WebSocketMessageAvailable(
@@ -2493,6 +2502,11 @@ void WebSocket::Send(const ArrayBuffer& aData, ErrorResult& aRv) {
       sizeof(std::remove_reference_t<decltype(aData)>::element_type) == 1,
       "byte-sized data required");
 
+  // Foxhound: WebSocket.send() sink
+  nsAutoString url;
+  GetUrl(url);
+  ReportTaintSinkBytes(aData.Obj(), "WebSocket.send", url);
+
   nsCString msgString;
   if (!aData.AppendDataTo(msgString)) {
     aRv.Throw(NS_ERROR_FILE_TOO_BIG);
@@ -2507,6 +2521,11 @@ void WebSocket::Send(const ArrayBufferView& aData, ErrorResult& aRv) {
   static_assert(
       sizeof(std::remove_reference_t<decltype(aData)>::element_type) == 1,
       "byte-sized data required");
+
+  // Foxhound: WebSocket.send() sink
+  nsAutoString url;
+  GetUrl(url);
+  ReportTaintSinkBytes(aData.Obj(), "WebSocket.send", url);
 
   nsCString msgString;
   if (!aData.AppendDataTo(msgString)) {

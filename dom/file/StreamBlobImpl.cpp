@@ -4,6 +4,8 @@
 
 #include "StreamBlobImpl.h"
 
+#include <algorithm>
+
 #include "EmptyBlobImpl.h"
 #include "js/GCAPI.h"
 #include "mozilla/InputStreamLengthWrapper.h"
@@ -173,8 +175,13 @@ already_AddRefed<BlobImpl> StreamBlobImpl::CreateSlice(
 
   MOZ_ASSERT(clonedStream);
 
-  return StreamBlobImpl::Create(clonedStream.forget(), aContentType, aLength,
-                                mBlobImplType);
+  RefPtr<StreamBlobImpl> slice = StreamBlobImpl::Create(
+      clonedStream.forget(), aContentType, aLength, mBlobImplType);
+  // The marks count 32 bits, and none is behind them.
+  constexpr uint64_t kEnd = UINT32_MAX;
+  slice->mTaint = mTaint.safeSubTaint(std::min(aStart, kEnd),
+                                      std::min(aStart + aLength, kEnd));
+  return slice.forget();
 }
 
 void StreamBlobImpl::MaybeRegisterMemoryReporter() {

@@ -6,11 +6,16 @@
 
 #include "gtest/gtest.h"
 
+#include "mozilla/BasePrincipal.h"
+#include "mozilla/NullPrincipal.h"
+#include "mozilla/OriginAttributes.h"
 #include "mozilla/dom/ReflectionCandidates.h"
 #include "mozilla/dom/ReflectionMatcher.h"
 #include "mozilla/dom/ReflectionStore.h"
+#include "mozilla/dom/RemoteType.h"
 #include "mozilla/net/NeckoChannelParams.h"
 #include "nsIURI.h"
+#include "nsIXULRuntime.h"
 #include "nsNetUtil.h"
 #include "nsString.h"
 
@@ -253,11 +258,65 @@ TEST(Reflection, SiteKeys)
 {
   nsAutoCString site;
   ReflectionSiteKey(Uri("https://auth.example.com/x").get(), site);
-  EXPECT_TRUE(site.EqualsLiteral("example.com"));
+  EXPECT_TRUE(site.EqualsLiteral("https://example.com"));
+  // Someone in the network can write the page of the other scheme.
+  ReflectionSiteKey(Uri("http://auth.example.com/x").get(), site);
+  EXPECT_TRUE(site.EqualsLiteral("http://example.com"));
   ReflectionSiteKey(Uri("http://127.0.0.1:4123/x").get(), site);
-  EXPECT_TRUE(site.EqualsLiteral("127.0.0.1:4123"));
+  EXPECT_TRUE(site.EqualsLiteral("http://127.0.0.1:4123"));
   ReflectionSiteKey(Uri("http://localhost/x").get(), site);
-  EXPECT_TRUE(site.EqualsLiteral("localhost:80"));
+  EXPECT_TRUE(site.EqualsLiteral("http://localhost:80"));
+}
+
+TEST(Reflection, ProcessOfWhoAsks)
+{
+  const auto canHold = [](const char* aRemoteType, const char* aUrl,
+                          uint32_t aContainer = 0, uint32_t aPrivate = 0) {
+    OriginAttributes attrs;
+    attrs.mUserContextId = aContainer;
+    attrs.mPrivateBrowsingId = aPrivate;
+    // Those of a channel have the top page too, which no process is named by.
+    attrs.mPartitionKey = u"(https,top.example)"_ns;
+    nsCOMPtr<nsIPrincipal> principal =
+        BasePrincipal::CreateContentPrincipal(Uri(aUrl).get(), attrs);
+    return ReflectionProcessCanHold(nsDependentCString(aRemoteType), principal,
+                                    attrs);
+  };
+  for (const char* kind : {"webIsolated", "webCOOP+COEP", "webServiceWorker"}) {
+    const nsCString site = nsCString(kind) + "=https://example.com"_ns;
+    EXPECT_TRUE(canHold(site.get(), "https://auth.example.com/x"));
+    EXPECT_TRUE(canHold(site.get(), "https://example.com:8443/x"));
+    // Such a process has the frames of others too when sites are not isolated.
+    const bool holdsOthers =
+        !FissionAutostart() && !strcmp(kind, "webCOOP+COEP");
+    EXPECT_EQ(canHold(site.get(), "http://example.com/x"), holdsOthers);
+    EXPECT_EQ(canHold(site.get(), "https://other.example/x"), holdsOthers);
+    EXPECT_FALSE(canHold(site.get(), "https://example.com/x", 1));
+    EXPECT_FALSE(canHold(site.get(), "https://example.com/x", 0, 1));
+    const nsCString container = site + "^userContextId=1&disableJit=1"_ns;
+    EXPECT_TRUE(canHold(container.get(), "https://example.com/x", 1));
+    EXPECT_FALSE(canHold(container.get(), "https://example.com/x"));
+    EXPECT_FALSE(canHold(container.get(), "https://example.com/x", 2));
+    const nsCString hidden = site + "^privateBrowsingId=1"_ns;
+    EXPECT_TRUE(canHold(hidden.get(), "https://example.com/x", 0, 1));
+    EXPECT_FALSE(canHold(hidden.get(), "https://example.com/x"));
+  }
+  EXPECT_TRUE(canHold("webIsolated=http://localhost", "http://localhost:81/x"));
+  EXPECT_TRUE(canHold("webIsolated=http://127.0.0.1", "http://127.0.0.1:81/x"));
+  // A process of many sites.
+  EXPECT_TRUE(canHold("web", "https://example.com/x"));
+  EXPECT_TRUE(canHold("web=^disableJit=1", "https://example.com/x"));
+  EXPECT_TRUE(canHold("web=^userContextId=1", "https://example.com/x", 1));
+  EXPECT_FALSE(canHold("web", "https://example.com/x", 1));
+  EXPECT_FALSE(canHold("web=^userContextId=1", "https://example.com/x"));
+  // A sandboxed page or a data: worker has no site.
+  nsCOMPtr<nsIPrincipal> noSite =
+      NullPrincipal::CreateWithoutOriginAttributes();
+  EXPECT_TRUE(ReflectionProcessCanHold("webIsolated=https://example.com"_ns,
+                                       noSite, {}));
+  // Other kinds name neither.
+  EXPECT_TRUE(canHold("privilegedmozilla", "https://example.com/x", 0, 1));
+  EXPECT_TRUE(ReflectionProcessCanHold(NOT_REMOTE_TYPE, nullptr, {}));
 }
 
 TEST(Reflection, OriginAndPath)

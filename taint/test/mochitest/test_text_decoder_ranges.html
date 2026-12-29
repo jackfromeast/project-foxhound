@@ -140,6 +140,10 @@ add_task(function test_other_encodings() {
   is(rangesOf(chinese), "[[12,18]]", "characters of two bytes in GBK");
   const mixed = new TextDecoder("gbk").decode(bytesOfTwo("ab\xb0\xa1\xb0\xa1", "x\xb0\xa1") );
   is(rangesOf(mixed), "[[4,6]]", "and of one and two");
+  // A byte that is left over at the end becomes a replacement character.
+  const odd = new TextDecoder("utf-16le").decode(bytesOfTwo(utf16("abc"), "d"));
+  is(odd, "abc\ufffd", "an odd byte at the end");
+  is(rangesOf(odd), "[[3,4]]", "is the input");
   const cut = new TextDecoder("gbk").decode(bytesOfTwo("ab\xb0", "\xa1xy"));
   is(rangesOf(cut), "[[2,5]]", "a character that has one byte of the input");
   const western = bytesOfTwo("caf\xe9 \xe9", "canary");

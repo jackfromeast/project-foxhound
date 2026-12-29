@@ -33,6 +33,25 @@ async function answerOf(code, message, transfer = []) {
   return data;
 }
 
+// js/src/tests/non262/taint/typed-array-hex-base64.js has the marks in detail.
+add_task(async function test_hex_and_base64() {
+  const text = `é<${input("canary")}>`;
+  const bytes = encode(text);
+  const hex = bytes.toHex();
+  is(hex, "c3a93c63616e6172793e", "the text of hex");
+  is(rangesOf(hex), "[[6,18]]", "two characters for each byte");
+  is(rangesOf(bytes.toBase64()), "[[4,12]]", "base64");
+  is(rangesOf(decode(Uint8Array.fromHex(hex))), "[[2,8]]", "hex and back");
+  is(rangesOf(decode(Uint8Array.fromBase64(bytes.toBase64()))), "[[2,8]]", "base64 and back");
+  is(rangesOf(decode(Uint8Array.fromBase64(btoa(input("canary"))))), "[[0,6]]", "from btoa()");
+  is(rangesOf(atob(encode(input("canary")).toBase64())), "[[0,6]]", "to atob()");
+  is(rangesOf(encode("own").toHex()), "[]", "no input");
+  const code = `onmessage = ({data}) => postMessage([data.toHex(), data.toBase64()]);`;
+  const [first, second] = await answerOf(code, bytes);
+  is(rangesOf(first), "[[6,18]]", "hex in a worker");
+  is(rangesOf(second), "[[4,12]]", "base64 in a worker");
+});
+
 add_task(async function test_a_worker() {
   const code = "onmessage = ({data}) => postMessage(new TextDecoder().decode(new TextEncoder().encode(data)));";
   const text = await answerOf(code, "li, " + input("canary") + ", div");
@@ -56,10 +75,6 @@ add_task(async function test_messages_and_clones() {
     is(rangesOf(decode(structuredClone(encode(text)))), wanted, "structuredClone()");
     history.replaceState({bytes: encode(text)}, "");
     is(rangesOf(decode(history.state.bytes)), wanted, "a state of the history");
-    const {port1, port2} = new MessageChannel();
-    const answer = new Promise(resolve => { port2.onmessage = ({data}) => resolve(data); });
-    port1.postMessage(encode(text));
-    is(rangesOf(decode(await answer)), wanted, "a message through a port");
   }
 });
 

@@ -28,6 +28,7 @@
 #endif
 #include <type_traits>
 
+#include "jstaint.h"
 #include "jstypes.h"
 
 #include "builtin/Array.h"
@@ -128,18 +129,6 @@ static bool IsTypedArrayObject(HandleValue v) {
 static bool IsUint8ArrayObject(HandleValue v) {
   return IsTypedArrayObject(v) &&
          v.toObject().as<TypedArrayObject>().type() == Scalar::Uint8;
-}
-
-// The offsets and the length count elements of |target|.
-static inline void CopyTaintOfElements(TypedArrayObject* target, size_t offset,
-                                       TypedArrayObject* source,
-                                       size_t sourceOffset, size_t length) {
-  if (EitherHasTaintEntry(target, source) &&
-      CanUseBitwiseCopy(target->type(), source->type())) {
-    const size_t size = target->bytesPerElement();
-    CopyTaintOfBytesSlow(target, offset * size, source, sourceOffset * size,
-                         length * size);
-  }
 }
 
 /* static */
@@ -1507,7 +1496,11 @@ template <typename T>
           "setFromTypedArray can only fail for overlapping buffers");
       return nullptr;
     }
-    CopyTaintOfElements(obj, 0, srcArray, 0, elementLength);
+    if (EitherHasTaintEntry(obj, srcArray) &&
+        CanUseBitwiseCopy(obj->type(), srcArray->type())) {
+      CopyTaintOfBytesSlow(obj, 0, srcArray, 0,
+                           elementLength * obj->bytesPerElement());
+    }
   }
 
   // Step 6.b.v.
@@ -1879,11 +1872,15 @@ template <typename T>
 static MOZ_NEVER_INLINE bool SetFromTypedArrayWithTaint(
     TypedArrayObject* target, size_t targetLength, TypedArrayObject* source,
     size_t sourceLength, size_t offset, size_t sourceOffset) {
+  const size_t size = CanUseBitwiseCopy(target->type(), source->type())
+                          ? target->bytesPerElement()
+                          : 0;
+  TaintOfCopy taint(source, sourceOffset * size, sourceLength * size);
   if (!ElementSpecific<T, UnsharedOps>::setFromTypedArray(
           target, targetLength, source, sourceLength, offset, sourceOffset)) {
     return false;
   }
-  CopyTaintOfElements(target, offset, source, sourceOffset, sourceLength);
+  taint.giveTo(target, offset * size);
   return true;
 }
 
@@ -2209,6 +2206,16 @@ void js::TypedArraySetFromSubarrayInfallible(TypedArrayObject* target,
                                               sourceOffset, sourceLength));
 }
 
+// Foxhound: takes the taint before the move writes over the bytes that have it.
+static MOZ_NEVER_INLINE void MoveBytesWithTaint(TypedArrayObject* array,
+                                                size_t to, size_t from,
+                                                size_t length) {
+  TaintOfCopy taint(array, from, length);
+  auto data = UnsharedOps::extract(array).cast<uint8_t*>();
+  UnsharedOps::memmove(data + to, data + from, length);
+  taint.giveTo(array, to);
+}
+
 // ES2020 draft rev dc1e21c454bd316810be1c0e7af0131a2d7f38e9
 // 22.2.3.5 %TypedArray%.prototype.copyWithin ( target, start [ , end ] )
 static bool TypedArray_copyWithin(JSContext* cx, const CallArgs& args) {
@@ -2332,10 +2339,11 @@ static bool TypedArray_copyWithin(JSContext* cx, const CallArgs& args) {
   if (tarray->isSharedMemory()) {
     auto data = SharedOps::extract(tarray).cast<uint8_t*>();
     SharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
+  } else if (MOZ_UNLIKELY(tarray->hasTaintEntry())) {
+    MoveBytesWithTaint(tarray, byteDest, byteSrc, byteSize);
   } else {
     auto data = UnsharedOps::extract(tarray).cast<uint8_t*>();
     UnsharedOps::memmove(data + byteDest, data + byteSrc, byteSize);
-    CopyTaintOfBytes(tarray, byteDest, tarray, byteSrc, byteSize);
   }
 
   args.rval().setObject(*tarray);
@@ -5346,6 +5354,55 @@ static bool GetOmitPaddingOption(JSContext* cx, Handle<JSObject*> options,
   return true;
 }
 
+// Foxhound: the taint of the bytes that a text of hex stands for. Each has that
+// of its two characters.
+static SafeStringTaint TaintOfHexBytes(const StringTaint& text) {
+  SafeStringTaint bytes;
+  uint32_t last = 0;
+  for (const TaintRange& range : text) {
+    const uint32_t begin = std::max(last, range.begin() / 2);
+    const uint32_t end = (range.end() + 1) / 2;
+    if (begin < end) {
+      bytes.append(TaintRange(begin, end, range.flow()));
+      last = end;
+    }
+  }
+  return bytes;
+}
+
+// Foxhound: the same for base64, in which white space stands for nothing.
+static SafeStringTaint TaintOfBase64Bytes(JSLinearString* text) {
+  SafeStringTaint bytes;
+  uint32_t at = 0;
+  uint32_t spaces = 0;
+  const auto signsBefore = [&](uint32_t end) {
+    for (; at < end; at++) {
+      spaces += mozilla::IsAsciiWhitespace(text->latin1OrTwoByteChar(at));
+    }
+    return end - spaces;
+  };
+  for (const TaintRange& range : text->taint()) {
+    const uint32_t begin = signsBefore(range.begin());
+    const uint32_t end = signsBefore(range.end());
+    if (begin < end) {
+      bytes.append(TaintRange(begin, end, range.flow()));
+    }
+  }
+  bytes.fromBase64();
+  return bytes;
+}
+
+// Foxhound: to be called when a decoder has written the first |written| bytes
+// of |tarray|. |taint| can go on behind them. |name| is the step.
+static void SetTaintOfDecoded(JSContext* cx, Handle<TypedArrayObject*> tarray,
+                              size_t written, SafeStringTaint&& taint,
+                              const char* name) {
+  if (taint.hasTaint()) {
+    taint.extend(JS::TaintOperationFromContext(cx, name));
+  }
+  JS::SetTaintOfBytes(tarray, written, taint);
+}
+
 /**
  * Uint8Array.fromBase64 ( string [ , options ] )
  *
@@ -5421,9 +5478,14 @@ static bool uint8array_fromBase64(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  TypedArrayObject* tarray = bytes.toTypedArrayObject(cx);
+  Rooted<TypedArrayObject*> tarray(cx, bytes.toTypedArrayObject(cx));
   if (!tarray) {
     return false;
+  }
+  if (string->isTainted()) {
+    SetTaintOfDecoded(cx, tarray, resultLength,
+                      TaintOfBase64Bytes(&string->asLinear()),
+                      "Uint8Array.fromBase64");
   }
 
   // Step 14.
@@ -5469,6 +5531,10 @@ static bool uint8array_fromHex(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 2-3.
   if (!FromHex(cx, string, resultLength, tarray)) {
     return false;
+  }
+  if (string->isTainted()) {
+    SetTaintOfDecoded(cx, tarray, resultLength,
+                      TaintOfHexBytes(string->taint()), "Uint8Array.fromHex");
   }
 
   // Step 6.
@@ -5548,6 +5614,10 @@ static bool uint8array_setFromBase64(JSContext* cx, const CallArgs& args) {
 
     readLength = result.index;
     written = result.written;
+    if (string->isTainted() || tarray->hasTaintEntry()) {
+      SetTaintOfDecoded(cx, tarray, written, TaintOfBase64Bytes(linear),
+                        "Uint8Array.setFromBase64");
+    }
   }
 
   // Steps 19-21. (Not applicable in our implementation.)
@@ -5636,6 +5706,10 @@ static bool uint8array_setFromHex(JSContext* cx, const CallArgs& args) {
   if (!FromHex(cx, string, maxLength, tarray)) {
     return false;
   }
+  if (string->isTainted() || tarray->hasTaintEntry()) {
+    SetTaintOfDecoded(cx, tarray, maxLength, TaintOfHexBytes(string->taint()),
+                      "Uint8Array.setFromHex");
+  }
 
   // Steps 10-13. (Not applicable in our implementation.)
 
@@ -5678,6 +5752,42 @@ static bool uint8array_setFromHex(JSContext* cx, unsigned argc, Value* vp) {
   // Steps 1-2.
   return CallNonGenericMethod<IsUint8ArrayObject, uint8array_setFromHex>(cx,
                                                                          args);
+}
+
+// Foxhound: the text that an encoder made of the bytes of |tarray|. It has the
+// taint that |taintOfText| gives for theirs, and the step |name|.
+template <typename TaintOfText>
+static JSLinearString* TextOfBytes(JSContext* cx,
+                                   StringChars<Latin1Char>& chars,
+                                   size_t length,
+                                   Handle<TypedArrayObject*> tarray,
+                                   const char* name, TaintOfText taintOfText) {
+  SafeStringTaint taint;
+  if (MOZ_UNLIKELY(tarray->hasTaintEntry())) {
+    JS::AutoCheckCannotGC nogc;
+    bool changed;
+    taint = taintOfText(JS::GetTaintOfBytes(tarray, &changed, nogc));
+  }
+  Rooted<JSLinearString*> text(cx,
+                               chars.toStringDontDeflate<CanGC>(cx, length));
+  if (!text || MOZ_LIKELY(!taint.hasTaint())) {
+    return text;
+  }
+  if (text->isAtom()) {
+    // A static string, of up to three characters, holds no taint.
+    Latin1Char copy[3];
+    MOZ_RELEASE_ASSERT(length <= std::size(copy));
+    for (size_t i = 0; i < length; i++) {
+      copy[i] = Latin1Char(text->latin1OrTwoByteChar(i));
+    }
+    text = NewInlineString<CanGC>(cx, copy, length);
+    if (!text) {
+      return nullptr;
+    }
+  }
+  taint.extend(JS::TaintOperationFromContext(cx, name));
+  text->setTaint(cx, taint);
+  return text;
 }
 
 template <typename Ops>
@@ -5892,7 +6002,11 @@ static bool uint8array_toBase64(JSContext* cx, const CallArgs& args) {
   }
 
   // Step 11.
-  auto* str = chars.toStringDontDeflate<CanGC>(cx, outLength.value());
+  auto* str = TextOfBytes(cx, chars, outLength.value(), tarray,
+                          "Uint8Array.toBase64", [](SafeStringTaint taint) {
+                            taint.toBase64();
+                            return taint;
+                          });
   if (!str) {
     return false;
   }
@@ -6049,7 +6163,16 @@ static bool uint8array_toHex(JSContext* cx, const CallArgs& args) {
   }
 
   // Step 6.
-  auto* str = chars.toStringDontDeflate<CanGC>(cx, outLength);
+  auto* str =
+      TextOfBytes(cx, chars, outLength, tarray, "Uint8Array.toHex",
+                  [](const StringTaint& taint) {
+                    SafeStringTaint text;
+                    for (const TaintRange& range : taint) {
+                      text.append(TaintRange(range.begin() * 2, range.end() * 2,
+                                             range.flow()));
+                    }
+                    return text;
+                  });
   if (!str) {
     return false;
   }

@@ -24,6 +24,8 @@ async function connected() {
   }
 }
 
+const bytes = (text) => new TextEncoder().encode(input(text));
+
 function form() {
   const body = new FormData();
   body.append(input("fxname"), input("fxvalue"));
@@ -42,11 +44,15 @@ const WRITES = {
   fetch: () => {
     fetch(`${ADDRESS}?${input()}`, {method: "POST", body: input("fxbody"), headers: {"X-Own": input("fxvalue")}}).catch(() => {});
   },
+  fetchBuffer: () => { fetch(ADDRESS, {method: "POST", body: bytes().buffer}).catch(() => {}); },
+  fetchView: () => { fetch(ADDRESS, {method: "POST", body: bytes("fxsink, own").subarray(0, 6)}).catch(() => {}); },
   fetchForm: () => { fetch(ADDRESS, {method: "POST", body: form()}).catch(() => {}); },
   open: () => new XMLHttpRequest().open("GET", `${ADDRESS}?${input()}`),
   openWithName: () => new XMLHttpRequest().open("GET", ADDRESS, true, input("fxuser"), input("fxpassword")),
   setRequestHeader: () => opened().setRequestHeader(input("X-fxname"), input(" fxvalue ")),
   send: () => opened().send(input()),
+  sendBuffer: () => opened().send(bytes().buffer),
+  sendView: () => opened().send(bytes("fxsink, own").subarray(0, 6)),
   sendForm: () => opened().send(form()),
   sendParameters: () => opened().send(new URLSearchParams({a: input()})),
   sendNothing: () => opened().send(),
@@ -56,13 +62,24 @@ const WRITES = {
     socket.send(input());
     socket.close();
   },
+  webSocketSendBytes: async () => {
+    const socket = await connected();
+    socket.send(bytes().buffer);
+    socket.send(bytes("fxview"));
+    socket.close();
+  },
   EventSource: () => new EventSource(`${ADDRESS}?${input()}`).close(),
   BroadcastChannel: () => {
     const channel = new BroadcastChannel("fxchannel");
     channel.postMessage({a: input()});
+    channel.postMessage({deep: [bytes()]});
     channel.close();
   },
   MessagePort: () => new MessageChannel().port1.postMessage({a: input()}),
+  MessagePortBytes: () => {
+    const moved = bytes().buffer;
+    new MessageChannel().port1.postMessage({deep: [moved]}, [moved]);
+  },
   Blob: () => { new Blob([input()]); },
   // The address of the page or the worker.
   openOwn: () => new XMLHttpRequest().open("GET", ""),
@@ -93,6 +110,8 @@ const CALLS = {
   open: (request) => request.open("POST", `${ADDRESS}?${input()}`),
   setRequestHeader: (request) => request.setRequestHeader("X-Own", input()),
   send: (request) => request.send(input()),
+  sendBuffer: (request) => request.send(bytes().buffer),
+  sendView: (request) => request.send(bytes()),
 };
 
 async function runListeners() {

@@ -737,7 +737,7 @@ uint32_t TaintRange::convertBaseBegin(uint32_t ntet, uint32_t nwidth,
   MOZ_ASSERT(nwidth > 0);
   MOZ_ASSERT(mwidth > 0);
 
-  return (ntet * nwidth) / mwidth;
+  return uint64_t(ntet) * nwidth / mwidth;
 }
 
 uint32_t TaintRange::convertBaseEnd(uint32_t ntet, uint32_t nwidth,
@@ -749,7 +749,7 @@ uint32_t TaintRange::convertBaseEnd(uint32_t ntet, uint32_t nwidth,
   // A character that holds any bit of the last byte is part of the range. The
   // way back leaves out a byte of which it has the first two bits alone: in a
   // text of btoa() these come from the byte behind the range.
-  return (ntet * nwidth + std::min(nwidth, mwidth) - 1) / mwidth;
+  return (uint64_t(ntet) * nwidth + std::min(nwidth, mwidth) - 1) / mwidth;
 }
 
 void TaintRange::toBase64() {

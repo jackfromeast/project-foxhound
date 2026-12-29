@@ -103,6 +103,10 @@ void XMLHttpRequest::ReportBody(
     ReportTaintSinkBody(aBody.GetAsURLSearchParams(), kSink, address);
   } else if (aBody.IsUSVString()) {
     ReportTaintSink(aBody.GetAsUSVString(), kSink, address);
+  } else if (aBody.IsArrayBuffer()) {
+    ReportTaintSinkBytes(aBody.GetAsArrayBuffer().Obj(), kSink, address);
+  } else if (aBody.IsArrayBufferView()) {
+    ReportTaintSinkBytes(aBody.GetAsArrayBufferView().Obj(), kSink, address);
   }
 }
 

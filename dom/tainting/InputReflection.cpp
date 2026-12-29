@@ -314,6 +314,15 @@ void ReflectionScanner::TaintSpans(
   }
 }
 
+void ReflectionScanner::TaintBytes(Document* aDoc, Span<const uint8_t> aBytes,
+                                   uint32_t aMinEnd, StringTaint& aTaint) {
+  nsTArray<ReflectionMatcher::Match> matches;
+  Scan(aDoc, AsChars(aBytes), aMinEnd, ReflectionWhere::ResponseBody, &matches);
+  if (!matches.IsEmpty()) {
+    Overlay(aDoc, matches, 0, ReflectionWhere::ResponseBody, aTaint);
+  }
+}
+
 bool ReflectionScanner::Overlay(
     Document* aDoc, const nsTArray<ReflectionMatcher::Match>& aMatches,
     uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint,

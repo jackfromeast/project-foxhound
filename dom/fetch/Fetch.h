@@ -179,6 +179,8 @@ class FetchBody : public FetchBodyBase, public AbortFollower {
 
   BlobImpl* BodyBlobImpl() const;
 
+  BodyInputs GetBodyInputs() const;
+
   const nsAString& BodyLocalPath() const;
 
   // If the body contains a ReadableStream body object, this method produces a

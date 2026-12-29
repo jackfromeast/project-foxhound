@@ -10,6 +10,8 @@
 #include "mozilla/RandomNum.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/RemoteLazyInputStreamStorage.h"
+#include "mozilla/dom/BlobImpl.h"
+#include "mozilla/dom/BlobURLProtocolHandler.h"
 #include "mozilla/dom/FetchStreamUtils.h"
 #include "mozilla/dom/FetchTypes.h"
 #include "mozilla/dom/InternalHeaders.h"
@@ -100,6 +102,16 @@ template <typename T>
     if (aIPCResponse.reflections()) {
       response->SetReflectionData(new ReflectionData(
           net::ReflectionLoadData(*aIPCResponse.reflections())));
+    }
+    // Foxhound: the parent process sent the blob of a blob: address without its
+    // taint. That of a range is not looked for.
+    if (response->mBodyBlobImpl && response->mStatus == 200) {
+      nsAutoCString spec;
+      if (nsIURI* url = response->GetURL();
+          url && NS_SUCCEEDED(url->GetSpec(spec))) {
+        response->mBodyTaint = BlobURLProtocolHandler::GetTaint(spec);
+        response->mBodyBlobImpl->SetTaint(response->mBodyTaint);
+      }
     }
   }
 

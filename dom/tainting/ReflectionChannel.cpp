@@ -16,14 +16,18 @@
 #include "mozilla/dom/ReflectionMatcher.h"
 #include "mozilla/dom/ReflectionStore.h"
 #include "mozilla/dom/ReflectionTypes.h"
+#include "mozilla/net/DocumentLoadListener.h"
 #include "nsIChannel.h"
 #include "nsIChannelEventSink.h"
 #include "nsIContentPolicy.h"
+#include "nsIDocShell.h"
 #include "nsILoadInfo.h"
+#include "nsIParentChannel.h"
 #include "nsIPrincipal.h"
 #include "nsIURI.h"
 #include "nsIURIMutator.h"
 #include "nsNetUtil.h"
+#include "nsQueryObject.h"
 #include "nsThreadUtils.h"
 #include "nsXULAppAPI.h"
 
@@ -40,6 +44,26 @@ struct Scope {
   bool mNavigation = false;
 };
 
+// Whether the browser itself loads a document. The answer then goes to the
+// process of the site that it comes from. The type of a request alone does not
+// tell, since a process of a page names it, by a channel or by PFetch.
+bool IsNavigation(nsIChannel* aChannel, ExtContentPolicyType aType) {
+  if (aType != ExtContentPolicy::TYPE_DOCUMENT &&
+      aType != ExtContentPolicy::TYPE_SUBDOCUMENT) {
+    return false;
+  }
+  nsCOMPtr<nsIParentChannel> parentChannel;
+  NS_QueryNotificationCallbacks(aChannel, parentChannel);
+  RefPtr<net::DocumentLoadListener> listener = do_QueryObject(parentChannel);
+  if (listener) {
+    return true;
+  }
+  // A document in the parent process.
+  nsCOMPtr<nsIDocShell> docShell;
+  NS_QueryNotificationCallbacks(aChannel, docShell);
+  return !!docShell;
+}
+
 bool InScope(nsIChannel* aChannel, Scope& aScope) {
   if (!InputReflectionsEnabled() || !XRE_IsParentProcess() ||
       !NS_IsMainThread() || !aChannel) {
@@ -52,8 +76,7 @@ bool InScope(nsIChannel* aChannel, Scope& aScope) {
   }
   aScope.mLoadInfo = aChannel->LoadInfo();
   ExtContentPolicyType type = aScope.mLoadInfo->GetExternalContentPolicyType();
-  aScope.mNavigation = type == ExtContentPolicy::TYPE_DOCUMENT ||
-                       type == ExtContentPolicy::TYPE_SUBDOCUMENT;
+  aScope.mNavigation = IsNavigation(aChannel, type);
   bool subresource = type == ExtContentPolicy::TYPE_SCRIPT ||
                      type == ExtContentPolicy::TYPE_XMLHTTPREQUEST ||
                      type == ExtContentPolicy::TYPE_FETCH ||
@@ -84,7 +107,10 @@ void RequestUrl(nsIURI* aURI, nsACString& aOut) {
   aOut.Taint().clear();
 }
 
-bool RequesterIsSameSite(nsILoadInfo* aLoadInfo, const nsACString& aSiteKey) {
+// A request of a worker, or of a window with keepalive, comes from the parent
+// itself. FetchParent compares the process that asked for it.
+bool RequesterIsSameSite(nsILoadInfo* aLoadInfo, const nsACString& aSiteKey,
+                         const OriginAttributes& aAttrs) {
   nsIPrincipal* loading = aLoadInfo->GetLoadingPrincipal();
   if (!loading) {
     return false;
@@ -95,7 +121,10 @@ bool RequesterIsSameSite(nsILoadInfo* aLoadInfo, const nsACString& aSiteKey) {
   }
   nsAutoCString site;
   ReflectionSiteKey(uri, site);
-  return site == aSiteKey;
+  nsAutoCString remoteType;
+  return site == aSiteKey &&
+         NS_SUCCEEDED(aLoadInfo->GetTriggeringRemoteType(remoteType)) &&
+         ReflectionProcessCanHold(remoteType, loading, aAttrs);
 }
 
 void AddValueAndSubToken(const nsACString& aValue, nsTArray<nsCString>& aOut) {
@@ -151,7 +180,9 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
   uint32_t own = aOut.candidates().Length();
   nsAutoCString site;
   ReflectionSiteKey(aScope.mURI, site);
-  if (!aScope.mNavigation && !RequesterIsSameSite(aScope.mLoadInfo, site)) {
+  const OriginAttributes attrs = NetworkAttributes(aChannel);
+  if (!aScope.mNavigation &&
+      !RequesterIsSameSite(aScope.mLoadInfo, site, attrs)) {
     return own;
   }
   ReflectionStore* store = ReflectionStore::GetOrCreate();
@@ -163,8 +194,8 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
     skip.AppendElement(candidate.value());
   }
   size_t firstStoredUrl = aOut.urls().Length();
-  store->AppendStored(NetworkAttributes(aChannel), site, skip,
-                      kMaxStoredPerSnapshot, aOut.urls(), aOut.candidates());
+  store->AppendStored(attrs, site, skip, kMaxStoredPerSnapshot, aOut.urls(),
+                      aOut.candidates());
   for (size_t i = firstStoredUrl; i < aOut.urls().Length(); i++) {
     if (!ReflectionSameOrigin(aOut.urls()[i], aScope.mURI)) {
       nsCOMPtr<nsIURI> stored;

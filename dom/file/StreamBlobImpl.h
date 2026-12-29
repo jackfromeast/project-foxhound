@@ -40,6 +40,9 @@ class StreamBlobImpl final : public BaseBlobImpl, public nsIMemoryReporter {
 
   bool IsMemoryFile() const override { return true; }
 
+  SafeStringTaint Taint() const override { return mTaint; }
+  void SetTaint(const StringTaint& aTaint) override { mTaint = aTaint; }
+
   int64_t GetFileId() const override { return mFileId; }
 
   void SetFileId(int64_t aFileId) { mFileId = aFileId; }
@@ -86,6 +89,10 @@ class StreamBlobImpl final : public BaseBlobImpl, public nsIMemoryReporter {
   nsString mFullPath;
   bool mIsDirectory;
   int64_t mFileId;
+
+  // Foxhound: by bytes, as this process knows it. The blob comes from another
+  // one or is in a file.
+  SafeStringTaint mTaint;
 };
 
 }  // namespace mozilla::dom

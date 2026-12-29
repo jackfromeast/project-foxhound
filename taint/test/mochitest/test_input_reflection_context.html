@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A page of each container and private window finds the earlier inputs of its site</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+// The title of the page of |url| when it is done, in a tab of its own.
+function titleOf(url, context) {
+  return SpecialPowers.spawnChrome([url, context], async (address, {userContextId, isPrivate}) => {
+    const {BrowserTestUtils} = ChromeUtils.importESModule(
+      "resource://testing-common/BrowserTestUtils.sys.mjs");
+    const opener = Services.wm.getMostRecentWindow("navigator:browser");
+    const window = isPrivate
+      ? await BrowserTestUtils.openNewBrowserWindow({private: true}) : opener;
+    const tab = window.gBrowser.addTab(address, {
+      userContextId, triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    });
+    try {
+      await BrowserTestUtils.waitForCondition(
+        () => tab.linkedBrowser.contentTitle.startsWith("done"), "the page is done", 100, 300);
+      return tab.linkedBrowser.contentTitle;
+    } finally {
+      if (isPrivate) {
+        await BrowserTestUtils.closeWindow(window);
+      } else {
+        window.gBrowser.removeTab(tab);
+      }
+    }
+  });
+}
+
+const FOUND = "done, window true, keepalive true, worker true";
+const path = "/tests/taint/test/mochitest/input_reflection_context.sjs?page";
+
+add_task(async function test_contexts() {
+  await SpecialPowers.pushPrefEnv({set: [
+    ["privacy.userContext.enabled", true],
+    ["tainting.input_report.enabled", true],
+    ["tainting.input_reflection.taint_stored", true],
+  ]});
+  for (const origin of ["http://mochi.test:8888", "https://test1.example.org"]) {
+    for (const context of [{}, {userContextId: 1}, {isPrivate: true}]) {
+      is(await titleOf(origin + path, context), FOUND,
+         `${origin} in ${JSON.stringify(context)}`);
+    }
+  }
+});
+
+// Its frames of other sites share the process of an isolated page when sites are
+// not isolated.
+add_task(async function test_a_frame_in_an_isolated_page() {
+  for (const site of ["https://test1.example.org", "https://example.com"]) {
+    const frame = encodeURIComponent(`${site}${path}&isolated`);
+    is(await titleOf(`https://test1.example.org${path}&isolated&frame=${frame}`, {}),
+       `${FOUND}, isolated`, `a frame of ${site}`);
+  }
+});
+</script>

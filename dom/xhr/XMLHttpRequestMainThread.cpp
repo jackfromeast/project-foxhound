@@ -9,6 +9,7 @@
 
 #include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/ReflectionData.h"
+#include "mozilla/dom/TaintedBytes.h"
 
 #include <algorithm>
 #ifndef XP_WIN
@@ -433,6 +434,28 @@ void XMLHttpRequestMainThread::StartReflections(nsIChannel* aChannel) {
   if (data->HasCandidates()) {
     mReflectionScanner = MakeUnique<ReflectionScanner>(data);
   }
+}
+
+void XMLHttpRequestMainThread::TaintResultArrayBuffer() {
+  size_t length;
+  bool isShared;
+  uint8_t* data;
+  JS::GetArrayBufferLengthAndData(mResultArrayBuffer, &length, &isShared,
+                                  &data);
+  if (length <= kTaintedBytesMax) {
+    TaintNewBytes(mResultArrayBuffer, SearchResponse(Span(data, length)));
+  }
+}
+
+// The taint of a whole answer in bytes that writes an input back.
+SafeStringTaint XMLHttpRequestMainThread::SearchResponse(
+    Span<const uint8_t> aBytes) {
+  nsCOMPtr<nsPIDOMWindowInner> inner = GetOwnerWindow();
+  SafeStringTaint taint;
+  mReflectionScanner->TaintBytes(inner ? inner->GetExtantDoc() : nullptr,
+                                 aBytes, 0, taint);
+  RememberTaintedAnswer(aBytes, taint);
+  return taint;
 }
 
 // Each read returns a string whose taint MarkTaintSource rebuilt, so the spans
@@ -920,6 +943,9 @@ void XMLHttpRequestMainThread::GetResponse(
         if (!mResultArrayBuffer) {
           aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
           return;
+        }
+        if (MOZ_UNLIKELY(mReflectionScanner)) {
+          TaintResultArrayBuffer();
         }
       }
       aResponse.setObject(*mResultArrayBuffer);
@@ -1882,7 +1908,7 @@ nsresult XMLHttpRequestMainThread::HandleStreamInput(
 
     if (NS_WARN_IF(!xmlHttpRequest->mArrayBufferBuilder->Append(
             reinterpret_cast<const uint8_t*>(fromRawSegment), count,
-            XML_HTTP_REQUEST_ARRAYBUFFER_MAX_GROWTH))) {
+            XML_HTTP_REQUEST_ARRAYBUFFER_MAX_GROWTH, taint))) {
       return NS_ERROR_OUT_OF_MEMORY;
     }
 
@@ -3233,6 +3259,14 @@ void XMLHttpRequestMainThread::Send(
     return;
   }
 
+  if (!mForWorker && mRequestURL) {
+    ReportBody(aData.Value(), mRequestURL);
+    // Foxhound: a listener of the report can send the request itself.
+    if (!CanSend(aRv)) {
+      return;
+    }
+  }
+
   if (aData.Value().IsDocument()) {
     BodyExtractor<Document> body(&aData.Value().GetAsDocument());
     SendInternal(&body, true, aRv);
@@ -3256,14 +3290,6 @@ void XMLHttpRequestMainThread::Send(
         &aData.Value().GetAsArrayBufferView());
     SendInternal(&body, false, aRv);
     return;
-  }
-
-  if (!mForWorker && mRequestURL) {
-    ReportBody(aData.Value(), mRequestURL);
-    // Foxhound: a listener of the report can send the request itself.
-    if (!CanSend(aRv)) {
-      return;
-    }
   }
 
   if (aData.Value().IsFormData()) {
@@ -4233,6 +4259,12 @@ void XMLHttpRequestMainThread::BlobStoreCompleted(
 
   MOZ_ASSERT(mState != XMLHttpRequest_Binding::DONE);
 
+  if (MOZ_UNLIKELY(mReflectionScanner)) {
+    if (const nsTArray<uint8_t> bytes = BytesInMemory(*aBlobImpl);
+        !bytes.IsEmpty()) {
+      aBlobImpl->SetTaint(SearchResponse(bytes));
+    }
+  }
   mResponseBlobImpl = aBlobImpl;
   mBlobStorage = nullptr;
 
@@ -4344,7 +4376,8 @@ bool ArrayBufferBuilder::SetCapacityInternal(
 }
 
 bool ArrayBufferBuilder::Append(const uint8_t* aNewData, uint32_t aDataLen,
-                                uint32_t aMaxGrowth) {
+                                uint32_t aMaxGrowth,
+                                const StringTaint& aTaint) {
   MutexAutoLock lock(mMutex);
   MOZ_ASSERT(!mMapPtr);
   MOZ_ASSERT(!mNeutered);
@@ -4382,6 +4415,9 @@ bool ArrayBufferBuilder::Append(const uint8_t* aNewData, uint32_t aDataLen,
       !AreOverlappingRegions(aNewData, aDataLen, mDataPtr + mLength, aDataLen));
 
   memcpy(mDataPtr + mLength, aNewData, aDataLen);
+  if (aTaint.hasTaint()) {
+    mTaint.concat(aTaint, mLength);
+  }
   mLength += aDataLen;
 
   return true;
@@ -4432,6 +4468,10 @@ JSObject* ArrayBufferBuilder::TakeArrayBuffer(JSContext* aCx) {
       JS::NewArrayBufferOutOfMemory::CallerMustFreeMemory);
   if (!obj) {
     return nullptr;
+  }
+
+  if (mTaint.hasTaint()) {
+    JS::SetTaintOfBytes(obj, SIZE_MAX, mTaint);
   }
 
   mDataPtr = nullptr;

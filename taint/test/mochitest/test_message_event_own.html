@@ -93,6 +93,22 @@
            "an input in an event of the page");
         is(sourcesOf({s: input}), "location.hash", "the input itself");
 
+        // The bytes of an event cannot get a copy.
+        for (const length of [20, 5000]) {
+          const own = new Uint8Array(length).fill(97);
+          const decode = bytes => ({s: new TextDecoder().decode(bytes)});
+          for (const data of [own, own.buffer, {deep: [own]}]) {
+            is(new MessageEvent("message", {data}).data, data, "the bytes arrive");
+            is(sourcesOf(decode(own)), "", `${length} bytes of the page itself`);
+          }
+          received = nextMessage(window);
+          postMessage(own, "*");
+          const {data} = await received;
+          is(sourcesOf(decode(data)), "MessageEvent", "the bytes of a message");
+          is(sourcesOf(decode(new MessageEvent("message", {data}).data)), "MessageEvent",
+             "a message in an event of the page has its source once");
+        }
+
         event = document.createEvent("MessageEvent");
         event.initMessageEvent("message", false, false, s, "https://a.test", "", null, []);
         is(sourcesOf({s: event.data}), "MessageEvent", "initMessageEvent");
@@ -202,6 +218,27 @@
             socket.close();
           }
           checkPairs(pairs, `WebSocket, its own source ${isOn ? "on" : "off"}`);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
+      // A read is one source, and the text of a socket has its own.
+      add_task(async function test_a_socket_is_one_source() {
+        for (let isOn of [true, false]) {
+          await SpecialPowers.pushPrefEnv({set: [["tainting.source.WebSocket.MessageEvent.data", isOn]]});
+          for (let text of ["1", "ok", "message", "a-long-message".repeat(100)]) {
+            let socket = new WebSocket(`ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket?${text}`);
+            let event = await nextMessage(socket);
+            is(event.data, text, `the text of ${text.length} characters arrives`);
+            for (let read of ["first", "second"]) {
+              is(sourcesOf({s: event.data}), isOn ? "WebSocket.MessageEvent.data" : "MessageEvent",
+                 `${read} read of ${text.length} characters, the socket's own source ${isOn ? "on" : "off"}`);
+            }
+            let made = nextMessage(socket);
+            socket.dispatchEvent(new MessageEvent("message", {data: own(TEXT)}));
+            is(sourcesOf({s: (await made).data}), "MessageEvent", "an event that a script made");
+            socket.close();
+          }
           await SpecialPowers.popPrefEnv();
         }
       });

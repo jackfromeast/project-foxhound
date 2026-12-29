@@ -1029,18 +1029,23 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleValue value, const char* sink, JS::H
 
 namespace JS {
 
-// Foxhound: the texts of a value that a sink gets, such as a message or a form.
+// Foxhound: the texts of a value that a sink gets, such as a message or a form,
+// and its bytes when they are a text.
 // Of those that hold an attacker's input or a canary token, the longest one for
-// each set of attacker sources is reported, for at most 16 sets. The step of the
-// sink has the arguments |arg| and, when there are more texts, how many. When the
-// value itself is a text, taint from any source counts.
+// each set of attacker sources is reported, for at most 16 sets. The step of
+// the sink has the arguments |arg| and, when there are more texts, how many.
+// When the value itself is a text, taint from any source counts.
 class MOZ_STACK_CLASS JS_PUBLIC_API TaintSinkTexts {
  public:
   TaintSinkTexts(JSContext* cx, const char* sink, HandleString arg,
                  bool isText = false);
 
   // Returns whether the text counts.
-  bool add(HandleString text);
+  bool add(HandleString text) { return add(text, Part()); }
+  // The same for the bytes of a buffer or a view, whose taint is |taint|. Those
+  // with an attacker's input count when they are UTF-8. Of many bytes the text
+  // is only what stands around the first input of each source.
+  bool addBytes(HandleObject bytes, const StringTaint& taint);
   // The flow with the step of the sink, for a copy of a text that is sent. Texts
   // with one flow after another share the node.
   const TaintFlow& withStep(const TaintFlow& flow);
@@ -1048,10 +1053,18 @@ class MOZ_STACK_CLASS JS_PUBLIC_API TaintSinkTexts {
 
  private:
   static constexpr size_t kMaxSets = 16;
+  // Which of |all| bytes a text shows, when it does not show them all.
+  struct Part {
+    size_t begin = 0;
+    size_t end = 0;
+    size_t all = 0;
+  };
   struct Set {
     uint32_t sources;
     size_t more;
+    Part part;
   };
+  bool add(HandleString text, const Part& part);
 
   JSContext* cx_;
   const char* sink_;

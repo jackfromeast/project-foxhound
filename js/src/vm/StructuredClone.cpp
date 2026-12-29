@@ -195,6 +195,9 @@ static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
 static constexpr uint32_t SCTAG_INPUT_OBJECT_MARK = 0xFFFF7F01;
 // Foxhound: precedes an ArrayBuffer whose bytes have taint.
 static constexpr uint32_t SCTAG_BYTES_TAINT = 0xFFFF7F02;
+// Foxhound: the same when a long part of a message is among them, of which the
+// clone keeps no copy either (vm/BufferTaint.h).
+static constexpr uint32_t SCTAG_MESSAGE_TAINT = 0xFFFF7F03;
 static constexpr uint32_t kMarkHasInputKey = uint32_t{1} << 31;
 static constexpr uint32_t kMarkOfEveryKey = uint32_t{1} << 30;
 static_assert((kValidAttackerSourceMask &
@@ -1559,8 +1562,8 @@ bool JSStructuredCloneWriter::writeSourceTaint(HandleObject obj) {
 // index. Later records refer to it, so the clone shares the nodes that the
 // original flows share.
 //
-// The record of an ArrayBuffer begins with SCTAG_BYTES_TAINT, and its ranges
-// count bytes.
+// The record of an ArrayBuffer begins with SCTAG_BYTES_TAINT or
+// SCTAG_MESSAGE_TAINT, and its ranges count bytes.
 bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
                                                uint32_t length, uint32_t tag) {
   Vector<TaintNode*, 8, SystemAllocPolicy> newNodes;
@@ -1823,16 +1826,19 @@ bool JSStructuredCloneWriter::writeDataView(HandleObject obj) {
 bool JSStructuredCloneWriter::writeArrayBuffer(HandleObject obj) {
   Rooted<ArrayBufferObject*> buffer(context(),
                                     obj->maybeUnwrapAs<ArrayBufferObject>());
-  JSAutoRealm ar(context(), buffer);
-
-  {
-    JS::AutoCheckCannotGC nogc;
-    bool changed;
-    const SafeStringTaint taint = JS::GetTaintOfBytes(buffer, &changed, nogc);
-    if (taint.hasTaint() &&
-        !writeTaintRecord(taint, buffer->byteLength(), SCTAG_BYTES_TAINT)) {
-      return false;
+  bool ofMessage;
+  SafeStringTaint taint = TaintOfAllBytes(buffer, &ofMessage);
+  if (JS::TaintSinkTexts* texts = cloneDataPolicy.taintSinkTexts();
+      texts && taint.hasTaint() && texts->addBytes(buffer, taint)) {
+    for (TaintRange& range : taint) {
+      range.flow() = texts->withStep(range.flow());
     }
+  }
+  JSAutoRealm ar(context(), buffer);
+  if (taint.hasTaint() &&
+      !writeTaintRecord(taint, buffer->byteLength(),
+                        ofMessage ? SCTAG_MESSAGE_TAINT : SCTAG_BYTES_TAINT)) {
+    return false;
   }
 
   StructuredDataType type =
@@ -4073,7 +4079,9 @@ bool JSStructuredCloneReader::startReadUnchecked(
                                 JSMSG_SC_BAD_SERIALIZED_DATA, "invalid input");
       return false;
 
-    case SCTAG_BYTES_TAINT: {
+    case SCTAG_BYTES_TAINT:
+    case SCTAG_MESSAGE_TAINT: {
+      const bool ofMessage = tag == SCTAG_MESSAGE_TAINT;
       SafeStringTaint taint;
       uint32_t bufferTag;
       if (!readBytesTaint(taint, &bufferTag, &data)) {
@@ -4085,7 +4093,7 @@ bool JSStructuredCloneReader::startReadUnchecked(
       if (!readArrayBuffer(StructuredDataType(bufferTag), data, vp)) {
         return false;
       }
-      JS::SetTaintOfBytes(&vp.toObject(), SIZE_MAX, taint);
+      SetTaintOfAllBytes(&vp.toObject(), taint, ofMessage);
       break;
     }
 
@@ -4439,8 +4447,10 @@ bool JSStructuredCloneReader::readTransferMap() {
       if (!in.readPair(&tag, &data)) {
         return false;
       }
+      const bool ofMessage = tag == SCTAG_MESSAGE_TAINT;
       SafeStringTaint taint;
-      if (tag == SCTAG_BYTES_TAINT && !readBytesTaint(taint, &tag, &data)) {
+      if ((tag == SCTAG_BYTES_TAINT || ofMessage) &&
+          !readBytesTaint(taint, &tag, &data)) {
         return false;
       }
       if (!IsArrayBufferTag(tag)) {
@@ -4452,7 +4462,7 @@ bool JSStructuredCloneReader::readTransferMap() {
         return false;
       }
       obj = &val.toObject();
-      JS::SetTaintOfBytes(obj, SIZE_MAX, taint);
+      SetTaintOfAllBytes(obj, taint, ofMessage);
       tailEndPos = mozilla::Some(in.tell());
     } else {
       if (!callbacks || !callbacks->readTransfer) {

@@ -12727,8 +12727,15 @@ bool nsContentUtils::StringifyJSON(JSContext* aCx, JS::Handle<JS::Value> aValue,
     }
     case UndefinedIsVoidString: {
       aOutStr.SetIsVoid(true);
-      return JS::ToJSON(aCx, aValue, nullptr, JS::NullHandleValue, JSONCreator,
-                        &aOutStr);
+      SafeStringTaint taint;
+      if (!JS::ToJSON(aCx, aValue, nullptr, JS::NullHandleValue, JSONCreator,
+                      &aOutStr, &taint)) {
+        return false;
+      }
+      if (taint.hasTaint()) {
+        aOutStr.AssignTaint(taint);
+      }
+      return true;
     }
     default:
       MOZ_ASSERT_UNREACHABLE("Invalid value for aBehavior");

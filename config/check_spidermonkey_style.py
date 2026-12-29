@@ -103,6 +103,7 @@ included_inclnames_to_ignore = set([
     "selfhosted.out.h",  # generated in $OBJDIR
     "shellmoduleloader.out.h",  # generated in $OBJDIR
     "Taint.h",  # Taint header used in SpiderMonkey and Gecko
+    "TaintUTF8.h",  # Taint header used in SpiderMonkey and Gecko
     "unicode/locid.h",  # ICU
     "unicode/uchar.h",  # ICU
     "unicode/uniset.h",  # ICU

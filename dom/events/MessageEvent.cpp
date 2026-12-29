@@ -47,6 +47,14 @@ bool IsBetweenPageAndWorker(const MessageEvent& aEvent) {
           strcmp(channel, "DedicatedWorkerGlobalScope") == 0);
 }
 
+// Foxhound: whether the data came through a WebSocket, which marked it with a
+// source of its own.
+bool HasSourceOfSocket(const MessageEvent& aEvent) {
+  return aEvent.IsTrusted() &&
+         strcmp(MessageChannelOf(aEvent.GetTarget()), "WebSocket") == 0 &&
+         IsTaintSourceActive("WebSocket.MessageEvent.data");
+}
+
 const char* ValueTagOf(const JS::Value& aValue) {
   if (aValue.isObject()) {
     return "[object]";
@@ -153,7 +161,13 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
     mDataTaintMarked = true;
     // A text comes back as a copy that has the mark.
     JS::Rooted<JS::Value> data(aCx, mData);
-    MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+    if (!IsTrusted()) {
+      // An event that a script made is still in its hands. Its bytes cannot get
+      // a copy, and those of a message have its taint already.
+      MarkTaintSourceWithoutBytes(aCx, &data, "MessageEvent", mOrigin);
+    } else if (!HasSourceOfSocket(*this)) {
+      MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+    }
     mData = data;
   }
 

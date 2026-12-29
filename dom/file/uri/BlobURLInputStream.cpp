@@ -519,6 +519,11 @@ nsresult BlobURLInputStream::StoreBlobImplStream(
 
   blobImpl->GetType(blobContentType);
 
+  // The parent process has the blob itself, and nothing to give it.
+  if (mTaint.hasTaint() && !XRE_IsParentProcess()) {
+    blobImpl->SetTaint(mTaint);
+  }
+
   // If a Range header was in the request then fetch/XHR will have set a request
   // content range on the channel earlier so we may slice the blob now.
   if (mChannel->GetRequestContentRange()) {

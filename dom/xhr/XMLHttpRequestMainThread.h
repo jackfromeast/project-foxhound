@@ -107,8 +107,10 @@ class ArrayBufferBuilder {
   //
   // The data parameter must not overlap with anything beyond the
   // builder's current valid contents [0..length)
+  //
+  // Foxhound: the buffer gets the taint of its bytes when it is taken.
   bool Append(const uint8_t* aNewData, uint32_t aDataLen,
-              uint32_t aMaxGrowth = 0);
+              uint32_t aMaxGrowth = 0, const StringTaint& aTaint = EmptyTaint);
 
   uint32_t Length();
   uint32_t Capacity();
@@ -139,6 +141,7 @@ class ArrayBufferBuilder {
   uint32_t mCapacity MOZ_GUARDED_BY(mMutex);
   uint32_t mLength MOZ_GUARDED_BY(mMutex);
   void* mMapPtr MOZ_GUARDED_BY(mMutex);
+  SafeStringTaint mTaint MOZ_GUARDED_BY(mMutex);
 
   // This is used in assertions only.
   bool mNeutered;
@@ -788,6 +791,8 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   // its candidates; then scans the response text as far as it has arrived.
   void StartReflections(nsIChannel* aChannel);
   void ScanReflections(nsAString& aText);
+  void TaintResultArrayBuffer();
+  SafeStringTaint SearchResponse(Span<const uint8_t> aBytes);
 
   bool ShouldBlockAuthPrompt();
 

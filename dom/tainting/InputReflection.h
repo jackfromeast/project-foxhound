@@ -108,6 +108,11 @@ class ReflectionScanner final {
                uint32_t aOffset, ReflectionWhere aWhere, StringTaint& aTaint,
                Span<const char16_t> aText = {});
 
+  // Both for the bytes of an answer: records the values that end after aMinEnd,
+  // and taints them.
+  void TaintBytes(Document* aDoc, Span<const uint8_t> aBytes, uint32_t aMinEnd,
+                  StringTaint& aTaint);
+
  private:
   const ReflectionMatcher& Matcher();
   template <typename CharT>

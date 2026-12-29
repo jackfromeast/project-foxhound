@@ -11,7 +11,7 @@
 
       SimpleTest.requestLongerTimeout(2);
 
-      const REQUESTS = ["open", "openPlain", "openWithName", "setRequestHeader", "send", "sendForm", "sendParameters", "sendNothing",
+      const REQUESTS = ["open", "openPlain", "openWithName", "setRequestHeader", "send", "sendBuffer", "sendView", "sendForm", "sendParameters", "sendNothing",
                         "badMethod", "badAddress", "badHeader", "headerTooEarly", "sendTooEarly"];
       // What a worker does not have. A module and a service worker that runs refuse importScripts().
       const MISSING = {
@@ -64,6 +64,16 @@
           `XMLHttpRequest.setRequestHeader(name)(${address}) X-fxname`], "setRequestHeader");
         SimpleTest.isDeeply(page.send, [`XMLHttpRequest.send(${address}) fxsink`], "send");
         SimpleTest.isDeeply(page.webSocketSend, [`WebSocket.send(${SERVER}) fxsink`], "WebSocket.send");
+        for (const name of ["sendBuffer", "sendView"]) {
+          SimpleTest.isDeeply(page[name], page.send, `${name}: bytes as a text`);
+        }
+        for (const name of ["fetchBuffer", "fetchView"]) {
+          SimpleTest.isDeeply(page[name], [`fetch.body(${address}) fxsink`], `${name}: bytes as a text`);
+        }
+        SimpleTest.isDeeply(page.webSocketSendBytes, [`WebSocket.send(${SERVER}) fxsink`, `WebSocket.send(${SERVER}) fxview`],
+          "WebSocket.send of a buffer and a view");
+        SimpleTest.isDeeply(page.BroadcastChannel, Array(2).fill("BroadcastChannel.postMessage(fxchannel) fxsink"), "a text and bytes");
+        SimpleTest.isDeeply(page.MessagePortBytes, ["MessagePort.postMessage() fxsink"], "bytes that move");
         for (const name of ["badMethod", "badAddress", "badHeader", "headerTooEarly", "sendTooEarly"]) {
           SimpleTest.isDeeply(page[name], ["refused"], `${name}: tells nothing`);
         }
@@ -124,22 +134,28 @@
       // A listener of the report runs in the middle of the call.
       add_task(async function test_a_listener_that_uses_the_request() {
         const inPage = await runListeners();
-        const TWICE = "send, send";
-        SimpleTest.isDeeply(inPage[TWICE], ["send within", "send: InvalidStateError", "state 1"],
-          "a request that the listener has sent is not sent again");
-        for (const act of ["open", "setRequestHeader", "abort"]) {
-          SimpleTest.isDeeply(inPage[`send, ${act}`], [`${act} within`, "send", "state 1"], `the request is sent after ${act}`);
+        const SENDS = ["send", "sendBuffer", "sendView"];
+        for (const send of SENDS) {
+          SimpleTest.isDeeply(inPage[`${send}, send`], ["send within", `${send}: InvalidStateError`, "state 1"],
+            `${send}: a request that the listener has sent is not sent again`);
+          for (const act of ["open", "setRequestHeader", "abort"]) {
+            SimpleTest.isDeeply(inPage[`${send}, ${act}`], [`${act} within`, send, "state 1"], `${send}: sent after ${act}`);
+          }
         }
         for (const kind of ["dedicated", "shared"]) {
           const inWorker = await ask(await WORKERS[kind]());
-          // It refuses the call of the listener and sends the outer one.
-          SimpleTest.isDeeply(inWorker[TWICE], ["send within: InvalidStateError", "send", "state 1"], `${kind}: sent once`);
-          SimpleTest.isDeeply({...inWorker, [TWICE]: inPage[TWICE]}, inPage, `${kind}: the others as in the page`);
+          for (const send of SENDS) {
+            // It refuses the call of the listener and sends the outer one.
+            const name = `${send}, send`;
+            SimpleTest.isDeeply(inWorker[name], ["send within: InvalidStateError", send, "state 1"], `${kind}: ${send}: sent once`);
+            inWorker[name] = inPage[name];
+          }
+          SimpleTest.isDeeply(inWorker, inPage, `${kind}: the others as in the page`);
         }
       });
 
       add_task(async function test_a_worker_that_ends_in_its_sink() {
-        for (const write of ["request.send(input);", "new WebSocket(`ws://mochi.test:8888/${input}`);",
+        for (const write of ["request.send(input);", "request.send(new TextEncoder().encode(input));", "new WebSocket(`ws://mochi.test:8888/${input}`);",
                              "request.setRequestHeader('X-Own', input);", "request.open('GET', 'http://mochi.test:8888/' + input);",
                              "setTimeout(`/*${input}*/`);"]) {
           const code = `

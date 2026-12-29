@@ -107,9 +107,8 @@ nsresult MarkTaintSource(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, co
 
 nsresult MarkTaintSource(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
 
-nsresult MarkTaintSource(JSContext* aCx, JSString* str, const char* name);
-
-nsresult MarkTaintSource(JSContext* aCx, JSString* str, const char* name, const nsAString &arg);
+// For a value that a script made and still has: its bytes get no taint.
+nsresult MarkTaintSourceWithoutBytes(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
 
 nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsAString &arg);
 
@@ -149,6 +148,9 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
 // as they are sent.
 void ReportTaintSinkBody(mozilla::dom::FormData& aBody, const char* aName, const nsAString& aUrl);
 void ReportTaintSinkBody(const mozilla::dom::URLSearchParams& aBody, const char* aName, const nsAString& aUrl);
+// The same for a buffer or a view, whose bytes are reported when they are a text
+// with an attacker's input.
+void ReportTaintSinkBytes(JSObject* aBytes, const char* aName, const nsAString& aUrl);
 
 // Foxhound: ReportTaintSink, returning whether a report went out.
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node);

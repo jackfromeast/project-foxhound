@@ -63,7 +63,7 @@
 
         // It comes from another process.
         const answer = await fetch(URL.createObjectURL(new Blob(parts())));
-        todo_is(marked(await answer.text()), text, "fetch() of a blob: address");
+        is(marked(await answer.text()), text, "fetch() of a blob: address");
 
         const binary = await readIn(new FileReader(), "readAsBinaryString", new Blob(parts()));
         is(marked(binary), "own «one»\xc3\xa9«two» end", "readAsBinaryString()");

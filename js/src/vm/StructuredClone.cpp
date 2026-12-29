@@ -1611,6 +1611,21 @@ bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
       }
     }
     const bool isWhole = wholeCost <= kMaxTaintBytes / 2;
+    if (wholeCost > kMaxTaintBytes &&
+        (head->hasNames() || head->compareOnlySourceMask() != 0u)) {
+      // The flow hides its names or its text. Without the step that does so it
+      // would show them, so the range is left out when not all that stays fits.
+      uint64_t shortCost = taintCost + kTaintRangeCost;
+      NewSources sources;
+      for (size_t i = newNodes.length(); i-- > 0;) {
+        if (sources.hasToStay(*newNodes[i]) || newNodes[i] == newestStep) {
+          shortCost += TaintNodeCost(newNodes[i]->operation());
+        }
+      }
+      if (shortCost > kMaxTaintBytes) {
+        continue;
+      }
+    }
     uint64_t cost = taintCost + kTaintRangeCost;
     NewSources sources;
     for (size_t i = newNodes.length(); i-- > 0;) {

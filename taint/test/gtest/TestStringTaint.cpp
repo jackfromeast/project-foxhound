@@ -276,6 +276,17 @@ TEST(TaintFlow, OnlyTheSourcesAndTheNewestStepStay)
   answer.extend(TaintOperation("trim"));
   EXPECT_EQ("trim! fetch.text() JSON.stringify.names fetch.text() location.hash ",
             told(answer));
+
+  // A text that a page only compares stays hidden from sinks.
+  TaintFlow origin(Source("element.attribute"));
+  origin.extend(TaintOperation("trim"));
+  origin.extend(Source("MessageEvent.origin"));
+  origin.extend(TaintOperation("trim"));
+  origin.extend(TaintOperation("trim"));
+  EXPECT_TRUE(IsHiddenFromSinks(TaintRange(0, 1, origin)));
+  origin.keepOnlySources();
+  EXPECT_EQ(3u, origin.steps());
+  EXPECT_TRUE(IsHiddenFromSinks(TaintRange(0, 1, origin)));
 }
 
 TEST(StringTaint, EmptyByDefault)

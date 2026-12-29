@@ -286,6 +286,52 @@ function writerSharedCutTest() {
     }
 }
 
+// The brace of an object hides its names that are inputs, and an origin hides a
+// text that a page only compares. A range without room for the step that hides is
+// left out, since it would show them.
+function hiddenFlowTest() {
+    setInputObjectsEnabled(true);
+    // What the reader charges for ranges. A call with their text would be a step.
+    let chargeOf = (taint) => taint.reduce((sum, {flow}) => sum + RANGE_COST +
+        flow.reduce((nodes, {operation, location, arguments: args}) => nodes + NODE_COST + operation.length +
+            2 * (location.filename.length + location.function.length) +
+            args.reduce((all, arg) => all + ARGUMENT_COST + 2 * arg.length, 0), 0), 0);
+    // Empty arguments are charged much more than they take.
+    let empty = Array(MAX_ARGUMENTS - 1).fill("");
+    let filler = [];
+    let room = MAX_BYTES;
+    while (room > 200000) {
+        let text = String.tainted("fill", "filler source", ...empty);
+        filler.push(text);
+        room -= chargeOf(text.taint);
+    }
+    // A clone of |text| behind others that leave |left| bytes.
+    let cloneWith = (left, {text}) => {
+        let last = String.tainted("last", "last source", "");
+        last = String.tainted("last", "last source", "x".repeat((room - left - chargeOf(last.taint)) >> 1));
+        return roundTrip([...filler, last, text]).at(-1);
+    };
+
+    // With so many names the text of each is found by its place in the object, and
+    // the brace has what they share.
+    let names = Array.from({length: 300}, (_, i) => [String.tainted("n" + i, "location.hash").trim(), 1]);
+    let object = JSON.stringify(Object.fromEntries(names));
+    let origin = String.tainted(String.tainted("text", "element.attribute"), "MessageEvent.origin");
+    assertEq(object.taint[0].begin, 2, "no mark on the brace");
+    assertEq(cloneWith(5000, {text: origin}).taint[0].flow.length, 2, "an origin with room");
+    let most = Math.max(chargeOf([object.taint[0]]), chargeOf(origin.taint));
+    // The steps that hide are charged more than 256 bytes, so some |left| ends in
+    // front of each.
+    for (let left = 100; left < most + 400; left += 200) {
+        let copy = cloneWith(left, {text: object});
+        assertEq(copy.taint.some(({begin}) => begin === 0), false, `the brace with ${left} bytes`);
+        copy = cloneWith(left, {text: origin});
+        assertEq(copy.taint.every(({flow}) => flow.some(({operation}) => operation === "MessageEvent.origin")), true,
+                 `the origin with ${left} bytes`);
+    }
+    setInputObjectsEnabled(false);
+}
+
 // Run once: the buffers are large, and the reader and writer are C++ in every
 // tier.
 argumentLimitTest();
@@ -300,6 +346,8 @@ gc();
 sharedFlowTest();
 gc();
 writerSharedCutTest();
+gc();
+hiddenFlowTest();
 
 if (typeof reportCompare === 'function')
   reportCompare(true, true);

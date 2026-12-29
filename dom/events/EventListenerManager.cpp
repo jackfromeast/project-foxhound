@@ -399,7 +399,7 @@ static std::string AtomToEventType(nsAtom* aTypeAtom) {
   return std::string(raw.get(), raw.Length());
 }
 
-static void ExtractJsCallbackMeta(JSObject* aRawCallback,
+static void ExtractJsCallbackMeta(JS::Handle<JSObject*> aCallback,
                                   std::string& aOutUrl, uint32_t& aOutLine,
                                   uint32_t& aOutCol, std::string& aOutName,
                                   bool& aOutWasBound) {
@@ -408,7 +408,7 @@ static void ExtractJsCallbackMeta(JSObject* aRawCallback,
   aOutCol = 0;
   aOutName.clear();
   aOutWasBound = false;
-  if (!aRawCallback) {
+  if (!aCallback) {
     return;
   }
   JSContext* cx = dom::danger::GetJSContext();
@@ -417,7 +417,7 @@ static void ExtractJsCallbackMeta(JSObject* aRawCallback,
   }
   JS::AutoSaveExceptionState savedExc(cx);
 
-  JSObject* obj = js::CheckedUnwrapStatic(aRawCallback);
+  JS::Rooted<JSObject*> obj(cx, js::CheckedUnwrapStatic(aCallback));
   for (int depth = 0; depth < 8 && obj && JS_ObjectIsBoundFunction(obj);
        ++depth) {
     aOutWasBound = true;
@@ -425,13 +425,12 @@ static void ExtractJsCallbackMeta(JSObject* aRawCallback,
     obj = inner ? js::CheckedUnwrapStatic(inner) : nullptr;
   }
 
-  // Handle `{ handleEvent(ev) { ... } }` EventListener objects without invoking
-  // getters (own data property only).
-  if (obj && !JS_ObjectIsFunction(obj)) {
-    JS::Rooted<JSObject*> rootedObj(cx, obj);
-    JSAutoRealm ar(cx, rootedObj);
+  // Handle `{ handleEvent(ev) { ... } }` EventListener objects without running
+  // code of the page: only an own data property, and nothing of a proxy.
+  if (obj && !js::IsProxy(obj) && !JS_ObjectIsFunction(obj)) {
+    JSAutoRealm ar(cx, obj);
     JS::Rooted<Maybe<JS::PropertyDescriptor>> desc(cx);
-    if (JS_GetOwnPropertyDescriptor(cx, rootedObj, "handleEvent", &desc) &&
+    if (JS_GetOwnPropertyDescriptor(cx, obj, "handleEvent", &desc) &&
         desc.isSome() && desc->isDataDescriptor() &&
         desc->value().isObject()) {
       obj = js::CheckedUnwrapStatic(&desc->value().toObject());
@@ -640,6 +639,7 @@ static void RecordAddEventListenerHook(EventTarget* aTarget,
       !aCallback) {
     return;
   }
+  JS::Rooted<JSObject*> callback(RootingCx(), aCallback);
   std::string pageUrl;
   if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
     return;
@@ -651,7 +651,7 @@ static void RecordAddEventListenerHook(EventTarget* aTarget,
   uint32_t handlerCol = 0;
   std::string handlerName;
   bool wasBound = false;
-  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerCol,
+  ExtractJsCallbackMeta(callback, handlerUrl, handlerLine, handlerCol,
                         handlerName, wasBound);
   std::string regSite = ExtractCallerRegSite();
   std::string targetSelector;
@@ -671,6 +671,7 @@ static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
       !aCallback) {
     return;
   }
+  JS::Rooted<JSObject*> callback(RootingCx(), aCallback);
   std::string pageUrl;
   if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
     return;
@@ -682,7 +683,7 @@ static void RecordIdlEventHandlerHook(EventTarget* aTarget, bool aIsMainThread,
   uint32_t handlerCol = 0;
   std::string handlerName;
   bool wasBound = false;
-  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerCol,
+  ExtractJsCallbackMeta(callback, handlerUrl, handlerLine, handlerCol,
                         handlerName, wasBound);
   std::string regSite = ExtractCallerRegSite();
   std::string targetSelector;
@@ -723,6 +724,7 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
   if (!HandlerCoverageActive() || aFlags.mInSystemGroup || !aTypeAtom) {
     return;
   }
+  JS::Rooted<JSObject*> callback(RootingCx(), aCallback);
   std::string pageUrl;
   if (!ResolveContentPageUrl(aTarget, aIsMainThread, pageUrl)) {
     return;
@@ -742,7 +744,7 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
     return;
   }
 
-  if (!aCallback) {
+  if (!callback) {
     return;
   }
   std::string handlerUrl;
@@ -750,7 +752,7 @@ static void RecordTriggerEventHook(EventTarget* aTarget, bool aIsMainThread,
   uint32_t handlerCol = 0;
   std::string handlerName;
   bool wasBound = false;
-  ExtractJsCallbackMeta(aCallback, handlerUrl, handlerLine, handlerCol,
+  ExtractJsCallbackMeta(callback, handlerUrl, handlerLine, handlerCol,
                         handlerName, wasBound);
 
   // If a previously compiled HTML inline handler fires a second time,

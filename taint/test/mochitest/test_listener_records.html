@@ -1,0 +1,64 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the records of listeners tell their code and run none of the page</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const records = [];
+      const observer = (subject, topic, data) => records.push(...JSON.parse(data));
+      add_setup(async function () {
+        await SpecialPowers.pushPrefEnv({set: [["tainting.record_notify.enabled", true]]});
+        SpecialPowers.addObserver(observer, "foxhound-record");
+        SimpleTest.registerCleanupFunction(() => SpecialPowers.removeObserver(observer, "foxhound-record"));
+      });
+
+      const recordsOf = async (type) => {
+        await SimpleTest.promiseWaitForCondition(() => records.some(({kind, eventType}) => kind === "handler_trigger" && eventType === type), type);
+        return records.filter(({eventType}) => eventType === type).map(({kind, handlerName, handlerUrl, wasBound}) =>
+          [kind, handlerName, handlerUrl === location.href ? "page" : handlerUrl, wasBound]);
+      };
+
+      class Listener {
+        handleEvent() {}
+      }
+      function named() {}
+      const LISTENERS = {
+        fxfunction: [named, ["named", "page", false]],
+        fxbound: [named.bind(null).bind(null), ["named", "page", true]],
+        fxown: [{handleEvent: named}, ["named", "page", false]],
+        fxownbound: [{handleEvent: named.bind(null)}, ["named", "page", true]],
+        fxinherited: [new Listener(), ["", "<non-function>", false]],
+        fxgetter: [{get handleEvent() { return named; }}, ["", "<non-function>", false]],
+        fxnothing: [{}, ["", "<non-function>", false]],
+      };
+      add_task(async function test_code_of_a_listener() {
+        for (const [type, [listener, told]] of Object.entries(LISTENERS)) {
+          addEventListener(type, listener);
+          SimpleTest.expectUncaughtException(type === "fxnothing");
+          dispatchEvent(new Event(type));
+          SimpleTest.expectUncaughtException(false);
+          SimpleTest.isDeeply(await recordsOf(type), [["handler_register", ...told], ["handler_trigger", ...told]], type);
+        }
+      });
+
+      // Nothing but the call of the listener asks a proxy, and that by a plain get.
+      add_task(async function test_a_proxy_is_not_asked() {
+        const asked = [];
+        const traps = Object.fromEntries(Object.getOwnPropertyNames(Reflect).map((trap) => [trap, (...args) => {
+          asked.push(trap);
+          return Reflect[trap](...args);
+        }]));
+        const type = "fxproxy";
+        addEventListener(type, new Proxy({handleEvent: named}, traps));
+        SimpleTest.isDeeply(asked, [], "a proxy becomes a listener");
+        dispatchEvent(new Event(type));
+        SimpleTest.isDeeply(asked, ["get"], "the event is handled");
+        const told = ["", "<non-function>", false];
+        SimpleTest.isDeeply(await recordsOf(type), [["handler_register", ...told], ["handler_trigger", ...told]], type);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

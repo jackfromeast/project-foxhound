@@ -12,10 +12,12 @@
 #include "nsIInputStream.h"
 #include "nsIParser.h"
 #include "nsCycleCollectionParticipant.h"
+#include "nsExpatTaint.h"
 #include "nsScanner.h"
 
 #include "rlbox_expat.h"
 #include "nsRLBoxExpatDriver.h"
+#include "mozilla/Maybe.h"
 #include "mozilla/UniquePtr.h"
 
 class nsIExpatSink;
@@ -139,6 +141,15 @@ class nsExpatDriver : public nsISupports {
 
   void MaybeStopParser(nsresult aState);
 
+  // Foxhound: the piece of the source that Expat reads now, when the source has
+  // taint.
+  mozilla::Maybe<nsExpatTaint> TaintedSource();
+  // Foxhound: calls the sink, with the taint of a text or of attributes.
+  template <typename F>
+  nsresult CallSink(const nsTArray<SafeStringTaint>& aTaint, F&& aCall);
+  template <typename F>
+  nsresult CallSink(const StringTaint& aTaint, F&& aCall);
+
   bool BlockedOrInterrupted() {
     return mInternalState == NS_ERROR_HTMLPARSER_BLOCK ||
            mInternalState == NS_ERROR_HTMLPARSER_INTERRUPTED;
@@ -208,6 +219,9 @@ class nsExpatDriver : public nsISupports {
   // only to avoid QI-ing back to nsIContentSink*.
   nsCOMPtr<nsIContentSink> mOriginalSink;
   nsCOMPtr<nsIExpatSink> mSink;
+
+  // Foxhound: the source, while Expat runs.
+  const nsScanner* mScanner = nullptr;
 
   const nsCatalogData* mCatalogData;  // weak
   nsTArray<nsCOMPtr<nsIURI>> mURIs;

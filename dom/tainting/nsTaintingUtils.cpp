@@ -739,6 +739,14 @@ nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsAString &arg
   return NS_OK;
 }
 
+nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsTArray<nsString> &arg)
+{
+  if (isSourceActive(name)) {
+    return MarkTaintSource(flow, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, arg));
+  }
+  return NS_OK;
+}
+
 nsresult MarkTaintSource(nsAString &str, const char* name, const nsTArray<nsString> &arg)
 {
   if (isSourceActive(name)) {

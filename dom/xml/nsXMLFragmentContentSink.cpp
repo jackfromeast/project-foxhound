@@ -199,7 +199,8 @@ nsXMLFragmentContentSink::HandleProcessingInstruction(const char16_t* aTarget,
   FlushText();
 
   const nsDependentString target(aTarget);
-  const nsDependentString data(aData);
+  nsDependentString data(aData);
+  data.AssignTaint(TaintOfText());
 
   RefPtr<ProcessingInstruction> node =
       NS_NewXMLProcessingInstruction(mNodeInfoManager, target, data);
@@ -245,6 +246,7 @@ nsXMLFragmentContentSink::ReportError(const char16_t* aErrorText,
 
   // Clear any buffered-up text we have.
   mText.ClearAndRetainStorage();
+  mTaintOfText.clear();
 
   return NS_OK;
 }

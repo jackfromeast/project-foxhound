@@ -18,6 +18,7 @@
 
 #include "nsCharsetSource.h"
 #include "nsCOMPtr.h"
+#include "Taint.h"
 #include "nsString.h"
 #include "nsIParser.h"
 #include "mozilla/Encoding.h"
@@ -108,10 +109,11 @@ class nsScanner final {
    *
    *
    *  @update  gess 5/21/98
-   *  @param
+   *  @param   aTaint, whose ranges count bytes
    *  @return
    */
-  nsresult Append(const char* aBuffer, uint32_t aLen);
+  nsresult Append(const char* aBuffer, uint32_t aLen,
+                  const StringTaint& aTaint);
 
   /**
    *  Call this to copy bytes out of the scanner that have not yet been consumed
@@ -147,8 +149,17 @@ class nsScanner final {
                      const nsScannerIterator& aStart,
                      const nsScannerIterator& aEnd);
   void CurrentPosition(nsScannerIterator& aPosition);
-  void EndReading(nsScannerIterator& aPosition);
+  void EndReading(nsScannerIterator& aPosition) const;
   void SetPosition(nsScannerIterator& aPosition, bool aTruncate = false);
+
+  // Foxhound: the taint of all that was appended. A character has its place by
+  // the number of those before it.
+  const StringTaint& Taint() const { return mTaint; }
+  // The flow of all that was appended, when it has a single one, else null.
+  const TaintFlow* WholeFlow() const;
+  uint32_t IndexOf(const nsScannerIterator& aPosition) const;
+  // The end for a place that is not there, or not any more.
+  nsScannerIterator PlaceOf(uint32_t aIndex) const;
 
   /**
    * Internal method used to cause the internal buffer to
@@ -164,6 +175,9 @@ class nsScanner final {
   bool AppendToBuffer(const nsAString& aStr) {
     nsScannerString::Buffer* buf = nsScannerString::AllocBufferFromString(aStr);
     if (!buf) return false;
+    // Some texts have ranges behind their end, which would stand on the next
+    // one.
+    mTaint.concat(aStr.Taint().safeSubTaint(0, aStr.Length()), mLength);
     AppendToBuffer(buf);
     return true;
   }
@@ -179,6 +193,8 @@ class nsScanner final {
   int32_t mCharsetSource = kCharsetUninitialized;
   nsCString mCharset;
   mozilla::UniquePtr<mozilla::Decoder> mUnicodeDecoder;
+  SafeStringTaint mTaint;
+  uint32_t mLength = 0;
 };
 
 #endif

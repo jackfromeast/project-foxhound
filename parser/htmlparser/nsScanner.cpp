@@ -8,6 +8,7 @@
 
 #include "mozilla/Encoding.h"
 #include "mozilla/UniquePtr.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "nsDebug.h"
 #include "nsReadableUtils.h"
 #include "nsUTF8Utils.h"  // for LossyConvertEncoding
@@ -183,7 +184,8 @@ nsresult nsScanner::Append(const nsAString& aBuffer) {
  *  @param
  *  @return
  */
-nsresult nsScanner::Append(const char* aBuffer, uint32_t aLen) {
+nsresult nsScanner::Append(const char* aBuffer, uint32_t aLen,
+                           const StringTaint& aTaint) {
   nsresult res = NS_OK;
   if (mUnicodeDecoder) {
     mozilla::CheckedInt<size_t> needed =
@@ -226,6 +228,11 @@ nsresult nsScanner::Append(const char* aBuffer, uint32_t aLen) {
     // since it doesn't reflect on our success or failure
     // - Ref. bug 87110
     res = NS_OK;
+    if (aTaint.hasTaint()) {
+      mTaint.concat(TaintOfText(AsBytes(mozilla::Span(aBuffer, read)), aTaint,
+                                *mUnicodeDecoder->Encoding(), true, written),
+                    mLength);
+    }
     AppendToBuffer(buffer);
   } else {
     NS_WARNING("No decoder found.");
@@ -263,8 +270,29 @@ void nsScanner::CurrentPosition(nsScannerIterator& aPosition) {
   aPosition = mCurrentPosition;
 }
 
-void nsScanner::EndReading(nsScannerIterator& aPosition) {
+void nsScanner::EndReading(nsScannerIterator& aPosition) const {
   aPosition = mEndPosition;
+}
+
+const TaintFlow* nsScanner::WholeFlow() const {
+  if (!mTaint.hasTaint()) {
+    return nullptr;
+  }
+  const TaintRange& first = *mTaint.begin();
+  return first.begin() == 0 && first.end() == mLength ? &first.flow() : nullptr;
+}
+
+uint32_t nsScanner::IndexOf(const nsScannerIterator& aPosition) const {
+  return mLength - Distance(aPosition, mEndPosition);
+}
+
+nsScannerIterator nsScanner::PlaceOf(uint32_t aIndex) const {
+  const uint32_t current = IndexOf(mCurrentPosition);
+  if (aIndex < current || aIndex > mLength) {
+    return mEndPosition;
+  }
+  nsScannerIterator place = mCurrentPosition;
+  return place.advance(aIndex - current);
 }
 
 void nsScanner::SetPosition(nsScannerIterator& aPosition, bool aTerminate) {
@@ -278,6 +306,7 @@ void nsScanner::SetPosition(nsScannerIterator& aPosition, bool aTerminate) {
 }
 
 void nsScanner::AppendToBuffer(nsScannerString::Buffer* aBuf) {
+  mLength += aBuf->DataLength();
   if (!mSlidingBuffer) {
     mSlidingBuffer = mozilla::MakeUnique<nsScannerString>(aBuf);
     mSlidingBuffer->BeginReading(mCurrentPosition);

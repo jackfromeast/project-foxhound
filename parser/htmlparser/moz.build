@@ -31,6 +31,7 @@ UNIFIED_SOURCES += [
     "CParserContext.cpp",
     "nsElementTable.cpp",
     "nsExpatDriver.cpp",
+    "nsExpatTaint.cpp",
     "nsHTMLTags.cpp",
     "nsParser.cpp",
     "nsParserMsgUtils.cpp",

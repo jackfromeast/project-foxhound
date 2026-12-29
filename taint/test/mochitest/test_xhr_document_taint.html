@@ -1,0 +1,160 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the document of an XMLHttpRequest has the marks that its text has</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SOURCE = "XMLHttpRequest.response";
+
+      const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const utf8 = (text) => hex(new TextEncoder().encode(text));
+      const latin1 = (text) => hex(Array.from(text, (character) => character.charCodeAt(0)));
+      const utf16 = (text) => hex(new Uint8Array(Uint16Array.from({length: text.length}, (_, i) => text.charCodeAt(i)).buffer));
+
+      function load(type, bytes, responseType, taint) {
+        const query = new URLSearchParams({type, bytes, ...taint ? {taint: JSON.stringify(taint)} : {}});
+        return new Promise((resolve, reject) => {
+          const request = new XMLHttpRequest();
+          request.responseType = responseType;
+          request.onload = () => resolve(request);
+          request.onerror = reject;
+          request.open("GET", `file_answer_in_pieces.sjs?${query}`);
+          request.setRequestHeader("X-Own", "1");
+          request.send();
+        });
+      }
+
+      // The source of a text and its arguments, but for the time of the answer.
+      function sourceOf(text) {
+        const {operation, arguments: args} = text.taint[0]?.flow.at(-1) ?? {operation: "none", arguments: []};
+        return [operation, ...Array.from(args, (arg) => String(arg).replace(/^date:.*\r\n/im, ""))].join("\n");
+      }
+
+      // Every text of a document: texts, values, comments and the text of scripts.
+      function textsOf(node) {
+        return [
+          ...node.data === undefined ? [] : [node.data],
+          ...Array.from(node.attributes ?? [], ({value}) => value),
+          ...Array.from(node.childNodes, textsOf).flat(),
+        ];
+      }
+
+      // Checks the marks of a document against those of the text of the same answer.
+      async function checkDocument(name, type, bytes, texts) {
+        const {responseText} = await load(type, bytes, "text");
+        is(responseText.taint.length, 1, `${name}: the text has one mark`);
+        const source = sourceOf(responseText);
+        const {response} = await load(type, bytes, "document");
+        const found = textsOf(response);
+        SimpleTest.isDeeply(found.map(String), texts, `${name}: the texts of the document`);
+        for (const text of found) {
+          SimpleTest.isDeeply(Array.from(text.taint, ({begin, end}) => [begin, end]), [[0, text.length]],
+            `${name}: one mark over all of ${JSON.stringify(text)}`);
+          is(sourceOf(text), source, `${name}: the source of the text`);
+        }
+      }
+
+      const PAGE = "<html><head></head><body title='\u00e9 a&amp;b\r\nc\nd'><p>\u00e9 one&amp;two\r\nthree &lt;4 < 5</p>" +
+        "<!--x--y\r\nz--><script>1 < 2\r\n<\/script></body></html>";
+      const TEXTS = ["\u00e9 a&b\nc\nd", "\u00e9 one&two\nthree <4 < 5", "x--y\nz", "1 < 2\n"];
+      const XML = "<a b='\u00e9 a&amp;b\r\nc\nd'>\u00e9 one&amp;two\r\nthree &lt;4<!--x\r\ny--><![CDATA[1 < 2\r\n]]></a>";
+      const XML_TEXTS = ["\u00e9 a&b c d", "\u00e9 one&two\nthree <4", "x\ny", "1 < 2\n"];
+
+      add_task(async function test_charsets() {
+        for (const [type, page, texts] of [["text/html", PAGE, TEXTS], ["application/xml", XML, XML_TEXTS]]) {
+          await checkDocument(`${type}, UTF-8`, `${type};charset=utf-8`, utf8(page), texts);
+          await checkDocument(`${type}, windows-1252`, `${type};charset=windows-1252`, latin1(page), texts);
+          await checkDocument(`${type}, UTF-16`, `${type};charset=utf-16le`, utf16(page), texts);
+          await checkDocument(`${type}, UTF-8 with a byte order mark`, type, utf8("\ufeff" + page), texts);
+        }
+        await checkDocument("GBK", "text/html;charset=gbk", latin1("<html><head></head><body>\xd6\xd0\xce\xc4 1&amp;2</body></html>"),
+          ["\u4e2d\u6587 1&2"]);
+      });
+
+      add_task(async function test_a_charset_in_the_document() {
+        const page = PAGE.replace("<head>", "<head><meta charset=windows-1252>");
+        await checkDocument("near the start", "text/html", latin1(page), ["windows-1252", ...TEXTS]);
+        const text = "x".repeat(2000);
+        await checkDocument("behind a long text", "text/html", latin1(page.replace("<head>", `<head><!--${text}-->`)),
+          [text, "windows-1252", ...TEXTS]);
+      });
+
+      // The bytes come in two pieces.
+      add_task(async function test_pieces() {
+        const html = ["text/html", "<html><head></head><body>", "</body></html>"];
+        const xml = ["application/xml", "<a>", "</a>"];
+        for (const [name, before, after, text, kinds] of [
+          ["an emoji", utf8("\u00e9 ") + "f09f", "9880" + utf8(" 1"), "\u00e9 \u{1f600} 1", [html, xml]],
+          ["a line end", utf8("1\r"), utf8("\n2"), "1\n2", [html, xml]],
+          ["a reference", utf8("1&am"), utf8("p;2"), "1&2", [html, xml]],
+          ["a lone <", utf8("1 <"), utf8(" 2"), "1 < 2", [html]],
+          ["a text", utf8("one"), utf8("two"), "onetwo", [html, xml]],
+        ]) {
+          for (const [type, head, tail] of kinds) {
+            await checkDocument(`${name}, ${type}`, `${type};charset=utf-8`, `${utf8(head)}${before},${after}${utf8(tail)}`, [text]);
+          }
+        }
+        await checkDocument("a lone < at the end", "text/html;charset=utf-8", utf8("<html><head></head><body>1 <"), ["1 <"]);
+        // Each could begin a byte order mark or an XML declaration.
+        await checkDocument("a first letter", "text/html;charset=windows-1252", `ef,bb,${utf8("1")}`, ["\u00ef\u00bb1"]);
+        await checkDocument("a first <", "text/html", `3c,${utf8(" 1")}`, ["< 1"]);
+        const long = "0123456789\u20ac".repeat(9000);
+        await checkDocument("a long text", "text/html;charset=utf-8", utf8(`<html><head></head><body>${long}</body></html>`), [long]);
+      });
+
+      // Marks that the server gives stay below the source, in both.
+      add_task(async function test_marks_of_the_server() {
+        const page = "<html><head></head><body>12345</body></html>";
+        const begin = page.indexOf("23");
+        const args = ["text/html;charset=utf-8", utf8(page)];
+        const marks = [{begin, end: begin + 2, source: "server"}];
+        const places = (text) => Array.from(text.taint, ({begin, end, flow}) =>
+          [begin, end, Array.from(flow, ({operation}) => operation).filter((operation) => [SOURCE, "server"].includes(operation)).join()]);
+        const text = (await load(...args, "text", marks)).responseText;
+        const [body] = textsOf((await load(...args, "document", marks)).response);
+        SimpleTest.isDeeply(places(body), [[0, 1, SOURCE], [1, 3, `${SOURCE},server`], [3, 5, SOURCE]], "the document");
+        SimpleTest.isDeeply(places(text).map(([from, to, steps]) => [from - begin + 1, to - begin + 1, steps]).slice(1, 2),
+          places(body).slice(1, 2), "the text has the same mark");
+      });
+
+      // While a synchronous request loads, the page cannot ask for its headers.
+      add_task(async function test_a_synchronous_request() {
+        const request = new XMLHttpRequest();
+        request.open("GET", `file_answer_in_pieces.sjs?${new URLSearchParams({type: "application/xml", bytes: utf8("<a>1</a>")})}`, false);
+        request.send();
+        is(sourceOf(request.responseXML.documentElement.textContent), sourceOf(request.responseText),
+          "the document and the text have the same source");
+      });
+
+      // An XML answer without a type of its own is parsed and is a text as well.
+      add_task(async function test_the_text_beside_a_document() {
+        const {responseText, responseXML} = await load("application/xml", utf8("<a>1</a>"), "");
+        is(responseXML.documentElement.textContent, "1", "there is a document");
+        SimpleTest.isDeeply(Array.from(responseText.taint, ({flow}) => flow.map(({operation}) => operation).filter((operation) => operation != "function")),
+          [[SOURCE]], "its text has the source once");
+      });
+
+      add_task(async function test_a_request_of_the_browser_itself() {
+        const url = new URL(`file_answer_in_pieces.sjs?${new URLSearchParams({type: "text/html", bytes: utf8(PAGE)})}`, location).href;
+        const script = SpecialPowers.loadChromeScript(() => {
+          /* eslint-env mozilla/chrome-script */
+          Cu.importGlobalProperties(["XMLHttpRequest"]);
+          addMessageListener("load", (address) => {
+            const request = new XMLHttpRequest();
+            request.responseType = "document";
+            request.onload = () => sendAsyncMessage("loaded", request.response.querySelector("p").textContent.taint?.length ?? 0);
+            request.open("GET", address);
+            request.send();
+          });
+        });
+        const loaded = script.promiseOneMessage("loaded");
+        script.sendAsyncMessage("load", url);
+        is(await loaded, 0, "a document of the browser itself has no mark");
+        script.destroy();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

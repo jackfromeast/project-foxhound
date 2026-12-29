@@ -1,0 +1,150 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the parser of XML keeps the marks of texts and attributes</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Expat reads XML and knows nothing of marks. The browser finds the place of
+      // each piece in the source again.
+
+      // Each part between { and } is an input of its own.
+      const inputs = text => text.split(/\{([^}]*)\}/)
+        .map((part, i) => i % 2 ? String.tainted(part, "location.hash") : part)
+        .reduce((all, part) => all + part);
+
+      // Reading an attribute is a source of its own, which does not count here.
+      const placesOf = text => text.taint.filter(({flow}) => flow.some(({operation}) => operation === "location.hash"));
+      const marked = text => placesOf(text).reduceRight((told, {begin, end}) =>
+        `${told.slice(0, begin)}{${told.slice(begin, end)}}${told.slice(end)}`, Array.from({length: text.length}, (_, i) => text[i]).join(""));
+
+      // Texts, attributes, comments, CDATA sections and instructions in their order.
+      function contentOf(node) {
+        const kind = {3: "text", 4: "CDATA", 7: "instruction", 8: "comment"}[node.nodeType];
+        return [
+          ...kind ? [`${kind}: ${marked(node.data)}`] : [],
+          ...Array.from(node.attributes ?? [], ({name, value}) => `${name}: ${marked(value)}`),
+          ...Array.from(node.childNodes, contentOf).flat(),
+        ];
+      }
+
+      const CASES = [
+        ["a text and an attribute", "<a b='{x}'>{y}</a>", ["b: {x}", "text: {y}"]],
+        ["two inputs side by side", "<a b='{one}{two}'>{one}{two}</a>", ["b: {one}{two}", "text: {one}{two}"]],
+        ["inputs within a text", "<a b='1{x}2'>1{x}2</a>", ["b: 1{x}2", "text: 1{x}2"]],
+        ["references", "<a b='{&lt;x}&amp;{&#x41;}y'>{&lt;x}&amp;{&#x41;}y</a>", ["b: {<x}&{A}y", "text: {<x}&{A}y"]],
+        ["a reference to a character of two units", "<a b='&#x1F600;{x}'>{&#x1F600;}x</a>", ["b: \u{1f600}{x}", "text: {\u{1f600}}x"]],
+        ["line ends", "<a b='\r\n{x}\r{y}\n'>\r\n{x}\r\n{y}\r{z\r\n}1</a>", ["b:  {x} {y} ", "text: \n{x}\n{y}\n{z\n}1"]],
+        ["characters outside of Latin-1", "<a b='\u20ac{\u20ac}x'>\u{1f600}\u20ac{\u{1f600}\u00e9}x</a>",
+         ["b: \u20ac{\u20ac}x", "text: \u{1f600}\u20ac{\u{1f600}\u00e9}x"]],
+        ["a comment, a CDATA section and an instruction",
+         "<a><!--1{x}\r\n{y}--><![CDATA[{&lt;}\r\n]]]{x}]]><?own  1{x}?></a>",
+         ["comment: 1{x}\n{y}", "CDATA: {&lt;}\n]]]{x}", "instruction: 1{x}"]],
+        ["several elements", "<a c = \"1{x}\"\n b='{y}'><b/>{x}<b c='{z}'>2</b>3{y}</a>",
+         ["c: 1{x}", "b: {y}", "text: {x}", "c: {z}", "text: 2", "text: 3{y}"]],
+        ["an entity of the document", "<!DOCTYPE a [<!ENTITY e 'long text'>]><a b='{x}&e;{y}'>{x}&e;{y}</a>",
+         ["b: {x}long text{y}", "text: {x}long text{y}"]],
+        ["a list of names", "<!DOCTYPE a [<!ATTLIST a b NMTOKENS #IMPLIED c CDATA 'own'>]><a b='  {x}  y '/>", ["b: {x} y", "c: own"]],
+        ["names that are inputs", "<{a} {b}='x'>y</a>", ["b: x", "text: y"]],
+        ["no input", "<a b='x'>y</a>", ["b: x", "text: y"]],
+      ];
+
+      add_task(async function test_dom_parser() {
+        for (const type of ["text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"]) {
+          for (const [name, source, expected] of CASES) {
+            const content = contentOf(new DOMParser().parseFromString(inputs(source), type));
+            is(content.join("|"), expected.join("|"), `${type}: ${name}`);
+          }
+          const [mark] = new DOMParser().parseFromString(inputs("\uFEFF<a>1{x}</a>"), type).documentElement.textContent.taint;
+          is([mark?.begin, mark?.end].join(), "1,2", `${type}: behind a byte order mark`);
+          is(mark?.flow.map(({operation}) => operation).filter(name => /location|DOMParser/.test(name)).join(),
+             "DOMParser.ParseFromString,location.hash", `${type}: the steps of a mark`);
+        }
+      });
+
+      // Known failure: what an entity stands for is read out of its declaration, whose
+      // place Expat does not tell.
+      add_task(async function test_the_declaration_of_an_entity() {
+        const {documentElement} = new DOMParser().parseFromString(inputs("<!DOCTYPE a [<!ENTITY e '{x}'>]><a>&e;</a>"), "text/xml");
+        is(documentElement.textContent, "x", "the text of an entity");
+        todo_is(marked(documentElement.textContent), "{x}", "an input in its declaration");
+      });
+
+      // An answer of a request has one flow from end to end. Then all of the document
+      // has it, also what an entity or the document type gives.
+      add_task(async function test_one_flow_for_all() {
+        const source = "<!DOCTYPE a [<!ENTITY e 'own<b c=\"1\"/>text'><!ATTLIST a d CDATA 'type'>]>" +
+          "<a b='x&#x20ac;y'>1&e;2&lt;\r\n<!--c--><?p i?><![CDATA[d]]></a>";
+        const parse = text => contentOf(new DOMParser().parseFromString(text, "text/xml")).join("|");
+        is(parse(String.tainted(source, "location.hash")),
+           "b: {x\u20acy}|d: {type}|text: {1own}|c: {1}|text: {text2<\n}|comment: {c}|instruction: {i}|CDATA: {d}",
+           "everything is marked");
+        is(parse(source), "b: x\u20acy|d: type|text: 1own|c: 1|text: text2<\n|comment: c|instruction: i|CDATA: d",
+           "the same document without a mark");
+      });
+
+      // The marks of a stream count bytes, not characters.
+      add_task(async function test_an_answer_with_marks() {
+        const {textContent} = await new Promise(resolve => {
+          const request = new XMLHttpRequest();
+          request.onload = () => resolve(request.responseXML.documentElement);
+          request.open("GET", "xhr_server.sjs?e2e-bytes-xml");
+          request.send();
+        });
+        is(textContent, "\u00e9\u{1f600}input", "the text of the answer");
+        const places = textContent.taint.filter(({flow}) => flow.some(({operation}) => operation === "e2e"));
+        is(places.map(({begin, end}) => `${begin}-${end}`).join(), "3-8", "the mark behind letters of several bytes");
+      });
+
+      add_task(async function test_a_long_text() {
+        const row = "0123456789\u20ac\r\n&amp;";
+        const source = `<a b='${row.repeat(9000)}{x}'>${row.repeat(9000)}{x}${row.repeat(9000)}{y}</a>`;
+        const {documentElement} = new DOMParser().parseFromString(inputs(source), "text/xml");
+        const places = text => placesOf(text).map(({begin, end}) => `${text.slice(begin, end)} at ${begin}`).join();
+        is(places(documentElement.textContent), "x at 117000,y at 234001", "in a text of several pieces");
+        is(places(documentElement.getAttributeNode("b").value), "x at 117000", "in an attribute");
+      });
+
+      add_task(async function test_markup_of_xhtml() {
+        const doc = new DOMParser().parseFromString("<html xmlns='http://www.w3.org/1999/xhtml'><body/></html>", "application/xhtml+xml");
+        const {body} = doc;
+        body.innerHTML = inputs("<p title='{x}'>1&amp;{y}</p>");
+        is(contentOf(body).join("|"), "title: {x}|text: 1&{y}", "innerHTML");
+        body.firstChild.insertAdjacentHTML("afterend", inputs("<!--{x}-->"));
+        is(contentOf(body).at(-1), "comment: {x}", "insertAdjacentHTML()");
+      });
+
+      add_task(async function test_the_text_of_an_error() {
+        const {documentElement} = new DOMParser().parseFromString(inputs("<a>\n1{bad}&{x} </a>"), "text/xml");
+        is(marked(documentElement.lastChild.textContent), "1{bad}&{x} </a>\n------^", "the line that it shows");
+        is(marked(documentElement.firstChild.data).includes("{"), false, "the message has no input");
+      });
+
+      // A report runs code of the page, so none may come from within a parser. The
+      // elements are reported when they come into the page, whichever parser made them.
+      add_task(async function test_sinks() {
+        const sinks = [];
+        const listener = ({detail}) => sinks.push(detail.sink);
+        addEventListener("__taintreport", listener);
+        const source = `<html xmlns='http://www.w3.org/1999/xhtml'><head/><body>
+          <a href='/{x}' onclick='{x}'>{y}</a><img src='/{x}'/><iframe src='/{x}'></iframe></body></html>`;
+        for (const type of ["text/html", "application/xhtml+xml"]) {
+          sinks.length = 0;
+          const {body} = new DOMParser().parseFromString(inputs(source), type);
+          is(body.children.length, 3, `${type}: the elements`);
+          is(sinks.join(), "", `${type}: no report from within the parser`);
+          document.body.append(...body.children);
+          is(sinks.join(), "element.append", `${type}: one when they come into the page`);
+          document.body.replaceChildren();
+        }
+        const doc = new DOMParser().parseFromString("<html xmlns='http://www.w3.org/1999/xhtml'><body/></html>", "application/xhtml+xml");
+        sinks.length = 0;
+        doc.body.innerHTML = inputs("<a href='/{x}'>1</a>");
+        is(sinks.join(), "innerHTML", "innerHTML of XHTML: the sink of the write alone");
+        removeEventListener("__taintreport", listener);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

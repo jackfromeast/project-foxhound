@@ -101,6 +101,8 @@ nsresult MarkTaintSource(JSContext* aCx, JSString* str, const char* name, const 
 
 nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsAString &arg);
 
+nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsTArray<nsString> &arg);
+
 // Foxhound: Report taint flows into DOM related sinks.
 nsresult ReportTaintSink(JSContext *cx, const nsAString &str, const char* name);
 
@@ -231,8 +233,9 @@ bool IsTaintReported(const nsINode& aNode);
 // token the canary fallback reports.
 bool HasRunOrLoadAttributeTaint(const mozilla::dom::Element& aElement);
 
-// Foxhound: while one lives, attributes that the network HTML parse sets with
-// Wave 4 reflection taint report no sink. See dom/tainting/InputReflection.h.
+// Foxhound: while one lives, attributes that a parser sets report no sink: those
+// that the network HTML parse sets with Wave 4 reflection taint
+// (dom/tainting/InputReflection.h), and all of XML.
 class MOZ_RAII AutoSuppressParserAttrSinks final {
  public:
   explicit AutoSuppressParserAttrSinks(bool aActive);

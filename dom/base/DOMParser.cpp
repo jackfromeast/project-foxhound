@@ -9,6 +9,7 @@
 
 #include "MainThreadUtils.h"
 #include "SystemPrincipal.h"
+#include "TaintUTF8.h"
 
 
 #include "mozilla/BasePrincipal.h"
@@ -109,8 +110,9 @@ already_AddRefed<Document> DOMParser::ParseFromStringInternal(
 
   // The new stream holds a reference to the buffer
   nsCOMPtr<nsIInputStream> stream;
-  nsresult rv = NS_NewByteInputStream(getter_AddRefs(stream), utf8str,
-                                      NS_ASSIGNMENT_DEPEND, strCopy.Taint());
+  nsresult rv = NS_NewByteInputStream(
+      getter_AddRefs(stream), utf8str, NS_ASSIGNMENT_DEPEND,
+      TaintOfBytes(utf8str, strCopy.Taint(), 0, utf8str.Length()));
   if (NS_WARN_IF(NS_FAILED(rv))) {
     aRv.Throw(rv);
     return nullptr;

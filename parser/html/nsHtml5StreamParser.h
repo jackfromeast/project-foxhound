@@ -692,6 +692,11 @@ class nsHtml5StreamParser final : public nsISupports {
   // Foxhound: the taint of mBufferedBytes, counted through all of them.
   SafeStringTaint mBufferedTaint;
 
+  // Foxhound: the taint of the bytes that wait for the end of a byte order mark
+  // or of an XML declaration, and their number.
+  SafeStringTaint mSniffedTaint;
+  uint32_t mSniffedLength = 0;
+
   /**
    * True to terminate early.
    */

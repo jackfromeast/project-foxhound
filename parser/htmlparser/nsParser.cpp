@@ -10,6 +10,7 @@
 #include "plstr.h"
 #include "nsIChannel.h"
 #include "nsIInputStream.h"
+#include "nsITaintawareInputStream.h"
 #include "prenv.h"
 #include "prlock.h"
 #include "prcvar.h"
@@ -906,9 +907,12 @@ typedef struct {
  * of data in the underlying stream or pipe. Using ReadSegments
  * allows us to avoid copying data to read out of the stream.
  */
-static nsresult ParserWriteFunc(nsIInputStream* in, void* closure,
-                                const char* fromRawSegment, uint32_t toOffset,
-                                uint32_t count, uint32_t* writeCount) {
+static nsresult ParserWriteTaintedFunc(nsITaintawareInputStream* in,
+                                       void* closure,
+                                       const char* fromRawSegment,
+                                       uint32_t toOffset, uint32_t count,
+                                       const StringTaint& taint,
+                                       uint32_t* writeCount) {
   nsresult result;
   ParserWriteStruct* pws = static_cast<ParserWriteStruct*>(closure);
   const unsigned char* buf =
@@ -950,12 +954,19 @@ static nsresult ParserWriteFunc(nsIInputStream* in, void* closure,
     pws->mParser->SetSinkCharset(preferred);
   }
 
-  result = pws->mScanner->Append(fromRawSegment, theNumRead);
+  result = pws->mScanner->Append(fromRawSegment, theNumRead, taint);
   if (NS_SUCCEEDED(result)) {
     *writeCount = count;
   }
 
   return result;
+}
+
+static nsresult ParserWriteFunc(nsIInputStream* in, void* closure,
+                                const char* fromRawSegment, uint32_t toOffset,
+                                uint32_t count, uint32_t* writeCount) {
+  return ParserWriteTaintedFunc(nullptr, closure, fromRawSegment, toOffset,
+                                count, EmptyTaint, writeCount);
 }
 
 nsresult nsParser::OnDataAvailable(nsIRequest* request,
@@ -985,7 +996,14 @@ nsresult nsParser::OnDataAvailable(nsIRequest* request,
     pws.mScanner = &mParserContext->mScanner;
     pws.mRequest = request;
 
-    rv = pIStream->ReadSegments(ParserWriteFunc, &pws, aLength, &totalRead);
+    // Foxhound: a stream can have taint.
+    if (nsCOMPtr<nsITaintawareInputStream> tainted =
+            do_QueryInterface(pIStream)) {
+      rv = tainted->TaintedReadSegments(ParserWriteTaintedFunc, &pws, aLength,
+                                        &totalRead);
+    } else {
+      rv = pIStream->ReadSegments(ParserWriteFunc, &pws, aLength, &totalRead);
+    }
     if (NS_FAILED(rv)) {
       return rv;
     }

@@ -510,6 +510,9 @@ XULContentSinkImpl::HandleXMLDeclaration(const char16_t* aVersion,
   return NS_OK;
 }
 
+// Foxhound: documents of XUL are those of the browser.
+void XULContentSinkImpl::SetTaint(const nsTArray<SafeStringTaint>* aTaint) {}
+
 NS_IMETHODIMP
 XULContentSinkImpl::ReportError(const char16_t* aErrorText,
                                 const char16_t* aSourceText,

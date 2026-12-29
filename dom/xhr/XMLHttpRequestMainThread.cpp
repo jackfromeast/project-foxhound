@@ -149,6 +149,8 @@ constexpr nsLiteralString kLiteralString_DOMContentLoaded =
     u"DOMContentLoaded"_ns;
 constexpr nsLiteralCString kLiteralString_charset = "charset"_ns;
 constexpr nsLiteralCString kLiteralString_UTF_8 = "UTF-8"_ns;
+// Foxhound: the source of a text and of a document.
+constexpr char kTaintSource[] = "XMLHttpRequest.response";
 
 #define NS_PROGRESS_EVENT_INTERVAL 50
 #define MAX_SYNC_TIMEOUT_WHEN_UNLOADING 10000 /* 10 secs */
@@ -399,6 +401,7 @@ void XMLHttpRequestMainThread::SetAssociatedBrowsingContextID(uint64_t aId) {
 
 void XMLHttpRequestMainThread::ResetResponse() {
   mResponseXML = nullptr;
+  mDocumentSource.reset();
   mResponseBody.Truncate();
   TruncateResponseText();
   mResponseBlobImpl = nullptr;
@@ -736,24 +739,7 @@ void XMLHttpRequestMainThread::GetResponseText(DOMString& aResponseText,
     #endif
 
   // Foxhound: XMLHttpRequest.response source
-  nsTArray<nsString> args;
-
-  nsAutoString url;
-  if (mRequestURL) {
-    nsCString cUrl = mRequestURL->GetSpecOrDefault();
-    url = NS_ConvertUTF8toUTF16(cUrl);
-  }
-  args.AppendElement(url);
-
-  nsAutoCString requestHeaders;
-  mAuthorRequestHeaders.GetAll(requestHeaders);
-  args.AppendElement(NS_ConvertUTF8toUTF16(requestHeaders));
-
-  nsAutoCString responseHeaders;
-  GetAllResponseHeaders(responseHeaders, aRv);
-  args.AppendElement(NS_ConvertUTF8toUTF16(responseHeaders));
-
-  MarkTaintSource(aResponseText, "XMLHttpRequest.response", args);
+  MarkTaintSource(aResponseText, kTaintSource, TaintSourceArguments());
   if (MOZ_UNLIKELY(mReflectionScanner)) {
     ScanReflections(aResponseText);
   }
@@ -813,6 +799,36 @@ void XMLHttpRequestMainThread::GetResponseText(
   }
 
   mResponseText.CreateSnapshot(aSnapshot);
+}
+
+nsTArray<nsString> XMLHttpRequestMainThread::TaintSourceArguments() {
+  nsTArray<nsString> args;
+  args.AppendElement(NS_ConvertUTF8toUTF16(
+      mRequestURL ? mRequestURL->GetSpecOrDefault() : EmptyCString()));
+
+  nsAutoCString headers;
+  mAuthorRequestHeaders.GetAll(headers);
+  args.AppendElement(NS_ConvertUTF8toUTF16(headers));
+
+  GetResponseHeaders(headers);
+  args.AppendElement(NS_ConvertUTF8toUTF16(headers));
+  return args;
+}
+
+SafeStringTaint XMLHttpRequestMainThread::TaintForParser(
+    const StringTaint& aTaint, uint32_t aLength) {
+  if (!mDocumentSource) {
+    mDocumentSource.emplace();
+    // Nothing of the page runs now, and whose request it is decides whether it
+    // has a source.
+    AutoJSAPI jsapi;
+    if (jsapi.Init(GetRelevantGlobal()) && IsTaintSourceActive(kTaintSource)) {
+      MarkTaintSource(*mDocumentSource, kTaintSource, TaintSourceArguments());
+    }
+  }
+  SafeStringTaint taint(aTaint);
+  taint.overlay(0, aLength, *mDocumentSource);
+  return taint;
 }
 
 nsresult XMLHttpRequestMainThread::CreateResponseParsedJSON(JSContext* aCx) {
@@ -1391,6 +1407,11 @@ void XMLHttpRequestMainThread::GetAllResponseHeaders(
     nsACString& aResponseHeaders, ErrorResult& aRv) {
   NOT_CALLABLE_IN_SYNC_SEND_RV
 
+  GetResponseHeaders(aResponseHeaders);
+}
+
+void XMLHttpRequestMainThread::GetResponseHeaders(
+    nsACString& aResponseHeaders) {
   aResponseHeaders.Truncate();
 
   // If the state is UNSENT or OPENED,
@@ -1919,7 +1940,8 @@ nsresult XMLHttpRequestMainThread::HandleStreamInput(
     nsCOMPtr<nsIInputStream> copyStream;
     rv = NS_NewByteInputStream(getter_AddRefs(copyStream),
                                Span(fromRawSegment, count),
-                               NS_ASSIGNMENT_DEPEND, taint);
+                               NS_ASSIGNMENT_DEPEND,
+                               xmlHttpRequest->TaintForParser(taint, count));
 
     if (NS_SUCCEEDED(rv) && xmlHttpRequest->mXMLParserStreamListener) {
       NS_ASSERTION(copyStream, "NS_NewByteInputStream lied");

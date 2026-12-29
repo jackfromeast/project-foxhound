@@ -512,8 +512,14 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
   return MarkInputObject(cx, obj, std::move(mark));
 }
 
-// Whether |obj| has |id| as a name of its own.
+// Whether |obj| has |id| as a name of its own. Of an object of the DOM only the
+// names that an input wrote are known.
 static bool HasOwnName(JSContext* cx, JSObject* obj, PropertyKey id) {
+  if (obj->is<ProxyObject>() && !id.isSymbol()) {
+    const InputObjectMetadata* meta =
+        obj->zone()->inputObjectMetadata().lookup(obj);
+    return meta && (!meta->names || meta->names->find(InputNameText::of(id)));
+  }
   if (!obj->is<NativeObject>()) {
     return false;
   }
@@ -889,8 +895,10 @@ static const InputObjectMetadata* FindInputKeyMark(JSObject* obj) {
   if (MOZ_LIKELY(!InputObjectsEnabled()) || !obj) {
     return nullptr;
   }
+  // An object of the DOM has only the names of its last list there, and no flag.
   JSObject* unwrapped = UnwrapInputObjectSource(obj);
-  if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
+  if (!unwrapped || (!unwrapped->hasFlag(ObjectFlag::IsInputObject) &&
+                     !unwrapped->is<ProxyObject>())) {
     return nullptr;
   }
   const InputObjectMetadata* meta =
@@ -920,8 +928,9 @@ bool js::LookupInputNames(JSObject* obj,
 void InputNamesOfListing::find(JSObject* obj, bool ofOwnNames,
                                mozilla::Maybe<InputNamesOfListing>* out) {
   JSObject* source = UnwrapInputObjectSource(obj);
-  if (source && (ofOwnNames ? source->hasFlag(ObjectFlag::IsInputObject)
-                            : HasInputObjectOnProtoChain(source))) {
+  if (source && (source->is<ProxyObject>() ? !!FindInputKeyMark(source)
+                 : ofOwnNames ? source->hasFlag(ObjectFlag::IsInputObject)
+                              : HasInputObjectOnProtoChain(source))) {
     out->emplace(ofOwnNames);
   }
 }
@@ -1025,6 +1034,40 @@ bool JS::AddTaintOfInputName(JSContext* cx, HandleObject obj, HandleId id,
   }
   name.setString(text);
   return AddTaintOfName(cx, name, *taints);
+}
+
+void JS::ForgetInputNamesOfProxy(JSObject* proxy) {
+  if (MOZ_UNLIKELY(InputObjectsEnabled())) {
+    proxy->zone()->inputObjectMetadata().remove(proxy);
+  }
+}
+
+bool JS::NoteInputNameOfProxy(JSContext* cx, HandleObject proxy,
+                              HandleString name) {
+  MOZ_ASSERT(proxy->is<ProxyObject>());
+  JSLinearString* text = name->ensureLinear(cx);
+  if (!text) {
+    return false;
+  }
+  const uint32_t sources = CollectAttackerSourceMask(text->taint());
+  if (!InputObjectsEnabled() || sources == 0u) {
+    return true;
+  }
+  JS::Zone* zone = proxy->zone();
+  InputObjectMetadataMap& table = zone->inputObjectMetadata();
+  if (!table.lookup(proxy)) {
+    if (!HasRoomForMark(zone, sources, true)) {
+      zone->noteDroppedZoneMark();
+      return true;
+    }
+    if (!table.put(proxy, InputObjectMetadata())) {
+      ReportOutOfMemory(cx);
+      return false;
+    }
+  }
+  table.lookup(proxy)->addKey(zone, InputNameText::of(text), text->taint(),
+                              true);
+  return true;
 }
 
 uint32_t JS::TakeDroppedZoneMarkCount(JS::Zone* zone) {

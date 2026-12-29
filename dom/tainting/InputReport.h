@@ -210,6 +210,9 @@ struct ReflectionDrops {
 };
 void AddReflectionDrops(nsIGlobalObject* aGlobal, const ReflectionDrops& aDrops);
 
+// Counts values of localStorage whose inputs were forgotten.
+void AddStoredInputDrops(nsIGlobalObject* aGlobal, uint32_t aValues);
+
 // What a taint report carries of the document it is made in: the id that the
 // input reports of the document have too, and the next number of their count.
 struct TaintReportIds {

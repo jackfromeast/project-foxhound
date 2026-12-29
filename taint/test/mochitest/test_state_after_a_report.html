@@ -259,6 +259,28 @@
         channel.close();
       }
 
+      // The storage closes while the listener waits. The value has to be there after it.
+      async function checkClearedStorage() {
+        localStorage.setItem("state", "own");
+        await wait(100);
+        let count = 0;
+        const listener = () => {
+          if (!count++) {
+            const request = new XMLHttpRequest();
+            request.open("GET", "clear_storage.sjs", false);
+            request.send();
+          }
+        };
+        addEventListener("__taintreport", listener);
+        let error = "";
+        try { localStorage.setItem("state", input("text")); } catch (e) { error = e.name; }
+        removeEventListener("__taintreport", listener);
+        is(count, 1, "localStorage.setItem, the storage is cleared: told");
+        is(error, "", "it does not throw");
+        is(localStorage.getItem("state"), "text", "and keeps the value");
+        localStorage.clear();
+      }
+
       const only = new URLSearchParams(location.search);
       for (const sink of Object.keys(SINKS)) {
         if (only.has("sink") && only.get("sink") !== sink) {
@@ -269,6 +291,14 @@
             if (!only.has("act") || only.get("act") === act) {
               await check(sink, act);
             }
+          }
+        });
+      }
+
+      if (!only.has("sink") || only.get("sink") === "cleared") {
+        add_task(async function test_a_storage_that_is_cleared() {
+          for (let i = 0; i < 4; i++) {
+            await checkClearedStorage();
           }
         });
       }

@@ -157,6 +157,7 @@ struct Dropped {
   uint32_t mReflectionValues = 0;
   uint32_t mComparedInputsBudget = 0;
   uint32_t mSenders = 0;
+  uint32_t mStoredInputs = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -177,6 +178,7 @@ struct Dropped {
     mReflectionValues += aOther.mReflectionValues;
     mComparedInputsBudget += aOther.mComparedInputsBudget;
     mSenders += aOther.mSenders;
+    mStoredInputs += aOther.mStoredInputs;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -502,6 +504,7 @@ class InputReportBuffer final {
                           const nsString& aFrameSrc);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
   void AddReflectionDrops(const ReflectionDrops& aDrops);
+  void AddStoredInputDrops(uint32_t aValues);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
   void AddZoneDrops(uint32_t aMarks, uint32_t aFullNames);
@@ -921,6 +924,9 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                           aDropped.mComparedInputsBudget, JSPROP_ENUMERATE)) ||
       (aDropped.mSenders != 0 &&
        !JS_DefineProperty(aCx, obj, "senders", aDropped.mSenders,
+                          JSPROP_ENUMERATE)) ||
+      (aDropped.mStoredInputs != 0 &&
+       !JS_DefineProperty(aCx, obj, "stored_inputs", aDropped.mStoredInputs,
                           JSPROP_ENUMERATE)) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
@@ -1889,6 +1895,12 @@ void InputReportBuffer::AddReflectionDrops(const ReflectionDrops& aDrops) {
   QueueFlush();
 }
 
+void InputReportBuffer::AddStoredInputDrops(uint32_t aValues) {
+  mDropped.mStoredInputs += aValues;
+  mDroppedChanged = true;
+  QueueFlush();
+}
+
 void InputReportBuffer::QueueFlush() {
   if (mFlushQueued) {
     return;
@@ -2477,6 +2489,12 @@ void AddReflectionDrops(nsIGlobalObject* aGlobal,
                         const ReflectionDrops& aDrops) {
   if (aGlobal && !aDrops.IsEmpty() && InputReportsEnabled()) {
     aGlobal->EnsureInputReports().AddReflectionDrops(aDrops);
+  }
+}
+
+void AddStoredInputDrops(nsIGlobalObject* aGlobal, uint32_t aValues) {
+  if (aGlobal && aValues > 0 && InputReportsEnabled()) {
+    aGlobal->EnsureInputReports().AddStoredInputDrops(aValues);
   }
 }
 

@@ -13,8 +13,10 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/FetchBinding.h"
 #include "mozilla/dom/Headers.h"
+#include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/Promise.h"
 #include "mozilla/dom/ReadableStreamDefaultReader.h"
+#include "mozilla/dom/ReflectionData.h"
 #include "mozilla/dom/ResponseBinding.h"
 #include "mozilla/dom/URL.h"
 #include "mozilla/dom/WorkerPrivate.h"
@@ -465,9 +467,21 @@ SafeRefPtr<InternalResponse> Response::GetInternalResponse() const {
 Headers* Response::Headers_() {
   if (!mHeaders) {
     mHeaders = new Headers(mGlobal, mInternalResponse->Headers());
+    if (ReflectionData* data = GetReflectionData();
+        MOZ_UNLIKELY(data) && data->HasCandidates()) {
+      mHeaders->mScanner = MakeUnique<ReflectionScanner>(data);
+    }
   }
 
   return mHeaders;
+}
+
+ReflectionData* Response::GetReflectionData() const {
+  if (MOZ_LIKELY(!InputReflectionsEnabled()) ||
+      (Type() != ResponseType::Basic && Type() != ResponseType::Cors)) {
+    return nullptr;
+  }
+  return mInternalResponse->GetReflectionData();
 }
 
 }  // namespace mozilla::dom

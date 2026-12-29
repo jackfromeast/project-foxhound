@@ -264,7 +264,7 @@ void ReflectionScanner::Scan(Document* aDoc, Span<const char> aText,
 
 TaintFlow ReflectionScanner::FlowFor(Document* aDoc, uint32_t aCandidate,
                                      ReflectionWhere aWhere) {
-  uint32_t key = aCandidate * 8 + uint32_t(aWhere);
+  uint32_t key = aCandidate << 8 | uint8_t(aWhere);
   for (const auto& [flowKey, flow] : mFlows) {
     if (flowKey == key) {
       return flow;
@@ -321,6 +321,22 @@ void ReflectionScanner::TaintBytes(Document* aDoc, Span<const uint8_t> aBytes,
   if (!matches.IsEmpty()) {
     Overlay(aDoc, matches, 0, ReflectionWhere::ResponseBody, aTaint);
   }
+}
+
+// A page can read a header many times, which is one reflection.
+void ReflectionScanner::TaintHeader(Document* aDoc, nsACString& aValue) {
+  size_t index = mHeaders.IndexOf(aValue);
+  if (index == mHeaders.NoIndex) {
+    index = mHeaders.Length();
+    nsCString& value = *mHeaders.AppendElement(aValue);
+    nsTArray<ReflectionMatcher::Match> matches;
+    Scan(aDoc, Span<const char>(value), 0, ReflectionWhere::ResponseHeader,
+         &matches);
+    if (!matches.IsEmpty()) {
+      Overlay(aDoc, matches, 0, ReflectionWhere::ResponseHeader, value.Taint());
+    }
+  }
+  aValue = mHeaders[index];
 }
 
 bool ReflectionScanner::Overlay(

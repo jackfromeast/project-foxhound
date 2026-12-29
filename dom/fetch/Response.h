@@ -61,6 +61,10 @@ class Response final : public FetchBody<Response>, public nsWrapperCache {
     return mInternalResponse->Headers();
   }
 
+  // Foxhound: what tells of the inputs that the answer writes back. Null when
+  // the page may not look into it.
+  ReflectionData* GetReflectionData() const;
+
   void InitChannelInfo(nsIChannel* aChannel) {
     mInternalResponse->InitChannelInfo(aChannel);
   }

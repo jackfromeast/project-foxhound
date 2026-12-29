@@ -18,6 +18,7 @@ namespace dom {
 
 template <typename K, typename V>
 class Record;
+class ReflectionScanner;
 class ByteStringSequenceSequenceOrByteStringByteStringRecord;
 class OwningByteStringSequenceSequenceOrByteStringByteStringRecord;
 
@@ -40,13 +41,13 @@ class Headers final : public nsISupports, public nsWrapperCache {
   RefPtr<InternalHeaders> mInternalHeaders;
   // Foxhound: void for headers that belong to no request.
   const nsCString mRequestAddress;
+  // Foxhound: null when they are not those of an answer, or it has no inputs to
+  // be searched for.
+  UniquePtr<ReflectionScanner> mScanner;
 
  public:
   explicit Headers(nsISupports* aOwner, InternalHeaders* aInternalHeaders,
-                   const nsACString& aRequestAddress = VoidCString())
-      : mOwner(aOwner),
-        mInternalHeaders(aInternalHeaders),
-        mRequestAddress(aRequestAddress) {}
+                   const nsACString& aRequestAddress = VoidCString());
 
   explicit Headers(const Headers& aOther) = delete;
 
@@ -78,6 +79,9 @@ class Headers final : public nsISupports, public nsWrapperCache {
   void Get(const nsACString& aName, nsACString& aValue,
            ErrorResult& aRv) const {
     mInternalHeaders->Get(aName, aValue, aRv);
+    if (MOZ_UNLIKELY(mScanner) && !aValue.IsVoid()) {
+      Search(aValue);
+    }
   }
 
   void GetSetCookie(nsTArray<nsCString>& aValues) const {
@@ -107,9 +111,7 @@ class Headers final : public nsISupports, public nsWrapperCache {
   const nsString GetKeyAtIndex(unsigned aIndex) const {
     return mInternalHeaders->GetKeyAtIndex(aIndex);
   }
-  const nsString GetValueAtIndex(unsigned aIndex) const {
-    return mInternalHeaders->GetValueAtIndex(aIndex);
-  }
+  const nsString GetValueAtIndex(unsigned aIndex) const;
 
   // ChromeOnly
   HeadersGuardEnum Guard() const { return mInternalHeaders->Guard(); }
@@ -126,6 +128,7 @@ class Headers final : public nsISupports, public nsWrapperCache {
   virtual ~Headers();
 
   void ReportWritten(const nsACString& aName, const nsACString& aValue) const;
+  void Search(nsACString& aValue) const;
 
   InternalHeaders* GetInternalHeaders() const { return mInternalHeaders; }
 };

@@ -1503,11 +1503,7 @@ BodyInputs FetchBody<Derived>::GetBodyInputs() const {
         DerivedClass()->GetInternalResponse();
     inputs.mTaint = internal->BodyTaint();
     inputs.mIsOwnFromCache = internal->IsOwnFromCache();
-    if (MOZ_UNLIKELY(InputReflectionsEnabled()) &&
-        (DerivedClass()->Type() == ResponseType::Basic ||
-         DerivedClass()->Type() == ResponseType::Cors)) {
-      inputs.mReflectionData = internal->GetReflectionData();
-    }
+    inputs.mReflectionData = DerivedClass()->GetReflectionData();
   } else if constexpr (std::is_same_v<Derived, Request>) {
     SafeRefPtr<InternalRequest> internal = DerivedClass()->GetInternalRequest();
     inputs.mTaint = internal->BodyTaint();

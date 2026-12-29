@@ -33,6 +33,7 @@ enum class ReflectionWhere : uint8_t {
   Attribute,
   InlineScript,
   ResponseBody,
+  ResponseHeader,
 };
 
 // Static strings, so that records may keep the pointer.
@@ -52,6 +53,8 @@ inline const char* ReflectionWhereName(ReflectionWhere aWhere) {
       return "inline script";
     case ReflectionWhere::ResponseBody:
       return "response body";
+    case ReflectionWhere::ResponseHeader:
+      return "response header";
   }
   MOZ_CRASH("Unexpected ReflectionWhere");
 }

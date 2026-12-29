@@ -458,6 +458,14 @@ SafeStringTaint XMLHttpRequestMainThread::SearchResponse(
   return taint;
 }
 
+void XMLHttpRequestMainThread::SearchHeader(nsACString& aValue) {
+  if (MOZ_UNLIKELY(mReflectionScanner)) {
+    nsCOMPtr<nsPIDOMWindowInner> inner = GetOwnerWindow();
+    mReflectionScanner->TaintHeader(inner ? inner->GetExtantDoc() : nullptr,
+                                    aValue);
+  }
+}
+
 // Each read returns a string whose taint MarkTaintSource rebuilt, so the spans
 // found so far are overlaid again on every read.
 void XMLHttpRequestMainThread::ScanReflections(nsAString& aText) {
@@ -1434,11 +1442,11 @@ void XMLHttpRequestMainThread::GetAllResponseHeaders(
     nsACString& aResponseHeaders, ErrorResult& aRv) {
   NOT_CALLABLE_IN_SYNC_SEND_RV
 
-  GetResponseHeaders(aResponseHeaders);
+  GetResponseHeaders(aResponseHeaders, true);
 }
 
-void XMLHttpRequestMainThread::GetResponseHeaders(
-    nsACString& aResponseHeaders) {
+void XMLHttpRequestMainThread::GetResponseHeaders(nsACString& aResponseHeaders,
+                                                  bool aSearch) {
   aResponseHeaders.Truncate();
 
   // If the state is UNSENT or OPENED,
@@ -1456,7 +1464,7 @@ void XMLHttpRequestMainThread::GetResponseHeaders(
     RefPtr<nsHeaderVisitor> visitor =
         new nsHeaderVisitor(*this, WrapNotNull(httpChannel));
     if (NS_SUCCEEDED(httpChannel->VisitResponseHeaders(visitor))) {
-      aResponseHeaders = visitor->Headers();
+      aResponseHeaders = visitor->Headers(aSearch ? this : nullptr);
     }
     return;
   }
@@ -1560,6 +1568,8 @@ void XMLHttpRequestMainThread::GetResponseHeader(const nsACString& header,
     // Means no header
     _retval.SetIsVoid(true);
     aRv.SuppressException();
+  } else if (!aRv.Failed()) {
+    SearchHeader(_retval);
   }
 }
 
@@ -2253,16 +2263,22 @@ XMLHttpRequestMainThread::OnStartRequest(nsIRequest* request) {
   }
 
   mFlagParseBody = true;
-  if (mErrorLoad == ErrorType::eOK) {
-    ChangeState(XMLHttpRequest_Binding::HEADERS_RECEIVED);
-  }
 
-  ResetResponse();
-
+  // Foxhound: before the page hears of the headers and reads them.
   if (MOZ_UNLIKELY(InputReflectionsEnabled()) && !mForWorker &&
       mErrorLoad == ErrorType::eOK) {
     StartReflections(channel);
   }
+
+  if (mErrorLoad == ErrorType::eOK) {
+    ChangeState(XMLHttpRequest_Binding::HEADERS_RECEIVED);
+  }
+
+  // Foxhound: the body is searched for the same inputs. A page that opened the
+  // request again left none, or those of the new answer.
+  UniquePtr<ReflectionScanner> scanner = std::move(mReflectionScanner);
+  ResetResponse();
+  mReflectionScanner = std::move(scanner);
 
   if (!mOverrideMimeType.IsEmpty()) {
     channel->SetContentType(NS_ConvertUTF16toUTF8(mOverrideMimeType));

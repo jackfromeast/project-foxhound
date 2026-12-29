@@ -471,7 +471,7 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   SafeStringTaint TaintForParser(const StringTaint& aTaint, uint32_t aLength);
   nsTArray<nsString> TaintSourceArguments();
   // GetAllResponseHeaders, also while a synchronous request loads.
-  void GetResponseHeaders(nsACString& aResponseHeaders);
+  void GetResponseHeaders(nsACString& aResponseHeaders, bool aSearch = false);
 
   static nsresult StreamReaderFunc(nsITaintawareInputStream* in,
                                    void* closure,
@@ -605,9 +605,13 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
     NS_DECL_NSIHTTPHEADERVISITOR
     nsHeaderVisitor(const XMLHttpRequestMainThread& aXMLHttpRequest,
                     NotNull<nsIHttpChannel*> aHttpChannel);
-    const nsACString& Headers() {
+    // Foxhound: searches the values with aSearcher, if any.
+    const nsACString& Headers(XMLHttpRequestMainThread* aSearcher) {
       for (uint32_t i = 0; i < mHeaderList.Length(); i++) {
         HeaderEntry& header = mHeaderList.ElementAt(i);
+        if (aSearcher) {
+          aSearcher->SearchHeader(header.mValue);
+        }
 
         mHeaders.Append(header.mName);
         mHeaders.AppendLiteral(": ");
@@ -793,6 +797,7 @@ class XMLHttpRequestMainThread final : public XMLHttpRequest,
   void ScanReflections(nsAString& aText);
   void TaintResultArrayBuffer();
   SafeStringTaint SearchResponse(Span<const uint8_t> aBytes);
+  void SearchHeader(nsACString& aValue);
 
   bool ShouldBlockAuthPrompt();
 

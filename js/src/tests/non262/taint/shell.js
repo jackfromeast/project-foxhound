@@ -12,7 +12,10 @@ var STR_END = -1;
 // some operations of the browser change a text without its ranges. A build with
 // assertions takes only those that are in order.
 var misplacedTaints = function(chars, source = 'location.hash') {
-    const [{flow}] = String.tainted('x', source).taint;
+    // Only the shell can make them.
+    if (typeof setTaintRanges !== 'function') {
+        return [];
+    }
     const {length} = chars;
     const places = {
         'at the end': [[length, length + 3]],
@@ -31,7 +34,7 @@ var misplacedTaints = function(chars, source = 'location.hash') {
     }
     return Object.entries(places).map(([name, ranges]) => {
         const text = `${chars}#`.slice(0, -1);
-        text.taint = ranges.map(([begin, end]) => ({begin, end, flow}));
+        setTaintRanges(text, ranges, String.tainted('x', source));
         return [name, text];
     });
 }

@@ -55,6 +55,10 @@ The document that an `XMLHttpRequest` makes of its answer, of HTML or of XML, ha
 
 Firefox also parses each answer of XML whose request has no `responseType` of its own, so that a page can read `responseXML`. **Such an answer costs its marks even when the page reads only `responseText`**: 83 in place of 30 ms for 1 MB, 270 in place of 94 ms for 3 MB. It is a known limit. Without marks there, the flows out of `responseXML` would be lost. A request with `responseType = "text"` pays nothing.
 
+## Marks lie in their text
+
+A text of a page or of a document takes only ranges that are places in it: each has characters, begins behind the one before and ends within the text. `JSString::setTaint()` and `nsTSubstring::AssignTaint()` cut off everything else. A range that does not fit comes from an operation that changed a text and not its ranges, so its other marks are on wrong characters as well. A build with assertions stops there, and the stack names the operation. A page can write any range to `text.taint`, so the setter cuts them before, and nothing stops there. Tests make a text with other ranges by the testing function `setTaintRanges()`, which no page has.
+
 ## What a flow leaves out
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces. The joins inside of `replace` with a regular expression are such a loop.
@@ -116,6 +120,6 @@ Nearly every text of a page has no taint, so such a text costs one test and noth
 3. A stub of compiled code tests with `guardNotTaintedString`, and leaves a tainted text to the native that records the operation.
 4. The functions of `StringTaint` that every string runs through have the test in the header, so a string without taint makes no call.
 
-A script that writes `text.taint = [...]` changes the string itself, so each variable that holds this string sees the ranges. By rule 2 the result of a `replace` without a match, or of a `padStart` with nothing to fill, is the string that it was called on. A character of `split("")` or of a `for...of` loop is an atom, and a write to its `taint` does nothing. `String.tainted(text)` gives a string of its own.
+A script that writes `text.taint = [...]` changes the string itself, so each variable that holds this string sees the ranges. A range has only the part that is behind the one before it and within the text, in a build with assertions too. By rule 2 the result of a `replace` without a match, or of a `padStart` with nothing to fill, is the string that it was called on. A character of `split("")` or of a `for...of` loop is an atom, and a write to its `taint` does nothing. `String.tainted(text)` gives a string of its own.
 
 What stays: a `JSString` is one pointer larger, and each short-lived one that C++ makes is noted for the next minor collection, which frees its taint.

@@ -443,9 +443,11 @@ class Encoding final {
       return mozilla_encoding_decode_to_nscstring_without_bom_handling(
           this, &temp, out);
     }
+    const nsresult rv =
+        mozilla_encoding_decode_to_nscstring_without_bom_handling(this, bytes,
+                                                                  out);
     aOut.AssignTaint(aBytes.Taint());
-    return mozilla_encoding_decode_to_nscstring_without_bom_handling(
-        this, bytes, out);
+    return rv;
   }
 
   /**

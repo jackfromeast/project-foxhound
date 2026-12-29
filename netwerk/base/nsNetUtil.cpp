@@ -1820,8 +1820,6 @@ nsresult NS_ReadInputStreamToString(nsIInputStream* aInputStream,
   MOZ_ASSERT_IF(NS_FAILED(rv), dest == nullptr);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  aDest.AssignTaint(taint);
-
   if (!dest) {
     MOZ_ASSERT(*aWritten == 0);
     aDest.Truncate();
@@ -1829,6 +1827,7 @@ nsresult NS_ReadInputStreamToString(nsIInputStream* aInputStream,
   }
 
   aDest.Adopt(reinterpret_cast<char*>(dest), *aWritten);
+  aDest.AssignTaint(taint);
   return NS_OK;
 }
 

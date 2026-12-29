@@ -797,6 +797,17 @@ class StringTaint {
   // Creates a new taint range for a single character and appends it at offset
   void concat(const TaintFlow& other, uint32_t offset);
 
+  // Whether each range has characters, begins behind the one before and ends
+  // within a text of |length| characters.
+  bool fits(uint32_t length) const { return !ranges_ || rangesFit(length); }
+
+  // Cuts off whatever does not fit a text of |length| characters.
+  void fitTo(uint32_t length) {
+    if (!fits(length)) {
+      cutTo(length);
+    }
+  }
+
   // Re-sizes all taint ranges to convert from ASCII to base64
   StringTaint& toBase64();
   // Re-sizes all taint ranges to convert from base64 to ASCII
@@ -821,6 +832,8 @@ class StringTaint {
   void shiftRanges(uint32_t index, int amount);
   void insertRanges(uint32_t index, const StringTaint& taint);
   void concatRanges(const StringTaint& other, uint32_t offset);
+  bool rangesFit(uint32_t length) const;
+  void cutTo(uint32_t length);
   const TaintFlow* flowAt(uint32_t index) const;
 
   // Assign a new range vector and delete the old one.

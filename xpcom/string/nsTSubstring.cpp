@@ -998,13 +998,17 @@ void nsTSubstring<T>::SetLength(size_type aLength) {
 template <typename T>
 bool nsTSubstring<T>::SetLength(size_type aLength,
                                 const fallible_t& aFallible) {
-  size_type preserve = XPCOM_MIN(aLength, this->Length());
+  const size_type oldLength = this->Length();
+  size_type preserve = XPCOM_MIN(aLength, oldLength);
   auto r = StartBulkWriteImpl(aLength, preserve, true);
   if (r.isErr()) {
     return false;
   }
-  // Foxhound: resize the taint ranges
-  base_string_type::mTaint.subtaint(0, aLength);
+  // Foxhound: a text that grows keeps its ranges as they are. A copy of them
+  // would take the square of the time where a text grows piece by piece.
+  if (aLength < oldLength) {
+    this->mTaint.clearAfter(aLength);
+  }
 
   FinishBulkWriteImpl(aLength);
 
@@ -1855,6 +1859,32 @@ void nsTSubstring<T>::CompressWhitespace(bool aTrimLeading,
 
   const ASCIIMaskArray& mask = mozilla::ASCIIMask::MaskWhitespace();
 
+  // Foxhound: what stays keeps its taint, and a run of whitespace has that of
+  // its first character.
+  SafeStringTaint taint;
+  if (this->isTainted()) {
+    auto range = this->mTaint.begin();
+    uint32_t length = 0;
+    bool isSkipping = aTrimLeading;
+    for (uint32_t i = 0; i < this->mLength; ++i) {
+      const bool isSpace = mozilla::ASCIIMask::IsMasked(mask, this->mData[i]);
+      if (isSpace && isSkipping) {
+        continue;
+      }
+      isSkipping = isSpace;
+      while (range != this->mTaint.end() && range->end() <= i) {
+        ++range;
+      }
+      if (range == this->mTaint.end()) {
+        break;
+      }
+      if (range->begin() <= i) {
+        taint.concat(range->flow(), length);
+      }
+      ++length;
+    }
+  }
+
   char_type* to = this->mData;
   char_type* from = this->mData;
   char_type* end = this->mData + this->mLength;
@@ -1883,6 +1913,9 @@ void nsTSubstring<T>::CompressWhitespace(bool aTrimLeading,
 
   *to = char_type(0);  // add the null
   this->mLength = to - this->mData;
+  if (this->isTainted()) {
+    this->mTaint = taint.safeSubTaint(0, this->mLength);
+  }
 }
 
 template class nsTSubstring<char>;

@@ -325,8 +325,7 @@ construct_taint_flow(JSContext* cx, HandleValue nodes, TaintNode** flow)
     *flow = nullptr;
   };
 
-  MOZ_ASSERT(length <= 0x7fffffff);
-  for (int32_t i = length - 1; i >= 0; --i) {
+  for (uint32_t i = length; i-- > 0;) {
     if (!JS_GetElement(cx, flow_object, i, &v)) {
       dropFlow();
       return false;
@@ -364,9 +363,10 @@ construct_taint_flow(JSContext* cx, HandleValue nodes, TaintNode** flow)
 }
 
 // Reads the ranges of an array, as the getter gives them. *valid is false for
-// any other value.
+// any other value. A page can ask for any places, so a range has only the part
+// that is behind the one before it and within a text of |textLength| characters.
 static bool
-read_taint_ranges(JSContext* cx, HandleValue ranges, SafeStringTaint& taint, bool* valid)
+read_taint_ranges(JSContext* cx, HandleValue ranges, uint32_t textLength, SafeStringTaint& taint, bool* valid)
 {
   if (!JS::IsArrayObject(cx, ranges, valid))
     return false;
@@ -379,6 +379,7 @@ read_taint_ranges(JSContext* cx, HandleValue ranges, SafeStringTaint& taint, boo
     return false;
 
   RootedValue v(cx);
+  uint32_t last = 0;
   for (uint32_t i = 0; i < length; ++i) {
     if (!JS_GetElement(cx, array, i, &v))
       return false;
@@ -403,15 +404,21 @@ read_taint_ranges(JSContext* cx, HandleValue ranges, SafeStringTaint& taint, boo
     if (!JS_GetProperty(cx, range, "flow", &v))
       return false;
 
-    TaintNode* flow = nullptr;
-    if (!construct_taint_flow(cx, v, &flow))
+    TaintNode* head = nullptr;
+    if (!construct_taint_flow(cx, v, &head))
       return false;
-    if (!flow) {
+    if (!head) {
       *valid = false;
       return true;
     }
+    TaintFlow flow(head);
 
-    taint.append(TaintRange(begin, end, TaintFlow(flow)));
+    begin = std::max(begin, last);
+    end = std::min(end, textLength);
+    if (begin < end) {
+      taint.append(TaintRange(begin, end, std::move(flow)));
+      last = end;
+    }
   }
 
   return true;
@@ -430,10 +437,10 @@ str_taint_setter(JSContext* cx, unsigned argc, Value* vp)
 
   SafeStringTaint taint;
   bool valid;
-  if (!read_taint_ranges(cx, args.get(0), taint, &valid))
+  if (!read_taint_ranges(cx, args.get(0), str->length(), taint, &valid))
     return false;
   if (valid)
-    str->setTaint(cx, taint);
+    str->setTaint(cx, std::move(taint));
 
   args.rval().setUndefined();
   return true;
@@ -1529,7 +1536,7 @@ static JSLinearString* ToLowerCase(JSContext* cx, JSLinearString* str) {
           });
     }
     taint.extend(TaintOperationFromContext(cx, "toLowerCase", rootedStr));
-    res->setTaint(taint);
+    res->setTaint(std::move(taint));
   }
   return res.get();
 }
@@ -2010,7 +2017,7 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
     // Foxhound: return the copy allocated above instead, as setting the taint
     // on the input would record the operation on it.
     if (i == length) {
-      unchangedResult->setTaint(cx, taint);
+      unchangedResult->setTaint(cx, std::move(taint));
       return unchangedResult.get();
     }
 
@@ -2077,7 +2084,7 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
                        : 1;
           });
     }
-    res->setTaint(cx, taint);
+    res->setTaint(cx, std::move(taint));
   }
 
   return res;

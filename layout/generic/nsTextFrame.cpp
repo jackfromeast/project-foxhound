@@ -11601,6 +11601,34 @@ OverflowAreas nsTextFrame::RecomputeOverflow(nsIFrame* aBlockFrame,
   return result;
 }
 
+// Foxhound: the taint of a text that TransformString() made of one with |aTaint|.
+// All that a character became has the taint of that character.
+static SafeStringTaint TaintOfTransformed(
+    const StringTaint& aTaint, const nsTArray<bool>& aCharsToMergeArray,
+    const nsTArray<bool>& aDeletedCharsArray) {
+  SafeStringTaint taint;
+  uint32_t next = 0;
+  for (uint32_t i = 0; i < aCharsToMergeArray.Length(); ++i) {
+    if (!aCharsToMergeArray[i]) {
+      while (next < aDeletedCharsArray.Length() && aDeletedCharsArray[next]) {
+        ++next;
+      }
+      ++next;
+    }
+    if (next > 0) {
+      taint.concat(aTaint.atRef(next - 1), i);
+    }
+  }
+  return taint;
+}
+
+// Foxhound: appends one character with its taint.
+static void AppendCharOf(const CharacterDataBuffer& aBuffer, uint32_t aOffset,
+                         nsAString& aOut) {
+  aOut.Append(aBuffer.CharAt(aOffset));
+  aOut.Taint().concat(aBuffer.Taint().atRef(aOffset), aOut.Length() - 1);
+}
+
 static void TransformChars(nsTextFrame* aFrame, const nsStyleText* aStyle,
                            const gfxTextRun* aTextRun, uint32_t aSkippedOffset,
                            const CharacterDataBuffer& aBuffer,
@@ -11631,8 +11659,9 @@ static void TransformChars(nsTextFrame* aFrame, const nsStyleText* aStyle,
     out[i] = ch;
   }
 
-  // Foxhound: copy taint
-  aOut.AssignTaint(aBuffer.Taint());
+  // Foxhound: the taint of this part of the buffer.
+  const SafeStringTaint taint =
+      aBuffer.Taint().safeSubTaint(aBufferOffset, aBufferOffset + aBufferLen);
 
   if (!aStyle->mTextTransform.IsNone() || needsToMaskPassword ||
       aStyle->mWebkitTextSecurity != StyleTextSecurity::None) {
@@ -11653,19 +11682,18 @@ static void TransformChars(nsTextFrame* aFrame, const nsStyleText* aStyle,
           nullptr, charsToMergeArray, deletedCharsArray, transformedTextRun,
           aSkippedOffset);
 
-      // Foxhound: in almost all cases, the transformation will be trivial,
-      // mapping one character to another. In that case we can simply copy the
-      // taint information.
-      if (convertedString.Length() == fragString.Length())
-        convertedString.AssignTaint(fragString.Taint());
-      else if (fragString.isTainted())
-        puts("Warning: Loosing taint in TransformChars (nsTextFrame.cpp)");
-
+      if (taint.hasTaint()) {
+        convertedString.AssignTaint(
+            TaintOfTransformed(taint, charsToMergeArray, deletedCharsArray));
+      }
       aOut.Append(convertedString);
     } else {
       // Should not happen (see assertion above), but as a fallback...
+      fragString.AssignTaint(taint);
       aOut.Append(fragString);
     }
+  } else {
+    aOut.Taint().concat(taint, aOut.Length() - aBufferLen);
   }
 }
 
@@ -11827,7 +11855,8 @@ bool nsTextFrame::AppendRenderedText(AppendRenderedTextState& aState,
               AssertedCast<uint32_t>(iter.GetOriginalOffset() + i));
           if (ch == CH_SHY) {
             // We should preserve soft hyphens. They can't be transformed.
-            aResult.mString.Append(ch);
+            AppendCharOf(aState.mCharacterDataBuffer,
+                         iter.GetOriginalOffset() + i, aResult.mString);
           }
         }
       } else {
@@ -11842,7 +11871,8 @@ bool nsTextFrame::AppendRenderedText(AppendRenderedTextState& aState,
   if (trimmedSignificantNewline && GetContentEnd() <= endOffset) {
     // A significant newline was trimmed off (we must be
     // white-space:pre-line). Put it back.
-    aResult.mString.Append('\n');
+    AppendCharOf(aState.mCharacterDataBuffer, GetContentEnd() - 1,
+                 aResult.mString);
   }
   aState.mOffsetInRenderedString = nextOffsetInRenderedString;
 

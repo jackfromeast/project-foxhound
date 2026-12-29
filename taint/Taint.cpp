@@ -997,6 +997,31 @@ void StringTaint::concatRanges(const StringTaint& other, uint32_t offset) {
   }
 }
 
+bool StringTaint::rangesFit(uint32_t length) const {
+  uint32_t last = 0;
+  for (const auto& range : *ranges_) {
+    if (range.begin() < last || range.end() <= range.begin()) {
+      return false;
+    }
+    last = range.end();
+  }
+  return last <= length;
+}
+
+void StringTaint::cutTo(uint32_t length) {
+  StringTaint fitting;
+  uint32_t last = 0;
+  for (const auto& range : *ranges_) {
+    const uint32_t begin = std::max(range.begin(), last);
+    const uint32_t end = std::min(range.end(), length);
+    if (begin < end) {
+      fitting.append(TaintRange(begin, end, range.flow()));
+      last = end;
+    }
+  }
+  assign(fitting.ranges_);
+}
+
 void StringTaint::concat(const TaintFlow& flow, uint32_t offset) {
   TaintRange range(offset, offset + 1, flow);
   append(range);
@@ -1196,9 +1221,9 @@ bool ParseStringTaintForE2E(const std::string& input, StringTaint& taint) {
     op.setSource();
     TaintRange range = TaintRange(begin, end, TaintFlow(op));
 
-    if (range.begin() < lastEnd) {
+    if (begin < lastEnd || end <= begin) {
 #if (DEBUG_E2E_TAINTING)
-      std::cout << "Error: Invalid range, doesn't start after previous region"
+      std::cout << "Error: Invalid range, empty or not behind the previous one"
                 << std::endl;
 #endif
       return false;
@@ -1217,7 +1242,10 @@ bool ParseStringTaintForE2E(const std::string& input, StringTaint& taint) {
 
 StringTaint ParseStringTaintForE2E(const std::string& input) {
   StringTaint taint;
-  return ParseStringTaintForE2E(input, taint) ? taint : EmptyTaint;
+  if (!ParseStringTaintForE2E(input, taint)) {
+    taint.clear();
+  }
+  return taint;
 }
 
 std::string SerializeStringTaintForE2E(const StringTaint& taint,

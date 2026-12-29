@@ -282,8 +282,6 @@ nsresult CharacterData::SetTextInternal(
 
     bool bidi = mBuffer.IsBidi();
 
-    mBuffer.Taint().replace(aOffset, endOffset, aLength, aTaint);
-
     // Allocate new buffer
     const uint32_t newLength = textLength - aCount + aLength;
     // Use nsString and not nsAutoString so that we get a nsStringBuffer which
@@ -296,6 +294,7 @@ nsresult CharacterData::SetTextInternal(
       mBuffer.AppendTo(to, 0, aOffset);
     }
     if (aLength) {
+      to.AppendTaint(aTaint);
       to.Append(aBuffer, aLength);
       if (!bidi) {
         bidi = HasRTLChars(Span(aBuffer, aLength));

@@ -92,6 +92,7 @@
 #include "nsSandboxFlags.h"
 #include "nsScreen.h"
 #include "nsScriptError.h"
+#include "nsTaintingUtils.h"
 #include "nsThreadUtils.h"
 #include "xpcprivate.h"
 
@@ -3003,6 +3004,10 @@ void BrowsingContext::PostMessageMoz(JSContext* aCx,
     clonePolicy.allowSharedMemoryObjects();
   }
 
+  // Foxhound: window.postMessage sink
+  PostMessageSink sink(aCx, "window.postMessage", aMessage, aTargetOrigin);
+  sink.AddTo(clonePolicy);
+
   // We will see if the message is required to be in the same process or it can
   // be in the different process after Write().
   auto message = MakeRefPtr<ipc::StructuredCloneData>(
@@ -3035,6 +3040,9 @@ void BrowsingContext::PostMessageMoz(JSContext* aCx,
     cc->SendWindowPostMessage(this, message, data);
   } else if (ContentParent* cp = Canonical()->GetContentParent()) {
     (void)cp->SendWindowPostMessage(this, message, data);
+  }
+  if (message) {
+    sink.Report();
   }
 }
 

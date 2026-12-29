@@ -5143,9 +5143,32 @@ static bool IsTaintSourceContainer(JSObject* obj) {
 // so that a flow keeps a hop such as a message however deep its string sits.
 // The strings share one source node. Each object is visited once, at most
 // kMaxTaintSourceValues values are visited, and nothing in the walk can GC.
+//
+// When |value| is a string, it becomes a copy with the mark. The string itself
+// can be one of the page: an event that a script made has the script's, and the
+// nursery makes one string of two equal ones that have no taint. Nothing
+// between the copy and its mark can GC.
 JS_PUBLIC_API void JS_MarkTaintSource(JSContext* cx,
                                       JS::MutableHandleValue value,
                                       const TaintOperation& op) {
+  if (value.isString()) {
+    JS::RootedString text(cx, value.toString());
+    if (text->empty()) {
+      return;
+    }
+    // A copy points to the characters of the string, which has to be of its
+    // zone.
+    JSString* copy = cx->compartment()->wrap(cx, &text)
+                         ? NewDependentString(cx, text, 0, text->length())
+                         : nullptr;
+    if (!copy) {
+      cx->recoverFromOutOfMemory();
+      return;
+    }
+    copy->taint().overlay(0, copy->length(), op);
+    value.setString(copy);
+    return;
+  }
   TaintFlow source(op);
   uint32_t attackerMask =
       InputObjectsEnabled() && op.isSource() ? AttackerSourceBit(op.name()) : 0;
@@ -5581,6 +5604,85 @@ static bool HoldsCanary(JSContext* cx, JS::HandleString str) {
                    mozilla::Span(linear->twoByteChars(nogc), linear->length()));
 }
 
+JS::TaintSinkTexts::TaintSinkTexts(JSContext* cx, const char* sink,
+                                   HandleString arg, bool isText)
+    : cx_(cx), sink_(sink), arg_(cx, arg), isText_(isText), longest_(cx) {}
+
+bool JS::TaintSinkTexts::add(HandleString text) {
+  // Texts that only hold a canary token are the set without a source.
+  const uint32_t sources =
+      text->isTainted() ? CollectAttackerSourceMask(text->taint()) : 0;
+  if (sources == 0 && !(isText_ && text->isTainted()) &&
+      (!GetTaintCanaryFallback() || text->length() < kTaintCanaryLength ||
+       !HoldsCanary(cx_, text))) {
+    return false;
+  }
+  for (size_t i = 0; i < count_; i++) {
+    if (sets_[i].sources == sources) {
+      sets_[i].more++;
+      if (text->length() > longest_[i].toString()->length()) {
+        longest_[i].setString(text);
+      }
+      return true;
+    }
+  }
+  if (count_ == kMaxSets) {
+    withOtherSources_++;
+    return true;
+  }
+  longest_[count_].setString(text);
+  sets_[count_++] = {sources, 0};
+  return true;
+}
+
+const TaintFlow& JS::TaintSinkTexts::withStep(const TaintFlow& flow) {
+  if (!(flow == lastFlow_)) {
+    if (!step_) {
+      step_.emplace(TaintOperationFromContext(cx_, sink_, arg_));
+    }
+    lastFlow_ = flow;
+    lastWithStep_ = TaintFlow::extend(flow, *step_);
+  }
+  return lastWithStep_;
+}
+
+void JS::TaintSinkTexts::report() {
+  if (count_ == 0) {
+    JS_NoteSinkCoverage(cx_, sink_, false, false);
+  }
+  RootedString text(cx_);
+  RootedValue argument(cx_);
+  for (size_t i = 0; i < count_; i++) {
+    JS::RootedValueArray<2> args(cx_);
+    args[0].setString(arg_);
+    const bool isAll = sets_[i].more == 0 && withOtherSources_ == 0;
+    if (!isAll) {
+      char more[128];
+      SprintfLiteral(more, "%zu more with the same sources", sets_[i].more);
+      if (withOtherSources_ != 0) {
+        const size_t length = strlen(more);
+        SprintfBuf(more + length, sizeof(more) - length,
+                   ", %zu more with other sources", withOtherSources_);
+      }
+      JSString* string = JS_NewStringCopyZ(cx_, more);
+      if (!string) {
+        JS_ClearPendingException(cx_);
+        return;
+      }
+      args[1].setString(string);
+    }
+    JSObject* list = NewArrayObject(
+        cx_, HandleValueArray::subarray(args, 0, isAll ? 1 : 2));
+    if (!list) {
+      JS_ClearPendingException(cx_);
+      return;
+    }
+    argument.setObject(*list);
+    text = longest_[i].toString();
+    JS_ReportTaintSink(cx_, text, sink_, argument);
+  }
+}
+
 // Foxhound: A recorder of a worker cannot listen to the events of the worker.
 // It finds this function by the name of its script and stops at its end, where
 // |winfo| is the detail of a report (external/foxhound/patch-coverage.py in
@@ -5615,9 +5717,12 @@ static bool ShowReportToDebugger(JSContext* cx, JS::HandleValue detail) {
 // report would go on without an end.
 static constexpr uint32_t kMaxNestedTaintReports = 2;
 
-JS_PUBLIC_API bool
-JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
-{
+// Foxhound: with |withStep|, gives a copy of |str| whose flows have the step of
+// the sink, or |str| itself when it has no taint or the sink sends no report.
+static bool ReportTaintSink(JSContext* cx, JS::HandleString str,
+                            const char* sink, JS::HandleValue arg,
+                            JS::MutableHandleString withStep) {
+  withStep.set(str);
   MOZ_ASSERT(!cx->isExceptionPending());
   if (!sink || !str) {
     return false;
@@ -5715,13 +5820,21 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
     return dropReport();
   }
 
-  // Extend the taint flow to include the sink function. A tainted page
-  // string keeps the step, as eval and Function compile it afterwards.
+  // Extend the taint flow to include the sink function. The step goes to
+  // copies, since it would stay in the page's string and come again each time
+  // that the page uses it.
   if (tainted) {
-    str->taint().extend(sinkOperation);
+    JSString* copy = NewDependentString(cx, str, 0, str->length());
+    if (!copy) {
+      return dropReport();
+    }
+    copy->taint().extend(sinkOperation);
+    withStep.set(copy);
   }
   if (reportStr != str) {
     reportStr->taint().extend(sinkOperation);
+  } else {
+    reportStr = withStep;
   }
   if (tooDeep) {
     return false;
@@ -5759,6 +5872,21 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 #endif
 
   return detail.isObject();
+}
+
+JS_PUBLIC_API bool
+JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::HandleValue arg)
+{
+  RootedString withStep(cx);
+  return ReportTaintSink(cx, str, sink, arg, &withStep);
+}
+
+JS_PUBLIC_API JSString* JS_ReportTaintSinkOfCode(JSContext* cx,
+                                                 JS::HandleString code,
+                                                 const char* sink) {
+  RootedString withStep(cx);
+  ReportTaintSink(cx, code, sink, JS::NullHandleValue, &withStep);
+  return withStep;
 }
 
 bool JS::IsWasmModuleObject(HandleObject obj) {

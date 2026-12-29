@@ -150,22 +150,11 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
   // while the source is off, leaves the marking to the next read.
   if (!mDataTaintMarked && IsTaintSourceActive("MessageEvent") &&
       !IsBetweenPageAndWorker(*this)) {
-    JS::Rooted<JS::Value> data(aCx, mData);
-    // The text of an event that a script made is still in the hands of that
-    // script, where it is no message. The event gets a copy to mark.
-    if (!IsTrusted() && data.isString()) {
-      JS::Rooted<JSString*> text(aCx, data.toString());
-      JSString* copy =
-          JS_NewDependentString(aCx, text, 0, JS_GetStringLength(text));
-      if (!copy) {
-        aRv.NoteJSContextException(aCx);
-        return;
-      }
-      data.setString(copy);
-      mData = data;
-    }
     mDataTaintMarked = true;
+    // A text comes back as a copy that has the mark.
+    JS::Rooted<JS::Value> data(aCx, mData);
     MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+    mData = data;
   }
 
   aData.set(mData);

@@ -99,6 +99,8 @@ class WorkerGlobalScope;
 class WorkerParentRef;
 class WorkerRef;
 class WorkerRunnable;
+class WorkerTaintReport;
+class WorkerTaintReports;
 class WorkerDebuggeeRunnable;
 class WorkerThread;
 class WorkerThreadRunnable;
@@ -1071,6 +1073,17 @@ class WorkerPrivate final
 
   void SetRemoteWorkerController(RemoteWorkerChild* aController);
 
+  // Foxhound: tells the window of this dedicated worker of a flow, on the main
+  // thread. It comes before what the worker posts afterwards, and not while the
+  // window is suspended.
+  void TellWindow(already_AddRefed<nsIRunnable> aRunnable);
+
+  // Foxhound: what this worker tells its windows of its flows.
+  WorkerTaintReports& TaintReports();
+
+  // Foxhound: tells each window that holds this shared worker of a flow.
+  void TellWindowsOfSharedWorker(const WorkerTaintReport& aReport);
+
   RefPtr<GenericPromise> SetServiceWorkerSkipWaitingFlag();
 
   // We can assume that an nsPIDOMWindow will be available for Freeze, Thaw
@@ -1605,6 +1618,8 @@ class WorkerPrivate final
     nsCOMPtr<nsITimer> mIdleGCTimer;
 
     RefPtr<MemoryReporter> mMemoryReporter;
+
+    UniquePtr<WorkerTaintReports> mTaintReports;
 
     // While running a nested event loop, whether a sync loop or a debugger
     // event loop we want to keep track of which global is running it, if any,

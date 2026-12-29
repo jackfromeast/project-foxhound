@@ -1,0 +1,9 @@
+<!DOCTYPE HTML>
+<meta charset="utf-8">
+<script>
+  // Tells the sender which steps the text of its message has.
+  onmessage = ({data, source}) => {
+    const text = data.text ?? data;
+    source.postMessage({steps: text.taint[0].flow.map(step => step.operation)}, "*");
+  };
+</script>

@@ -376,7 +376,10 @@ var FoxhoundCollector = class FoxhoundCollector {
     if (!this._covActive || this._covDisposed || !this._covTaintReports) return;
     try {
       const detail = Components.utils.waiveXrays(ev.detail);
-      if (!detail || this._covIsRepeatedReport('taint', detail.doc, detail.seq)) return;
+      // In a crawl the recorder of a worker tells of its flows, which the window
+      // hears of too.
+      if (!detail || (detail.worker && !this._covSink)) return;
+      if (this._covIsRepeatedReport('taint', detail.doc, detail.seq)) return;
       // Read first: a call that takes the tainted string as an argument adds
       // a function step to its flow.
       const taint = detail.str.taint;
@@ -386,7 +389,8 @@ var FoxhoundCollector = class FoxhoundCollector {
         engine: 'spidermonkey',
         time: Date.now(),
         sink: String(detail.sink),
-        frameUrl: String(detail.loc),
+        frameUrl: String(detail.worker || detail.loc),
+        worker: Boolean(detail.worker),
         value: this._covClip(detail.str),
         valueLength: String(detail.str).length,
         ranges: this._covDescribeTaint(taint, detail.str),

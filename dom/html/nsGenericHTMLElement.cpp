@@ -2130,6 +2130,12 @@ void nsGenericHTMLFormElement::UnbindFromTree(UnbindContext& aContext) {
 
 nsresult nsGenericHTMLFormElement::CheckTaintSinkSetAttr(int32_t aNamespaceID, nsAtom* aName,
                                                          const nsAString& aValue) {
+  // Foxhound: button.formAction sink, also of an input. It takes the place of
+  // the action of the form.
+  if (aNamespaceID == kNameSpaceID_None && aName == nsGkAtoms::formaction &&
+      IsAnyOfHTMLElements(nsGkAtoms::button, nsGkAtoms::input)) {
+    ReportTaintSink(aValue, "button.formAction", this);
+  }
   return nsGenericHTMLElement::CheckTaintSinkSetAttr(aNamespaceID, aName, aValue);
 }
 

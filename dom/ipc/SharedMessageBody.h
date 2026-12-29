@@ -8,6 +8,8 @@
 #include "mozilla/Maybe.h"
 #include "mozilla/dom/ipc/StructuredCloneData.h"
 
+class PostMessageSink;
+
 namespace mozilla {
 
 namespace ipc {
@@ -39,7 +41,8 @@ class SharedMessageBody final {
 
   void Write(JSContext* aCx, JS::Handle<JS::Value> aValue,
              JS::Handle<JS::Value> aTransfers, nsID& aPortID,
-             RefMessageBodyService* aRefMessageBodyService, ErrorResult& aRv);
+             RefMessageBodyService* aRefMessageBodyService,
+             PostMessageSink& aSink, ErrorResult& aRv);
 
   bool TakeTransferredPortsAsSequence(
       Sequence<OwningNonNull<mozilla::dom::MessagePort>>& aPorts);

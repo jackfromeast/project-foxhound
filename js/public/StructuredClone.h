@@ -84,6 +84,8 @@ struct JSStructuredCloneWriter;
 
 namespace JS {
 
+class JS_PUBLIC_API TaintSinkTexts;
+
 /**
  * Indicates the "scope of validity" of serialized data.
  *
@@ -223,6 +225,9 @@ enum TransferableOwnership {
 class CloneDataPolicy {
   bool allowIntraClusterClonableSharedObjects_;
   bool allowSharedMemoryObjects_;
+  // Foxhound: told of each text that is written, for a sink that sends the
+  // clone.
+  TaintSinkTexts* taintSinkTexts_ = nullptr;
 
  public:
   // The default is to deny all policy-controlled aspects.
@@ -248,6 +253,9 @@ class CloneDataPolicy {
   bool areSharedMemoryObjectsAllowed() const {
     return allowSharedMemoryObjects_;
   }
+
+  void setTaintSinkTexts(TaintSinkTexts* texts) { taintSinkTexts_ = texts; }
+  TaintSinkTexts* taintSinkTexts() const { return taintSinkTexts_; }
 };
 
 } /* namespace JS */

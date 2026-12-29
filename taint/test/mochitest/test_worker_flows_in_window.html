@@ -1,0 +1,187 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a window hears of the flows in its workers</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A flow into a sink of a worker has a report in the worker, and one in its
+      // window, or in each window that holds a shared worker.
+
+      SimpleTest.requestFlakyTimeout("a report that must not come has no event to wait for");
+
+      const addressOf = code => URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
+      const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+      const messageOf = target => new Promise(resolve => { target.onmessage = ({data}) => resolve(data); });
+
+      // The reports that a window hears.
+      function hear(win) {
+        const reports = [];
+        win.addEventListener("__taintreport", event => {
+          const {detail} = event;
+          reports.push({
+            event: [event instanceof win.CustomEvent, event.bubbles, event.cancelable, event.isTrusted,
+                    event.target === win, Object.getPrototypeOf(detail)].join(),
+            detail,
+            steps: stepsOf(detail.str),
+          });
+        }, true);
+        return reports;
+      }
+
+      // Without the calls, since this function is one more in each place that asks.
+      const stepsOf = text => text.taint.map(({begin, end, flow}) =>
+        [begin, end, ...flow.map(({operation}) => operation).filter(operation => operation !== "function")].join()).join(" ");
+
+      // Tells the worker's own report before the answer.
+      const WRITER = `
+        const stepsOf = ${stepsOf};
+        let own = "";
+        addEventListener("__taintreport", ({detail}) => { own = stepsOf(detail.str); });
+        function writer(text) { eval("/*" + text + "*/"); }
+        const write = text => { writer(text); return own; };`;
+      const ANSWER = `${WRITER} onmessage = ({data}) => postMessage(write(data));`;
+
+      const WORKERS = {
+        dedicated: () => new Worker(addressOf(ANSWER)),
+        module: () => new Worker(addressOf(ANSWER), {type: "module"}),
+        nested: () => new Worker(addressOf(`
+          const inner = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(ANSWER)}])));
+          inner.onmessage = ({data}) => postMessage(data);
+          onmessage = ({data}) => inner.postMessage(data);`)),
+      };
+
+      add_task(async function test_the_window_of_a_worker() {
+        const reports = hear(window);
+        for (const enabled of [true, false]) {
+          await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", enabled]]});
+          for (const [name, start] of Object.entries(WORKERS)) {
+            reports.length = 0;
+            const worker = start();
+            const answer = messageOf(worker);
+            worker.postMessage(String.tainted("fxworker", "location.search"));
+            const inWorker = await answer;
+            is(reports.length, 1, `${name}: one report, and it comes before the answer of the worker`);
+            const [{event, detail, steps} = {}] = reports;
+            is(event, "true,true,false,false,true,", `${name}: the flags of the event, and no prototype`);
+            const hasIds = Boolean(detail?.doc);
+            is(Object.keys(detail ?? {}).join(),
+               `subframe,loc,parentloc,referrer,str,sink,stack,timestamp${hasIds ? ",doc,seq" : ""},worker`,
+               `${name}: the fields`);
+            is([detail?.str, detail?.sink, detail?.subframe].join(), "/*fxworker*/,eval,false", `${name}: the flow`);
+            is(steps, inWorker, `${name}: the marks and their steps are those in the worker`);
+            is(detail?.loc, location.href, `${name}: loc is the address of the window`);
+            ok(detail?.worker?.startsWith("blob:"), `${name}: worker is the address of the worker`);
+            ok(typeof detail?.stack === "string" && detail.stack.startsWith("writer@"),
+               `${name}: the stack as text begins at the sink: ${detail?.stack}`);
+            is(typeof detail?.timestamp, "number", `${name}: the time`);
+            worker.terminate();
+          }
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
+      add_task(async function test_a_worker_that_ends() {
+        const reports = hear(window);
+        const worker = new Worker(addressOf(`${WRITER} write(String.tainted("fxlast")); close();`));
+        await settle();
+        is(reports.map(({detail}) => detail.str).join(), "/*fxlast*/", "the window hears of a worker that has ended");
+        worker.terminate();
+      });
+
+      // A listener that writes into a sink for each report does not go on forever.
+      add_task(async function test_a_listener_with_a_sink() {
+        let count = 0;
+        const listener = ({detail}) => { count++; eval(detail.str); };
+        addEventListener("__taintreport", listener);
+        const worker = WORKERS.dedicated();
+        const answer = messageOf(worker);
+        worker.postMessage(String.tainted("fxagain", "location.search"));
+        await answer;
+        await settle();
+        ok(count > 0 && count < 4, `a few reports: ${count}`);
+        removeEventListener("__taintreport", listener);
+        worker.terminate();
+      });
+
+      async function openFrame() {
+        const frame = document.createElement("iframe");
+        frame.src = "frame.html";
+        document.body.append(frame);
+        await new Promise(resolve => { frame.onload = resolve; });
+        return frame;
+      }
+
+      add_task(async function test_the_windows_of_a_shared_worker() {
+        const frames = [await openFrame(), await openFrame(), await openFrame()];
+        const heard = [window, ...frames.map(({contentWindow}) => contentWindow)].map(hear);
+        const address = addressOf(`${WRITER}
+          onconnect = ({ports: [port]}) => { port.onmessage = ({data}) => port.postMessage(write(data)); port.postMessage(""); };`);
+        const ports = frames.slice(0, 2).map(({contentWindow}) => new contentWindow.SharedWorker(address).port);
+        const again = new frames[0].contentWindow.SharedWorker(address);
+        await Promise.all(ports.map(messageOf));
+        const answer = messageOf(ports[0]);
+        ports[0].postMessage(String.tainted("fxshared", "location.search"));
+        const inWorker = await answer;
+        await settle();
+        // The page writes into a port itself, which is a sink of its own window.
+        const ofWorker = heard.map(reports => reports.filter(({detail}) => detail.worker));
+        is(ofWorker.map(({length}) => length).join(), "0,1,1,0",
+           "the two windows that hold the worker, once each, and no other");
+        ok(again.port, "the first of them has two objects of the worker");
+        for (const [i, [report]] of ofWorker.slice(1, 3).entries()) {
+          is(report?.steps, inWorker, `window ${i}: the marks and their steps`);
+          is(report?.detail.loc, frames[i].contentWindow.location.href, `window ${i}: loc is its own address`);
+          is(report?.detail.worker, address, `window ${i}: the address of the worker`);
+        }
+        frames.forEach(frame => frame.remove());
+      });
+
+      // A second has room for 500 reports of a worker. One of the flows behind them
+      // comes later, and tells of the others.
+      add_task(async function test_a_worker_with_many_flows() {
+        const FLOWS = 3000;
+        const flood = `${WRITER} const flood = () => { for (let i = 0; i < ${FLOWS}; i++) writer(String.tainted("fx" + i)); };`;
+        const frame = await openFrame();
+        const page = frame.contentWindow;
+        for (const [name, start] of Object.entries({
+          "a dedicated worker": () => new page.Worker(addressOf(`${flood} flood();`)),
+          "one that ends": () => new page.Worker(addressOf(`${flood} flood(); close();`)),
+          "a shared worker": () => new page.SharedWorker(addressOf(`${flood} onconnect = flood;`)),
+        })) {
+          const reports = hear(page);
+          const worker = start();
+          const told = () => reports.reduce((sum, {detail}) => sum + 1 + (detail.dropped ?? 0), 0);
+          for (let i = 0; i < 100 && told() < FLOWS; i++) {
+            await settle();
+          }
+          is(told(), FLOWS, `${name}: each flow has a report or is counted in one`);
+          is(reports[0]?.detail.str, "/*fx0*/", `${name}: the first flow`);
+          ok(!("dropped" in (reports[0]?.detail ?? {})), `${name}: nothing was left out before it`);
+          ok(reports.length >= 500 && reports.length < FLOWS, `${name}: ${reports.length} reports`);
+          ok(worker, `${name}: is still there`);
+        }
+        frame.remove();
+      });
+
+      // The worker still has its own report, but nobody else hears it.
+      add_task(async function test_a_service_worker() {
+        await SpecialPowers.pushPrefEnv({set: [["dom.serviceWorkers.enabled", true],
+                                               ["dom.serviceWorkers.testing.enabled", true]]});
+        const reports = hear(window);
+        const registration = await navigator.serviceWorker.register("service_worker_with_flow.js");
+        const worker = registration.installing ?? registration.waiting ?? registration.active;
+        const {port1, port2} = new MessageChannel();
+        const answer = messageOf(port1);
+        worker.postMessage(String.tainted("fxservice", "location.search"), [port2]);
+        is(await answer, 1, "a service worker hears of its own flow");
+        await settle();
+        is(reports.length, 0, "no window hears of it");
+        await registration.unregister();
+        await SpecialPowers.popPrefEnv();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

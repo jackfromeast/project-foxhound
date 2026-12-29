@@ -144,6 +144,78 @@
         is(sourcesOf({s: (await received).data}), "MessageEvent<MessageEvent", "a shared worker");
       });
 
+      // The nursery makes one string of two equal ones without taint. So a text of
+      // the page that is equal to one of a message must not be marked by the first
+      // read of the message, which comes later.
+      const own = text => (text + "_").slice(0, -1);
+      const numbered = i => own(["a text of the page number", i].join(" "));
+      const isMarked = s => s.taint.length > 0;
+
+      // Listens to |count| messages of |target|, each with a text of the page that is
+      // equal to it and with a collection before the first read.
+      function pairsOf(target, count, textOf) {
+        let pairs = [];
+        return new Promise(resolve => {
+          target.addEventListener("message", function listen(event) {
+            let mine = textOf(pairs.length);
+            window.fxGarbage = Array.from({length: 300000}, (_, i) => [i]);
+            window.fxGarbage = null;
+            pairs.push({mine, theirs: event.data});
+            if (pairs.length == count) {
+              target.removeEventListener("message", listen);
+              resolve(pairs);
+            }
+          });
+        });
+      }
+
+      function checkPairs(pairs, way) {
+        is(pairs.filter(({mine, theirs}) => mine === theirs).length, pairs.length, `${way}: the texts are equal`);
+        is(pairs.filter(({theirs}) => isMarked(theirs)).length, pairs.length, `${way}: the texts that arrive are marked`);
+        is(pairs.filter(({mine}) => isMarked(mine)).length, 0, `${way}: those of the page are not`);
+      }
+
+      add_task(async function test_equal_texts_of_the_page() {
+        let source = new EventSource("file_event_stream.sjs");
+        checkPairs(await pairsOf(source, 50, numbered), "EventSource");
+        source.close();
+
+        let {port1, port2} = new MessageChannel();
+        let pairs = pairsOf(port2, 50, numbered);
+        port2.start();
+        for (let i = 0; i < 50; i++) { port1.postMessage(numbered(i)); }
+        checkPairs(await pairs, "MessagePort");
+
+        pairs = pairsOf(window, 50, numbered);
+        for (let i = 0; i < 50; i++) { postMessage(numbered(i), "*"); }
+        checkPairs(await pairs, "window");
+      });
+
+      // With its own source on, the text of a socket is marked as soon as it is made.
+      add_task(async function test_a_socket_without_its_own_source() {
+        for (let isOn of [true, false]) {
+          await SpecialPowers.pushPrefEnv({set: [["tainting.source.WebSocket.MessageEvent.data", isOn]]});
+          let pairs = [];
+          for (let i = 0; i < 10; i++) {
+            let socket = new WebSocket("ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket");
+            pairs.push(...await pairsOf(socket, 1, () => own(["Te", "st"].join(""))));
+            socket.close();
+          }
+          checkPairs(pairs, `WebSocket, its own source ${isOn ? "on" : "off"}`);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+
+      // A text of one letter is no string of its own.
+      add_task(async function test_a_short_text() {
+        let received = nextMessage(window);
+        postMessage("x", "*");
+        let {data} = await received;
+        is(data, "x", "the text arrives");
+        is(sourcesOf({s: data}), "MessageEvent", "a message of one letter");
+        is(sourcesOf({s: "x"}), "", "the same letter of the page");
+      });
+
       // What the rule for workers loses: an input that loses its taint in the
       // worker. |x| is the input, and |echo| an address that answers with it.
       const WAYS_OUT = {

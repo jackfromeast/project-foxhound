@@ -1,0 +1,400 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check sinks that get an object, a form or an address</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // window.postMessage of an object, the body of a request that is no text,
+      // navigation.navigate, formAction and importScripts. What holds several
+      // texts reports one with an attacker's input for each set of sources.
+
+      let reports = [];
+      addEventListener("__taintreport", e => reports.push(e.detail), true);
+
+      let count = 0;
+      const input = (source = "location.search") => String.tainted(`fxsink${count++}`, source);
+
+      // The reports that |run| makes, as the sink with the text of each.
+      async function reportsOf(run) {
+        reports = [];
+        await run();
+        return reports.map(({sink, str}) => `${sink}: ${str}`);
+      }
+
+      // The arguments of the sink's step in a report.
+      const argumentsOf = ({sink, str} = {str: {taint: [{flow: []}]}}) =>
+        Array.from(str.taint[0].flow).find(step => step.operation === sink)?.arguments ?? [];
+
+      const post = message => window.postMessage(message, "*");
+
+      const nextMessage = () => new Promise(resolve => addEventListener("message", resolve, {once: true}));
+
+      // Messages arrive in their order, so after its own the page has heard all.
+      async function hearOlderMessages() {
+        let own = `own${count++}`;
+        post(own);
+        while ((await nextMessage()).data !== own) {}
+      }
+
+      add_task(async function test_messages() {
+        let [a, b, c] = [input(), input("MessageEvent"), input("document.cookie")];
+        class Message {
+          constructor(text) {
+            this.text = text;
+          }
+        }
+        for (let [what, message, expected] of [
+          ["a field", {type: "own", field: a}, [a]],
+          ["deep in arrays and objects", {list: [{deep: [a]}], other: {b}}, [a, b]],
+          ["the value of a Map", {map: new Map([["own", b]])}, [b]],
+          ["an object of a class", new Message(a), [a]],
+          ["the same object twice", (one => [one, one])({a}), [a]],
+          ["the same text twice", {one: a, two: [a]}, [a]],
+          ["an object that holds itself", (one => { one.self = one; return one; })({a}), [a]],
+          ["no input", {type: "own", text: String.tainted("text", "fetch.text()")}, []],
+          ["the name of a field", {[a]: "own"}, []],
+          ["a text", a, [a]],
+        ]) {
+          let got = await reportsOf(() => post(message));
+          is(got.sort().join(), expected.map(text => `window.postMessage: ${text}`).sort().join(), what);
+        }
+        // Known failures: a Map and a Set lose the marks of a key and of an item.
+        for (let [what, message, text] of [
+          ["the key of a Map", {map: new Map([[a, "own"]])}, a],
+          ["the item of a Set", {set: new Set([c])}, c],
+        ]) {
+          todo_is((await reportsOf(() => post(message))).join(), `window.postMessage: ${text}`, what);
+        }
+      });
+
+      add_task(async function test_a_message_that_arrives() {
+        await hearOlderMessages();
+        let text = input();
+        let arrived = nextMessage();
+        await reportsOf(() => post({text}));
+        is(argumentsOf(reports[0])[0], "*", "the target origin");
+        ok(taintOperationsOf((await arrived).data.text).has("window.postMessage"),
+           "the text that arrives has the step of the sink");
+      });
+
+      // What is sent is reported, and the page's code runs as often as without a
+      // report.
+      // The nursery makes one string of two equal ones without marks. The texts of
+      // the page and those of the message are equal until the message is read.
+      add_task(async function test_the_texts_of_the_page_get_no_mark() {
+        for (let round = 0; round < 5; round++) {
+          const own = Array.from({length: 300}, (_, i) => `a text of the page ${round} ${i}`);
+          window.postMessage({own}, "*");
+          const data = await new Promise(resolve => {
+            addEventListener("message", event => {
+              window.fxGarbage = Array.from({length: 300000}, (_, i) => [i]);
+              resolve(event.data.own);
+            }, {once: true});
+          });
+          window.fxGarbage = null;
+          is(own.filter(text => text.taint.length).length, 0, `round ${round}: the page's own texts`);
+          is(data.filter(text => text.taint.length).length, 300, `round ${round}: those of the message`);
+        }
+      });
+
+      add_task(async function test_only_what_is_sent() {
+        let calls = [];
+        let text = input();
+        let traps = new Proxy({text}, {ownKeys() { calls.push("ownKeys"); return []; }});
+        is((await reportsOf(() => post({get field() { calls.push("getter"); return text; }}))).join(),
+           `window.postMessage: ${text}`, "what a getter gives");
+        is(calls.join(), "getter", "the getter ran once");
+        class Hidden {
+          #text = text;
+          read() {
+            return this.#text;
+          }
+        }
+        for (let [what, message] of [
+          ["a private field", new Hidden()],
+          ["a symbol", {[Symbol("state")]: text}],
+          ["a property that is not enumerable", Object.defineProperty({}, "__ob__", {value: {text}})],
+          ["an inherited property", Object.create({text})],
+        ]) {
+          is((await reportsOf(() => post(message))).length, 0, `${what} is not sent`);
+        }
+        for (let [what, message] of [["a proxy", {text, traps}], ["a function", {text, own() {}}]]) {
+          let error;
+          await reportsOf(() => {
+            try {
+              post(message);
+            } catch (e) {
+              error = e.name;
+            }
+          });
+          is(error, "DataCloneError", `${what} cannot be sent`);
+          is(reports.length, 0, `${what}: so there is no report`);
+        }
+        is(calls.join(), "getter", "no trap ran");
+      });
+
+      // One report for each set of attacker sources, with the number of the others.
+      add_task(async function test_sets_of_sources() {
+        const [search, name] = ["location.search", "window.name"];
+        const inputs = (n, source) => Array.from({length: n}, () => input(source));
+        const reportsWith = async message => {
+          await reportsOf(() => post(message));
+          return reports.map(report => argumentsOf(report).slice(1).join()).sort().join("; ");
+        };
+        is(await reportsWith([input()]), "", "one text: a report that shows everything");
+        is(await reportsWith(inputs(40, search)), "39 more with the same sources", "40 texts of one source");
+        let text = input();
+        is(await reportsWith({one: text, two: [text]}), "1 more with the same sources", "a text in two fields");
+        is(await reportsWith([...inputs(3, search), ...inputs(2, name)]),
+           "1 more with the same sources; 2 more with the same sources", "two sources");
+        is(reports.map(({str}) => str.taint[0].flow.at(-1).operation).sort().join(), `${search},${name}`,
+           "a text of each");
+        is(await reportsWith([input(search), input(name), input(search) + input(name), input(name) + input(search)]),
+           "; ; 1 more with the same sources", "a text with both sources is of a third set, in any order");
+        is(await reportsWith([input(search), input(search) + String.tainted("own", "fetch.text()")]),
+           "1 more with the same sources", "only attacker sources make a set");
+
+        const SOURCES = ["MessageEvent", "StorageEvent", "document.baseURI", "document.cookie", "document.referrer",
+                         "localStorage.getItem", "location.hash", "location.href", "location.pathname", search,
+                         "sessionStorage.getItem", name];
+        const pairs = SOURCES.slice(1).map((source, i) => input(SOURCES[i]) + input(source));
+        const sets = [...SOURCES.map(input), ...pairs];
+        is((await reportsWith(sets.slice(0, 16))).replaceAll("; ", ""), "", "16 sets: nothing is left out");
+        is(reports.length, 16, "16 sets: a report for each");
+        let left = new Set((await reportsWith([...sets.slice(0, 18), sets[17]])).split("; "));
+        is(reports.length, 16, "18 sets: 16 reports");
+        is([...left].join("; "), "0 more with the same sources, 3 more with other sources",
+           "18 sets: each report tells of the texts that no report shows");
+      });
+
+      // Of a set the longest text, which tells more than an id.
+      add_task(async function test_the_longest_text() {
+        let [id, url] = [input(), `https://example.org/?q=${input()}`];
+        for (let message of [{id, url}, {url, id}, [id, id, url, id]]) {
+          is((await reportsOf(() => post(message))).join(), `window.postMessage: ${url}`, JSON.stringify(message));
+        }
+        is(argumentsOf(reports[0])[1], "3 more with the same sources", "the others are counted");
+        is((await reportsOf(() => post([...Array(20000).fill("own"), url]))).join(), `window.postMessage: ${url}`,
+           "a text far behind in a long message");
+      });
+
+      // A window of another site lives in another process.
+      add_task(async function test_a_window_of_another_site() {
+        for (let host of [location.host, "example.org"]) {
+          let frame = document.createElement("iframe");
+          frame.src = `http://${host}/tests/taint/test/mochitest/file_steps_of_message.html`;
+          document.body.appendChild(frame);
+          await new Promise(resolve => { frame.onload = resolve; });
+          if (host === location.host) {
+            frame.contentWindow.addEventListener("__taintreport", e => reports.push(e.detail), true);
+          }
+          for (let what of ["a text", "an object"]) {
+            let text = input();
+            let message = what === "a text" ? text : {text};
+            await hearOlderMessages();
+            let answer = nextMessage();
+            is((await reportsOf(() => frame.contentWindow.postMessage(message, "*"))).join(),
+               `window.postMessage: ${text}`, `${what} to a frame of ${host}`);
+            is(argumentsOf(reports[0])[0], "*", `${what} to a frame of ${host}: the target origin`);
+            let {steps} = (await answer).data;
+            is(steps.filter(step => step === "window.postMessage").length, 1, `${what}: one step in what the frame of ${host} gets`);
+            is(steps.at(-1), "location.search", `${what}: its source`);
+          }
+          let error;
+          await reportsOf(() => {
+            try {
+              frame.contentWindow.postMessage({text: input(), own() {}}, "*");
+            } catch (e) {
+              error = e.name;
+            }
+          });
+          is(error, "DataCloneError", `a function cannot be sent to a frame of ${host}`);
+          is(reports.length, 0, "so there is no report");
+          frame.remove();
+        }
+      });
+
+      add_task(async function test_ports_and_channels() {
+        const {port1, port2} = new MessageChannel();
+        const [from, to] = [new BroadcastChannel("fxown"), new BroadcastChannel("fxown")];
+        for (let [sink, sender, receiver, argument] of [
+          ["MessagePort.postMessage", port1, port2, ""],
+          ["BroadcastChannel.postMessage", from, to, "fxown"],
+        ]) {
+          for (let what of ["a text", "an object"]) {
+            let text = input();
+            let arrived = new Promise(resolve => { receiver.onmessage = ({data}) => resolve(data); });
+            is((await reportsOf(() => sender.postMessage(what === "a text" ? text : {deep: [{text}]}))).join(),
+               `${sink}: ${text}`, `${sink} of ${what}`);
+            is(argumentsOf(reports[0]).join(), argument, `${sink} of ${what}: the argument`);
+            let data = await arrived;
+            let sent = what === "a text" ? data : data.deep[0].text;
+            is(sent.taint.flatMap(({flow}) => flow).filter(({operation}) => operation === sink).length, 1,
+               `${sink} of ${what}: one step in what is sent`);
+            is(text.taint.flatMap(({flow}) => flow).filter(({operation}) => operation === sink).length, 0,
+               `${sink} of ${what}: none in the page's text`);
+          }
+          is((await reportsOf(() => sender.postMessage({text: "own"}))).length, 0, `${sink} without an input`);
+          is((await reportsOf(() => { try { sender.postMessage({text: input(), own() {}}); } catch {} })).length, 0,
+             `${sink} of what cannot be sent`);
+        }
+        // The report comes when the message is on its way.
+        let text = input();
+        let arrived = new Promise(resolve => { port2.onmessage = ({data}) => resolve(data); });
+        addEventListener("__taintreport", () => port1.close(), {once: true});
+        is((await reportsOf(() => port1.postMessage(text))).length, 1, "a listener of the report that closes the port");
+        is(await arrived, String(text), "the message arrives");
+        is((await reportsOf(() => port1.postMessage(input()))).length, 0, "a port that is closed sends nothing");
+        from.close();
+        to.close();
+      });
+
+      // A message that is sent again and again leaves no steps in the page's text.
+      add_task(async function test_steps() {
+        const stepsOf = text => text.taint.flatMap(({flow}) => flow)
+          .filter(step => step.operation === "window.postMessage").length;
+        await hearOlderMessages();
+        for (let isObject of [true, false]) {
+          let what = isObject ? "an object" : "a text";
+          let text = input();
+          let data;
+          for (let i = 0; i < 5; i++) {
+            let arrived = nextMessage();
+            is((await reportsOf(() => post(isObject ? {text, more: [text]} : text))).length, 1, `${what}: a report each time`);
+            data = (await arrived).data;
+          }
+          is(stepsOf(text), 0, `${what}: none in the page's text`);
+          for (let sent of isObject ? [data.text, data.more[0]] : [data]) {
+            is(stepsOf(sent), 1, `${what}: one in what is sent`);
+          }
+        }
+      });
+
+      const SEND = {
+        "fetch.body": body => { new Request("fetch_server.sjs", {method: "POST", body}); },
+        "XMLHttpRequest.send": body => {
+          let request = new XMLHttpRequest();
+          request.open("POST", "fetch_server.sjs");
+          request.send(body);
+          request.abort();
+        },
+        "navigator.sendBeacon(body)": body => { navigator.sendBeacon("fetch_server.sjs", body); },
+      };
+
+      add_task(async function test_bodies() {
+        for (let [sink, send] of Object.entries(SEND)) {
+          let [a, b, c] = [input(), input("window.name"), input("fetch.text()")];
+          let form = new FormData();
+          form.append("one", a);
+          form.append(b, "own");
+          form.append("response", c);
+          form.append("file", new Blob([a]), "name");
+          is((await reportsOf(() => send(form))).sort().join(), [a, b].map(text => `${sink}: ${text}`).sort().join(),
+             `${sink}: a value and a name of a form, but no text without an attacker's input`);
+          ok(argumentsOf(reports[0])[0]?.endsWith("fetch_server.sjs"), `${sink}: with the address`);
+
+          for (let i = 0; i < 20; i++) {
+            form.append("many", input());
+          }
+          is((await reportsOf(() => send(form))).length, 2, `${sink}: one text for each set of sources`);
+          is(reports.map(report => argumentsOf(report).slice(1).join()).join("; "), "20 more with the same sources; ",
+             `${sink}: with the number of the others`);
+
+          let params = new URLSearchParams({one: "own", two: a});
+          is((await reportsOf(() => send(params))).join(), `${sink}: one=own&two=${a}`,
+             `${sink}: the parameters as they are sent`);
+          is(reports[0]?.str.taint[0].begin, "one=own&two=".length, `${sink}: the range of the value`);
+          is((await reportsOf(() => send(new URLSearchParams({c})))).length, 0,
+             `${sink}: parameters without an attacker's input`);
+          is((await reportsOf(() => send(a))).join(), `${sink}: ${a}`, `${sink}: a text`);
+        }
+      });
+
+      async function loadFrame() {
+        let frame = document.createElement("iframe");
+        let loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "frame.html";
+        document.body.appendChild(frame);
+        await loaded;
+        frame.contentWindow.addEventListener("__taintreport", e => reports.push(e.detail), true);
+        return frame;
+      }
+
+      add_task(async function test_navigate() {
+        let frame = await loadFrame();
+        let {navigation} = frame.contentWindow;
+        const go = async url => {
+          let {committed, finished} = navigation.navigate(url);
+          await Promise.allSettled([committed, finished]);
+        };
+        let hash = `#${input()}`;
+        is((await reportsOf(() => go(hash))).join(), `navigation.navigate: ${hash}`, "an address");
+        is((await reportsOf(() => go(`javascript:${input()}`))).length, 0, "a javascript: address goes nowhere");
+        is((await reportsOf(() => go("#own"))).length, 0, "an address of the page");
+        is((await reportsOf(() => Promise.allSettled(Object.values(navigation.navigate(hash, {state() {}}))))).length, 0,
+           "a call that is refused for its state");
+        // The report comes in the middle of the call.
+        frame.contentWindow.addEventListener("__taintreport", () => frame.remove(), {once: true});
+        // Then its promises never settle, so this only sees that the call ends.
+        let result;
+        is((await reportsOf(() => { result = navigation.navigate(hash); })).length, 1,
+           "a listener that removes the document");
+        ok(!frame.isConnected && result, "the document is gone, and the call has ended");
+      });
+
+      add_task(async function test_form_action() {
+        for (let name of ["button", "input"]) {
+          let address = `/${input()}`;
+          is((await reportsOf(() => { document.createElement(name).formAction = address; })).join(),
+             `button.formAction: ${address}`, `${name}.formAction`);
+          ok(argumentsOf(reports[0])[0]?.includes(name), `${name}: the element is named`);
+          is((await reportsOf(() => document.createElement(name).setAttribute("formaction", address)))
+             .filter(line => line.startsWith("button.formAction")).length, 1, `the attribute of ${name}`);
+        }
+        is((await reportsOf(() => document.createElement("textarea").setAttribute("formaction", input())))
+           .filter(line => line.startsWith("button.formAction")).length, 0, "an element without a form action");
+        let button = document.createElement("button");
+        button.formAction = `/${input()}`;
+        is((await reportsOf(() => { document.body.appendChild(button); })).length, 0,
+           "an action that was told is not told again when the button is inserted");
+        button.remove();
+      });
+
+      add_task(async function test_import_scripts() {
+        let worker = new Worker(URL.createObjectURL(new Blob([`
+          let sinks = [];
+          addEventListener("__taintreport", e => sinks.push(e.detail.sink + ": " + e.detail.str));
+          onmessage = ({data}) => {
+            const url = code => "data:text/javascript," + code;
+            importScripts(url("/*" + data + "*/"));
+            importScripts(url("1"), url("2/*" + data + "*/"));
+            importScripts(url("3"));
+            postMessage(sinks.join());
+          };
+        `])));
+        let text = input();
+        let told = new Promise(resolve => { worker.onmessage = e => resolve(e.data); });
+        worker.postMessage(text);
+        const line = code => `importScripts: data:text/javascript,${code}/*${text}*/`;
+        is(await told, `${line("")},${line("2")}`,
+           "each address with an input");
+        worker.terminate();
+      });
+
+      add_task(async function test_prefs() {
+        let button = document.createElement("button");
+        for (let [sink, run] of [["window.postMessage", () => post({text: input()})],
+                                 ["button.formAction", () => { button.formAction = `/${input()}`; }]]) {
+          await SpecialPowers.pushPrefEnv({set: [[`tainting.sink.${sink}`, false]]});
+          is((await reportsOf(run)).length, 0, `${sink}: nothing with its pref off`);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

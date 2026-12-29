@@ -20,6 +20,16 @@
 #include "nsString.h"
 
 #include "jsapi.h"
+#include "mozilla/Maybe.h"
+
+namespace JS {
+class CloneDataPolicy;
+}  // namespace JS
+
+namespace mozilla::dom {
+class FormData;
+class URLSearchParams;
+}  // namespace mozilla::dom
 
 
 // Get a taint operation
@@ -106,6 +116,12 @@ nsresult ReportTaintSinkAttribute(const nsAString& str, const char* name,
                                   const nsAString& attr,
                                   bool* aReported = nullptr);
 
+// Foxhound: ReportTaintSink for the body of a request that holds several texts.
+// Of a form it reports what JS::TaintSinkTexts does. The parameters are one text,
+// as they are sent.
+void ReportTaintSinkBody(mozilla::dom::FormData& aBody, const char* aName, const nsAString& aUrl);
+void ReportTaintSinkBody(const mozilla::dom::URLSearchParams& aBody, const char* aName, const nsAString& aUrl);
+
 // Foxhound: ReportTaintSink, returning whether a report went out.
 bool ReportedTaintSink(const nsAString& str, const char* name, nsINode* node);
 bool ReportedTaintSink(const nsAString& str, const char* name);
@@ -162,7 +178,27 @@ nsresult ReportTaintSink(const nsACString &str, const char* name, const nsAStrin
 
 nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name);
 
-nsresult ReportTaintSink(JSContext* cx, JS::Handle<JS::Value> aValue, const char* name, const nsAString &arg);
+// Foxhound: whether a report of the sink can go out now.
+bool CanReportTaintSink(JSContext* aCx, const char* aName);
+
+// Foxhound: a sink that sends a message, to a window of this process or of
+// another one, to a port or to a channel. The texts are known once the message
+// was written with the policy that AddTo() gets, with what its getters gave and
+// without what is not sent. Report() comes after that, and does not come for a
+// message that is not sent. The step of the sink has |aArgument|.
+class MOZ_RAII PostMessageSink final {
+ public:
+  PostMessageSink(JSContext* aCx, const char* aSink,
+                  JS::Handle<JS::Value> aMessage, const nsAString& aArgument);
+  void AddTo(JS::CloneDataPolicy& aPolicy);
+  void Report();
+
+ private:
+  // |mTexts| has roots too and ends first.
+  JS::Rooted<JS::Value> mArgument;
+  JS::Rooted<JSString*> mArgumentString;
+  mozilla::Maybe<JS::TaintSinkTexts> mTexts;
+};
 
 // Foxhound: Whether tainting and the source called aName are enabled for the
 // calling script. Privileged script is no source while

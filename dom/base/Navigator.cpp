@@ -1235,6 +1235,7 @@ bool Navigator::SendBeacon(const nsAString& aUrl,
   }
 
   if (aData.Value().IsFormData()) {
+    ReportTaintSinkBody(aData.Value().GetAsFormData(), "navigator.sendBeacon(body)", aUrl);
     BodyExtractor<const FormData> body(&aData.Value().GetAsFormData());
     return SendBeaconInternal(aUrl, &body, eBeaconTypeOther, aRv);
   }
@@ -1246,6 +1247,7 @@ bool Navigator::SendBeacon(const nsAString& aUrl,
   }
 
   if (aData.Value().IsURLSearchParams()) {
+    ReportTaintSinkBody(aData.Value().GetAsURLSearchParams(), "navigator.sendBeacon(body)", aUrl);
     BodyExtractor<const URLSearchParams> body(
         &aData.Value().GetAsURLSearchParams());
     return SendBeaconInternal(aUrl, &body, eBeaconTypeOther, aRv);

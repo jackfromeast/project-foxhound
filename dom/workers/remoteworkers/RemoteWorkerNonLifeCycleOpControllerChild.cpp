@@ -57,7 +57,7 @@ void RemoteWorkerNonLifeCycleOpControllerChild::TransistionStateToKilled() {
 }
 
 void RemoteWorkerNonLifeCycleOpControllerChild::ErrorPropagation(
-    nsresult aError) {
+    const ErrorValue& aError) {
   if (!CanSend()) {
     return;
   }

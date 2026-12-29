@@ -67,8 +67,14 @@
     // One driver per tainting.sink.* sink. Each passes VALUE, or a string with
     // TOKEN where VALUE is not a valid argument, to the sink once.
     const SINKS = {
+      "BroadcastChannel.postMessage": () => {
+        const channel = new BroadcastChannel("canary");
+        channel.postMessage(VALUE);
+        channel.close();
+      },
       "EventSource": () => new EventSource("x?" + TOKEN).close(),
       "Function.ctor": () => new Function(`/*${VALUE}*/`),
+      "MessagePort.postMessage": () => new MessageChannel().port1.postMessage(VALUE),
       "Range.createContextualFragment(fragment)": () =>
         document.createRange().createContextualFragment(VALUE),
       "WebSocket": () => new WebSocket("ws://mochi.test:8888/" + TOKEN).close(),
@@ -99,6 +105,7 @@
       },
       "a.href": () => { document.createElement("a").href = "x?" + TOKEN; },
       "area.href": () => { document.createElement("area").href = "x?" + TOKEN; },
+      "button.formAction": () => { document.createElement("button").formAction = "x?" + TOKEN; },
       "document.cookie": () => {
         document.cookie = "fxc=" + TOKEN;
         document.cookie = "fxc=; max-age=0";
@@ -164,6 +171,11 @@
       "location.replace": () => listenIn(frame.contentWindow).location.replace("frame.html#b" + TOKEN),
       "location.search": () => { listenIn(frame.contentWindow).location.search = TOKEN; },
       "media.src": () => { document.createElement("audio").src = "x?" + TOKEN; },
+      "navigation.navigate": () => {
+        // The report comes within the call. Its promises do not settle when the
+        // frame goes to another document.
+        listenIn(frame.contentWindow).navigation.navigate("frame.html#n" + TOKEN);
+      },
       "navigator.sendBeacon(body)": () => navigator.sendBeacon("x", VALUE),
       "navigator.sendBeacon(url)": () => navigator.sendBeacon("x?" + TOKEN),
       "object.data": () => { document.createElement("object").data = "x?" + TOKEN; },
@@ -196,8 +208,9 @@
       "window.postMessage": () => window.postMessage(VALUE, "*"),
     };
 
-    // These navigate the frame away from the test server.
+    // The last three navigate the frame away from the test server.
     const NOT_DRIVEN = {
+      "importScripts": "the fallback leaves workers out",
       "location.host": "a new host leaves the test server",
       "location.port": "a new port leaves the test server",
       "location.protocol": "a new scheme leaves the test server",

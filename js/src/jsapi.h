@@ -1027,8 +1027,55 @@ JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink, JS::Ha
 extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue value, const char* sink, JS::HandleValue args);
 
+namespace JS {
+
+// Foxhound: the texts of a value that a sink gets, such as a message or a form.
+// Of those that hold an attacker's input or a canary token, the longest one for
+// each set of attacker sources is reported, for at most 16 sets. The step of the
+// sink has the arguments |arg| and, when there are more texts, how many. When the
+// value itself is a text, taint from any source counts.
+class MOZ_STACK_CLASS JS_PUBLIC_API TaintSinkTexts {
+ public:
+  TaintSinkTexts(JSContext* cx, const char* sink, HandleString arg,
+                 bool isText = false);
+
+  // Returns whether the text counts.
+  bool add(HandleString text);
+  // The flow with the step of the sink, for a copy of a text that is sent. Texts
+  // with one flow after another share the node.
+  const TaintFlow& withStep(const TaintFlow& flow);
+  void report();
+
+ private:
+  static constexpr size_t kMaxSets = 16;
+  struct Set {
+    uint32_t sources;
+    size_t more;
+  };
+
+  JSContext* cx_;
+  const char* sink_;
+  RootedString arg_;
+  const bool isText_;
+  RootedValueArray<kMaxSets> longest_;
+  Set sets_[kMaxSets];
+  size_t count_ = 0;
+  size_t withOtherSources_ = 0;
+  mozilla::Maybe<TaintOperation> step_;
+  TaintFlow lastFlow_;
+  TaintFlow lastWithStep_;
+};
+
+}  // namespace JS
+
 extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleString str, const char* sink);
+
+// Foxhound: JS_ReportTaintSink for a text that is compiled afterwards. Gives the
+// text whose taint the code gets, with the step of the sink. The page's own text
+// never gets it.
+extern JS_PUBLIC_API JSString*
+JS_ReportTaintSinkOfCode(JSContext* cx, JS::HandleString code, const char* sink);
 
 extern JS_PUBLIC_API bool
 JS_ReportTaintSink(JSContext* cx, JS::HandleValue val, const char* sink);

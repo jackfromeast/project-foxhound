@@ -19461,12 +19461,22 @@
   value: true
   mirror: always
 
+- name: tainting.sink.BroadcastChannel.postMessage
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.EventSource
   type: RelaxedAtomicBool
   value: true
   mirror: always
 
 - name: tainting.sink.Function.ctor
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.MessagePort.postMessage
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19522,6 +19532,11 @@
   mirror: always
 
 - name: tainting.sink.area.href
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.button.formAction
   type: RelaxedAtomicBool
   value: true
   mirror: always
@@ -19609,6 +19624,11 @@
   value: true
   mirror: always
 
+- name: tainting.sink.importScripts
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.sink.innerHTML
   type: RelaxedAtomicBool
   value: true
@@ -19680,6 +19700,11 @@
   mirror: always
 
 - name: tainting.sink.media.src
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.sink.navigation.navigate
   type: RelaxedAtomicBool
   value: true
   mirror: always

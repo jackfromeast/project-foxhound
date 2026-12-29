@@ -35,9 +35,9 @@ never gets a second report.
 The `canary` operation is a source operation with the arguments
 `[token, reason]` and the location of the sink call. It is overlaid on the
 token's 32 characters of a copy of the sink string: the page's string, an atom
-or a cached external string never gets it, and a tainted page string still gets
-the sink operation in place, as before, so `eval` and `Function` keep that step
-in later flows. A token across a range boundary becomes several ranges, each
+or a cached external string never gets it. The operation of the sink goes to a
+copy as well, which `eval` and `Function` compile, so the literals of the code
+keep that step. A token across a range boundary becomes several ranges, each
 with the same `canary` operation; group them by the token.
 
 ## Who triggers it
@@ -104,9 +104,8 @@ string without the ranges whose flow has that bit and no attacker source
 `innerHTML = e.origin + e.data` reports the data ranges, and a token after an
 origin gets an `untainted` canary report. A range that also carries an
 attacker source, such as an origin string posted on to another frame, stays.
-The page's own string keeps its taint, so its later comparisons still record,
-and it gets the sink step when a range of the copy is tainted. If the copy
-cannot be made, the report is dropped. The DOM's sink pre-checks and its
+The page's own string keeps its taint, so its later comparisons still record.
+If the copy cannot be made, the report is dropped. The DOM's sink pre-checks and its
 run-or-load checks for insertions and reported marks count only the ranges a
 report keeps (`HasSinkTaint`), so an origin in a link or frame URL neither
 reports nor makes an insertion report flows that were already reported. An
@@ -152,3 +151,82 @@ separately. Other attribute sinks are not suppressed:
 `a.setAttribute("href", v)` reports `a.href` and `element.setAttribute`. A
 write sets no reported mark. `attributeChangedCallback` runs after the
 binding returns, so a write reports before the writes its callback makes.
+
+## Messages, forms and parameters
+
+Some sinks get a value that holds several texts. Only the texts that hold an
+attacker source or a canary token count, and one text for each set of attacker
+sources is reported, since a message can hold hundreds of texts that all come
+from one address. It is the longest one of the set, so that of `{id, url}` the
+address is shown:
+
+| Sink | Value | Texts |
+|---|---|---|
+| `window.postMessage`, also to a window of another site, `MessagePort.postMessage`, `BroadcastChannel.postMessage` | an object | all that are sent: at any depth, also what a getter gave, in `Map`s, `Set`s and errors |
+| `fetch.body`, `XMLHttpRequest.send`, `navigator.sendBeacon(body)` | `FormData` | each field name and each value that is a text |
+| the same three | `URLSearchParams` | the parameters as they are sent, as one text |
+
+The set is that of the attacker sources of all ranges of the text. Other sources
+do not count, and texts that hold only a canary token are one set, whatever the
+token. The arguments of the sink's step are the target origin of the message or
+the address of the request, the name of the channel or for a port an empty text,
+and, when a report does not show everything, what is
+left out:
+
+| Text | Meaning |
+|---|---|
+| `23 more with the same sources` | So many further texts have this set of sources. A text in two fields counts twice |
+| `, 4 more with other sources` | There were more than 16 sets, and so many texts have one that no report shows |
+
+The texts of a message are collected while its clone is written. So a private
+field, a symbol or a property that is not enumerable makes no report, and
+neither does a message that cannot be cloned. The names of fields lose their
+marks when the page makes the object, and the content of an `ArrayBuffer`, a
+`Blob` or a file is not looked at. A message, a body or a parameter that is a
+text is reported as before, with taint from any source.
+
+The step of a message goes to the texts that are sent and to the one in the
+report. A text of the page never gets the step of a sink, since it would have one
+more after each use.
+
+`postMessage` of a worker is no sink. The worker is code of the page, where the
+text keeps its marks. A port that is closed sends nothing and has no report. The `port` of
+a shared worker is a port like any other and has a report. So has a chunk that a
+page writes into a stream that it has sent away, since it goes through a port: the
+report says `MessagePort.postMessage`, though the page called `write`. `postMessage`
+of a service worker and of its clients has none.
+
+## Sinks in a worker
+
+A flow into a sink of a worker has a `__taintreport` in the worker, and one more
+outside of it:
+
+| Worker | Who hears of the flow |
+|---|---|
+| dedicated, also inside of another one | the worker, and the window that it belongs to |
+| shared | the worker, and each window that holds it, also in another process |
+| service, or a dedicated one inside of a shared one | the worker alone |
+
+The event of the window has the fields of any other report of this window, and
+`worker`, the address of the worker. `str` has the marks and steps that it has in
+the worker, `loc` is the address of the window, and `stack` is a text, since the
+frames of a stack stay in their thread. The event of a dedicated worker comes
+before what the worker posts after the sink. A window that was left hears
+nothing. One that made several objects of a shared worker hears once.
+
+Each report costs the page time, so a window gets at most 500 of a worker in a
+second. The next flow waits for a second, or until the worker ends, and its report
+tells of all others by then: `dropped` is the number of flows that have no report
+in the window, since the report before this one. In the worker nothing is left
+out.
+
+Whoever listens in the worker and in the window gets each flow twice, and leaves
+out those with `worker` in the window.
+
+## Addresses that navigate or load
+
+| Sink | Reported string |
+|---|---|
+| `navigation.navigate` | the address, when the call was not refused. A page can still cancel the navigation in a `navigate` event |
+| `button.formAction` | the `formaction` of a `button` or an `input`, set as a property or as an attribute. The element is the argument |
+| `importScripts` | each address |

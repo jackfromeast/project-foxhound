@@ -3235,13 +3235,21 @@ void XMLHttpRequestMainThread::Send(
     return;
   }
 
+  // Foxhound: XMLHttpRequest.send() sink
+  nsAutoString url;
+  if (mRequestURL) {
+    CopyUTF8toUTF16(mRequestURL->GetSpecOrDefault(), url);
+  }
+
   if (aData.Value().IsFormData()) {
+    ReportTaintSinkBody(aData.Value().GetAsFormData(), "XMLHttpRequest.send", url);
     BodyExtractor<const FormData> body(&aData.Value().GetAsFormData());
     SendInternal(&body, false, aRv);
     return;
   }
 
   if (aData.Value().IsURLSearchParams()) {
+    ReportTaintSinkBody(aData.Value().GetAsURLSearchParams(), "XMLHttpRequest.send", url);
     BodyExtractor<const URLSearchParams> body(
         &aData.Value().GetAsURLSearchParams());
     SendInternal(&body, false, aRv);
@@ -3250,13 +3258,7 @@ void XMLHttpRequestMainThread::Send(
 
   if (aData.Value().IsUSVString()) {
     BodyExtractor<const nsAString> body(&aData.Value().GetAsUSVString());
-    // Foxhound: XMLHttpRequest.send() sink
-    nsAutoString aUrl;
-    if (mRequestURL) {
-      nsCString url = mRequestURL->GetSpecOrDefault();
-      aUrl = NS_ConvertUTF8toUTF16(url);
-    }
-    ReportTaintSink(aData.Value().GetAsUSVString(), "XMLHttpRequest.send", aUrl);
+    ReportTaintSink(aData.Value().GetAsUSVString(), "XMLHttpRequest.send", url);
     SendInternal(&body, true, aRv);
     return;
   }

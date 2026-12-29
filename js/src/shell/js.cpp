@@ -10124,6 +10124,21 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
   r.pcOffset = site.pcOffset;
   r.tier = uint8_t(site.tier);
   r.introducedByDebugger = site.introducedByDebugger;
+  if (sc->inputCallers != 0) {
+    std::vector<TaintLocation> callers;
+    JS::GetInputReadCallers(cx, sc->inputCallers, sc->withOutermostCaller,
+                            &callers);
+    for (const TaintLocation& caller : callers) {
+      std::string text;
+      for (char16_t unit : caller.function() + u"@" + caller.filename()) {
+        text += char(unit);
+      }
+      r.callers.push_back(text + ":" + std::to_string(caller.line()) + ":" +
+                          std::to_string(caller.pos()));
+    }
+    r.stackHash = JS::HashOfPageStack(
+        cx, sc->withOutermostCaller ? SIZE_MAX : sc->inputCallers + 1);
+  }
   sc->inputRecords.push_back(std::move(r));
 }
 
@@ -10169,6 +10184,8 @@ static bool SetInputRecording(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   ShellContext* sc = GetShellContext(cx);
   sc->inputRecording = ToBoolean(args.get(0));
+  sc->inputCallers = args.get(1).isInt32() ? args.get(1).toInt32() : 0;
+  sc->withOutermostCaller = ToBoolean(args.get(2));
   sc->inputRecords.clear();
   args.rval().setUndefined();
   return true;
@@ -10389,22 +10406,24 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
       }
     }
     if (!JS_DefineProperty(cx, obj, "key", key, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, obj, "present",
-                           r.present ? JS::TrueHandleValue
-                                     : JS::FalseHandleValue,
-                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(
+            cx, obj, "present",
+            r.present ? JS::TrueHandleValue : JS::FalseHandleValue,
+            JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, obj, "line", r.line, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, obj, "column", r.column, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, obj, "sourceId", r.sourceId,
-                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "sourceId", r.sourceId, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, obj, "sourceStart", r.sourceStart,
                            JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, obj, "pcOffset", r.pcOffset,
-                           JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, obj, "debugger",
-                           r.introducedByDebugger ? JS::TrueHandleValue
-                                                  : JS::FalseHandleValue,
-                           JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, obj, "pcOffset", r.pcOffset, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(
+            cx, obj, "debugger",
+            r.introducedByDebugger ? JS::TrueHandleValue : JS::FalseHandleValue,
+            JSPROP_ENUMERATE) ||
+        (sc->inputCallers != 0 &&
+         (!DefineNames(cx, obj, "callers", r.callers) ||
+          !JS_DefineProperty(cx, obj, "stackHash", r.stackHash,
+                             JSPROP_ENUMERATE))) ||
         !JS_DefineElement(cx, array, index++, obj, JSPROP_ENUMERATE)) {
       return false;
     }
@@ -10421,9 +10440,11 @@ static const JSFunctionSpecWithHelp shell_functions[] = {
 "  Get or toggle JavaScript options."),
 
     JS_FN_HELP("setInputRecording", SetInputRecording, 1, 0,
-"setInputRecording(on)",
+"setInputRecording(on[, callers[, withOutermost]])",
 "  Foxhound: Turn the recording of input reports on or off, and clear the\n"
-"  records. FakeDOMObject's doFoo and inputRead make records."),
+"  records. FakeDOMObject's doFoo and inputRead make records. With a number of\n"
+"  callers each has up to so many as `callers`, and the hash of the stack.\n"
+"  With the last argument the last caller is the outermost one."),
 
     JS_FN_HELP("setInputObjectsEnabled", SetInputObjectsEnabled, 1, 0,
 "setInputObjectsEnabled(on)",

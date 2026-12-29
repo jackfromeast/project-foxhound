@@ -43,6 +43,7 @@
 #include "vm/StringType.h"
 #include "wasm/WasmInstance.h"
 
+#include "jit/JSJitFrameIter-inl.h"
 #include "vm/JSAtomUtils-inl.h"
 
 using namespace JS;
@@ -276,6 +277,60 @@ static std::u16string NameOfWasmFunction(const js::FrameIter& iter) {
   return result;
 }
 
+// FrameIter::maybeFunctionDisplayAtom() without the case of WebAssembly.
+static JSAtom* NameOfScriptedFunction(const js::FrameIter& iter) {
+  return iter.isFunctionFrame() ? iter.calleeTemplate()->fullDisplayAtom()
+                                : nullptr;
+}
+
+namespace {
+
+// What a TaintLocation says of a place in a script.
+struct ScriptPlace {
+  uint32_t line = 0;
+  uint32_t pos = 0;
+  uint32_t nextLine = 0;
+  uint32_t nextPos = 0;
+  uint32_t scriptStartLine = 0;
+  TaintMd5 hash{};
+  std::u16string wasmFunction;
+
+  ScriptPlace() = default;
+  ScriptPlace(JSContext* cx, JSScript* script, jsbytecode* pc) {
+    if (js::ScriptSource* ss = script->scriptSource()) {
+      scriptStartLine = ss->startLine();
+      hash = ss->md5Checksum(cx);
+    }
+    JS::LimitedColumnNumberOneOrigin column;
+    line = PCToLineNumber(script, pc, &column);
+    pos = column.oneOriginValue();
+    nextLine = PCToNextLineNumber(script, pc, &column);
+    nextPos = column.oneOriginValue();
+  }
+  // Of a frame of wasm, which has no script.
+  explicit ScriptPlace(const js::AllFramesIter& frame)
+      : wasmFunction(NameOfWasmFunction(frame)) {
+    JS::TaggedColumnNumberOneOrigin column;
+    line = frame.computeLine(&column);
+    pos = column.oneOriginValue();
+  }
+
+  TaintLocation toLocation(JSContext* cx, const char* filename,
+                           JSString* function) const {
+    std::u16string functionName = wasmFunction;
+    if (function) {
+      functionName = taintarg_jsstring(cx, function);
+      if (IsCutTaintArgument(functionName)) {
+        functionName.pop_back();
+      }
+    }
+    return TaintLocation(utf8ToUtf16(filename), line, pos, nextLine, nextPos,
+                         scriptStartLine, hash, std::move(functionName));
+  }
+};
+
+}  // namespace
+
 // Allocates nothing that the garbage collector manages.
 TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   if (!cx) {
@@ -283,13 +338,7 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   }
 
   const char* filename = nullptr;
-  uint32_t line = 0;
-  uint32_t pos = 0;
-  uint32_t next_line = 0;
-  uint32_t next_pos = 0;
-  uint32_t scriptStartline = 0;
-  TaintMd5 hash{};
-
+  ScriptPlace place;
   RootedString function(cx);
 
   // Foxhound: optimised code can move an operation out of a function that it
@@ -298,11 +347,9 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   const JSContext::TaintSite* site = cx->taintSite;
   const bool hasPageSite = site && !site->script->selfHosted();
 
-  js::AllFramesIter i(cx);
-  for (; !i.done(); ++i) {
+  for (js::AllFramesIter i(cx); !i.done(); ++i) {
     if (i.hasScript()) {
-      function = i.isFunctionFrame() ? i.calleeTemplate()->fullDisplayAtom()
-                                     : nullptr;
+      function = NameOfScriptedFunction(i);
       // Get source
       JSScript* script = i.script();
       jsbytecode* bytecode = i.pc();
@@ -314,24 +361,11 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
                                         : nullptr;
         }
       }
-      js::ScriptSource* ss = script->scriptSource();
-      if (ss) {
-        scriptStartline = ss->startLine();
-        hash = ss->md5Checksum(cx);
-      }
       filename = JS_GetScriptFilename(script);
-      JS::LimitedColumnNumberOneOrigin column;
-      line = PCToLineNumber(script, bytecode, &column);
-      pos = column.oneOriginValue();
-
-      next_line = PCToNextLineNumber(script, bytecode, &column);
-      next_pos = column.oneOriginValue();
-
+      place = ScriptPlace(cx, script, bytecode);
     } else {
-      JS::TaggedColumnNumberOneOrigin column;
       filename = i.filename();
-      line = i.computeLine(&column);
-      pos = column.oneOriginValue();
+      place = ScriptPlace(i);
       function = nullptr;
     }
 
@@ -345,18 +379,7 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
     return cx->getFallbackTaintLocation();
   }
 
-  // Without a name there is no function, or it is one of WebAssembly.
-  std::u16string functionName;
-  if (function) {
-    functionName = taintarg(cx, function);
-    if (IsCutTaintArgument(functionName)) {
-      functionName.pop_back();
-    }
-  } else if (!i.done() && i.isWasm()) {
-    functionName = NameOfWasmFunction(i);
-  }
-  return TaintLocation(utf8ToUtf16(filename), line, pos, next_line, next_pos,
-                       scriptStartline, hash, std::move(functionName));
+  return place.toLocation(cx, filename, function);
 }
 
 TaintOperation JS::TaintOperationFromContext(JSContext* cx, const char* name,
@@ -781,6 +804,115 @@ bool JS::GetInputReadSite(JSContext* cx, InputReadSite* site) {
     }
   }
   return false;
+}
+
+// What tells a script from all others, also from one that took its address
+// later.
+static mozilla::HashNumber HashOfScript(JSScript* script) {
+  const js::ScriptSource* source = script->scriptSource();
+  return mozilla::HashGeneric(source ? source->id() : 0, script->sourceStart(),
+                              script->toStringStart());
+}
+
+uint32_t JS::HashOfPageStack(JSContext* cx, size_t frames) {
+  JS::AutoSuppressGCAnalysis nogc(cx);
+  mozilla::HashNumber hash = 0;
+  for (js::ActivationIterator activation(cx); !activation.done();
+       ++activation) {
+    if (!activation->isJit()) {
+      js::InterpreterFrameIterator frame(activation->asInterpreter());
+      for (; !frame.done() && frames != 0; ++frame) {
+        // Functions with the same bytecode share it, so the pc is not enough.
+        JSScript* script = frame.frame()->script();
+        hash = mozilla::AddToHash(hash, HashOfScript(script), frame.pc());
+        if (!script->selfHosted()) {
+          frames--;
+        }
+      }
+      continue;
+    }
+    js::JitFrameIter frame(activation->asJit());
+    for (; !frame.done() && frames != 0; ++frame) {
+      if (frame.isJSJit()) {
+        const js::jit::JSJitFrameIter& jit = frame.asJSJit();
+        if (!jit.isScripted()) {
+          continue;
+        }
+        // Other code can have had this address before. That of one script is
+        // the same each time but when it is optimised.
+        hash = mozilla::AddToHash(hash, HashOfScript(jit.script()));
+        if (jit.isIonScripted()) {
+          const auto id = jit.ionScript()->compilationId();
+          hash = mozilla::AddToHash(hash, mozilla::HashBytes(&id, sizeof(id)));
+        } else if (jit.baselineFrame()->runningInInterpreter()) {
+          // All code there returns to the same address.
+          hash = mozilla::AddToHash(hash, jit.baselineFrame()->interpreterPC());
+        }
+      }
+      // In optimised code each call has an address of its own, also one of a
+      // function that was inlined. So it stands for all frames there.
+      hash = mozilla::AddToHash(hash, frame.resumePCinCurrentFrame());
+      if (!frame.isSelfHostedIgnoringInlining()) {
+        frames--;
+      }
+    }
+  }
+  return hash;
+}
+
+void JS::GetInputReadCallers(JSContext* cx, size_t max, bool withOutermost,
+                             std::vector<TaintLocation>* callers) {
+  JS::AutoSuppressGCAnalysis nogc(cx);
+  struct Frame {
+    InputReadSite site;
+    JSScript* script;
+    jsbytecode* pc;
+    JSAtom* function;
+    // Of a frame without a script.
+    ScriptPlace place;
+  };
+  const JSSubsumesOp subsumes = cx->runtime()->securityCallbacks->subsumes;
+  auto tell = [&](const Frame& frame) {
+    const ScriptPlace place =
+        frame.script ? ScriptPlace(cx, frame.script, frame.pc) : frame.place;
+    callers->push_back(
+        place.toLocation(cx, frame.site.filename, frame.function));
+  };
+
+  mozilla::Maybe<JSPrincipals*> reader;
+  mozilla::Maybe<Frame> outermost;
+  size_t nearest = withOutermost ? max - 1 : max;
+  for (js::AllFramesIter i(cx); !i.done() && (nearest != 0 || withOutermost);
+       ++i) {
+    InputReadSite site;
+    if (!js::ReadSiteOfFrame(i, &site)) {
+      continue;
+    }
+    JSPrincipals* principals = site.realm ? site.realm->principals() : nullptr;
+    if (!reader) {
+      reader.emplace(principals);
+      continue;
+    }
+    if (site.introducedByDebugger ||
+        (principals != *reader && subsumes && !subsumes(*reader, principals))) {
+      continue;
+    }
+    const bool hasScript = i.hasScript();
+    const Frame frame{site, hasScript ? i.script() : nullptr,
+                      hasScript ? i.pc() : nullptr,
+                      hasScript ? NameOfScriptedFunction(i) : nullptr,
+                      hasScript ? ScriptPlace() : ScriptPlace(i)};
+    if (nearest != 0) {
+      tell(frame);
+      nearest--;
+    } else {
+      outermost.reset();
+      outermost.emplace(frame);
+    }
+  }
+  if (outermost) {
+    tell(*outermost);
+  }
 }
 
 void JS::SetInputReportCallbacks(JSContext* cx,

@@ -291,8 +291,14 @@ struct ShellContext {
     uint32_t pcOffset;
     uint8_t tier;
     bool introducedByDebugger;
+    // The callers, each as "function@filename:line:column", and the hash of the
+    // stack. Only when a test asks for them.
+    std::vector<std::string> callers;
+    uint32_t stackHash = 0;
   };
   bool inputRecording = false;
+  uint32_t inputCallers = 0;
+  bool withOutermostCaller = false;
   std::vector<InputRecord> inputRecords;
 };
 

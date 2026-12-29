@@ -420,6 +420,9 @@ JSString* ModuleLoaderBase::ImportMetaResolveImpl(
     MOZ_ALWAYS_SUCCEEDS(uri->GetAsciiSpec(url));
 
     urlString.set(JS_NewStringCopyZ(aCx, url.get()));
+    if (urlString && url.isTainted()) {
+      JS_SetStringTaint(aCx, urlString, url.Taint());
+    }
   }
 
   return urlString;
@@ -441,6 +444,9 @@ bool ModuleLoaderBase::HostPopulateImportMeta(JSContext* aCx,
   if (!urlString) {
     JS_ReportOutOfMemory(aCx);
     return false;
+  }
+  if (url.isTainted()) {
+    JS_SetStringTaint(aCx, urlString, url.Taint());
   }
 
   // https://html.spec.whatwg.org/#import-meta-url

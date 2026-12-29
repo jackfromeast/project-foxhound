@@ -2251,6 +2251,7 @@ nsresult WebSocketImpl::ParseURL(const nsAString& aURL, nsIURI* aBaseURI) {
   MOZ_ASSERT(NS_SUCCEEDED(rv));
 
   CopyUTF8toUTF16(mURI, mWebSocket->mURI);
+  mWebSocket->mURI.AssignTaint(mURI.Taint());
   return NS_OK;
 }
 
@@ -2437,7 +2438,8 @@ void WebSocket::SetBinaryType(dom::BinaryType aData) {
 void WebSocket::GetUrl(nsAString& aURL) {
   AssertIsOnTargetThread();
 
-  if (mEffectiveURL.IsEmpty()) {
+  // Foxhound: the channel gives the address back without taint.
+  if (mEffectiveURL.IsEmpty() || mEffectiveURL == mURI) {
     aURL = mURI;
   } else {
     aURL = mEffectiveURL;

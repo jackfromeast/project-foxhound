@@ -45,6 +45,7 @@ void HTMLSharedElement::GetHref(nsAString& aValue) {
   nsAutoCString spec;
   uri->GetSpec(spec);
   CopyUTF8toUTF16(spec, aValue);
+  aValue.AssignTaint(spec.Taint());
 }
 
 void HTMLSharedElement::DoneAddingChildren(bool aHaveNotified) {

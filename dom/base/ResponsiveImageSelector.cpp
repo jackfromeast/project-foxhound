@@ -73,7 +73,14 @@ void ResponsiveImageSelector::ParseSourceSet(
       }
     }
 
-    const nsDependentSubstring& urlStr = Substring(url, iter);
+    nsDependentSubstring urlStr = Substring(url, iter);
+    // Foxhound: a substring by its iterators has no taint, and one by its place
+    // copies that of the whole text.
+    if (aSrcSet.isTainted()) {
+      urlStr.AssignTaint(
+          aSrcSet.Taint().safeSubTaint(url.get() - aSrcSet.BeginReading(),
+                                       iter.get() - aSrcSet.BeginReading()));
+    }
 
     MOZ_ASSERT(url != iter, "Shouldn't have empty URL at this point");
 
@@ -150,6 +157,7 @@ void ResponsiveImageSelector::SetDefaultSource(nsIURI* aURI,
     nsAutoCString spec;
     aURI->GetSpec(spec);
     CopyUTF8toUTF16(spec, mDefaultSourceURL);
+    mDefaultSourceURL.AssignTaint(spec.Taint());
   }
   MaybeAppendDefaultCandidate();
 }

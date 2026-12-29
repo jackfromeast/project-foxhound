@@ -1,0 +1,145 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that an address that the browser resolved gives back its input</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const SOURCE = "location.hash";
+      const WORD = "own-input-2718";
+
+      function add(tag, set = () => {}, parent = document.body) {
+        const element = document.createElement(tag);
+        set(element);
+        parent.append(element);
+        return element;
+      }
+
+      const event = (target, ...names) => new Promise(resolve => {
+        for (const name of names) {
+          target.addEventListener(name, resolve, {once: true});
+        }
+      });
+
+      async function currentSrcOf(tag, set, ...names) {
+        const element = document.createElement(tag);
+        const chosen = event(element, ...names);
+        set(element);
+        document.body.append(element);
+        await chosen;
+        return element.currentSrc;
+      }
+
+      const attribute = (tag, name, property = name) => address =>
+        add(tag, element => element.setAttribute(name, address))[property];
+      const source = (address, name) => add("source", element => { element[name] = address; }, document.createDocumentFragment());
+      const image = set => address => currentSrcOf("img", element => set(element, address), "load", "error");
+      const media = (tag, set) => address => currentSrcOf(tag, element => set(element, address), "loadstart");
+
+      const READS = {
+        "img.currentSrc": image((element, address) => { element.src = address; }),
+        "img.currentSrc of a srcset": image((element, address) => { element.srcset = `none.png 7x, ${address} 1x, other.png 9x`; }),
+        "img.currentSrc of the src beside a srcset": image((element, address) => {
+          element.srcset = "other.png 9x";
+          element.src = address;
+        }),
+        "img.currentSrc in a picture": address => {
+          const picture = add("picture", element => element.append(source(address, "srcset")));
+          const element = add("img", () => {}, picture);
+          return event(element, "load", "error").then(() => element.currentSrc);
+        },
+        "video.currentSrc": media("video", (element, address) => { element.src = address; }),
+        "audio.currentSrc": media("audio", (element, address) => { element.src = address; }),
+        "video.currentSrc of a source": address => {
+          const element = document.createElement("video");
+          const chosen = event(element, "loadstart").then(() => event(element.firstChild, "error")).then(() => element.currentSrc);
+          element.append(source(address, "src"));
+          document.body.append(element);
+          return chosen;
+        },
+        "base.href": address => {
+          const other = document.implementation.createHTMLDocument();
+          return add("base", element => { element.href = new URL("/", location) + address; }, other.head).href;
+        },
+        "document.baseURI": address => {
+          const other = document.implementation.createHTMLDocument();
+          add("base", element => { element.href = new URL("/", location) + address; }, other.head);
+          return other.baseURI;
+        },
+        "video.poster": attribute("video", "poster"),
+        "input.formAction": attribute("input", "formaction", "formAction"),
+        "form.action": attribute("form", "action"),
+        "img.longDesc": attribute("img", "longdesc", "longDesc"),
+        "blockquote.cite": attribute("blockquote", "cite"),
+        "object.codeBase": attribute("object", "codebase", "codeBase"),
+        "XMLHttpRequest.responseURL": address => {
+          const request = new XMLHttpRequest();
+          request.open("GET", address, false);
+          request.send();
+          return request.responseURL;
+        },
+        "Response.url": async address => (await fetch(address)).url,
+        "Request.url": address => new Request(address).url,
+        "EventSource.url": address => {
+          const events = new EventSource(address);
+          events.close();
+          return events.url;
+        },
+      };
+
+      const marks = text => Array.from(text.taint)
+        .filter(({flow}) => flow.some(({operation}) => operation == SOURCE))
+        .map(({begin, end}) => text.slice(begin, end)).join();
+
+      add_task(async function test_reads() {
+        for (const [name, read] of Object.entries(READS)) {
+          for (const [kind, word, expected] of [["an input", String.tainted(WORD, SOURCE), WORD], ["plain", WORD, ""]]) {
+            const text = await read("frame.html?a=1&b=" + word);
+            ok(text.endsWith("frame.html?a=1&b=" + WORD), `${name}, ${kind}: the address`);
+            is(marks(text), expected, `${name}, ${kind}: the marks`);
+          }
+        }
+      });
+
+      add_task(async function test_addresses_with_other_characters() {
+        for (const name of ["img.currentSrc", "video.currentSrc", "base.href"]) {
+          const text = await READS[name]("\u00fc/" + String.tainted("caf\u00e9 x", SOURCE) + "/\u00fc");
+          ok(text.endsWith("%C3%BC/caf%C3%A9%20x/%C3%BC"), `${name}: the address`);
+          is(marks(text), "caf%C3%A9%20x", `${name}: the marks`);
+        }
+      });
+
+      add_task(async function test_modules() {
+        for (const [word, expected] of [[String.tainted(WORD, SOURCE), WORD], ["plain", ""]]) {
+          const {url, resolve} = await new Promise(told => {
+            self.tellModule = told;
+            add("script", element => {
+              element.type = "module";
+              element.src = "module_with_address.js?own=" + word;
+            });
+          });
+          ok(url.endsWith("module_with_address.js?own=" + word), `import.meta.url, ${word}: the address`);
+          is(marks(url), expected, `import.meta.url, ${word}: the marks`);
+          const other = resolve("./frame.html?own=" + word);
+          ok(other.endsWith("frame.html?own=" + word), `import.meta.resolve, ${word}: the address`);
+          is(marks(other), expected, `import.meta.resolve, ${word}: the marks`);
+        }
+      });
+
+      add_task(async function test_websocket() {
+        const address = "ws://mochi.test:8888/tests/taint/test/mochitest/file_websocket?own=";
+        for (const [kind, word, expected] of [["an input", String.tainted(WORD, SOURCE), WORD], ["plain", WORD, ""]]) {
+          const socket = new WebSocket(address + word);
+          is(marks(socket.url), expected, `WebSocket.url, ${kind}: before it is open`);
+          is((await event(socket, "open", "error")).type, "open", `WebSocket, ${kind}: it opens`);
+          ok(socket.url == address + WORD, `WebSocket.url, ${kind}: the address`);
+          is(marks(socket.url), expected, `WebSocket.url, ${kind}: when it is open`);
+          socket.close();
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

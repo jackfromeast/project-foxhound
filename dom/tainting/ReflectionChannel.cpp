@@ -177,6 +177,10 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
         kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
         aOut.candidates());
   }
+  aOut.droppedCandidates() += AppendAddressCandidates(
+      aScope.mURI, 0,
+      kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
+      aOut.candidates());
   uint32_t own = aOut.candidates().Length();
   nsAutoCString site;
   ReflectionSiteKey(aScope.mURI, site);
@@ -334,6 +338,8 @@ void ReflectionOnOpen(nsIChannel* aChannel) {
     store->Add(attrs, site, candidates, url);
   }
   if (scope.mNavigation) {
+    AppendAddressCandidates(scope.mURI, 0, kReflectionMaxCandidatesPerUrl,
+                            candidates);
     nsTArray<nsCString> values;
     for (const net::ReflectionCandidate& candidate : candidates) {
       AddValueAndSubToken(candidate.value(), values);

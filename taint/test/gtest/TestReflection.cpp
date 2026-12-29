@@ -40,6 +40,7 @@ bool Qualifies(const char* aValue,
 nsTArray<ReflectionCandidate> CandidatesOf(const char* aSpec) {
   nsTArray<ReflectionCandidate> out;
   AppendQueryCandidates(Uri(aSpec).get(), 0, out);
+  AppendAddressCandidates(Uri(aSpec).get(), 0, 128, out);
   return out;
 }
 
@@ -184,6 +185,34 @@ TEST(Reflection, ParsesQueries)
   EXPECT_TRUE(
       candidates[4].value().Equals("\xEF\xBF\xBD"
                                    "fxcanary3"_ns));
+}
+
+TEST(Reflection, ValuesInAnAddress)
+{
+  const auto keysOf = [](const char* aSpec) {
+    nsAutoCString keys;
+    for (const ReflectionCandidate& candidate : CandidatesOf(aSpec)) {
+      keys.Append(candidate.key() + "="_ns + candidate.value() + " "_ns);
+    }
+    return keys;
+  };
+  EXPECT_STREQ(
+      "next=/r?q=fxcanary1&n=1&b=true&l=en a=fxcanary2 next.q=fxcanary1 ",
+      keysOf("https://site.example/p?next=%2Fr%3Fq%3Dfxcanary1%26n%3D1%26b%3D"
+             "true%26l%3Den&a=fxcanary2")
+          .get());
+  EXPECT_STREQ("next=/r?to=%2Fs%3Fq%3Dfxcanary1 next.to=/s?q=fxcanary1 ",
+               keysOf("https://site.example/p?next=%2Fr%3Fto%3D%252Fs%253Fq%253"
+                      "Dfxcanary1")
+                   .get());
+  EXPECT_STREQ("next=/r?q=self-managed ",
+               keysOf("https://site.example/p?next=%2Fr%3Fq%3Dself-managed")
+                   .get());
+  EXPECT_STREQ("next=r?q=fxcanary1 ",
+               keysOf("https://site.example/p?next=r%3Fq%3Dfxcanary1").get());
+  EXPECT_STREQ("j={\"q\":\"fxcanary1\"} j.q=fxcanary1 ",
+               keysOf("https://site.example/p?j=%7B%22q%22%3A%22fxcanary1%22%7D")
+                   .get());
 }
 
 TEST(Reflection, CutsLongKeys)

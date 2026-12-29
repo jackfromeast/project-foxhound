@@ -123,6 +123,7 @@
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/dom/InputReflection.h"
 #include "mozilla/dom/InputReport.h"
+#include "mozilla/dom/InsertionSink.h"
 #include "mozilla/dom/ReflectionData.h"
 #include "mozilla/StaticPrefs_layout.h"
 #include "mozilla/StaticPrefs_network.h"
@@ -9790,6 +9791,9 @@ void Document::SetBody(nsGenericHTMLElement* newBody, ErrorResult& rv) {
     return;
   }
 
+  InsertionSink sink("element.replaceChild",
+                     StaticPrefs::tainting_sink_element_replaceChild, *newBody,
+                     *root);
   // Use DOM methods so that we pass through the appropriate security checks.
   nsCOMPtr<Element> currentBody = GetBody();
   if (currentBody) {
@@ -9797,6 +9801,7 @@ void Document::SetBody(nsGenericHTMLElement* newBody, ErrorResult& rv) {
   } else {
     root->AppendChild(*newBody, rv);
   }
+  sink.Report(rv);
 }
 
 HTMLSharedElement* Document::GetHead() const {
@@ -10751,8 +10756,13 @@ void Document::WriteCommon(const nsAString& aText, bool aNewlineTerminate,
     }
   }
 
-  // Foxhound: document.write and document.writeln sink.
-  ReportTaintSink(aText, aNewlineTerminate ? "document.writeln" : "document.write");
+  // Foxhound: document.write and document.writeln sink. A listener of the
+  // report can close the document or stop the page, which ends the parser.
+  if (ReportedTaintSink(
+          aText, aNewlineTerminate ? "document.writeln" : "document.write") &&
+      !mParser) {
+    return;
+  }
 
   static constexpr auto new_line = u"\n"_ns;
 

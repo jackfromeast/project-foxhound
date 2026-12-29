@@ -21,6 +21,7 @@
 #include "nsReadableUtils.h"  // for EmptyString
 #include "nsString.h"         // for nsAutoString, nsString, etc
 #include "nsStringFwd.h"      // for nsString
+#include "nsTaintingUtils.h"
 
 class nsISupports;
 
@@ -1196,10 +1197,28 @@ nsresult InsertHTMLCommand::DoCommandParam(Command aCommand,
   if (NS_WARN_IF(!htmlEditor)) {
     return NS_ERROR_FAILURE;
   }
+  // Foxhound: an element for plain text takes only the text of the markup, and
+  // the content of some elements is not edited. Asked here, since a listener of
+  // the input event can end or leave the editor.
+  const Element* const editingHost =
+      htmlEditor->ComputeEditingHost(HTMLEditor::LimitInBodyElement::No);
+  const dom::Selection* const selection = htmlEditor->GetSelection();
+  const nsINode* const place = selection ? selection->GetAnchorNode() : nullptr;
+  const Element* const element =
+      place ? place->GetAsElementOrParentElement() : nullptr;
+  const bool takesMarkup =
+      editingHost && !editingHost->IsContentEditablePlainTextOnly() &&
+      !(element &&
+        element->IsAnyOfHTMLElements(nsGkAtoms::iframe, nsGkAtoms::option,
+                                     nsGkAtoms::textarea));
   nsresult rv =
       MOZ_KnownLive(htmlEditor)->InsertHTMLAsAction(aStringParam, aPrincipal);
   NS_WARNING_ASSERTION(NS_SUCCEEDED(rv),
                        "HTMLEditor::InsertHTMLAsAction() failed");
+  // Foxhound: document.execCommand sink
+  if (takesMarkup && NS_SUCCEEDED(rv) && rv != NS_SUCCESS_DOM_NO_OPERATION) {
+    ReportTaintSink(aStringParam, "document.execCommand", u"insertHTML"_ns);
+  }
   return rv;
 }
 
@@ -1300,7 +1319,12 @@ nsresult InsertTagCommand::DoCommandParam(Command aCommand,
   }
 
   ErrorResult error;
-  newElement->SetAttr(attribute, aStringParam, error);
+  {
+    // Foxhound: around the selection the editor makes links of its own, which
+    // report their address. This one only holds it.
+    AutoSuppressParserAttrSinks suppressSinks(tagName == nsGkAtoms::a);
+    newElement->SetAttr(attribute, aStringParam, error);
+  }
   if (error.Failed()) {
     NS_WARNING("Element::SetAttr() failed");
     return error.StealNSResult();

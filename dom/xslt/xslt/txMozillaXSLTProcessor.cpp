@@ -20,6 +20,7 @@
 #include "nsJSUtils.h"
 #include "nsNameSpaceManager.h"
 #include "nsRFPService.h"
+#include "nsTaintingUtils.h"
 #include "nsTextNode.h"
 #include "nsThreadUtils.h"
 #include "nsVariant.h"
@@ -573,6 +574,10 @@ already_AddRefed<Document> txMozillaXSLTProcessor::TransformToDocument(
     return nullptr;
   }
 
+  // Foxhound: a listener of a report can change the source. No event is
+  // processed meanwhile, since a transformation that a script starts loads no
+  // files.
+  AutoDelayAttrSinks delaySinks;
   MOZ_RELEASE_ASSERT(mState == State::None);
   mozilla::AutoRestore<State> restore(mState);
   mState = State::Transforming;
@@ -772,6 +777,10 @@ already_AddRefed<DocumentFragment> txMozillaXSLTProcessor::TransformToFragment(
     return nullptr;
   }
 
+  // Foxhound: a listener of a report can change the source. No event is
+  // processed meanwhile, since a transformation that a script starts loads no
+  // files.
+  AutoDelayAttrSinks delaySinks;
   MOZ_RELEASE_ASSERT(mState == State::None);
   mozilla::AutoRestore<State> restore(mState);
   mState = State::Transforming;

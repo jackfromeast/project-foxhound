@@ -255,9 +255,10 @@ bool IsTaintReported(const nsINode& aNode);
 // token the canary fallback reports.
 bool HasRunOrLoadAttributeTaint(const mozilla::dom::Element& aElement);
 
-// Foxhound: while one lives, attributes that a parser sets report no sink: those
-// that the network HTML parse sets with Wave 4 reflection taint
-// (dom/tainting/InputReflection.h), and all of XML.
+// Foxhound: while one lives, attributes that a parser sets report no sink:
+// those that the network HTML parse sets with Wave 4 reflection taint
+// (dom/tainting/InputReflection.h), all of XML, and the one of a link that an
+// editor makes and throws away.
 class MOZ_RAII AutoSuppressParserAttrSinks final {
  public:
   explicit AutoSuppressParserAttrSinks(bool aActive);
@@ -267,6 +268,35 @@ class MOZ_RAII AutoSuppressParserAttrSinks final {
   bool mActive;
 };
 bool ParserAttrSinksSuppressed();
+
+// Foxhound: while one lives, the sinks of attributes keep their reports. It
+// makes them when it goes, in their order. This is for code that sets
+// attributes while it holds what a listener of a report could change, such as a
+// transformation, so construct it before that. It takes the reports of the
+// whole process, so never keep one while events are processed: the scripts of
+// other pages would run, and their reports would be dropped, since no script
+// runs when it goes.
+class MOZ_RAII AutoDelayAttrSinks final {
+ public:
+  AutoDelayAttrSinks();
+  ~AutoDelayAttrSinks();
+
+  struct Report {
+    nsString mText;
+    const char* mName;
+    nsCOMPtr<nsINode> mNode;
+    // Made with the report, since the path of an element that is in a finished
+    // tree counts its siblings.
+    nsString mDescription;
+    // Void for a sink that is named after its attribute.
+    nsString mAttribute;
+  };
+  void Add(Report&& aReport) { mReports.AppendElement(std::move(aReport)); }
+
+ private:
+  AutoDelayAttrSinks* const mOuter;
+  nsTArray<Report> mReports;
+};
 void ClearTaintReported(nsINode& aNode);
 
 // Foxhound: ClearTaintReported, for an element whose attribute aName is about
@@ -289,6 +319,10 @@ bool FindUnreportedRunOrLoadTaint(nsINode& aRoot,
 // Foxhound: FindUnreportedRunOrLoadTaint for the shadow trees only.
 void FindUnreportedTaintInShadowRoots(
     nsINode& aRoot, nsTArray<nsCOMPtr<nsINode>>& aInShadowRoots);
+
+// Foxhound: Appends every node in aRoot's tree, shadow trees included, that
+// holds run-or-load taint.
+void CollectRunOrLoadTaint(nsINode& aRoot, nsTArray<nsCOMPtr<nsINode>>& aNodes);
 
 // Foxhound: Marks every node in aRoot's tree, shadow trees included, that
 // holds run-or-load taint.

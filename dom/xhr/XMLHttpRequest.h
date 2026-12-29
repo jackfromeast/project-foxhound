@@ -185,6 +185,18 @@ class XMLHttpRequest : public XMLHttpRequestEventTarget {
  protected:
   explicit XMLHttpRequest(nsIGlobalObject* aGlobalObject)
       : XMLHttpRequestEventTarget(aGlobalObject) {}
+
+  // Foxhound: the sinks of open(), setRequestHeader() and send(). They are asked
+  // in the thread of the script. The request of a worker is made in the main
+  // thread, where none runs. |aURL| can be null when no text has taint.
+  static void ReportOpen(nsIURI* aURL, const nsACString& aUsername,
+                         const nsACString& aPassword);
+  static void ReportRequestHeader(const nsACString& aName,
+                                  const nsACString& aValue, nsIURI* aURL);
+  static void ReportBody(
+      const DocumentOrBlobOrArrayBufferViewOrArrayBufferOrFormDataOrURLSearchParamsOrUSVString&
+          aBody,
+      nsIURI* aURL);
 };
 
 struct XMLHttpRequest::Events {

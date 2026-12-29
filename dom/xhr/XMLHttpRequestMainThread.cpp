@@ -1777,12 +1777,9 @@ void XMLHttpRequestMainThread::Open(const nsACString& aMethod,
   // This is already handled by the other Open() method, which passes
   // username and password in as NullStrings.
 
-  // Foxhound: XMLHttpRequest.open sink
-  nsCString parsedUrlStr = parsedURL->GetSpecOrDefault();
-  nsAutoString aParsedUrlStr = NS_ConvertUTF8toUTF16(parsedUrlStr);
-  ReportTaintSink(parsedUrlStr, "XMLHttpRequest.open(url)");
-  ReportTaintSink(aUsername, "XMLHttpRequest.open(username)", aParsedUrlStr);
-  ReportTaintSink(aPassword, "XMLHttpRequest.open(password)", aParsedUrlStr);
+  if (!mForWorker) {
+    ReportOpen(parsedURL, aUsername, aPassword);
+  }
 
   // Step 8
   nsAutoCString host;
@@ -3261,21 +3258,21 @@ void XMLHttpRequestMainThread::Send(
     return;
   }
 
-  // Foxhound: XMLHttpRequest.send() sink
-  nsAutoString url;
-  if (mRequestURL) {
-    CopyUTF8toUTF16(mRequestURL->GetSpecOrDefault(), url);
+  if (!mForWorker && mRequestURL) {
+    ReportBody(aData.Value(), mRequestURL);
+    // Foxhound: a listener of the report can send the request itself.
+    if (!CanSend(aRv)) {
+      return;
+    }
   }
 
   if (aData.Value().IsFormData()) {
-    ReportTaintSinkBody(aData.Value().GetAsFormData(), "XMLHttpRequest.send", url);
     BodyExtractor<const FormData> body(&aData.Value().GetAsFormData());
     SendInternal(&body, false, aRv);
     return;
   }
 
   if (aData.Value().IsURLSearchParams()) {
-    ReportTaintSinkBody(aData.Value().GetAsURLSearchParams(), "XMLHttpRequest.send", url);
     BodyExtractor<const URLSearchParams> body(
         &aData.Value().GetAsURLSearchParams());
     SendInternal(&body, false, aRv);
@@ -3284,7 +3281,6 @@ void XMLHttpRequestMainThread::Send(
 
   if (aData.Value().IsUSVString()) {
     BodyExtractor<const nsAString> body(&aData.Value().GetAsUSVString());
-    ReportTaintSink(aData.Value().GetAsUSVString(), "XMLHttpRequest.send", url);
     SendInternal(&body, true, aRv);
     return;
   }
@@ -3599,13 +3595,9 @@ void XMLHttpRequestMainThread::SetRequestHeader(const nsACString& aName,
     return;
   }
 
-  nsString url;
-  if (mRequestURL) {
-    nsCString cUrl = mRequestURL->GetSpecOrDefault();
-    url = NS_ConvertUTF8toUTF16(cUrl);
+  if (!mForWorker && mRequestURL) {
+    ReportRequestHeader(aName, value, mRequestURL);
   }
-  ReportTaintSink(NS_ConvertUTF8toUTF16(value), "XMLHttpRequest.setRequestHeader(value)", url);
-  ReportTaintSink(NS_ConvertUTF8toUTF16(aName), "XMLHttpRequest.setRequestHeader(name)", url);
 
   // Step 5
   bool isPrivilegedCaller = IsSystemXHR();

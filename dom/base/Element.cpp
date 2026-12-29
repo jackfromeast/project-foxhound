@@ -13,6 +13,7 @@
 
 #include "mozilla/dom/Element.h"
 #include "Document.h"
+
 #include <inttypes.h>
 
 #include <cstddef>
@@ -65,6 +66,7 @@
 #include "mozilla/StaticAnalysisFunctions.h"
 #include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/StaticPrefs_full_screen_api.h"
+#include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/StaticString.h"
 #include "mozilla/TextControlElement.h"
 #include "mozilla/TextEditor.h"
@@ -103,6 +105,7 @@
 #include "mozilla/dom/HTMLSpanElement.h"
 #include "mozilla/dom/HTMLTableCellElement.h"
 #include "mozilla/dom/HTMLTemplateElement.h"
+#include "mozilla/dom/InsertionSink.h"
 #include "mozilla/dom/KeyframeAnimationOptionsBinding.h"
 #include "mozilla/dom/KeyframeEffect.h"
 #include "mozilla/dom/LifecycleCallbackArgs.h"
@@ -5819,8 +5822,19 @@ nsINode* Element::InsertAdjacent(const nsAString& aWhere, nsINode* aNode,
 Element* Element::InsertAdjacentElement(const nsAString& aWhere,
                                         Element& aElement,
                                         ErrorResult& aError) {
+  const bool isBeside = aWhere.LowerCaseEqualsLiteral("beforebegin") ||
+                        aWhere.LowerCaseEqualsLiteral("afterend");
+  Maybe<InsertionSink> sink;
+  if (nsINode* parent = isBeside ? GetParentNode() : this) {
+    sink.emplace("element.insertAdjacentElement",
+                 StaticPrefs::tainting_sink_element_insertAdjacentElement,
+                 aElement, *parent);
+  }
   nsINode* newNode = InsertAdjacent(aWhere, &aElement, aError);
   MOZ_ASSERT(!newNode || newNode->IsElement());
+  if (sink) {
+    sink->Report(aError);
+  }
 
   return newNode ? newNode->AsElement() : nullptr;
 }

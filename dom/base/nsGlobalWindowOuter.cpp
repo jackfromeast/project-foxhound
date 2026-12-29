@@ -6796,8 +6796,11 @@ nsresult nsGlobalWindowOuter::OpenInternal(
 
   NS_ASSERTION(mDocShell, "Must have docshell here");
 
-  // Foxhound window.open sink
+  // Foxhound window.open sink. A listener of the report can close the window.
   ReportTaintSink(aUrl, "window.open");
+  if (!mDocShell) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
 
   NS_ConvertUTF16toUTF8 optionsUtf8(aOptions);
 

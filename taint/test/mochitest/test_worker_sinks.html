@@ -1,0 +1,161 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the sinks of a worker tell what those of a page do</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script src="worker_with_sinks.js"></script>
+    <script>
+      /* import-globals-from worker_with_sinks.js */
+
+      SimpleTest.requestLongerTimeout(2);
+
+      const REQUESTS = ["open", "openPlain", "openWithName", "setRequestHeader", "send", "sendForm", "sendParameters", "sendNothing",
+                        "badMethod", "badAddress", "badHeader", "headerTooEarly", "sendTooEarly"];
+      // What a worker does not have. A module and a service worker that runs refuse importScripts().
+      const MISSING = {
+        page: ["importScripts"],
+        dedicated: [],
+        module: ["importScripts"],
+        shared: [],
+        service: ["importScripts", "Worker", ...REQUESTS],
+      };
+      const NAMES = Object.keys(WRITES).filter((name) => !["openOwn", "manyTimers"].includes(name));
+      const HAS = (kind) => NAMES.filter((name) => !MISSING[kind].includes(name));
+
+      const URL_OF_WORKER = "worker_with_sinks.js";
+      const WORKERS = {
+        dedicated: () => new Worker(URL_OF_WORKER),
+        module: () => new Worker(URL_OF_WORKER, {type: "module"}),
+        shared: () => new SharedWorker(URL_OF_WORKER).port,
+        service: async () => {
+          const registration = await navigator.serviceWorker.register(URL_OF_WORKER, {scope: "./nowhere"});
+          SimpleTest.registerCleanupFunction(() => registration.unregister());
+          const worker = registration.installing ?? registration.waiting ?? registration.active;
+          while (worker.state !== "activated") {
+            await new Promise((resolve) => worker.addEventListener("statechange", resolve, {once: true}));
+          }
+          return worker;
+        },
+      };
+
+      const ask = (worker, names) => new Promise((resolve) => {
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = ({data}) => resolve(data);
+        worker.postMessage(names, [port2]);
+      });
+
+      let page;
+      add_setup(async function () {
+        await SpecialPowers.pushPrefEnv({set: [["dom.serviceWorkers.enabled", true],
+                                               ["dom.serviceWorkers.testing.enabled", true]]});
+        page = await runSinks(HAS("page"));
+      });
+
+      add_task(function test_a_page() {
+        const address = new URL("fxpath", location).href;
+        SimpleTest.isDeeply(page.setTimeout, ["setTimeout() /*fxsink*/"], "setTimeout");
+        SimpleTest.isDeeply(page.setInterval, ["setInterval() /*fxsink*/"], "setInterval");
+        SimpleTest.isDeeply(page.open, [`XMLHttpRequest.open(url)() ${address}?fxsink`], "open");
+        SimpleTest.isDeeply(page.openWithName, [`XMLHttpRequest.open(username)(${address}) fxuser`,
+          `XMLHttpRequest.open(password)(${address}) fxpassword`], "open with a name");
+        SimpleTest.isDeeply(page.setRequestHeader, [`XMLHttpRequest.setRequestHeader(value)(${address}) fxvalue`,
+          `XMLHttpRequest.setRequestHeader(name)(${address}) X-fxname`], "setRequestHeader");
+        SimpleTest.isDeeply(page.send, [`XMLHttpRequest.send(${address}) fxsink`], "send");
+        SimpleTest.isDeeply(page.webSocketSend, [`WebSocket.send(${SERVER}) fxsink`], "WebSocket.send");
+        for (const name of ["badMethod", "badAddress", "badHeader", "headerTooEarly", "sendTooEarly"]) {
+          SimpleTest.isDeeply(page[name], ["refused"], `${name}: tells nothing`);
+        }
+      });
+
+      add_task(async function test_workers() {
+        for (const [kind, start] of Object.entries(WORKERS)) {
+          const inWindow = [];
+          const hear = ({detail}) => typeof detail.worker === "string" && inWindow.push(told(detail));
+          addEventListener("__taintreport", hear);
+          const results = await ask(await start(), HAS(kind));
+          removeEventListener("__taintreport", hear);
+          for (const name of HAS(kind)) {
+            const expected = page[name] ?? ["importScripts() data:text/javascript,/*fxsink*/"];
+            SimpleTest.isDeeply(results[name], expected, `${kind}: ${name}`);
+          }
+          if (kind === "dedicated" || kind === "module") {
+            const flows = Object.values(results).flat().filter((line) => line.includes("("));
+            SimpleTest.isDeeply(inWindow, flows, `${kind}: the window hears of each`);
+          }
+        }
+      });
+
+      // Most requests have no input, so their address is resolved only for a report.
+      add_task(async function test_the_address_of_the_worker() {
+        const code = "worker_with_sinks.js?" + String.tainted("fxown", "location.search");
+        const {openOwn, openPlain} = await ask(new Worker(code), ["openOwn", "openPlain"]);
+        SimpleTest.isDeeply(openOwn, [`XMLHttpRequest.open(url)() ${new URL(code, location).href}`],
+          "an empty address is that of the worker, with its input");
+        SimpleTest.isDeeply(openPlain, [], "a request without an input");
+        SimpleTest.isDeeply((await ask(new Worker(URL_OF_WORKER), ["openOwn"])).openOwn, [], "a worker without an input");
+      });
+
+      // A window hears at most 500 flows of a worker in a second, and beside them
+      // the first ones of each sink.
+      add_task(async function test_many_flows_of_one_sink() {
+        const reports = [];
+        const hear = ({detail}) => typeof detail.worker === "string" && reports.push(detail);
+        addEventListener("__taintreport", hear);
+        const others = ["open", "setRequestHeader", "send", "WebSocket", "Function"];
+        const results = await ask(new Worker(URL_OF_WORKER), ["manyTimers", ...others, "manyTimers"]);
+        const sinks = reports.map(({sink}) => sink);
+        const expected = others.flatMap((name) => results[name]).map((line) => line.split(/\((?!name|value|url)/)[0]);
+        is(expected.length, 6, "the flows behind the timers");
+        for (const sink of expected) {
+          is(sinks.filter((name) => name === sink).length, 1, `${sink} is not hidden by the timers`);
+        }
+        const all = 2 * 700 + expected.length;
+        const heard = () => reports.reduce((sum, {dropped = 0}) => sum + 1 + dropped, 0);
+        while (heard() < all) {
+          await new Promise((resolve) => addEventListener("__taintreport", resolve, {once: true}));
+        }
+        removeEventListener("__taintreport", hear);
+        is(heard(), all, "each flow has a report or is counted in one");
+        ok(reports.length < all, `${reports.length} reports for ${all} flows`);
+      });
+
+      // A listener of the report runs in the middle of the call.
+      add_task(async function test_a_listener_that_uses_the_request() {
+        const inPage = await runListeners();
+        const TWICE = "send, send";
+        SimpleTest.isDeeply(inPage[TWICE], ["send within", "send: InvalidStateError", "state 1"],
+          "a request that the listener has sent is not sent again");
+        for (const act of ["open", "setRequestHeader", "abort"]) {
+          SimpleTest.isDeeply(inPage[`send, ${act}`], [`${act} within`, "send", "state 1"], `the request is sent after ${act}`);
+        }
+        for (const kind of ["dedicated", "shared"]) {
+          const inWorker = await ask(await WORKERS[kind]());
+          // It refuses the call of the listener and sends the outer one.
+          SimpleTest.isDeeply(inWorker[TWICE], ["send within: InvalidStateError", "send", "state 1"], `${kind}: sent once`);
+          SimpleTest.isDeeply({...inWorker, [TWICE]: inPage[TWICE]}, inPage, `${kind}: the others as in the page`);
+        }
+      });
+
+      add_task(async function test_a_worker_that_ends_in_its_sink() {
+        for (const write of ["request.send(input);", "new WebSocket(`ws://mochi.test:8888/${input}`);",
+                             "request.setRequestHeader('X-Own', input);", "request.open('GET', 'http://mochi.test:8888/' + input);",
+                             "setTimeout(`/*${input}*/`);"]) {
+          const code = `
+            const input = String.tainted("fxsink", "location.search");
+            const request = new XMLHttpRequest();
+            request.open("POST", "http://mochi.test:8888/");
+            addEventListener("__taintreport", () => { postMessage("heard"); close(); });
+            ${write}`;
+          const worker = new Worker(URL.createObjectURL(new Blob([code])));
+          // send() finds that its request is gone.
+          worker.onerror = (event) => event.preventDefault();
+          is(await new Promise((resolve) => { worker.onmessage = ({data}) => resolve(data); }), "heard", write);
+        }
+        is((await ask(new Worker(URL_OF_WORKER), ["send"])).send.length, 1, "the page can start another one");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

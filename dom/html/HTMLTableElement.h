@@ -24,11 +24,14 @@ class HTMLTableElement final : public nsGenericHTMLElement {
   HTMLTableCaptionElement* GetCaption() const {
     return static_cast<HTMLTableCaptionElement*>(GetChild(nsGkAtoms::caption));
   }
-  void SetCaption(HTMLTableCaptionElement* aCaption, ErrorResult& aError) {
+  // Foxhound: the setters insert as script does, so they report as these
+  // methods.
+  MOZ_CAN_RUN_SCRIPT void SetCaption(HTMLTableCaptionElement* aCaption,
+                                     ErrorResult& aError) {
     DeleteCaption();
     if (aCaption) {
       nsCOMPtr<nsINode> firstChild = nsINode::GetFirstChild();
-      nsINode::InsertBefore(*aCaption, firstChild, aError);
+      InsertBeforeFromJS(*aCaption, firstChild, aError);
     }
   }
 
@@ -41,7 +44,8 @@ class HTMLTableElement final : public nsGenericHTMLElement {
   HTMLTableSectionElement* GetTHead() const {
     return static_cast<HTMLTableSectionElement*>(GetChild(nsGkAtoms::thead));
   }
-  void SetTHead(HTMLTableSectionElement* aTHead, ErrorResult& aError) {
+  MOZ_CAN_RUN_SCRIPT void SetTHead(HTMLTableSectionElement* aTHead,
+                                   ErrorResult& aError) {
     if (aTHead && !aTHead->IsHTMLElement(nsGkAtoms::thead)) {
       aError.ThrowHierarchyRequestError("New value must be a thead element.");
       return;
@@ -59,7 +63,7 @@ class HTMLTableElement final : public nsGenericHTMLElement {
         }
       }
 
-      nsINode::InsertBefore(*aTHead, refNode, aError);
+      InsertBeforeFromJS(*aTHead, refNode, aError);
     }
   }
   already_AddRefed<nsGenericHTMLElement> CreateTHead();
@@ -69,7 +73,8 @@ class HTMLTableElement final : public nsGenericHTMLElement {
   HTMLTableSectionElement* GetTFoot() const {
     return static_cast<HTMLTableSectionElement*>(GetChild(nsGkAtoms::tfoot));
   }
-  void SetTFoot(HTMLTableSectionElement* aTFoot, ErrorResult& aError) {
+  MOZ_CAN_RUN_SCRIPT void SetTFoot(HTMLTableSectionElement* aTFoot,
+                                   ErrorResult& aError) {
     if (aTFoot && !aTFoot->IsHTMLElement(nsGkAtoms::tfoot)) {
       aError.ThrowHierarchyRequestError("New value must be a tfoot element.");
       return;
@@ -77,7 +82,7 @@ class HTMLTableElement final : public nsGenericHTMLElement {
 
     DeleteTFoot();
     if (aTFoot) {
-      nsINode::AppendChild(*aTFoot, aError);
+      AppendChildFromJS(*aTFoot, aError);
     }
   }
   already_AddRefed<nsGenericHTMLElement> CreateTFoot();

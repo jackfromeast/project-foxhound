@@ -141,8 +141,9 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
     return static_cast<HTMLOptionElement*>(
         mOptions->NamedItem(aName, /* aDoFlush = */ true));
   }
-  void Add(const HTMLOptionElementOrHTMLOptGroupElement& aElement,
-           const Nullable<HTMLElementOrLong>& aBefore, ErrorResult& aRv);
+  MOZ_CAN_RUN_SCRIPT void Add(
+      const HTMLOptionElementOrHTMLOptGroupElement& aElement,
+      const Nullable<HTMLElementOrLong>& aBefore, ErrorResult& aRv);
   void Remove(int32_t aIndex) const;
   void IndexedSetter(uint32_t aIndex, HTMLOptionElement* aOption,
                      ErrorResult& aRv) {
@@ -263,15 +264,16 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   /**
    * Insert aElement before the node given by aBefore
    */
-  void Add(nsGenericHTMLElement& aElement, nsGenericHTMLElement* aBefore,
-           ErrorResult& aError);
-  void Add(nsGenericHTMLElement& aElement, int32_t aIndex,
-           ErrorResult& aError) {
+  MOZ_CAN_RUN_SCRIPT void Add(nsGenericHTMLElement& aElement,
+                              nsGenericHTMLElement* aBefore,
+                              ErrorResult& aError);
+  MOZ_CAN_RUN_SCRIPT void Add(nsGenericHTMLElement& aElement, int32_t aIndex,
+                              ErrorResult& aError) {
     // If item index is out of range, insert to last.
     // (since beforeElement becomes null, it is inserted to last)
-    Element* beforeContent = mOptions->Item(aIndex);
-    return Add(aElement, nsGenericHTMLElement::FromNodeOrNull(beforeContent),
-               aError);
+    const RefPtr<nsGenericHTMLElement> before =
+        nsGenericHTMLElement::FromNodeOrNull(mOptions->Item(aIndex));
+    return Add(aElement, before, aError);
   }
 
   /** Is this a combobox? */

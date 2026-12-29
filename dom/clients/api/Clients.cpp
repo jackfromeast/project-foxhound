@@ -20,6 +20,7 @@
 #include "nsIGlobalObject.h"
 #include "nsReadableUtils.h"
 #include "nsString.h"
+#include "nsTaintingUtils.h"
 
 namespace mozilla::dom {
 
@@ -221,6 +222,9 @@ already_AddRefed<Promise> Clients::OpenWindow(const nsAString& aURL,
     outerPromise->MaybeReject(NS_ERROR_DOM_INVALID_ACCESS_ERR);
     return outerPromise.forget();
   }
+
+  // Foxhound: clients.openWindow sink
+  ReportTaintSink(aURL, "clients.openWindow");
 
   const PrincipalInfo& principalInfo = workerPrivate->GetPrincipalInfo();
   const CSPInfo& cspInfo = workerPrivate->GetCSPInfo();

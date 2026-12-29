@@ -10,6 +10,7 @@
 #include "mozilla/RefPtr.h"
 #include "mozilla/TimeStamp.h"
 #include "nsCOMPtr.h"
+#include "nsTHashMap.h"
 
 class nsGlobalWindowInner;
 class nsITimer;
@@ -39,28 +40,31 @@ MOZ_CAN_RUN_SCRIPT_BOUNDARY void SendTaintReportOfWorker(
     uint32_t aDropped);
 
 // The reports of a worker on their way to its windows, in the thread of the
-// worker. Each one costs the page time, so only so many leave in a second. Of the
-// flows behind them the first one waits for the next second, or for the end of the
-// worker, and tells how many the others are.
+// worker. Each one costs the page time, so only so many leave in a second, and
+// beside them the first ones of each sink, since a sink with many flows would hide
+// the others. Of the flows behind them the first one waits for the next second, or
+// for the end of the worker, and tells how many the others are.
 class WorkerTaintReports final {
  public:
   explicit WorkerTaintReports(WorkerPrivate& aWorker);
   ~WorkerTaintReports();
 
   // Whether a flow has to be written for Add(). Counts it otherwise.
-  bool WantsNext();
-  void Add(ipc::StructuredCloneData& aReport);
+  bool WantsNext(const char* aSink);
+  void Add(ipc::StructuredCloneData& aReport, const char* aSink);
   void Drop() { mDropped++; }
   // The worker does not run again.
   void End();
 
  private:
+  bool HasRoomFor(const char* aSink) const;
   void Send(ipc::StructuredCloneData& aReport);
   void SendWaiting();
 
   WorkerPrivate& mWorker;
   TimeStamp mStartOfSecond;
   uint32_t mSent = 0;
+  nsTHashMap<nsCString, uint32_t> mSentOfSink;
   uint32_t mDropped = 0;
   bool mHasEnded = false;
   RefPtr<ipc::StructuredCloneData> mWaiting;

@@ -41,6 +41,7 @@
 #include "vm/Realm.h"
 #include "vm/Runtime.h"
 #include "vm/StringType.h"
+#include "wasm/WasmInstance.h"
 
 #include "vm/JSAtomUtils-inl.h"
 
@@ -254,6 +255,28 @@ std::string JS::convertDigestToHexString(const TaintMd5& digest) {
   return ss.str();
 }
 
+// The name of the function of WebAssembly that |iter| is at, as long as an
+// argument can be. FrameIter::maybeFunctionDisplayAtom() would make an atom of it.
+static std::u16string NameOfWasmFunction(const js::FrameIter& iter) {
+  js::wasm::UTF8Bytes name;
+  if (!iter.wasmInstance()->getFuncDisplayName(iter.wasmFuncIndex(), &name)) {
+    return std::u16string();
+  }
+  // Each unit of UTF-16 comes from three bytes at most.
+  size_t length = name.length();
+  if (length / 3 > max_length) {
+    length = max_length * 3;
+  }
+  std::u16string result(length + 1, u'\0');
+  result.resize(
+      mozilla::ConvertUtf8toUtf16(mozilla::Span(name.begin(), length), result));
+  if (result.length() > max_length) {
+    result.resize(max_length);
+  }
+  return result;
+}
+
+// Allocates nothing that the garbage collector manages.
 TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   if (!cx) {
     return TaintLocation();
@@ -275,9 +298,11 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
   const JSContext::TaintSite* site = cx->taintSite;
   const bool hasPageSite = site && !site->script->selfHosted();
 
-  for (js::AllFramesIter i(cx); !i.done(); ++i) {
-    function = i.maybeFunctionDisplayAtom();
+  js::AllFramesIter i(cx);
+  for (; !i.done(); ++i) {
     if (i.hasScript()) {
+      function = i.isFunctionFrame() ? i.calleeTemplate()->fullDisplayAtom()
+                                     : nullptr;
       // Get source
       JSScript* script = i.script();
       jsbytecode* bytecode = i.pc();
@@ -307,10 +332,7 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
       filename = i.filename();
       line = i.computeLine(&column);
       pos = column.oneOriginValue();
-    }
-
-    if (!function) {
-      function = cx->emptyString();
+      function = nullptr;
     }
 
     // Keep going down the stack if the function is self hosted
@@ -323,9 +345,15 @@ TaintLocation JS::TaintLocationFromContext(JSContext* cx) {
     return cx->getFallbackTaintLocation();
   }
 
-  std::u16string functionName = taintarg(cx, function);
-  if (IsCutTaintArgument(functionName)) {
-    functionName.pop_back();
+  // Without a name there is no function, or it is one of WebAssembly.
+  std::u16string functionName;
+  if (function) {
+    functionName = taintarg(cx, function);
+    if (IsCutTaintArgument(functionName)) {
+      functionName.pop_back();
+    }
+  } else if (!i.done() && i.isWasm()) {
+    functionName = NameOfWasmFunction(i);
   }
   return TaintLocation(utf8ToUtf16(filename), line, pos, next_line, next_pos,
                        scriptStartline, hash, std::move(functionName));
@@ -597,8 +625,7 @@ void JS::PrintJsonTaint(JSContext* cx, JSString* str, HandleValue location,
 
   // Dump additional information from the taintreport
   if (location.isObject()) {
-    JS::Rooted<JSObject*> obj(cx, ToObject(cx, location));
-    PrintJsonObject(cx, obj, json);
+    PrintJsonObject(cx, &location.toObject(), json);
   }
 
   JSLinearString* linear = str->ensureLinear(cx);

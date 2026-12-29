@@ -446,6 +446,9 @@ class alignas(16) Instance {
   // Return the name associated with a given function index, or generate one
   // if none was given by the module.
 
+  // Foxhound: the name in the bytes of the module.
+  [[nodiscard]] bool getFuncDisplayName(uint32_t funcIndex,
+                                        UTF8Bytes* name) const;
   JSAtom* getFuncDisplayAtom(JSContext* cx, uint32_t funcIndex) const;
   void ensureProfilingLabels(bool profilingEnabled) const;
 

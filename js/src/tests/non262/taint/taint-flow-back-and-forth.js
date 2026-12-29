@@ -4,10 +4,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // A page writes its state as JSON into a store and reads it again, many times.
-// A round gives each text back as it was, so a flow keeps four of them. It always
-// ends with the step that the text took last.
+// The rounds of a flow are the same, so it does not get longer without an end. It
+// always ends with the step that the text took last.
 
-const ROUNDS = 4;
+// So many steps are never in a flow of these.
+const MOST = 64;
 const input = (text, source = "location.search") => String.tainted(text, source);
 const stepsOf = (text, at = 0) =>
     text.taint[at].flow.filter(step => step.operation !== "function");
@@ -36,16 +37,15 @@ function valuesAndNames() {
     const text = store(object, 50);
     assertEq(text, '{"own":"a value","name":1}');
     const steps = stepsFrom(text, source);
-    assertEq(steps.length < (ROUNDS + 2) * ROUND.length, true, source);
-    assertEq(steps.filter(step => step.repeats).map(step => step.operation).join(),
-             "JSON.stringify,localStorage.getItem", "where a round can end");
+    assertEq(steps.length < MOST, true, source);
+    assertEq(steps.some(step => step.gap), true, source);
   }
 }
 
 // What a sink is told ends with what was done last, in whichever round.
 function theOrderStaysTrue() {
   const object = {own: input("a value")};
-  for (let count = 1; count < 3 * ROUNDS; count++) {
+  for (let count = 1; count < 40; count++) {
     const text = store(object, count);
     const read = String.tainted(text, "localStorage.getItem");
     const value = JSON.parse(read).own;
@@ -57,24 +57,24 @@ function theOrderStaysTrue() {
   }
 }
 
-// Each round that changes the characters stays, and so does each quoting.
+// Each round of a few stays, and so does each quoting.
 function otherStepsStay() {
   const count = name => (text, at = 0) =>
       stepsOf(text, at).filter(step => step.operation === name).length;
-  const trimmed = store({own: input(" a ")}, 2 * ROUNDS, ({own}) => ({own: own.trim() + " "}));
-  assertEq(count("trim")(trimmed), 2 * ROUNDS);
-  assertEq(count("JSON.parse")(trimmed), 2 * ROUNDS);
+  const trimmed = store({own: input(" a ")}, 8, ({own}) => ({own: own.trim() + " "}));
+  assertEq(count("trim")(trimmed), 8);
+  assertEq(count("JSON.parse")(trimmed), 8);
 
   let quoted = input('"');
-  for (let i = 0; i < 2 * ROUNDS; i++) {
+  for (let i = 0; i < 8; i++) {
     quoted = JSON.stringify(quoted);
   }
-  assertEq(count("JSON.stringify")(quoted), 2 * ROUNDS);
-  for (let i = 0; i < 2 * ROUNDS; i++) {
+  assertEq(count("JSON.stringify")(quoted), 8);
+  for (let i = 0; i < 8; i++) {
     quoted = JSON.parse(quoted);
   }
   assertEq(quoted, '"');
-  assertEq(count("JSON.parse")(quoted), 2 * ROUNDS);
+  assertEq(count("JSON.parse")(quoted), 8);
 }
 
 // A list that grows in front moves each item to another path in each round.
@@ -86,7 +86,8 @@ function listThatGrows() {
   assertEq(text.taint.length, 40);
   for (let at = 0; at < 40; at++) {
     // JSON.parse has the path as its operand, which is no part of the step.
-    assertEq(stepsOf(text, at).length, 2 * Math.min(at, ROUNDS - 1) + 2);
+    const {length} = stepsOf(text, at);
+    assertEq(at < 15 ? length === 2 * at + 2 : length < MOST, true, `item ${at}: ${length} steps`);
   }
 }
 

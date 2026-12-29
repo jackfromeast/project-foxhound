@@ -58,22 +58,61 @@ function loopsOfCodeAlone() {
 
 // Only the node behind steps that are left out says so.
 function theGapIsMarked() {
+  // No round is like another one, so what stays are the first and the newest steps.
   let text = input('value');
-  for (let i = 0; i < 24; i++) {
-    text = read(text);
+  for (let i = 0; i < 12; i++) {
+    text = read(text).replace(`{${i}}`, '');
   }
   assertEq(stepsOf(text).some(({gap}) => gap), false, 'a short flow');
-  for (let i = 0; i < 60; i++) {
-    text = read(text);
+  for (let i = 0; i < 30; i++) {
+    text = read(text).replace(`{${i}}`, '');
   }
   const steps = stepsOf(text);
   const gaps = steps.flatMap(({gap}, i) => gap ? [i] : []);
   assertEq(gaps[0], 8, 'behind the first steps');
   assertEq(gaps.at(-1) <= steps.length - 16, true, 'none among the newest');
-  assertEq(steps[8].gap, true);
   if (typeof serialize === 'function') {
     const buffer = serialize(text);
     assertEq(JSON.stringify(deserialize(buffer).taint), JSON.stringify(text.taint), 'a clone');
+  }
+}
+
+// Once a loop is found, each round gives the flow that the text had before it. A
+// call with the text would be a step in the loop, so an object holds it.
+function equalRoundsMakeNoStep() {
+  const round = (text) => `${read(text)}\n`.trim().normalize();
+  const told = ({text: {taint: [{flow}]}}) => flow.toReversed().map(({operation, gap}) => operation + (gap ? '!' : '')).join();
+  const holder = {text: input('value')};
+  const flows = new Set();
+  for (let i = 0; i < 5000; i++) {
+    holder.text = round(holder.text);
+    if (i >= 4900) {
+      flows.add(told(holder));
+    }
+  }
+  assertEq(flows.size, 1);
+  const steps = [...flows][0].split(',');
+  assertEq(steps[0], 'location.hash');
+  assertEq(steps.length < 49, true, `${steps.length} steps`);
+  assertEq(steps.some((step) => step.endsWith('!')), true, 'a gap');
+}
+
+// Each time that the rounds change, a loop begins anew, and leaves steps.
+function roundsThatChangeNowAndThen() {
+  for (const every of [7, 10, 20, 50]) {
+    let text = input(' value ');
+    let most = 0;
+    for (let i = 0; i < 3000; i++) {
+      text = ` ${text}`.trim() + ' ';
+      if (i % every === 0) {
+        text = text.normalize('NFC');
+      }
+      if (i % (3 * every) === 1) {
+        text = text.padEnd(8).trim() + ' ';
+      }
+      most = Math.max(most, text.taint[0].flow.length);
+    }
+    assertEq(most < 64, true, `${most} steps, another round every ${every}`);
   }
 }
 
@@ -222,6 +261,8 @@ function othersKeepTheirFlow() {
 theLoopIsBounded();
 loopsOfCodeAlone();
 theGapIsMarked();
+equalRoundsMakeNoStep();
+roundsThatChangeNowAndThen();
 noStepIsLostWholly();
 aLongWayStaysWhole();
 if (typeof setInputObjectsEnabled === 'function') {

@@ -206,8 +206,10 @@ static_assert((kValidAttackerSourceMask &
 // Foxhound: limits on the taint records of one clone buffer, so that a hostile
 // buffer fails the read rather than making the reader allocate without bound.
 // The writer stays within them, so it never writes what the reader rejects:
-// it cuts longer strings, drops the extra arguments of an operation, and
-// leaves out the newest nodes of a flow that does not fit.
+// it cuts longer strings and drops the extra arguments of an operation. Only
+// the first half of the space is for whole flows. Of later ones it writes the
+// first node of each source and the newest one, so that each text keeps its
+// sources for as long as possible.
 //
 // The longest string inside a record, and the most arguments of an operation.
 static constexpr size_t kMaxTaintStringLength = 1 << 20;
@@ -714,20 +716,24 @@ struct JSStructuredCloneWriter {
   bool writeSourceTaint(HandleObject obj);
   bool writeTaintRecord(const StringTaint& taint, uint32_t length,
                         uint32_t tag = SCTAG_STRING_TAINT);
-  bool writeTaintNode(const TaintNode& node);
+  bool writeTaintNode(const TaintNode& node, uint8_t marks);
   bool writeTaintString(const std::u16string& string);
 
-  // Foxhound: the index of each taint node written so far. The flows keep the
-  // nodes alive, so that no address comes back for another node.
-  using TaintNodeIndexes =
-      HashMap<TaintNode*, uint64_t, PointerHasher<TaintNode*>,
-              SystemAllocPolicy>;
-  TaintNodeIndexes taintNodeIndexes;
-  // Foxhound: each taint node that did not fit within kMaxTaintBytes, with the
-  // newest node of its flow that did, or null. The flows keep these alive too.
-  using TaintCutNodes = HashMap<TaintNode*, TaintNode*,
-                                PointerHasher<TaintNode*>, SystemAllocPolicy>;
-  TaintCutNodes taintCutNodes;
+  // Foxhound: what the buffer has of a flow up to one of its nodes.
+  struct WrittenFlow {
+    // The number of its newest node in the buffer, counted from one, or 0 when
+    // it has none.
+    uint64_t newest = 0;
+    // Whether the next node comes behind some that are left out.
+    bool isBeforeGap = false;
+  };
+  // Foxhound: for each taint node that the writer has seen. So a later flow
+  // through it stops there instead of walking the older ones again. The flows
+  // keep the nodes alive, so that no address comes back for another node.
+  using WrittenFlows = HashMap<TaintNode*, WrittenFlow,
+                               PointerHasher<TaintNode*>, SystemAllocPolicy>;
+  WrittenFlows writtenFlows;
+  uint64_t taintNodeCount = 0;
   Vector<TaintFlow, 0, SystemAllocPolicy> taintFlows;
   // Foxhound: what the reader will charge for the records written so far.
   uint64_t taintCost = 0;
@@ -1566,6 +1572,12 @@ bool JSStructuredCloneWriter::writeSourceTaint(HandleObject obj) {
 // SCTAG_MESSAGE_TAINT, and its ranges count bytes.
 bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
                                                uint32_t length, uint32_t tag) {
+  struct Record {
+    const TaintNode* node;
+    uint64_t parent;
+    uint8_t marks;
+  };
+  Vector<Record, 8, SystemAllocPolicy> records;
   Vector<TaintNode*, 8, SystemAllocPolicy> newNodes;
   Vector<uint64_t, 8, SystemAllocPolicy> ranges;
   uint32_t lastEnd = 0;
@@ -1578,62 +1590,81 @@ bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
     if (!head || begin >= end || kTaintRangeCost > kMaxTaintBytes - taintCost) {
       continue;
     }
-    // The nodes of the flow without an index get one, oldest first, as long
-    // as they fit within kMaxTaintBytes, so that a flow that does not fit
-    // keeps its source. |newest| ends at the newest node with an index, and a
-    // range without one is left out.
-    size_t firstNew = newNodes.length();
-    TaintNode* newest = head;
-    bool cut = false;
-    for (; newest && !taintNodeIndexes.has(newest); newest = newest->parent()) {
-      // A node that did not fit never will, since the charges only grow, and
-      // the nodes after it need it written first.
-      if (auto p = taintCutNodes.lookup(newest)) {
-        cut = true;
-        newest = p->value();
+    // The newest step stays as well, and tells of a gap. The names leave a step of
+    // kNamesOperation out, so it is the one before that for them.
+    const TaintNode* newestStep =
+        head->operation().isOfNames() ? head->parent() : head;
+    newNodes.clear();
+    uint64_t wholeCost = taintCost + kTaintRangeCost;
+    WrittenFlow flow;
+    for (TaintNode* node = head; node; node = node->parent()) {
+      // It can have been left out as a step in the middle of another flow.
+      auto p = writtenFlows.lookup(node);
+      if (p && !(node == newestStep && p->value().isBeforeGap)) {
+        flow = p->value();
         break;
       }
-      if (!newNodes.append(newest)) {
+      wholeCost += TaintNodeCost(node->operation());
+      if (!newNodes.append(node)) {
         ReportOutOfMemory(context());
         return false;
       }
     }
-    std::reverse(newNodes.begin() + firstNew, newNodes.end());
+    const bool isWhole = wholeCost <= kMaxTaintBytes / 2;
+    if (wholeCost > kMaxTaintBytes &&
+        (head->hasNames() || head->compareOnlySourceMask() != 0u)) {
+      // The flow hides its names or its text. Without the step that does so it
+      // would show them, so the range is left out when not all that stays fits.
+      uint64_t shortCost = taintCost + kTaintRangeCost;
+      NewSources sources;
+      for (size_t i = newNodes.length(); i-- > 0;) {
+        if (sources.hasToStay(*newNodes[i]) || newNodes[i] == newestStep) {
+          shortCost += TaintNodeCost(newNodes[i]->operation());
+        }
+      }
+      if (shortCost > kMaxTaintBytes) {
+        continue;
+      }
+    }
     uint64_t cost = taintCost + kTaintRangeCost;
-    size_t fitting = firstNew;
-    for (; !cut && fitting < newNodes.length(); fitting++) {
-      uint64_t nodeCost = TaintNodeCost(newNodes[fitting]->operation());
-      if (nodeCost > kMaxTaintBytes - cost) {
-        break;
+    NewSources sources;
+    for (size_t i = newNodes.length(); i-- > 0;) {
+      TaintNode* node = newNodes[i];
+      const uint64_t nodeCost = TaintNodeCost(node->operation());
+      const bool isOfNames = node->operation().isOfNames();
+      // A flow begins with its first node or is left out.
+      if ((isWhole || sources.hasToStay(*node) || node == newestStep) &&
+          (flow.newest || !node->parent()) &&
+          nodeCost <= kMaxTaintBytes - cost) {
+        const bool tellsOfGap = flow.isBeforeGap && !isOfNames;
+        if (!records.append(Record{
+                node, flow.newest,
+                uint8_t(node->marks() |
+                        (tellsOfGap ? TaintNode::kAfterGap : 0))})) {
+          ReportOutOfMemory(context());
+          return false;
+        }
+        cost += nodeCost;
+        flow = {++taintNodeCount, flow.isBeforeGap && isOfNames};
+      } else {
+        flow.isBeforeGap = true;
       }
-      if (!taintNodeIndexes.putNew(newNodes[fitting],
-                                   taintNodeIndexes.count())) {
+      if (!writtenFlows.put(node, flow)) {
         ReportOutOfMemory(context());
         return false;
       }
-      cost += nodeCost;
-      newest = newNodes[fitting];
     }
-    // The nodes that do not fit are remembered, so that a later flow through
-    // them stops there instead of walking them again.
-    for (size_t i = fitting; i < newNodes.length(); i++) {
-      if (!taintCutNodes.putNew(newNodes[i], newest)) {
-        ReportOutOfMemory(context());
-        return false;
-      }
-    }
-    if (newNodes.length() > firstNew && !taintFlows.append(range.flow())) {
+    if (!newNodes.empty() && !taintFlows.append(range.flow())) {
       ReportOutOfMemory(context());
       return false;
     }
-    newNodes.shrinkTo(fitting);
-    if (!newest) {
+    if (!flow.newest) {
       continue;
     }
     taintCost = cost;
     lastEnd = end;
     if (!ranges.append(uint64_t(end) << 32 | begin) ||
-        !ranges.append(taintNodeIndexes.lookup(newest)->value())) {
+        !ranges.append(flow.newest - 1)) {
       ReportOutOfMemory(context());
       return false;
     }
@@ -1644,14 +1675,12 @@ bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
 
   const uint64_t start = out.tell();
   if (!out.writePair(tag, uint32_t(ranges.length() / 2)) ||
-      !out.write(newNodes.length())) {
+      !out.write(records.length())) {
     return false;
   }
-  for (TaintNode* node : newNodes) {
-    TaintNode* parent = node->parent();
-    uint64_t parentIndex =
-        parent ? taintNodeIndexes.lookup(parent)->value() + 1 : 0;
-    if (!out.write(parentIndex) || !writeTaintNode(*node)) {
+  for (const Record& record : records) {
+    if (!out.write(record.parent) ||
+        !writeTaintNode(*record.node, record.marks)) {
       return false;
     }
   }
@@ -1664,13 +1693,14 @@ bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
   return true;
 }
 
-bool JSStructuredCloneWriter::writeTaintNode(const TaintNode& node) {
+bool JSStructuredCloneWriter::writeTaintNode(const TaintNode& node,
+                                             uint8_t marks) {
   const TaintOperation& operation = node.operation();
   std::string_view name = TaintRecordName(operation);
   size_t nargs = TaintRecordArgumentCount(operation);
   if (!out.write(name.length()) ||
       !out.writeBytes(name.data(), name.length()) ||
-      !out.write((operation.isSource() ? 1 : 0) | node.marks() << 1) ||
+      !out.write((operation.isSource() ? 1 : 0) | marks << 1) ||
       !out.write(nargs)) {
     return false;
   }
@@ -2781,8 +2811,8 @@ bool JSStructuredCloneWriter::transferOwnership() {
 
   // Foxhound: the reader takes the buffers at the end of the clone first, so
   // their taint must not refer to the nodes of the objects before them.
-  taintNodeIndexes.clear();
-  taintCutNodes.clear();
+  writtenFlows.clear();
+  taintNodeCount = 0;
 
   JSContext* cx = context();
   RootedObject obj(cx);

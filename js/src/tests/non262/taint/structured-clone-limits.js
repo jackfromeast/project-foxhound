@@ -81,6 +81,12 @@ function roundTrip(value) {
     return deserialize(serialize(value, [], {scope: "DifferentProcess"}), {scope: "DifferentProcess"});
 }
 
+// The steps of the first range, which is not handed over as a text, since a call
+// with one is a step.
+function told([{flow}]) {
+    return flow.map(({operation, gap}) => operation + (gap ? "!" : "")).join();
+}
+
 function argumentLimitTest() {
     let manyArguments = String.tainted("abc", "source", ...Array(1500).fill("argument"));
     let original = manyArguments.taint[0].flow[0];
@@ -130,53 +136,89 @@ function with130Operations(texts) {
     return texts.text;
 }
 
-// A flow whose operations hold an argument of 2^20 characters each fills the
-// 256 MiB after about 127 of them. The writer keeps the oldest operations of
-// that flow, so the flow keeps its source, and leaves out the range of a
-// string after it whose flow has no node that fits.
+// A flow whose operations hold an argument of 2^20 characters each would fill the
+// 256 MiB after about 127 of them. The writer keeps its source and its newest
+// step, so there is room for the string after it.
 function writerLimitTest() {
     const LIMIT = 1 << 20;
     let big = "x".repeat(LIMIT);
     let s = with130Operations({text: String.tainted("abc", "big source"), big});
     let late = String.tainted("late", "late source", big);
-    let buffer = serialize({s, late}, [], {scope: "DifferentProcess"});
-    s = late = null;
-    gc();
-    let copy = deserialize(buffer, {scope: "DifferentProcess"});
-    buffer = null;
-    gc();
-
+    let copy = roundTrip({s, late});
     assertEq(copy.s, "abc", "long flow: string");
-    let flow = copy.s.taint[0].flow;
-    assertEq(flow.length > 100 && flow.length < 131, true, `long flow: ${flow.length} of 131 operations`);
-    let kept = flow.length - 1;
-    assertEq(flow[flow.length - 1].operation, "big source", "long flow: source");
-    assertEq(flow[flow.length - 1].source, true, "long flow: source flag");
-    for (let i = 0; i < kept; i++) {
-        let operation = flow[kept - 1 - i];
-        assertEq(operation.operation, "replace", `long flow: operation ${i}`);
-        assertEq(operation.arguments[0], "z" + i, `long flow: the oldest operations, ${i}`);
-        assertEq(operation.arguments[1].length, LIMIT, `long flow: argument ${i}`);
-    }
-    assertEq(copy.late, "late", "late string");
-    assertNotTainted(copy.late);
+    assertEq(told(copy.s.taint), "replace!,big source", "long flow");
+    assertEq(copy.s.taint[0].flow[0].arguments[0], "z129", "long flow: the newest step");
+    assertEq(copy.s.taint[0].flow[0].arguments[1].length, LIMIT, "long flow: its argument");
+    assertEq(copy.s.taint[0].flow[1].source, true, "long flow: source flag");
+    assertEq(copy.late.taint[0].flow[0].operation, "late source", "late string");
 }
 
-// Strings whose flows reach a node that does not fit are cut at the newest
-// node of their flow that fits, whether they end at that node, further along
-// the flow or on a branch off it, and also when that newest node is written by
-// the walk that finds the cut. The writer remembers the nodes that do not fit,
-// so that it walks them once rather than once per string. This guards what is
-// written, which is the same without that memory, not the time it saves.
+// Flows of half of the 256 MiB are whole. Of later ones the writer keeps the first
+// step of each source and the newest step, so no string loses its sources.
+function sourcesBeforeStepsTest() {
+    const COUNT = 400;
+    let big = "x".repeat(1 << 17);
+    let texts = Array.from({length: COUNT}, (_, i) => {
+        let text = String.tainted("abc", "window.name").replace("z", big).replace("y", big);
+        if (i % 10 === 0) {
+            text = String.tainted(text, i % 20 ? "fetch.text()" : "location.hash");
+        }
+        return text.replace("w", big).trim();
+    });
+    // Written behind a flow that has its newest step in the middle.
+    let middle = String.tainted("abc", "window.name").replace("z", big).replace("y", big).replace("w", big);
+    let after = middle.trim().normalize();
+    let copy = roundTrip([...texts, after, middle]);
+    assertEq(told(copy[1].taint), "trim,replace,replace,replace,window.name", "the first flows");
+    assertEq(told(copy[10].taint), "trim,replace,fetch.text(),replace,replace,window.name", "one with two sources");
+    assertEq(told(copy[COUNT - 1].taint), "trim!,window.name", "the last one");
+    assertEq(told(copy[COUNT - 10].taint), "trim!,fetch.text()!,window.name", "the last one with two sources");
+    for (let i = 0; i < COUNT; i++) {
+        let sources = copy[i].taint[0].flow.filter(({source}) => source).length;
+        assertEq(sources, i % 10 === 0 ? 2 : 1, `the sources of ${i}`);
+    }
+    assertEq(told(copy[COUNT].taint), "normalize!,window.name", "a flow of its own");
+    assertEq(told(copy[COUNT + 1].taint), "replace!,window.name", "a step in the middle of it, as the newest one");
+
+    // A message that comes back.
+    let again = roundTrip(copy);
+    assertEq(again.map((text) => text.taint).map(told).join("\n"), copy.map((text) => text.taint).map(told).join("\n"), "a clone of the clone");
+}
+
+// Ranges with one flow share its nodes, also when it is not written whole.
+function sharedFlowTest() {
+    const RANGES = 5000;
+    let big = "x".repeat(1 << 20);
+    // More than half of the space, by nodes that have to stay.
+    let filler = Array.from({length: 70}, () => String.tainted("fill", "filler source", big));
+    let part = String.tainted("part", "location.hash").trim().normalize().trim();
+    let text = Array(RANGES).fill(part).join("-");
+    assertEq(text.taint.length, RANGES);
+    let sizeOf = (value) => serialize(value, [], {scope: "DifferentProcess"}).arraybuffer.byteLength;
+    let size = sizeOf([...filler, text]) - sizeOf(filler);
+    gc();
+    // A range takes 24 bytes, and a node of its own would take more than 200.
+    assertEq(size < 30 * RANGES + text.length + 2000, true, `${size} bytes`);
+    let {taint} = roundTrip([...filler, text]).at(-1);
+    assertEq(taint.length, RANGES);
+    assertEq(told([taint[0]]), "Array.join!,location.hash");
+    assertEq(told([taint.at(-1)]), "Array.join!,location.hash");
+}
+
+// A string whose newest node does not fit ends at the newest node of its flow that
+// does. Strings further along that flow or on a branch off it have a gap there,
+// also when that newest node is written by the walk that finds the gap. The writer
+// remembers all nodes, so that it walks them once rather than once per string.
+// This guards what is written, which is the same without that memory, not the
+// time it saves.
 function writerSharedCutTest() {
     const LIMIT = 1 << 20;
     let big = "x".repeat(LIMIT);
     let root = String.tainted("abc", "chain source");
     // Each operation with |big| is charged a little over 2 MiB. 127 of the
-    // filler's fit after the root, and what remains, less than 2 MiB, takes
-    // neither the node of |cut| nor that of |huge|, only small nodes and ranges.
-    let filler = String.tainted("fill", "filler source");
-    filler = with130Operations({text: filler, big});
+    // filler's fit after the root, and what remains, about 2 MiB, takes neither
+    // the node of |cut| nor that of |huge|, only small nodes and ranges.
+    let filler = Array.from({length: 130}, () => String.tainted("fill", "filler source", big));
     let cut = root.replace("z", big);
     let s = cut;
     let along = [];
@@ -224,17 +266,17 @@ function writerSharedCutTest() {
     assertEq(copy.second.taint[0].flow.length, 1, "second root: its own flow");
     assertEq(copy.secondBranches.length, 300, "branches of the second chain");
     let rootTaint = JSON.stringify(copy.root.taint);
-    let secondTaint = JSON.stringify(copy.second.taint);
-    let strings = [["string at the cut", [copy.cut], "abc", rootTaint],
-                   ["string after the cut", [copy.s], "abc", rootTaint],
-                   ["string along the cut flow", copy.along, "abc", rootTaint],
-                   ["branch", copy.branches, "abc", rootTaint],
-                   ["end of the second chain", [copy.secondTail], "def", secondTaint],
-                   ["branch of the second chain", copy.secondBranches, "def", secondTaint]];
-    for (let [what, list, value, expected] of strings) {
+    assertEq(copy.cut, "abc", "string at the cut");
+    assertEq(JSON.stringify(copy.cut.taint), rootTaint, "string at the cut: ends at its root");
+    let strings = [["string after the cut", [copy.s], "abc", "chain source"],
+                   ["string along the cut flow", copy.along, "abc", "chain source"],
+                   ["branch", copy.branches, "abc", "chain source"],
+                   ["end of the second chain", [copy.secondTail], "def", "second chain source"],
+                   ["branch of the second chain", copy.secondBranches, "def", "second chain source"]];
+    for (let [what, list, value, source] of strings) {
         for (let i = 0; i < list.length; i++) {
             assertEq(list[i], value, `${what} ${i}: string`);
-            assertEq(JSON.stringify(list[i].taint), expected, `${what} ${i}: cut after its root`);
+            assertEq(told(list[i].taint), `substring!,${source}`, `${what} ${i}: a gap after its root`);
         }
     }
     assertEq(copy.small.taint[0].flow[0].operation, "small source", "a later flow of its own fits");
@@ -242,6 +284,52 @@ function writerSharedCutTest() {
     for (let i = 0; i < copy.hugeBranches.length; i++) {
         assertNotTainted(copy.hugeBranches[i]);
     }
+}
+
+// The brace of an object hides its names that are inputs, and an origin hides a
+// text that a page only compares. A range without room for the step that hides is
+// left out, since it would show them.
+function hiddenFlowTest() {
+    setInputObjectsEnabled(true);
+    // What the reader charges for ranges. A call with their text would be a step.
+    let chargeOf = (taint) => taint.reduce((sum, {flow}) => sum + RANGE_COST +
+        flow.reduce((nodes, {operation, location, arguments: args}) => nodes + NODE_COST + operation.length +
+            2 * (location.filename.length + location.function.length) +
+            args.reduce((all, arg) => all + ARGUMENT_COST + 2 * arg.length, 0), 0), 0);
+    // Empty arguments are charged much more than they take.
+    let empty = Array(MAX_ARGUMENTS - 1).fill("");
+    let filler = [];
+    let room = MAX_BYTES;
+    while (room > 200000) {
+        let text = String.tainted("fill", "filler source", ...empty);
+        filler.push(text);
+        room -= chargeOf(text.taint);
+    }
+    // A clone of |text| behind others that leave |left| bytes.
+    let cloneWith = (left, {text}) => {
+        let last = String.tainted("last", "last source", "");
+        last = String.tainted("last", "last source", "x".repeat((room - left - chargeOf(last.taint)) >> 1));
+        return roundTrip([...filler, last, text]).at(-1);
+    };
+
+    // With so many names the text of each is found by its place in the object, and
+    // the brace has what they share.
+    let names = Array.from({length: 300}, (_, i) => [String.tainted("n" + i, "location.hash").trim(), 1]);
+    let object = JSON.stringify(Object.fromEntries(names));
+    let origin = String.tainted(String.tainted("text", "element.attribute"), "MessageEvent.origin");
+    assertEq(object.taint[0].begin, 2, "no mark on the brace");
+    assertEq(cloneWith(5000, {text: origin}).taint[0].flow.length, 2, "an origin with room");
+    let most = Math.max(chargeOf([object.taint[0]]), chargeOf(origin.taint));
+    // The steps that hide are charged more than 256 bytes, so some |left| ends in
+    // front of each.
+    for (let left = 100; left < most + 400; left += 200) {
+        let copy = cloneWith(left, {text: object});
+        assertEq(copy.taint.some(({begin}) => begin === 0), false, `the brace with ${left} bytes`);
+        copy = cloneWith(left, {text: origin});
+        assertEq(copy.taint.every(({flow}) => flow.some(({operation}) => operation === "MessageEvent.origin")), true,
+                 `the origin with ${left} bytes`);
+    }
+    setInputObjectsEnabled(false);
 }
 
 // Run once: the buffers are large, and the reader and writer are C++ in every
@@ -253,7 +341,13 @@ argumentChargeTest();
 gc();
 writerLimitTest();
 gc();
+sourcesBeforeStepsTest();
+gc();
+sharedFlowTest();
+gc();
 writerSharedCutTest();
+gc();
+hiddenFlowTest();
 
 if (typeof reportCompare === 'function')
   reportCompare(true, true);

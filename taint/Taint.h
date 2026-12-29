@@ -166,15 +166,8 @@ class TaintOperation {
   bool movesText() const;
 
   // Whether a text can be the same as before when it went through steps of this
-  // kind alone, each JSON.stringify undone by a JSON.parse (quotes()).
+  // kind alone.
   bool canComeBack() const { return kind_ >= 0; }
-
-  // Whether code that gives a text back in each round of a loop ends a round
-  // with the step, such as the read of a store.
-  bool endsRound() const;
-
-  // How many more times a text is a string of JSON after the step.
-  int quotes() const;
 
   // Whether both are the same step: the same operation at the same place in the
   // code, with the same function or the same separator. The other operands are
@@ -230,14 +223,16 @@ class TaintNode {
     // It also stands for all further rounds of its operation
     // (TaintFlow::extend).
     kRepeats = 1,
-    // Steps between it and its parent are left out (TaintFlow::shorten).
+    // Steps between it and its parent are left out (TaintFlow::extend).
     kAfterGap = 2,
   };
 
   // Constructing a taint node sets the initial reference count to 1. The
   // parent of a root node is null.
+  // |round| is for a step that ends the last of some equal rounds of a loop, and
+  // tells how many steps each has.
   TaintNode(TaintNode* parent, SharedTaintOperation operation,
-            uint8_t marks = 0);
+            uint8_t marks = 0, uint8_t round = 0);
 
   // Increments the reference count of this object by one.
   void addref();
@@ -288,12 +283,16 @@ class TaintNode {
   uint32_t sourceMask_;
 
   const uint8_t marks_;
+  // The steps in a round of the loop that this one is in, as far as is known, or
+  // 0, and how many of them came behind the last round (stepOfRound_).
+  const uint8_t round_;
   static constexpr uint16_t kMostSteps = UINT16_MAX - 1;
   const uint16_t steps_;
 
-  // The number of steps at which TaintFlow::shorten() looks at the flow again.
+  // The number of steps at which TaintFlow::extend() looks for a loop again.
   // Flows are shared by threads.
   std::atomic_uint16_t nextCut_;
+  const uint8_t stepOfRound_;
   friend class TaintFlow;
 
   // The operation that led to the creation of this node.
@@ -520,15 +519,15 @@ class TaintFlow {
   TaintFlow& extend(TaintOperation operation);
 
   // As extend(), but always with a node. For flows that are copied.
-  TaintFlow& addNode(SharedTaintOperation operation, uint8_t marks = 0);
+  TaintFlow& addNode(SharedTaintOperation operation, uint8_t marks = 0,
+                     uint8_t round = 0);
 
   uint32_t steps() const { return head_ ? head_->steps() : 0; }
 
-  // Leaves steps out of the middle of a long flow, but only those that stand
-  // further on again. extend() does so before a step that is no move, append()
-  // before the source of a read, and whoever keeps a text for long
-  // (taint/docs/TaintFlow.md).
-  void shorten();
+  // Keeps the first step, each source that the flow did not have before, and the
+  // newest step, which tells of the gap. For a text that there is no room for
+  // otherwise.
+  void keepOnlySources();
 
   // Iterator support
   //
@@ -569,19 +568,39 @@ class TaintFlow {
   // Adds the step of |node|, a node of another flow.
   void addStepOf(const TaintNode& node);
 
-  // The two ways of shorten(), for the nodes of this flow with the newest one
-  // first. Each tells whether the flow is worth it.
-  bool goBackOverRounds(const std::vector<TaintNode*>& nodes);
-  bool leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes);
+  // The nodes with the newest one first.
+  std::vector<TaintNode*> nodesOfFlow() const;
 
-  // The step of the same place in the code a round before |operation|, when
-  // code gives a text back as it was in each round, and |rounds|, how many of
-  // the last rounds ran the same steps.
-  TaintNode* stepOfLastRound(const TaintOperation& operation,
-                             uint32_t* rounds) const;
+  // Gives the flow as it was a round before |operation|, when all steps since
+  // then are those of that round. So a loop makes no step that stays. The first
+  // way is for a loop that is known, and the second one finds it.
+  bool goBackToLastRound(const TaintOperation& operation);
+  bool goBackOverRounds(const std::vector<TaintNode*>& nodes,
+                        const SharedTaintOperation& operation);
+
+  // The other way of a long flow, whose rounds are not the same.
+  void leaveOutWhatComesAgain(const std::vector<TaintNode*>& nodes);
+
+  // The flow without those of |nodes| for which |goes| is true.
+  void leaveOut(const std::vector<TaintNode*>& nodes,
+                const std::vector<bool>& goes);
 
   // Last (newest) node of this flow.
   TaintNode* head_;
+};
+
+/*
+ * Foxhound: tells, from the oldest node of a flow to the newest one, which of
+ * them stay when there is no room for the others: the first one, each source
+ * that the flow did not have before, and what hides the names of an object.
+ */
+class NewSources {
+ public:
+  bool hasToStay(TaintNode& node);
+
+ private:
+  // Of the sources so far. The nodes own them.
+  std::vector<std::string_view> names_;
 };
 
 /*

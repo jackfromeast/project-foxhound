@@ -229,6 +229,66 @@ TEST(TaintFlow, ACutKeepsTheStepsOfNamesAndTellsOfTheGap)
   }
 }
 
+// For a text that there is no room for otherwise.
+TEST(TaintFlow, OnlyTheSourcesAndTheNewestStepStay)
+{
+  const auto told = [](TaintFlow flow) {
+    flow.keepOnlySources();
+    std::string steps;
+    for (TaintNode* node = flow.head(); node; node = node->parent()) {
+      steps += node->operation().name();
+      steps += node->isAfterGap() ? "! " : " ";
+    }
+    return steps;
+  };
+  TaintFlow flow(Source("window.name"));
+  EXPECT_EQ("window.name ", told(flow));
+  flow.extend(TaintOperation("trim"));
+  EXPECT_EQ("trim window.name ", told(flow));
+  flow.extend(Source("localStorage.getItem"));
+  EXPECT_EQ("localStorage.getItem! window.name ", told(flow));
+  flow.extend(TaintOperation("trim"));
+  flow.extend(Source("localStorage.getItem"));
+  flow.extend(Source("location.hash"));
+  EXPECT_EQ("location.hash! localStorage.getItem! window.name ", told(flow));
+  flow.extend(TaintOperation("trim"));
+  flow.extend(TaintOperation("normalize"));
+  EXPECT_EQ(
+      "normalize! location.hash! localStorage.getItem! window.name ",
+      told(flow));
+
+  // The names of an object tell of the gap in their own flow too.
+  flow.extend(TaintOperation(kNamesOperation.data()));
+  TaintFlow brace = flow;
+  brace.keepOnlySources();
+  EXPECT_EQ(told(flow.flowOfNames()), told(brace.flowOfNames()));
+  EXPECT_TRUE(IsRangeOfNames(TaintRange(0, 1, brace)));
+  EXPECT_EQ(flow.sourcesOfNames(), brace.sourcesOfNames());
+
+  // An answer of a server is an origin as well, and the steps behind the names
+  // are a flow of their own.
+  TaintFlow answer(Source("location.hash"));
+  answer.extend(Source("fetch.text()"));
+  answer.extend(TaintOperation(kNamesOperation.data()));
+  answer.extend(Source("fetch.text()"));
+  answer.extend(TaintOperation("trim"));
+  answer.extend(Source("fetch.text()"));
+  answer.extend(TaintOperation("trim"));
+  EXPECT_EQ("trim! fetch.text() JSON.stringify.names fetch.text() location.hash ",
+            told(answer));
+
+  // A text that a page only compares stays hidden from sinks.
+  TaintFlow origin(Source("element.attribute"));
+  origin.extend(TaintOperation("trim"));
+  origin.extend(Source("MessageEvent.origin"));
+  origin.extend(TaintOperation("trim"));
+  origin.extend(TaintOperation("trim"));
+  EXPECT_TRUE(IsHiddenFromSinks(TaintRange(0, 1, origin)));
+  origin.keepOnlySources();
+  EXPECT_EQ(3u, origin.steps());
+  EXPECT_TRUE(IsHiddenFromSinks(TaintRange(0, 1, origin)));
+}
+
 TEST(StringTaint, EmptyByDefault)
 {
   SafeStringTaint taint;

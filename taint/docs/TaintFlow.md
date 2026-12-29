@@ -20,7 +20,9 @@ A step has the place of its operation in the page's code. In optimized code the 
 
 The string methods that are written in script, such as `slice` and `replace`, note their step with `AddTaintOperation`. It gives a text without taint back as it is, and for one with taint a copy that has the step. So the page's own text never gets a step of a method, also when it is the whole result, and two calls may share a string. A sink adds its step to a copy too, which the report shows and which `eval` and `Function` compile. So a text that is used twice, or that optimized code makes once for all rounds of a loop, has one step of a sink in each report and none in the page's text.
 
-A literal of code with taint is a string of the script with the taint of its place in the code. When the code is optimized, the literals become atoms, which hold no taint. Only a literal with a source that an attacker can fill (`CollectAttackerSourceMask`), such as a reflected parameter, stays as it is and keeps its taint for good. For the compiler each constant is a text without taint, so this literal is no constant there (`MTaintedLiteral`). The literals of code that came by `fetch` or `XMLHttpRequest` have taint only until the code is optimized. Each join with them is a call that notes a step, and a page can fetch all of its code.
+A replacement text can have signs, such as `$&` for the match or `$'` for the text behind it. The characters that a sign copies keep their taint. Those without taint get the taint of the sign: they are the page's characters, but whoever wrote the sign decided that they stand there. So an input of signs alone leaves taint too. A sign without taint gives none.
+
+A literal of code with taint is a string of the script with the taint of its place in the code. When the code is optimized, the literals become atoms, which hold no taint. Only a literal with a value of an attacker (`ScriptSource::holdsInput`), such as a reflected parameter, stays as it is and keeps its taint for good. For the compiler each constant is a text without taint, so this literal is no constant there (`MTaintedLiteral`). The literals of code that came by `fetch` or `XMLHttpRequest` have taint only until the code is optimized. Each join with them is a call that notes a step, and a page can fetch all of its code.
 
 Numbers hold no taint. So the compiler must not make a character of a text out of its number: `charAt`, `s[i]` and `at` test the text for taint first, and a slice of one character stays a slice. `String.fromCharCode(s.charCodeAt(0))` has no taint in any code.
 
@@ -65,6 +67,14 @@ The nodes that one operation adds to the ranges of a text share one copy of the 
 
 A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
 
+
+## Literals of long code
+
+The literals of code that is compiled at once have the taint of their characters in the code, however long it is and whatever its source. So do the values of an answer that a page reads with `eval` or `Function`.
+
+Firefox compiles most functions at their first call, joins literals in the parser and makes atoms of literals in optimized code. There **only a value of an attacker keeps its taint: a range with an attacker's source and at most 10,000 characters** (`AttackerTaintOf`, `kMaxValueLengthInCode`). A longer range is code and no value, such as the script that a page keeps in its storage. The sink that compiles the code, such as `eval`, `Function` or a script, reports the whole flow, so the input is not lost, but what such a function does with its literals after that shows no flow. In a script that is UTF-8 the unit is the byte.
+
+The length of a single range counts. So a value of more than 10,000 characters inside one literal of a later function has no taint, and long code that `replace` has cut into short ranges keeps it.
 
 ## Text without taint
 

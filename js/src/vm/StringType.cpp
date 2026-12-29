@@ -1407,7 +1407,7 @@ JSString* js::ConcatStringsQuiet(
     if (left->isTainted() || right->isTainted()) {
       SafeStringTaint newTaint = left->taint().safeCopy();
       newTaint.concat(right->taint(), leftLen);
-      str->setTaint(cx, newTaint);
+      str->setTaint(cx, std::move(newTaint));
     }
     return str;
   }
@@ -1462,7 +1462,7 @@ JSString* js::ConcatStrings(
                                              : withSide(u"LR");
       });
     } else {
-      str->taint().extend(op);
+      str->taint().extend(std::move(op));
     }
   }
 

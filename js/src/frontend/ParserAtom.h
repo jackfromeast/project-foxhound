@@ -473,6 +473,7 @@ class alignas(alignof(uint32_t)) ParserAtom {
   bool isUsedByStencil() const { return flags_ & UsedByStencilFlag; }
 
   bool hasTaint() const { return taintNumber_ > 0; }
+  uint32_t taintNumber() const { return taintNumber_; }
 
  private:
   bool isMarkedAtomize() const { return flags_ & AtomizeFlag; }
@@ -549,11 +550,15 @@ class alignas(alignof(uint32_t)) ParserAtom {
 class ParserAtomLookup {
  protected:
   HashNumber hash_;
+  // Foxhound: its place in the table of atoms, which the taint of a literal is
+  // part of. Else many literals of one text would share one place.
+  HashNumber tableHash_;
 
-  ParserAtomLookup(HashNumber hash) : hash_(hash) {}
+  ParserAtomLookup(HashNumber hash) : hash_(hash), tableHash_(hash) {}
 
  public:
   HashNumber hash() const { return hash_; }
+  HashNumber tableHash() const { return tableHash_; }
 
   virtual bool equalsEntry(const ParserAtom* entry) const = 0;
   virtual bool equalsEntry(const WellKnownAtomInfo* info) const = 0;
@@ -562,7 +567,7 @@ class ParserAtomLookup {
 struct ParserAtomLookupHasher {
   using Lookup = ParserAtomLookup;
 
-  static inline HashNumber hash(const Lookup& l) { return l.hash(); }
+  static inline HashNumber hash(const Lookup& l) { return l.tableHash(); }
   static inline bool match(const ParserAtom* entry, const Lookup& l) {
     return l.equalsEntry(entry);
   }
@@ -589,6 +594,9 @@ class LiteralTaints : public js::AtomicRefCounted<LiteralTaints> {
   uint32_t add(const StringTaint& taint) {
     return entries_.emplaceBack(taint) ? entries_.length() : 0;
   }
+
+  // Whether an entry has the same flows at the same places.
+  bool isSame(uint32_t number, const StringTaint& taint) const;
 
   // The taint for one string of the literal.
   SafeStringTaint instantiate(uint32_t number) const;
@@ -738,6 +746,7 @@ class ParserAtomsTable {
  private:
   // Internal APIs for interning to the table after well-known atoms cases have
   // been tested.
+  TaggedParserAtomIndex appendEntry(FrontendContext* fc, ParserAtom* entry);
   TaggedParserAtomIndex addEntry(FrontendContext* fc, EntryMap::AddPtr& addPtr,
                                  ParserAtom* entry);
   template <typename AtomCharT, typename SeqCharT>
@@ -750,7 +759,8 @@ class ParserAtomsTable {
 
   template <typename AtomCharT>
   TaggedParserAtomIndex internExternalParserAtomImpl(FrontendContext* fc,
-                                                     const ParserAtom* atom);
+                                                     const ParserAtom* atom,
+                                                     bool keepIndex);
 
  public:
   TaggedParserAtomIndex internAscii(FrontendContext* fc, const char* asciiPtr,
@@ -781,8 +791,12 @@ class ParserAtomsTable {
 
   // Intern ParserAtom data from other ParserAtomTable.
   // This copies flags as well.
+  // Foxhound: a table can have several atoms with the same characters, one for
+  // each taint. With |keepIndex| the atom gets the next index also when there is
+  // one with its characters, so that a copy of a whole table has its indices.
   TaggedParserAtomIndex internExternalParserAtom(FrontendContext* fc,
-                                                 const ParserAtom* atom);
+                                                 const ParserAtom* atom,
+                                                 bool keepIndex = false);
 
   // The atomIndex given as argument is in relation with the context Stencil.
   // The atomIndex might be a well-known or static, in which case this function
@@ -814,6 +828,9 @@ class ParserAtomsTable {
   bool isModuleExportName(TaggedParserAtomIndex index) const;
   bool isIndex(TaggedParserAtomIndex index, uint32_t* indexp) const;
   bool isInstantiatedAsJSAtom(TaggedParserAtomIndex index) const;
+  // Foxhound: also true for a tainted literal, which is never the well-known
+  // atom itself.
+  bool hasTextOf(TaggedParserAtomIndex index, WellKnownAtomId atomId) const;
   uint32_t length(TaggedParserAtomIndex index) const;
   HashNumber hash(TaggedParserAtomIndex index) const;
 
@@ -887,6 +904,7 @@ class ParserAtomSpanBuilder {
 
 template <typename CharT>
 class SpecificParserAtomLookup : public ParserAtomLookup {
+ protected:
   // The sequence of characters to look up.
   InflatedChar16Sequence<CharT> seq_;
 
@@ -900,8 +918,9 @@ class SpecificParserAtomLookup : public ParserAtomLookup {
     MOZ_ASSERT(seq_.computeHash() == hash);
   }
 
+  // Foxhound: an atom with taint is found by TaintedParserAtomLookup alone.
   virtual bool equalsEntry(const ParserAtom* entry) const override {
-    return entry->equalsSeq<CharT>(hash_, seq_);
+    return !entry->hasTaint() && entry->equalsSeq<CharT>(hash_, seq_);
   }
 
   virtual bool equalsEntry(const WellKnownAtomInfo* info) const override {
@@ -917,6 +936,27 @@ class SpecificParserAtomLookup : public ParserAtomLookup {
       }
     }
     return !seq.hasMore();
+  }
+};
+
+// Foxhound: finds a literal with the same characters and the same taint.
+class TaintedParserAtomLookup final : public SpecificParserAtomLookup<char16_t> {
+  const LiteralTaints* taints_;
+  const StringTaint& taint_;
+
+ public:
+  TaintedParserAtomLookup(const InflatedChar16Sequence<char16_t>& seq,
+                          const LiteralTaints* taints, const StringTaint& taint)
+      : SpecificParserAtomLookup(seq), taints_(taints), taint_(taint) {
+    for (const TaintRange& range : taint) {
+      tableHash_ = mozilla::AddToHash(tableHash_, range.begin(), range.end(),
+                                      range.flow().head());
+    }
+  }
+
+  bool equalsEntry(const ParserAtom* entry) const override {
+    return entry->hasTaint() && entry->equalsSeq<char16_t>(hash_, seq_) &&
+           taints_->isSame(entry->taintNumber(), taint_);
   }
 };
 

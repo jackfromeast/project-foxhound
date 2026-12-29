@@ -244,6 +244,14 @@ const MODES = {
         `<script src="input_reflection.sjs?mode=jsonp&callback=${encodeURIComponent(callback)}&q=${encodeURIComponent(p.q || "")}&e=${encodeURIComponent(p.e || "")}"></script>`
     );
   },
+  // Raw text of a template behind characters that have several bytes in UTF-8,
+  // more units than one in UTF-16, or that are joined.
+  rawscript(p, response) {
+    send(response, "text/javascript; charset=utf-8", `var fxRaw = String.raw\`\u{1F600}\u20ac\r\n${p.q}\\n\`;`);
+  },
+  rawpage(p, response) {
+    page(response, `<script src="input_reflection.sjs?mode=rawscript&q=${encodeURIComponent(p.q)}"></script>`);
+  },
   custom(p, response) {
     page(
       response,

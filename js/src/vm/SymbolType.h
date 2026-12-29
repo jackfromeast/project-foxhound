@@ -148,6 +148,33 @@ class SymbolRegistry
   SymbolRegistry() = default;
 };
 
+// Foxhound: the taint of the text that a symbol was made with.
+struct SymbolTaint {
+  SafeStringTaint taint;
+};
+
+}  // namespace js
+
+namespace JS {
+
+template <>
+struct GCPolicy<js::SymbolTaint> : public IgnoreGCPolicy<js::SymbolTaint> {};
+
+}  // namespace JS
+
+namespace js {
+
+// Foxhound: the symbols whose text was tainted. Their description is an atom,
+// which has no taint. As in the symbol registry, an entry keeps no symbol
+// alive. A symbol of Symbol.for() is not here, since each caller with the same
+// text gets it.
+using SymbolTaintMap =
+    JS::GCHashMap<WeakHeapPtr<JS::Symbol*>, SymbolTaint,
+                  DefaultHasher<WeakHeapPtr<JS::Symbol*>>, SystemAllocPolicy>;
+
+// Foxhound: the description of a symbol that has one, with its taint.
+JSLinearString* SymbolDescription(JSContext* cx, JS::Symbol* sym);
+
 // ES6 rev 27 (2014 Aug 24) 19.4.3.3
 bool SymbolDescriptiveString(JSContext* cx, JS::Symbol* sym,
                              JS::MutableHandleValue result);

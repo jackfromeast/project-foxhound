@@ -242,6 +242,10 @@ var ignoreFunctions = {
     "NS_LogRelease": true,
     "NS_LogCtor": true,
     "NS_LogDtor": true,
+    // Foxhound: these only hand on to the two above, see nsXPConnect::InitStatics.
+    // They count the objects that are alive, to find leaks.
+    "void JS::LogCtor(void*, int8*, uint32)": true,
+    "void JS::LogDtor(void*, int8*, uint32)": true,
     "NS_LogCOMPtrAddRef": true,
     "NS_LogCOMPtrRelease": true,
 

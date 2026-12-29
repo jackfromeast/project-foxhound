@@ -153,16 +153,18 @@ function valuesOfOthers() {
   }
 }
 
-// A pattern is an atom, which carries no taint. When its cookie is hidden, move
-// this into the checks above.
-function patternsStillShown() {
+// The text of a pattern is the key of its records, but not when it is of a cookie.
+function patternsOfACookie() {
   setInputComparisonsEnabled(true);
   setInputRecording(true);
   new RegExp("^" + cookie("private")).test(input("x"));
-  const [record] = drainInputRecords().filter(r => r.kind === "compare");
+  new RegExp("^own").test(input("x"));
+  const [record, own] = drainInputRecords().filter(r => r.kind === "compare");
   setInputRecording(false);
   setInputComparisonsEnabled(false);
-  assertEq(record.key, "^private");
+  // As for each comparison of two inputs, the record tells the sources of both.
+  assertEq(JSON.stringify(record).includes("private"), false);
+  assertEq(own.key, "^own");
 }
 
 setInputObjectsEnabled(true);
@@ -171,7 +173,7 @@ try {
   keysOfACookie();
   namesOfACookie();
   valuesOfOthers();
-  patternsStillShown();
+  patternsOfACookie();
 } finally {
   setInputRecording(false);
   setInputObjectsEnabled(false);

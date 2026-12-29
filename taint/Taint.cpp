@@ -17,20 +17,20 @@
 #include <sstream>  // stringstream
 #include <utility>  // exchange
 
+#include "js/AllocationLogging.h"
 #include "mozilla/Assertions.h"
 
 #include "json.hpp"
 
-#ifndef JS_STANDALONE
-#  include "nsISupportsImpl.h"
-#endif
-
-#ifndef MOZ_COUNT_CTOR
-#  define MOZ_COUNT_CTOR(X)
-#endif
-
-#ifndef MOZ_COUNT_DTOR
-#  define MOZ_COUNT_DTOR(X)
+// A browser with assertions counts these objects to find leaks. The counts go
+// through the engine, as those of its own objects, since the shell of the engine
+// holds this file too and counts nothing.
+#ifdef DEBUG
+#  define COUNT_CTOR(Class) JS_COUNT_CTOR(Class)
+#  define COUNT_DTOR(Class) JS_COUNT_DTOR(Class)
+#else
+#  define COUNT_CTOR(Class)
+#  define COUNT_DTOR(Class)
 #endif
 
 #define DEBUG_LINE() std::cout << __PRETTY_FUNCTION__ << std::endl;
@@ -168,7 +168,7 @@ TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation,
       sourceMask_(ComputeSourceMask(parent, *operation)),
       repeats_(repeats),
       operation_(std::move(operation)) {
-  MOZ_COUNT_CTOR(TaintNode);
+  COUNT_CTOR(TaintNode);
   if (parent_) {
     parent_->addref();
   }
@@ -258,6 +258,18 @@ uint32_t CollectAttackerSourceMask(const StringTaint& taint,
   return mask;
 }
 
+SafeStringTaint AttackerTaintOf(const StringTaint& taint) {
+  SafeStringTaint attacker;
+  for (const TaintRange& range : taint) {
+    const TaintNode* head = range.flow().head();
+    if (head && head->attackerSourceMask() != 0u &&
+        range.end() - range.begin() <= kMaxValueLengthInCode) {
+      attacker.append(range);
+    }
+  }
+  return attacker;
+}
+
 void TaintNode::addref() {
   // Relaxed is sufficient: taking a new reference implies the caller already
   // holds one, so no other thread can destroy the node concurrently.
@@ -288,7 +300,7 @@ void TaintNode::release() {
   }
 }
 
-TaintNode::~TaintNode() { MOZ_COUNT_DTOR(TaintNode); }
+TaintNode::~TaintNode() { COUNT_DTOR(TaintNode); }
 
 TaintFlow::Iterator::Iterator(TaintNode* head) : current_(head) {}
 
@@ -312,27 +324,27 @@ bool TaintFlow::Iterator::operator!=(const Iterator& other) const {
   return current_ != other.current_;
 }
 
-TaintFlow::TaintFlow() : head_(nullptr) { MOZ_COUNT_CTOR(TaintFlow); }
+TaintFlow::TaintFlow() : head_(nullptr) { COUNT_CTOR(TaintFlow); }
 
 TaintFlow::TaintFlow(TaintNode* head) : head_(head) {
-  MOZ_COUNT_CTOR(TaintFlow);
+  COUNT_CTOR(TaintFlow);
 }
 
 TaintFlow::TaintFlow(const TaintOperation& source)
     : head_(new TaintNode(nullptr,
                           std::make_shared<const TaintOperation>(source))) {
-  MOZ_COUNT_CTOR(TaintFlow);
+  COUNT_CTOR(TaintFlow);
 }
 
 TaintFlow::TaintFlow(const TaintFlow& other) : head_(other.head_) {
-  MOZ_COUNT_CTOR(TaintFlow);
+  COUNT_CTOR(TaintFlow);
   if (head_) {
     head_->addref();
   }
 }
 
 TaintFlow::TaintFlow(const TaintFlow* other) : head_(nullptr) {
-  MOZ_COUNT_CTOR(TaintFlow);
+  COUNT_CTOR(TaintFlow);
   if (other) {
     head_ = other->head_;
     if (head_) {
@@ -342,12 +354,12 @@ TaintFlow::TaintFlow(const TaintFlow* other) : head_(nullptr) {
 }
 
 TaintFlow::TaintFlow(TaintFlow&& other) noexcept : head_(other.head_) {
-  MOZ_COUNT_CTOR(TaintFlow);
+  COUNT_CTOR(TaintFlow);
   other.head_ = nullptr;
 }
 
 TaintFlow::~TaintFlow() {
-  MOZ_COUNT_DTOR(TaintFlow);
+  COUNT_DTOR(TaintFlow);
   if (head_) {
     head_->release();
   }
@@ -369,8 +381,13 @@ TaintFlow& TaintFlow::operator=(const TaintFlow& other) {
   return *this;
 }
 
+TaintFlow& TaintFlow::operator=(TaintFlow&& other) noexcept {
+  std::swap(head_, other.head_);
+  return *this;
+}
+
 const TaintFlow& TaintFlow::getEmptyTaintFlow() {
-  // Immortal singleton: avoids MOZ_COUNT_CTOR/DTOR and static destruction so
+  // Immortal singleton: avoids COUNT_CTOR/DTOR and static destruction so
   // teardown after NS_ShutdownXPCOM cannot lock nsTraceRefcnt's destroyed mutex
   // or skew XPCOM_MEM_BLOAT_LOG leak counts.
   union ImmortalEmptyFlow {
@@ -456,26 +473,39 @@ TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
 }
 
 TaintRange::TaintRange() : begin_(0), end_(0), flow_() {
-  MOZ_COUNT_CTOR(TaintRange);
+  COUNT_CTOR(TaintRange);
 }
 
 TaintRange::TaintRange(uint32_t begin, uint32_t end, TaintFlow flow)
     : begin_(begin), end_(end), flow_(std::move(flow)) {
-  MOZ_COUNT_CTOR(TaintRange);
+  COUNT_CTOR(TaintRange);
   MOZ_ASSERT(begin <= end);
 }
 
 TaintRange::TaintRange(const TaintRange& other)
     : begin_(other.begin_), end_(other.end_), flow_(other.flow_) {
-  MOZ_COUNT_CTOR(TaintRange);
+  COUNT_CTOR(TaintRange);
 }
 
-TaintRange::~TaintRange() { MOZ_COUNT_DTOR(TaintRange); }
+TaintRange::TaintRange(TaintRange&& other) noexcept
+    : begin_(other.begin_), end_(other.end_), flow_(std::move(other.flow_)) {
+  COUNT_CTOR(TaintRange);
+}
+
+TaintRange::~TaintRange() { COUNT_DTOR(TaintRange); }
 
 TaintRange& TaintRange::operator=(const TaintRange& other) {
   begin_ = other.begin_;
   end_ = other.end_;
   flow_ = other.flow_;
+
+  return *this;
+}
+
+TaintRange& TaintRange::operator=(TaintRange&& other) noexcept {
+  begin_ = other.begin_;
+  end_ = other.end_;
+  flow_ = std::move(other.flow_);
 
   return *this;
 }
@@ -530,8 +560,8 @@ void TaintRange::resize(uint32_t begin, uint32_t end) {
  * In the case of convertBaseBegin, the bit index of the first bit is computed
  * and converted.
  *
- * For convertBaseEnd, the bit index of the last bit in the ntet is computed and
- * converted.
+ * For convertBaseEnd, ntet is the character behind the range, and the result is
+ * rounded up.
  *
  * Note that this means there will be some slight over-tainting on converting to
  * and from base64
@@ -552,7 +582,10 @@ uint32_t TaintRange::convertBaseEnd(uint32_t ntet, uint32_t nwidth,
   MOZ_ASSERT(nwidth > 0);
   MOZ_ASSERT(mwidth > 0);
 
-  return (ntet * nwidth + nwidth - 1) / mwidth;
+  // A character that holds any bit of the last byte is part of the range. The
+  // way back leaves out a byte of which it has the first two bits alone: in a
+  // text of btoa() these come from the byte behind the range.
+  return (ntet * nwidth + std::min(nwidth, mwidth) - 1) / mwidth;
 }
 
 void TaintRange::toBase64() {
@@ -585,7 +618,7 @@ static void check_ranges(const std::vector<TaintRange>* ranges) {
 #endif
 
 StringTaint::StringTaint(const TaintRange& range) {
-  MOZ_COUNT_CTOR(StringTaint);
+  COUNT_CTOR(StringTaint);
   ranges_ = new std::vector<TaintRange>;
   ranges_->push_back(range);
   CHECK_RANGES(ranges_);
@@ -593,7 +626,7 @@ StringTaint::StringTaint(const TaintRange& range) {
 
 StringTaint::StringTaint(uint32_t begin, uint32_t end,
                          const TaintOperation& operation) {
-  MOZ_COUNT_CTOR(StringTaint);
+  COUNT_CTOR(StringTaint);
   ranges_ = new std::vector<TaintRange>;
   TaintRange range(begin, end, TaintFlow(operation));
   ranges_->push_back(range);
@@ -604,7 +637,7 @@ StringTaint::StringTaint(const TaintFlow& flow, uint32_t length)
     : ranges_(nullptr) {
   // Only create the taint if there are entries in the flow
   if (flow) {
-    MOZ_COUNT_CTOR(StringTaint);
+    COUNT_CTOR(StringTaint);
     ranges_ = new std::vector<TaintRange>;
     ranges_->emplace_back(0, length, flow);
     CHECK_RANGES(ranges_);
@@ -613,8 +646,11 @@ StringTaint::StringTaint(const TaintFlow& flow, uint32_t length)
 
 std::vector<TaintRange>* StringTaint::copyOf(
     const std::vector<TaintRange>& ranges) {
-  MOZ_COUNT_CTOR(StringTaint);
   auto* copy = new std::vector<TaintRange>(ranges);
+#ifdef DEBUG
+  // As COUNT_CTOR, which needs an object, and there is none yet.
+  JS::LogCtor(copy, "StringTaint", sizeof(StringTaint));
+#endif
   CHECK_RANGES(copy);
   return copy;
 }
@@ -637,7 +673,7 @@ void StringTaint::assignFromSubTaint(const StringTaint& other, uint32_t begin,
   for (auto range = first; range != source.end(); range++) {
     if (range->begin() < end && range->end() > begin) {
       if (!ranges) {
-        MOZ_COUNT_CTOR(StringTaint);
+        COUNT_CTOR(StringTaint);
         ranges = new std::vector<TaintRange>();
       }
       ranges->emplace_back(std::max(range->begin(), begin) - begin,
@@ -657,7 +693,7 @@ void StringTaint::assignFromSubTaint(const StringTaint& other, uint32_t begin,
 void StringTaint::deleteRanges() {
   delete ranges_;
   ranges_ = nullptr;
-  MOZ_COUNT_DTOR(StringTaint);
+  COUNT_DTOR(StringTaint);
 }
 
 void StringTaint::clearRangesBetween(uint32_t begin, uint32_t end) {
@@ -753,7 +789,7 @@ void StringTaint::insertRanges(uint32_t index, const StringTaint& taint) {
   const auto& inserted = *taint.ranges_;
 
   if (!ranges_) {
-    MOZ_COUNT_CTOR(StringTaint);
+    COUNT_CTOR(StringTaint);
     ranges_ = new std::vector<TaintRange>();
   }
 
@@ -852,13 +888,13 @@ StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
 
   // If there are no ranges, get out quick
   if (!ranges_) {
-    MOZ_COUNT_CTOR(StringTaint);
+    COUNT_CTOR(StringTaint);
     ranges_ = new std::vector<TaintRange>();
     ranges_->emplace_back(begin, end, flow);
     return *this;
   }
 
-  MOZ_COUNT_CTOR(StringTaint);
+  COUNT_CTOR(StringTaint);
   auto* ranges = new std::vector<TaintRange>();
   ranges->reserve(ranges_->size() * 2 + 2);
 
@@ -932,7 +968,7 @@ StringTaint& StringTaint::append(TaintRange range) {
   }
 
   if (!ranges_) {
-    MOZ_COUNT_CTOR(StringTaint);
+    COUNT_CTOR(StringTaint);
     ranges_ = new std::vector<TaintRange>;
   }
   // See if we can merge the two taint ranges.
@@ -1009,7 +1045,7 @@ void StringTaint::assign(std::vector<TaintRange>* ranges) {
     // Only count a destruction if a vector was actually allocated, otherwise
     // the ctor/dtor counts get out of balance for a null argument.
     if (ranges) {
-      MOZ_COUNT_DTOR(StringTaint);
+      COUNT_DTOR(StringTaint);
       delete ranges;
     }
   }

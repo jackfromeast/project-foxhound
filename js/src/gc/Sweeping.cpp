@@ -1404,6 +1404,7 @@ void GCRuntime::updateAtomsBitmap() {
   // sweeping; they are likely to be much smaller than the main atoms table.
   SweepingTracer trc(rt);
   rt->symbolRegistry().traceWeak(&trc);
+  rt->symbolTaints().traceWeak(&trc);
 }
 
 void GCRuntime::sweepCCWrappers() {

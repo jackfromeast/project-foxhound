@@ -627,6 +627,10 @@ class ScriptSource {
   // Foxhound: keep a record of the MD5 checksum of the source
   TaintMd5 md5_;
 
+  // Foxhound: the values of an attacker in the source (AttackerTaintOf). Set with
+  // the source text and not changed after that, since helper threads read it.
+  SafeStringTaint inputTaint_;
+
   //
   // End of fields.
   //
@@ -717,6 +721,12 @@ class ScriptSource {
   [[nodiscard]] bool assignSource(FrontendContext* fc,
                                   const JS::ReadOnlyCompileOptions& options,
                                   JS::SourceText<Unit>& srcBuf);
+
+  const StringTaint& inputTaint() const { return inputTaint_; }
+
+  // Foxhound: whether |literal|, the taint of a literal of this source, is of one
+  // of these values.
+  bool holdsInput(const StringTaint& literal) const;
 
   bool hasSourceText() const {
     return hasUncompressedSource() || hasCompressedSource();
@@ -2171,10 +2181,10 @@ class JSScript : public js::BaseScript {
     MOZ_ASSERT(js::JOF_OPTYPE((JSOp)*pc) == JOF_STRING);
     js::GCThingIndex index = GET_GCTHING_INDEX(pc);
     JSString* str = getString(index);
-    // Foxhound: an atom holds no taint, so a literal that an attacker can fill
+    // Foxhound: an atom holds no taint, so a literal with a value of an attacker
     // stays as it is. The others become atoms: each join with a tainted literal
-    // is a call, and the code of whole pages comes from a fetch.
-    if (str->isAtom() || CollectAttackerSourceMask(str->taint()) != 0u) {
+    // is a call, and the code of whole pages comes from a fetch or the storage.
+    if (str->isAtom() || scriptSource()->holdsInput(str->taint())) {
       return true;
     }
     JSAtom* atom = js::AtomizeString(cx, str);

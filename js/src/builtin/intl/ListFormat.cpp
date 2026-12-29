@@ -9,6 +9,7 @@
 #include "mozilla/UsingEnum.h"
 
 #include <stddef.h>
+#include <utility>
 
 #include "builtin/Array.h"
 #include "builtin/intl/CommonFunctions.h"
@@ -367,8 +368,13 @@ class TwoByteStringList final {
   Vector<UniqueTwoByteChars, mozilla::intl::DEFAULT_LIST_LENGTH> strings_;
   mozilla::intl::ListFormat::StringList list_;
 
+  // Foxhound: the taint of the strings that have one, with their places in the
+  // list.
+  Vector<std::pair<size_t, SafeStringTaint>, 0> taints_;
+
  public:
-  explicit TwoByteStringList(JSContext* cx) : cx_(cx), strings_(cx) {}
+  explicit TwoByteStringList(JSContext* cx)
+      : cx_(cx), strings_(cx), taints_(cx) {}
 
   bool append(JSString* string) {
     auto* linear = string->ensureLinear(cx_);
@@ -382,6 +388,10 @@ class TwoByteStringList final {
       return false;
     }
     CopyChars(chars.get(), *linear);
+    if (MOZ_UNLIKELY(linear->isTainted()) &&
+        !taints_.emplaceBack(list_.length(), linear->taint().safeCopy())) {
+      return false;
+    }
 
     return strings_.append(std::move(chars)) &&
            list_.emplaceBack(strings_.back().get(), length);
@@ -392,6 +402,44 @@ class TwoByteStringList final {
   const auto& operator[](size_t i) const { return list_[i]; }
 
   const auto& getList() const { return list_; }
+
+  bool isTainted() const { return !taints_.empty(); }
+
+  // Foxhound: gives |string| the taint of the elements among its |parts|, which
+  // stand in the order of the list in every language.
+  void taint(JSContext* cx, JSString* string,
+             const mozilla::intl::ListFormat::PartVector& parts) const {
+    SafeStringTaint taint;
+    const auto* next = taints_.begin();
+    size_t element = 0;
+    size_t begin = 0;
+    for (const auto& [type, end] : parts) {
+      if (type == mozilla::intl::ListFormat::PartType::Element) {
+        // An empty string has no part.
+        while (element < length() && list_[element].empty()) {
+          element++;
+        }
+        if (next != taints_.end() && next->first == element) {
+          MOZ_ASSERT(end - begin == list_[element].size());
+          taint.concat(next->second, begin);
+          next++;
+        }
+        element++;
+      }
+      begin = end;
+    }
+    string->setTaint(cx, taint);
+  }
+
+  // Foxhound: the only string of the list.
+  JSLinearString* onlyString() const {
+    MOZ_ASSERT(length() == 1);
+    JSLinearString* string = NewStringCopy<CanGC>(cx_, list_[0]);
+    if (string && isTainted()) {
+      string->setTaint(cx_, taints_[0].second);
+    }
+    return string;
+  }
 };
 
 /**
@@ -405,7 +453,7 @@ static JSLinearString* FormatList(JSContext* cx,
     return cx->emptyString();
   }
   if (list.length() == 1) {
-    return NewStringCopy<CanGC>(cx, list[0]);
+    return list.onlyString();
   }
 
   auto* lf = GetOrCreateListFormat(cx, listFormat);
@@ -414,13 +462,22 @@ static JSLinearString* FormatList(JSContext* cx,
   }
 
   FormatBuffer<char16_t, INITIAL_CHAR_BUFFER_SIZE> formatBuffer(cx);
-  auto formatResult = lf->Format(list.getList(), formatBuffer);
+  // Foxhound: only the parts tell where the strings stand.
+  mozilla::intl::ListFormat::PartVector parts;
+  auto formatResult =
+      MOZ_UNLIKELY(list.isTainted())
+          ? lf->FormatToParts(list.getList(), formatBuffer, parts)
+          : lf->Format(list.getList(), formatBuffer);
   if (formatResult.isErr()) {
     ReportInternalError(cx, formatResult.unwrapErr());
     return nullptr;
   }
 
-  return formatBuffer.toString(cx);
+  JSLinearString* result = formatBuffer.toString(cx);
+  if (result && MOZ_UNLIKELY(list.isTainted())) {
+    list.taint(cx, result, parts);
+  }
+  return result;
 }
 
 static PlainObject* NewFormatPart(JSContext* cx,
@@ -451,7 +508,7 @@ static ArrayObject* FormatListToParts(JSContext* cx,
     return NewDenseEmptyArray(cx);
   }
   if (list.length() == 1) {
-    Rooted<JSString*> value(cx, NewStringCopy<CanGC>(cx, list[0]));
+    Rooted<JSString*> value(cx, list.onlyString());
     if (!value) {
       return nullptr;
     }
@@ -489,6 +546,9 @@ static ArrayObject* FormatListToParts(JSContext* cx,
   Rooted<JSString*> overallResult(cx, buffer.toString(cx));
   if (!overallResult) {
     return nullptr;
+  }
+  if (MOZ_UNLIKELY(list.isTainted())) {
+    list.taint(cx, overallResult, parts);
   }
 
   Rooted<ArrayObject*> partsArray(

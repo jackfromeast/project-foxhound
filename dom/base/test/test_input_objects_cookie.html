@@ -205,6 +205,13 @@ const WAYS = {
     h.ask(new Proxy({home: 1, [h.text()]: 1}, {}), h.address());
     h.askCollection(new Map([["home", 1], [h.text(), 1]]), h.address());
   },
+  "a pattern": h => {
+    const pattern = new RegExp("^" + h.text() + "/");
+    pattern.test(h.address());
+    new RegExp(pattern, "i").exec(h.address());
+    h.useText(pattern.source);
+    h.address().match(h.text());
+  },
   "the parameters of an address": h => {
     const params = new URLSearchParams(`x=${h.text()}&${h.text()}=1&q=${h.address()}`);
     params.get("x");
@@ -255,8 +262,8 @@ function closeStorage() {
   });
 }
 
-// Numbers and patterns carry no taint, and neither do a storage on the disk and
-// the names of objects that get no mark, such as functions.
+// Numbers carry no taint, and neither do a storage on the disk and the names of
+// objects that get no mark, such as functions.
 const STILL_SHOWN = {
   "a number that page code made": h => h.use({q: h.address(), n: Number(h.number())}),
   "a number in another object": h => h.use({q: h.address(), n: h.numbers().n}),
@@ -272,7 +279,6 @@ const STILL_SHOWN = {
     await closeStorage();
     localStorage.getItem("fxlater");
   },
-  "a pattern": h => new RegExp("^" + h.text()).test(h.address()),
   "the names of a function": h =>
     h.ask(Object.assign(() => {}, {home: 1}, {[h.text()]: 1}), h.address()),
 };
@@ -326,7 +332,8 @@ add_task(async function test_no_record_shows_a_cookie() {
   ]});
   const originalURL = location.href;
   let records = [];
-  const onReport = ({detail}) => records.push(...detail.records, ...detail.throws);
+  const onReport = ({detail}) =>
+    records.push(...detail.records, ...detail.throws, ...(detail.compared_inputs ?? []));
   window.addEventListener("__inputreport", onReport);
   document.cookie = "fxtext=pr1vateText";
   document.cookie = "fxnumber=73194628";

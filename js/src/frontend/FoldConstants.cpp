@@ -1129,7 +1129,10 @@ static bool FoldElement(FoldInfo info, ParseNode** nodePtr) {
       }
       key = &elem->key();
     } else {
-      name = keyIndex;
+      name = info.parserAtoms.internWithoutTaint(info.fc, keyIndex);
+      if (!name) {
+        return false;
+      }
     }
   } else if (key->isKind(ParseNodeKind::NumberExpr)) {
     auto* numeric = &key->as<NumericLiteral>();
@@ -1251,7 +1254,11 @@ static bool FoldAdd(FoldInfo info, ParseNode** nodePtr) {
         }
 
         // Stop glomming once folding doesn't produce a string.
-        if (!(*next)->isKind(ParseNodeKind::StringExpr)) {
+        // Foxhound: or when one of the two holds an input. The code joins them
+        // when it runs, which keeps their taint and notes the step.
+        if (!(*next)->isKind(ParseNodeKind::StringExpr) ||
+            info.handler->holdsInput(*current) ||
+            info.handler->holdsInput(*next)) {
           break;
         }
 

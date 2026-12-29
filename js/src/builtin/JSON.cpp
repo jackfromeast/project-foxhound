@@ -157,10 +157,12 @@ static MOZ_ALWAYS_INLINE RangedPtr<DstCharT> InfallibleQuoteJSONString(
     }
 
     // So too for complete surrogate pairs.
-    if (MOZ_LIKELY(unicode::IsLeadSurrogate(c) && srcPtr < srcEnd &&
-                   unicode::IsTrailSurrogate(*srcPtr))) {
+    // Foxhound: one half after the other, since a range can end between them.
+    if (MOZ_LIKELY(unicode::IsLeadSurrogate(c)
+                       ? srcPtr < srcEnd && unicode::IsTrailSurrogate(*srcPtr)
+                       : srcIndexInitial > 0 &&
+                             unicode::IsLeadSurrogate(*(srcPtr - 2)))) {
       *dstPtr++ = c;
-      *dstPtr++ = *srcPtr++;
       goto finally;
     }
 

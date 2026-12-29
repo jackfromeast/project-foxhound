@@ -106,6 +106,12 @@ jobs:
       - name: Show Summary
         run: |
           cat ./haz-js/hazards.txt >> $GITHUB_STEP_SUMMARY
+
+      # The analysis ends well when it finds some. The tests of Firefox have
+      # hazards on purpose, which it names as expected.
+      - name: Fail on Hazards
+        run: |
+          ! grep "^Function .* has unrooted" ./haz-js/hazards.txt
       #- name: Upload Report
       #  uses: actions/upload-artifact@v4  # upload test results
       #  with:

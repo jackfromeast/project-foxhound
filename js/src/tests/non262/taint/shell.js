@@ -8,6 +8,34 @@
 // Token to indicate the end of a string.
 var STR_END = -1;
 
+// Copies of |chars| with ranges that are no places in them, each with a name, as
+// some operations of the browser change a text without its ranges. A build with
+// assertions takes only those that are in order.
+var misplacedTaints = function(chars, source = 'location.hash') {
+    const [{flow}] = String.tainted('x', source).taint;
+    const {length} = chars;
+    const places = {
+        'at the end': [[length, length + 3]],
+        'behind the end': [[length + 5, length + 9]],
+        'far behind the end': [[4294967280, 4294967284]],
+        'across the end': [[1, length + 50]],
+        'in the text and behind it': [[0, 1], [length + 5, length + 9]],
+    };
+    if (typeof getBuildConfiguration === 'function' && !getBuildConfiguration('debug')) {
+        Object.assign(places, {
+            'empty': [[1, 1], [2, 3]],
+            'turned around': [[3, 1], [4, 5]],
+            'overlapping': [[0, 3], [1, length], [2, 4]],
+            'out of order': [[2, 3], [length + 1, length + 2], [0, 1], [1, 3]],
+        });
+    }
+    return Object.entries(places).map(([name, ranges]) => {
+        const text = `${chars}#`.slice(0, -1);
+        text.taint = ranges.map(([begin, end]) => ({begin, end, flow}));
+        return [name, text];
+    });
+}
+
 if (typeof taint === 'undefined') {
     var taint = function(str) {
         return String.tainted(str);

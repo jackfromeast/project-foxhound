@@ -1700,6 +1700,27 @@ template bool ScriptSource::initializeWithUnretrievableCompressedSource<
     char16_t>(FrontendContext* fc, UniqueChars&& compressed, size_t rawLength,
               size_t sourceLength);
 
+bool ScriptSource::holdsInput(const StringTaint& literal) const {
+  if (!inputTaint_.hasTaint() || CollectAttackerSourceMask(literal) == 0u) {
+    return false;
+  }
+  // A string of a literal has a node of its own for each range, a copy of the
+  // newest one of the source (LiteralTaints::instantiate). Calls that got the
+  // string have put their steps on top of it.
+  for (const TaintRange& range : literal) {
+    for (TaintNode* node = range.flow().head(); node; node = node->parent()) {
+      for (const TaintRange& input : inputTaint_) {
+        TaintNode* newest = input.flow().head();
+        if (node->parent() == newest->parent() &&
+            node->sharedOperation() == newest->sharedOperation()) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 template <typename Unit>
 bool ScriptSource::assignSource(FrontendContext* fc,
                                 const ReadOnlyCompileOptions& options,
@@ -1709,6 +1730,8 @@ bool ScriptSource::assignSource(FrontendContext* fc,
 
   mutedErrors_ = options.mutedErrors();
   delazificationMode_ = options.eagerDelazificationStrategy();
+
+  inputTaint_ = AttackerTaintOf(srcBuf.taint());
 
   if (options.discardSource) {
     return true;

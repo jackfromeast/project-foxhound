@@ -106,6 +106,48 @@ bool StringBuilder::inflateChars() {
   return true;
 }
 
+bool StringBuilder::appendSubstringForSign(const JSLinearString* base,
+                                           size_t off, size_t len,
+                                           const JSLinearString* replacement,
+                                           size_t signBegin, size_t signEnd) {
+  const SafeStringTaint sign =
+      replacement->taint().safeSubTaint(signBegin, signEnd);
+  if (!sign.hasTaint()) {
+    return appendSubstring(base, off, len);
+  }
+
+  const TaintFlow& flow = sign.begin()->flow();
+  size_t done = 0;
+  auto appendWithoutTaintTo = [&](size_t end) {
+    if (done == end) {
+      return true;
+    }
+    const size_t start = length();
+    if (!appendSubstring(base, off + done, end - done)) {
+      return false;
+    }
+    taint_.append(TaintRange(start, length(), flow));
+    done = end;
+    return true;
+  };
+
+  const SafeStringTaint taint = base->taint().safeSubTaint(off, off + len);
+  for (const TaintRange& range : taint) {
+    // The ranges of a text can be empty, overlap or be out of order, since some
+    // operations of the browser change a text without them.
+    const size_t begin = std::max<size_t>(range.begin(), done);
+    if (range.end() <= begin) {
+      continue;
+    }
+    if (!appendWithoutTaintTo(begin) ||
+        !appendSubstring(base, off + begin, range.end() - begin)) {
+      return false;
+    }
+    done = range.end();
+  }
+  return appendWithoutTaintTo(len);
+}
+
 bool StringBuilder::append(const frontend::ParserAtomsTable& parserAtoms,
                            frontend::TaggedParserAtomIndex atom) {
   return parserAtoms.appendTo(*this, atom);
@@ -122,9 +164,6 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
 
   size_t len = length();
 
-  // Foxhound: propagate taint
-  SafeStringTaint taint = this->taint().safeCopy();
-
   // Foxhound: Disable static string return
   // if (JSAtom* staticStr = cx->staticStrings().lookup(begin<CharT>(), len)) {
   //   return staticStr;
@@ -138,7 +177,7 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
     }
 
     // Foxhound: Propagate taint to newly created string.
-    str->setTaint(cx, taint);
+    str->setTaint(cx, std::move(taint()));
     // Foxhound: clear the stringbuffer taint information
     clearTaint();
 
@@ -164,7 +203,7 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
     }
 
     // Foxhound: Propagate taint to newly created string.
-    str->setTaint(cx, taint);
+    str->setTaint(cx, std::move(taint()));
     // Foxhound: clear the stringbuffer taint information
     clearTaint();
 
@@ -206,7 +245,7 @@ JSLinearString* StringBuilder::finishStringInternal(JSContext* cx,
   }
 
   // Foxhound: Propagate taint to newly created string.
-  str->setTaint(cx, taint);
+  str->setTaint(cx, std::move(taint()));
   // Foxhound: clear the stringbuffer taint information
   clearTaint();
 

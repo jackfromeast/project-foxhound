@@ -145,6 +145,15 @@ bool ParserAtom::isInstantiatedAsJSAtom() const {
   return false;
 }
 
+bool LiteralTaints::isSame(uint32_t number, const StringTaint& taint) const {
+  const SafeStringTaint& entry = entries_[number - 1];
+  return std::equal(entry.begin(), entry.end(), taint.begin(), taint.end(),
+                    [](const TaintRange& a, const TaintRange& b) {
+                      return a.begin() == b.begin() && a.end() == b.end() &&
+                             a.flow() == b.flow();
+                    });
+}
+
 SafeStringTaint LiteralTaints::instantiate(uint32_t number) const {
   // Two strings with the same flow are parts of one string for the operations
   // that join them. So each literal has a newest node of its own, and shares all
@@ -370,10 +379,8 @@ void ParserAtomsTable::dumpCharsNoQuote(js::GenericPrinter& out,
 
 ParserAtomsTable::ParserAtomsTable(LifoAlloc& alloc) : alloc_(&alloc) {}
 
-TaggedParserAtomIndex ParserAtomsTable::addEntry(FrontendContext* fc,
-                                                 EntryMap::AddPtr& addPtr,
-                                                 ParserAtom* entry) {
-  MOZ_ASSERT(!addPtr);
+TaggedParserAtomIndex ParserAtomsTable::appendEntry(FrontendContext* fc,
+                                                    ParserAtom* entry) {
   ParserAtomIndex index = ParserAtomIndex(entries_.length());
   if (size_t(index) >= TaggedParserAtomIndex::IndexLimit) {
     ReportAllocationOverflow(fc);
@@ -383,7 +390,17 @@ TaggedParserAtomIndex ParserAtomsTable::addEntry(FrontendContext* fc,
     js::ReportOutOfMemory(fc);
     return TaggedParserAtomIndex::null();
   }
-  auto taggedIndex = TaggedParserAtomIndex(index);
+  return TaggedParserAtomIndex(index);
+}
+
+TaggedParserAtomIndex ParserAtomsTable::addEntry(FrontendContext* fc,
+                                                 EntryMap::AddPtr& addPtr,
+                                                 ParserAtom* entry) {
+  MOZ_ASSERT(!addPtr);
+  auto taggedIndex = appendEntry(fc, entry);
+  if (!taggedIndex) {
+    return TaggedParserAtomIndex::null();
+  }
   if (!entryMap_.add(addPtr, entry, taggedIndex)) {
     js::ReportOutOfMemory(fc);
     return TaggedParserAtomIndex::null();
@@ -469,13 +486,22 @@ bool IsWide(const InflatedChar16Sequence<char16_t>& seq) {
 
 template <typename AtomCharT>
 TaggedParserAtomIndex ParserAtomsTable::internExternalParserAtomImpl(
-    FrontendContext* fc, const ParserAtom* atom) {
+    FrontendContext* fc, const ParserAtom* atom, bool keepIndex) {
   InflatedChar16Sequence<AtomCharT> seq(atom->chars<AtomCharT>(),
                                         atom->length());
   SpecificParserAtomLookup<AtomCharT> lookup(seq, atom->hash());
 
   // Check for existing atom.
   auto addPtr = entryMap_.lookupForAdd(lookup);
+  if (addPtr && keepIndex) {
+    ParserAtom* entry = ParserAtom::allocate<AtomCharT>(
+        fc, *alloc_, seq, atom->length(), atom->hash(), 0);
+    if (!entry) {
+      return TaggedParserAtomIndex::null();
+    }
+    entry->flags_ |= atom->flags_;
+    return appendEntry(fc, entry);
+  }
   if (addPtr) {
     auto index = addPtr->value();
 
@@ -500,11 +526,11 @@ TaggedParserAtomIndex ParserAtomsTable::internExternalParserAtomImpl(
 }
 
 TaggedParserAtomIndex ParserAtomsTable::internExternalParserAtom(
-    FrontendContext* fc, const ParserAtom* atom) {
+    FrontendContext* fc, const ParserAtom* atom, bool keepIndex) {
   if (atom->hasLatin1Chars()) {
-    return internExternalParserAtomImpl<JS::Latin1Char>(fc, atom);
+    return internExternalParserAtomImpl<JS::Latin1Char>(fc, atom, keepIndex);
   }
-  return internExternalParserAtomImpl<char16_t>(fc, atom);
+  return internExternalParserAtomImpl<char16_t>(fc, atom, keepIndex);
 }
 
 bool ParserAtomsTable::addPlaceholder(FrontendContext* fc) {
@@ -648,36 +674,39 @@ TaggedParserAtomIndex ParserAtomsTable::internChar16(FrontendContext* fc,
                                                      const char16_t* char16Ptr,
                                                      uint32_t length,
                                                      const StringTaint& taint) {
+  InflatedChar16Sequence<char16_t> seq(char16Ptr, length);
+  auto internWith = [&](const SpecificParserAtomLookup<char16_t>& lookup) {
+    // Check for existing atom.
+    EntryMap::AddPtr addPtr = entryMap_.lookupForAdd(lookup);
+    if (addPtr) {
+      return addPtr->value();
+    }
 
-  // If the string is tainted, don't do any lookup
-  if (!taint.hasTaint()) {
-    // Check for tiny strings which are abundant in minified code.
-    if (auto tiny = WellKnownParserAtoms::getSingleton().lookupTinyIndex(
+    // Otherwise, add new entry.
+    return IsWide(seq)
+               ? internChar16Seq<char16_t>(fc, addPtr, lookup.hash(), seq,
+                                           length, taint)
+               : internChar16Seq<Latin1Char>(fc, addPtr, lookup.hash(), seq,
+                                             length, taint);
+  };
+
+  // Foxhound: tiny and well-known atoms have no taint.
+  if (taint.hasTaint()) {
+    return internWith(TaintedParserAtomLookup(seq, literalTaints_, taint));
+  }
+
+  // Check for tiny strings which are abundant in minified code.
+  if (auto tiny = WellKnownParserAtoms::getSingleton().lookupTinyIndex(
           char16Ptr, length)) {
-      return tiny;
-     }
+    return tiny;
   }
 
   // Check against well-known.
-  InflatedChar16Sequence<char16_t> seq(char16Ptr, length);
   SpecificParserAtomLookup<char16_t> lookup(seq);
-  if (!taint.hasTaint()) {
-    if (auto wk = WellKnownParserAtoms::getSingleton().lookupChar16Seq(lookup)) {
-      return wk;
-    }
+  if (auto wk = WellKnownParserAtoms::getSingleton().lookupChar16Seq(lookup)) {
+    return wk;
   }
-
-  // Check for existing atom.
-  EntryMap::AddPtr addPtr = entryMap_.lookupForAdd(lookup);
-  if (addPtr) {
-    return addPtr->value();
-  }
-
-  // Otherwise, add new entry.
-  return IsWide(seq)
-             ? internChar16Seq<char16_t>(fc, addPtr, lookup.hash(), seq, length, taint)
-             : internChar16Seq<Latin1Char>(fc, addPtr, lookup.hash(), seq,
-                                           length, taint);
+  return internWith(lookup);
 }
 
 TaggedParserAtomIndex ParserAtomsTable::internWithoutTaint(
@@ -686,12 +715,13 @@ TaggedParserAtomIndex ParserAtomsTable::internWithoutTaint(
     return index;
   }
 
-  // Well-known and tiny atoms are all Latin-1.
   const ParserAtom* atom = getParserAtom(index.toParserAtomIndex());
-  if (!atom->hasTaint() || atom->hasTwoByteChars()) {
+  if (!atom->hasTaint()) {
     return index;
   }
-  return internLatin1(fc, atom->latin1Chars(), atom->length());
+  return atom->hasLatin1Chars()
+             ? internLatin1(fc, atom->latin1Chars(), atom->length())
+             : internChar16(fc, atom->twoByteChars(), atom->length());
 }
 
 TaggedParserAtomIndex ParserAtomsTable::internJSAtom(
@@ -796,6 +826,18 @@ bool ParserAtomsTable::isPrivateName(TaggedParserAtomIndex index) const {
 
   const auto* atom = getParserAtom(index.toParserAtomIndex());
   return atom->isPrivateName();
+}
+
+bool ParserAtomsTable::hasTextOf(TaggedParserAtomIndex index,
+                                 WellKnownAtomId atomId) const {
+  if (!index.isParserAtomIndex()) {
+    return index == TaggedParserAtomIndex(atomId);
+  }
+
+  const auto& info = GetWellKnownAtomInfo(atomId);
+  InflatedChar16Sequence<Latin1Char> seq(
+      reinterpret_cast<const Latin1Char*>(info.content), info.length);
+  return getParserAtom(index.toParserAtomIndex())->equalsSeq(info.hash, seq);
 }
 
 bool ParserAtomsTable::isExtendedUnclonedSelfHostedFunctionName(

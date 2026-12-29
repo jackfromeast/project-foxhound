@@ -6,6 +6,7 @@
 
 #include "Taint.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -410,6 +411,35 @@ TEST(StringTaint, Base64ResizesRangesBothWays)
   // Conversion over-approximates, so the range may only grow.
   EXPECT_LE(taint.begin()->begin(), 0u);
   EXPECT_GE(taint.begin()->end(), 9u);
+}
+
+TEST(StringTaint, Base64MarksTheCharactersThatHoldABitOfTheRange)
+{
+  for (uint32_t begin = 0; begin < 12; begin++) {
+    for (uint32_t end = begin + 1; end < 16; end++) {
+      // A character has 6 bits of the text and a byte 8.
+      uint32_t first = UINT32_MAX;
+      uint32_t last = 0;
+      for (uint32_t i = 0; i < 32; i++) {
+        if (i * 6 < end * 8 && begin * 8 < (i + 1) * 6) {
+          first = std::min(first, i);
+          last = i;
+        }
+      }
+      SafeStringTaint taint = Tainted("src", begin, end);
+      taint.toBase64();
+      EXPECT_EQ(Ranges({{first, last + 1}}), RangesOf(taint))
+          << begin << " to " << end;
+
+      // Whole groups of three come back as they were.
+      taint.fromBase64();
+      if (begin % 3 == 0 && end % 3 == 0) {
+        EXPECT_EQ(Ranges({{begin, end}}), RangesOf(taint));
+      }
+      EXPECT_LE(taint.begin()->begin(), begin);
+      EXPECT_GE(taint.begin()->end(), end);
+    }
+  }
 }
 
 TEST(StringTaint, ExtendAddsAnOperationToEveryRange)

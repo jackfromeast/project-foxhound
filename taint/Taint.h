@@ -441,6 +441,7 @@ class TaintFlow {
 
   // Similar to copying, this is an O(1) operation.
   TaintFlow& operator=(const TaintFlow& other);
+  TaintFlow& operator=(TaintFlow&& other) noexcept;
 
   // Returns the head of this flow, i.e. the newest node in the path.
   TaintNode* head() const { return head_; }
@@ -516,10 +517,13 @@ class TaintRange {
   TaintRange(uint32_t begin, uint32_t end, TaintFlow flow);
 
   TaintRange(const TaintRange& other);
+  // Without these a list of ranges that grows would copy each of them.
+  TaintRange(TaintRange&& other) noexcept;
 
   ~TaintRange();
 
   TaintRange& operator=(const TaintRange& other);
+  TaintRange& operator=(TaintRange&& other) noexcept;
 
   // Comparison Operators for searches
   bool operator<(const TaintRange& other) const;
@@ -862,6 +866,16 @@ const StringTaint& EmptyTaintRef();
 // flows carrying kSecretAttackerSourceMask.
 uint32_t CollectAttackerSourceMask(const StringTaint& taint,
                                    TaintFlow* outFlow = nullptr);
+
+// Foxhound: the ranges of a whole script that are a value of an attacker in it. A
+// range that is longer than this many units is code and no value, such as the
+// script that a page keeps in its storage. With taint on every literal the script
+// would be slow, and each constant that it writes into a sink would be reported.
+// This is for the literals that lose their taint in Firefox's own way: those of
+// functions that are compiled later, of joins that the parser does, and of
+// optimized code. A literal of code that is compiled at once has any taint.
+constexpr uint32_t kMaxValueLengthInCode = 10000;
+SafeStringTaint AttackerTaintOf(const StringTaint& taint);
 
 // Foxhound: kCompareOnlySourceMask when a range of |taint| carries a
 // compare-only source, else 0.

@@ -66,6 +66,9 @@ class FullParseHandler {
   //   (see propagateFreeNamesAndMarkClosedOverBindings),
   const CompilationSyntaxParseCache& previousParseCache_;
 
+  // Foxhound: the values of an attacker in the source (AttackerTaintOf).
+  const StringTaint& inputTaint_;
+
   size_t lazyInnerFunctionIndex;
   size_t lazyClosedOverBindingIndex;
 
@@ -133,9 +136,17 @@ class FullParseHandler {
   FullParseHandler(FrontendContext* fc, CompilationState& compilationState)
       : allocator(fc, compilationState.parserAllocScope.alloc()),
         previousParseCache_(compilationState.previousParseCache),
+        inputTaint_(compilationState.source->inputTaint()),
         lazyInnerFunctionIndex(0),
         lazyClosedOverBindingIndex(0),
         reuseGCThings(compilationState.input.isDelazifying()) {}
+
+  // Foxhound: whether a part of |literal| is a value of an attacker.
+  bool holdsInput(const ParseNode* literal) const {
+    return inputTaint_.hasTaint() &&
+           inputTaint_.safeSubTaint(literal->pn_pos.begin, literal->pn_pos.end)
+               .hasTaint();
+  }
 
   static NullNode null() { return NullNode(); }
   static constexpr NodeErrorResult errorResult() {

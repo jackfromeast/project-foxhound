@@ -13,6 +13,7 @@
 #if JS_HAS_INTL_API
 #  include "mozilla/intl/Locale.h"
 #  include "mozilla/intl/String.h"
+#  include "mozilla/intl/UnicodeProperties.h"
 #endif
 #include "mozilla/Likely.h"
 #include "mozilla/Maybe.h"
@@ -1038,8 +1039,6 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
 
   uint32_t begin = beginInt;
   uint32_t len = lengthInt;
-  // Foxhound: cache the taint up here to prevent GC issues
-  SafeStringTaint newTaint = str->taint().safeSubTaint(begin, begin + len);
 
   /*
    * Optimization for one level deep ropes.
@@ -1059,15 +1058,26 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
       return rope;
     }
 
+    // Foxhound: the operations of the whole stand only on the rope. The taint is
+    // taken here, since each part below can collect garbage.
+    SafeStringTaint newTaint = str->taint().safeSubTaint(begin, begin + len);
+    auto substringOf = [&](JSString* child) {
+      JSString* res = NewDependentString(cx, child, begin, len);
+      if (res) {
+        res->setTaint(cx, std::move(newTaint));
+      }
+      return res;
+    };
+
     if (begin + len <= rope->leftChild()->length()) {
       // Substring is fully contained within the rope's left child.
-      return NewDependentString(cx, rope->leftChild(), begin, len);
+      return substringOf(rope->leftChild());
     }
 
     if (begin >= rope->leftChild()->length()) {
       // Substring is fully contained within the rope's right child.
       begin -= rope->leftChild()->length();
-      return NewDependentString(cx, rope->rightChild(), begin, len);
+      return substringOf(rope->rightChild());
     }
 
     // The substring spans both children. Avoid flattening the rope if the
@@ -1100,11 +1110,154 @@ JSString* js::SubstringKernel(JSContext* cx, HandleString str, int32_t beginInt,
     }
   }
 
-  JSString* res = NewDependentString(cx, str, begin, len);
-  if (res) {
-    res->setTaint(cx, newTaint);
+  return NewDependentString(cx, str, begin, len);
+}
+
+// Foxhound: |taint| as places in a text of |length| characters, in order. Some
+// operations of the browser change a text without its ranges, so one of them can
+// stand behind the end, be empty or overlap the one before it.
+static SafeStringTaint PlacesOfTaint(const StringTaint& taint,
+                                     uint32_t length) {
+  SafeStringTaint places;
+  uint32_t lastEnd = 0;
+  for (const TaintRange& range : taint) {
+    const uint32_t begin = std::max(range.begin(), lastEnd);
+    const uint32_t end = std::min(range.end(), length);
+    if (begin < end) {
+      places.append(TaintRange(begin, end, range.flow()));
+      lastEnd = end;
+    }
   }
-  return res;
+  return places;
+}
+
+// Foxhound: the taint of a text whose characters can have become longer, each on
+// its own. |lengthOf| gives how long the result of a character is.
+template <typename CharT, typename LengthOf>
+static SafeStringTaint TaintOfLongerText(const StringTaint& taint,
+                                         const CharT* chars, uint32_t length,
+                                         LengthOf&& lengthOf) {
+  SafeStringTaint result;
+  size_t index = 0;
+  size_t resultIndex = 0;
+  auto resultIndexOf = [&](size_t end) {
+    for (; index < end; index++) {
+      resultIndex += lengthOf(chars[index]);
+    }
+    return resultIndex;
+  };
+  const SafeStringTaint places = PlacesOfTaint(taint, length);
+  for (const TaintRange& range : places) {
+    const size_t begin = resultIndexOf(range.begin());
+    result.append(TaintRange(begin, resultIndexOf(range.end()), range.flow()));
+  }
+  return result;
+}
+
+// Foxhound: whether the text from |index| on can be normalized or change its
+// case on its own, since its first character never joins with those before it.
+static bool IsStartOfPart(const JSLinearString* str, size_t index) {
+  const char16_t c = str->latin1OrTwoByteChar(index);
+  if (c < 0x300) {
+    return true;
+  }
+  char32_t codePoint = c;
+  if (unicode::IsTrailSurrogate(c) && index > 0 &&
+      unicode::IsLeadSurrogate(str->latin1OrTwoByteChar(index - 1))) {
+    return false;
+  }
+  if (unicode::IsLeadSurrogate(c) && index + 1 < str->length()) {
+    const char16_t trail = str->latin1OrTwoByteChar(index + 1);
+    if (unicode::IsTrailSurrogate(trail)) {
+      codePoint = unicode::UTF16Decode(c, trail);
+    }
+  }
+  // These join too, but are letters: the vowels and the final consonants of
+  // Hangul, the compatibility and halfwidth forms of its letters, the halfwidth
+  // sound marks of Katakana, and the vowels of Kirat Rai.
+  if ((c >= 0x1161 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F) ||
+      (c >= 0xFF9E && c <= 0xFFDF) ||
+      (codePoint >= 0x16D63 && codePoint <= 0x16D6A)) {
+    return false;
+  }
+#if JS_HAS_INTL_API
+  return !mozilla::intl::UnicodeProperties::IsCombiningMark(codePoint);
+#else
+  return false;
+#endif
+}
+
+// Foxhound: the taint of the result of a conversion in which characters can
+// join, split or change their order. |convert| gives the result of a part of the
+// text. A character that comes from several has the first taint among them.
+template <typename Convert>
+static bool TaintOfConvertedText(JSContext* cx, Handle<JSLinearString*> str,
+                                 size_t resultLength, Convert&& convert,
+                                 SafeStringTaint* result) {
+  Rooted<JSString*> part(cx);
+  Rooted<JSString*> converted(cx);
+  auto convertPart = [&](size_t begin, size_t end) {
+    part = NewDependentString(cx, str, begin, end - begin);
+    converted = part ? convert(part) : nullptr;
+    return !!converted;
+  };
+
+  // The text up to |start| has a result of |resultStart| characters.
+  size_t start = 0;
+  size_t resultStart = 0;
+  auto resultIndexOf = [&](size_t index, bool isEnd, size_t* resultIndex) {
+    size_t partStart = index;
+    while (partStart > start && partStart < str->length() &&
+           !IsStartOfPart(str, partStart)) {
+      partStart--;
+    }
+    bool isAscii = true;
+    for (size_t i = start; i < partStart && isAscii; i++) {
+      isAscii = str->latin1OrTwoByteChar(i) < 0x80;
+    }
+    if (!isAscii && !convertPart(start, partStart)) {
+      return false;
+    }
+    resultStart += isAscii ? partStart - start : converted->length();
+    start = partStart;
+    if (start == index) {
+      *resultIndex = resultStart;
+      return true;
+    }
+
+    // Within a part, only one that does not change has a place for |index|.
+    size_t partEnd = index + 1;
+    while (partEnd < str->length() && !IsStartOfPart(str, partEnd)) {
+      partEnd++;
+    }
+    bool isSame;
+    if (!convertPart(start, partEnd) ||
+        !EqualStrings(cx, part, converted, &isSame)) {
+      return false;
+    }
+    *resultIndex = resultStart + (isSame  ? index - start
+                                  : isEnd ? converted->length()
+                                          : 0);
+    return true;
+  };
+
+  size_t lastEnd = 0;
+  const SafeStringTaint places = PlacesOfTaint(str->taint(), str->length());
+  for (const TaintRange& range : places) {
+    size_t begin;
+    size_t end;
+    if (!resultIndexOf(range.begin(), false, &begin) ||
+        !resultIndexOf(range.end(), true, &end)) {
+      return false;
+    }
+    begin = std::max(begin, lastEnd);
+    end = std::min(end, resultLength);
+    if (begin < end) {
+      result->append(TaintRange(begin, end, range.flow()));
+      lastEnd = end;
+    }
+  }
+  return true;
 }
 
 /**
@@ -1367,6 +1520,14 @@ static JSLinearString* ToLowerCase(JSContext* cx, JSLinearString* str) {
       }
     }
     SafeStringTaint taint(rootedStr->taint());
+    if (res->length() != rootedStr->length()) {
+      AutoCheckCannotGC nogc;
+      taint = TaintOfLongerText(
+          taint, rootedStr->chars<CharT>(nogc), rootedStr->length(),
+          [](char16_t c) {
+            return c == unicode::LATIN_CAPITAL_LETTER_I_WITH_DOT_ABOVE ? 2 : 1;
+          });
+    }
     taint.extend(TaintOperationFromContext(cx, "toLowerCase", rootedStr));
     res->setTaint(taint);
   }
@@ -1468,6 +1629,38 @@ static const char* CaseMappingLocale(JSLinearString* locale) {
 
 enum class TargetCase { Lower, Upper };
 
+// Foxhound: the part of TransformCase that converts a text for a language with
+// case mappings of its own. The result has no taint.
+static JSLinearString* TransformCaseForLanguage(JSContext* cx,
+                                                Handle<JSString*> string,
+                                                const char* locale,
+                                                TargetCase targetCase) {
+  AutoStableStringChars inputChars(cx);
+  if (!inputChars.initTwoByte(cx, string)) {
+    return nullptr;
+  }
+  mozilla::Range<const char16_t> input = inputChars.twoByteRange();
+
+  // Note: maximum case mapping length is three characters, so the result
+  // length might be > INT32_MAX. ICU will fail in this case.
+  static_assert(JSString::MAX_LENGTH <= INT32_MAX,
+                "String length must fit in int32_t for ICU");
+
+  static const size_t INLINE_CAPACITY = js::intl::INITIAL_CHAR_BUFFER_SIZE;
+
+  intl::FormatBuffer<char16_t, INLINE_CAPACITY> buffer(cx);
+
+  auto ok =
+      targetCase == TargetCase::Lower
+          ? mozilla::intl::String::ToLocaleLowerCase(locale, input, buffer)
+          : mozilla::intl::String::ToLocaleUpperCase(locale, input, buffer);
+  if (ok.isErr()) {
+    intl::ReportInternalError(cx, ok.unwrapErr());
+    return nullptr;
+  }
+  return buffer.toString(cx);
+}
+
 /**
  * TransformCase ( S, locales, targetCase )
  */
@@ -1514,39 +1707,23 @@ static JSLinearString* TransformCase(JSContext* cx, Handle<JSString*> string,
                                            : StringToUpperCase(cx, string);
   }
 
-  AutoStableStringChars inputChars(cx);
-  if (!inputChars.initTwoByte(cx, string)) {
-    return nullptr;
-  }
-  mozilla::Range<const char16_t> input = inputChars.twoByteRange();
-
-  // Note: maximum case mapping length is three characters, so the result
-  // length might be > INT32_MAX. ICU will fail in this case.
-  static_assert(JSString::MAX_LENGTH <= INT32_MAX,
-                "String length must fit in int32_t for ICU");
-
-  static const size_t INLINE_CAPACITY = js::intl::INITIAL_CHAR_BUFFER_SIZE;
-
-  intl::FormatBuffer<char16_t, INLINE_CAPACITY> buffer(cx);
-
-  auto ok =
-      targetCase == TargetCase::Lower
-          ? mozilla::intl::String::ToLocaleLowerCase(locale, input, buffer)
-          : mozilla::intl::String::ToLocaleUpperCase(locale, input, buffer);
-  if (ok.isErr()) {
-    intl::ReportInternalError(cx, ok.unwrapErr());
-    return nullptr;
-  }
-
-  // Foxhound: carry the taint over. The locale mapping is not one to one, so
-  // the ranges are approximate and clamped to the result, which is the same
-  // compromise the language independent conversions above make.
-  Rooted<JSLinearString*> result(cx, buffer.toString(cx));
+  Rooted<JSLinearString*> result(
+      cx, TransformCaseForLanguage(cx, string, locale, targetCase));
   if (!result) {
     return nullptr;
   }
   if (string->isTainted()) {
-    SafeStringTaint taint(string->taint().safeSubTaint(0, result->length()));
+    Rooted<JSLinearString*> linear(cx, string->ensureLinear(cx));
+    if (!linear) {
+      return nullptr;
+    }
+    SafeStringTaint taint;
+    auto convert = [&](Handle<JSString*> part) {
+      return TransformCaseForLanguage(cx, part, locale, targetCase);
+    };
+    if (!TaintOfConvertedText(cx, linear, result->length(), convert, &taint)) {
+      return nullptr;
+    }
     taint.extend(TaintOperationFromContext(cx, opName, string));
     result->setTaint(cx, taint);
   }
@@ -1890,6 +2067,16 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
   JSLinearString* res = newChars.mapNonEmpty(toString);
   // Foxhound: Add taint operation to all taint ranges of the input string.
   if (res && taint.hasTaint()) {
+    if (resultLength != length) {
+      AutoCheckCannotGC nogc;
+      taint = TaintOfLongerText(
+          taint, rootedStr->chars<CharT>(nogc), rootedStr->length(),
+          [](CharT c) -> size_t {
+            return c > 0x7f && ToUpperCaseHasSpecialCasing(c)
+                       ? ToUpperCaseLengthSpecialCasing(c)
+                       : 1;
+          });
+    }
     res->setTaint(cx, taint);
   }
 
@@ -2179,14 +2366,29 @@ static bool str_normalize(JSContext* cx, unsigned argc, Value* vp) {
     }
   }
 
-  JSString* ret = NormalizeString(cx, form, str);
+  RootedString ret(cx, NormalizeString(cx, form, str));
   if (!ret) {
     return false;
   }
 
   // Foxhound: Add taint operation.
   if (str->isTainted()) {
-    ret->setTaint(cx, str->taint().safeCopy().extend(TaintOperationFromContext(cx, "normalize", str)));
+    SafeStringTaint taint(str->taint());
+    if (ret != str) {
+      Rooted<JSLinearString*> linear(cx, str->ensureLinear(cx));
+      if (!linear) {
+        return false;
+      }
+      auto convert = [&](Handle<JSString*> part) {
+        return NormalizeString(cx, form, part);
+      };
+      taint.clear();
+      if (!TaintOfConvertedText(cx, linear, ret->length(), convert, &taint)) {
+        return false;
+      }
+    }
+    taint.extend(TaintOperationFromContext(cx, "normalize", str));
+    ret->setTaint(cx, taint);
   }
 
   // Step 7.
@@ -3796,83 +3998,79 @@ static JSString* BuildFlatRopeReplacement(JSContext* cx, HandleString textstr,
   return builder.result();
 }
 
+// Foxhound: appends each part of |replacement| as a substring, which has its
+// taint.
 template <typename CharT>
 static bool AppendDollarReplacement(StringBuilder& newReplaceChars,
                                     size_t firstDollarIndex, size_t matchStart,
                                     size_t matchLimit,
                                     const JSLinearString* text,
-                                    const CharT* repChars, size_t repLength,
-                                    const StringTaint& repTaint) {
+                                    const JSLinearString* replacement,
+                                    const CharT* repChars) {
+  const size_t repLength = replacement->length();
   MOZ_ASSERT(firstDollarIndex < repLength);
   MOZ_ASSERT(matchStart <= matchLimit);
   MOZ_ASSERT(matchLimit <= text->length());
 
-  // Move the pre-dollar chunk in bulk.
-  if (!newReplaceChars.append(repChars, firstDollarIndex)) {
-    return false;
-  }
+  // The part of the replacement that is not appended yet.
+  size_t partStart = 0;
+  auto appendPartTo = [&](size_t end) {
+    return newReplaceChars.appendSubstring(replacement, partStart,
+                                           end - partStart);
+  };
 
-  // Move the rest char-by-char, interpreting dollars as we encounter them.
-  const CharT* repLimit = repChars + repLength;
-  // Foxhound: index to keep track of taint information
+  // The text that a sign stands for.
+  const JSLinearString* source;
+  size_t sourceStart;
+  size_t sourceEnd;
+
   size_t index = firstDollarIndex;
-  for (const CharT* it = repChars + firstDollarIndex; it < repLimit; ++it, ++index) {
-    // Foxhound: propagate the taint information
-    const TaintFlow *flow = repTaint.at(index);
-
-    if (*it != '$' || it == repLimit - 1) {
-      if (flow) {
-        newReplaceChars.taint().set(newReplaceChars.length(), *flow);
-      }
-      if (!newReplaceChars.append(*it)) {
-        return false;
-      }
+  while (index + 1 < repLength) {
+    if (repChars[index] != '$') {
+      index++;
       continue;
     }
 
-    switch (*(it + 1)) {
+    switch (repChars[index + 1]) {
       case '$':
-        if (flow) {
-          newReplaceChars.taint().set(newReplaceChars.length(), *flow);
-        }
         // Eat one of the dollars.
-        if (!newReplaceChars.append(*it)) {
-          return false;
-        }
+        source = replacement;
+        sourceStart = index;
+        sourceEnd = index + 1;
         break;
       case '&':
-        if (!newReplaceChars.appendSubstring(text, matchStart,
-                                             matchLimit - matchStart)) {
-          return false;
-        }
+        source = text;
+        sourceStart = matchStart;
+        sourceEnd = matchLimit;
         break;
       case '`':
-        if (!newReplaceChars.appendSubstring(text, 0, matchStart)) {
-          return false;
-        }
+        source = text;
+        sourceStart = 0;
+        sourceEnd = matchStart;
         break;
       case '\'':
-        if (!newReplaceChars.appendSubstring(text, matchLimit,
-                                             text->length() - matchLimit)) {
-          return false;
-        }
+        source = text;
+        sourceStart = matchLimit;
+        sourceEnd = text->length();
         break;
       default:
-        if (flow) {
-          newReplaceChars.taint().set(newReplaceChars.length(), *flow);
-        }
         // The dollar we saw was not special (no matter what its mother told
         // it).
-        if (!newReplaceChars.append(*it)) {
-          return false;
-        }
+        index++;
         continue;
     }
-    ++it;  // We always eat an extra char in the above switch.
-    ++index;
+    if (!appendPartTo(index) ||
+        !newReplaceChars.appendSubstringForSign(source, sourceStart,
+                                                sourceEnd - sourceStart,
+                                                replacement, index,
+                                                index + 2)) {
+      return false;
+    }
+    index += 2;  // We always eat an extra char in the above switch.
+    partStart = index;
   }
 
-  return true;
+  return appendPartTo(repLength);
 }
 
 /*
@@ -3909,15 +4107,13 @@ static JSLinearString* InterpretDollarReplacement(
   if (repstr->hasLatin1Chars()) {
     AutoCheckCannotGC nogc;
     res = AppendDollarReplacement(newReplaceChars, firstDollarIndex, matchStart,
-                                  matchLimit, textstr,
-                                  repstr->latin1Chars(nogc), repstr->length(),
-                                  repstr->taint());
+                                  matchLimit, textstr, repstr.get(),
+                                  repstr->latin1Chars(nogc));
   } else {
     AutoCheckCannotGC nogc;
     res = AppendDollarReplacement(newReplaceChars, firstDollarIndex, matchStart,
-                                  matchLimit, textstr,
-                                  repstr->twoByteChars(nogc), repstr->length(),
-                                  repstr->taint());
+                                  matchLimit, textstr, repstr.get(),
+                                  repstr->twoByteChars(nogc));
   }
   if (!res) {
     return nullptr;
@@ -4105,7 +4301,8 @@ JSString* js::str_replace_string_raw(JSContext* cx, HandleString string,
     if (!repl) {
       return nullptr;
     }
-  } else if (string->isRope()) {
+  } else if (string->isRope() && !string->isTainted()) {
+    // Foxhound: the parts of a tainted rope lack the operations of the whole.
     return BuildFlatRopeReplacement(cx, string, repl, match, patternLength);
   }
   return BuildFlatReplacement(cx, string, repl, match, patternLength);
@@ -4165,8 +4362,7 @@ static bool ReplaceAllInternal(const AutoCheckCannotGC& nogc,
     if (dollarIndex != UINT32_MAX) {
       size_t matchLimit = position + searchLength;
       if (!AppendDollarReplacement(result, dollarIndex, position, matchLimit,
-                                   string, repChars, replaceLength,
-                                   replaceString->taint())) {
+                                   string, replaceString, repChars)) {
         return false;
       }
     } else {
@@ -4289,8 +4485,7 @@ static bool ReplaceAllInterleaveInternal(const AutoCheckCannotGC& nogc,
   auto appendReplacement = [&](size_t match) {
     if (dollarIndex != UINT32_MAX) {
       return AppendDollarReplacement(result, dollarIndex, match, match, string,
-                                     repChars, replaceLength,
-                                       replaceString->taint());
+                                     replaceString, repChars);
     }
       // Foxhound: propagate taint
       result.taint().concat(replaceString->taint(), result.length());

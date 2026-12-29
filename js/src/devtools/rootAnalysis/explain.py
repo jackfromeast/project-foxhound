@@ -8,6 +8,7 @@ import argparse
 import json
 import pathlib
 import re
+import sys
 from html import escape
 
 SRCDIR = pathlib.Path(__file__).parent.parent.parent.absolute()
@@ -168,7 +169,7 @@ def parse_function(readable):
         # are unlikely to run across them in this code, but fall back to the
         # full string.
         print(f"FAILED function_parse on {s}", file=sys.stderr)
-        funcName = s
+        funcName = readable
 
     name_start = readable.index(funcName)
 

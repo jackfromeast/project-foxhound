@@ -242,7 +242,10 @@ RegExpObject* RegExpObject::create(JSContext* cx, Handle<JSAtom*> source,
 RegExpShared* RegExpObject::createShared(JSContext* cx,
                                          Handle<RegExpObject*> regexp) {
   MOZ_ASSERT(!regexp->hasShared());
-  Rooted<JSAtom*> source(cx, regexp->getSource());
+  Rooted<JSAtom*> source(cx, getSource(cx, regexp));
+  if (!source) {
+    return nullptr;
+  }
   RegExpShared* shared =
       cx->zone()->regExps().get(cx, source, regexp->getFlags());
   if (!shared) {
@@ -277,6 +280,28 @@ SharedShape* RegExpObject::assignInitialShape(JSContext* cx,
     cx->global()->setRegExpShapeWithDefaultProto(shape);
   }
   return shape;
+}
+
+JSAtom* RegExpObject::getSource(JSContext* cx, Handle<RegExpObject*> obj) {
+  JSLinearString* source = obj->sourceText();
+  return source->isAtom() ? &source->asAtom() : AtomizeString(cx, source);
+}
+
+bool RegExpObject::setSourceTaint(JSContext* cx, Handle<RegExpObject*> obj,
+                                  const StringTaint& taint) {
+  if (MOZ_LIKELY(!taint.hasTaint())) {
+    return true;
+  }
+  // The string that |taint| is of can move.
+  const SafeStringTaint kept(taint);
+  Rooted<JSLinearString*> source(cx, obj->sourceText());
+  JSLinearString* text = NewDependentString(cx, source, 0, source->length());
+  if (!text) {
+    return false;
+  }
+  text->setTaint(cx, kept);
+  obj->setReservedSlot(SOURCE_SLOT, StringValue(text));
+  return true;
 }
 
 void RegExpObject::initIgnoringLastIndex(JSAtom* source, RegExpFlags flags) {
@@ -345,7 +370,7 @@ std::ostream& JS::operator<<(std::ostream& os, RegExpFlags flags) {
 void RegExpObject::dumpOwnFields(js::JSONPrinter& json) const {
   {
     js::GenericPrinter& out = json.beginStringProperty("source");
-    getSource()->dumpPropertyName(out);
+    sourceText()->dumpPropertyName(out);
     json.endStringProperty();
   }
 
@@ -366,7 +391,7 @@ void RegExpObject::dumpOwnFields(js::JSONPrinter& json) const {
 void RegExpObject::dumpOwnStringContent(js::GenericPrinter& out) const {
   out.put("/");
 
-  getSource()->dumpCharsNoQuote(out);
+  sourceText()->dumpCharsNoQuote(out);
 
   out.put("/");
 
@@ -514,8 +539,38 @@ static bool EscapeRegExpPattern(StringBuilder& sb, const CharT* oldChars,
   return true;
 }
 
+// Foxhound: the taint of |src| on the characters of |escaped|, which has a
+// backslash before some characters and an escape for each line terminator.
+static SafeStringTaint TaintOfEscapedPattern(const JSLinearString* src,
+                                             const JSLinearString* escaped) {
+  SafeStringTaint taint;
+  uint32_t begin = 0;
+  for (uint32_t i = 0; i < src->length(); i++) {
+    const char16_t ch = src->latin1OrTwoByteChar(i);
+    uint32_t end = begin;
+    if (escaped->latin1OrTwoByteChar(end) != ch) {
+      // Behind a backslash of the pattern a terminator gets no other one.
+      if (escaped->latin1OrTwoByteChar(end) == '\\') {
+        end++;
+      }
+      // Such as \u2028.
+      if (ch != '/' && escaped->latin1OrTwoByteChar(end) == 'u') {
+        end += 4;
+      }
+    }
+    end++;
+    if (const TaintFlow* flow = src->taint().at(i)) {
+      taint.append(TaintRange(begin, end, *flow));
+    }
+    begin = end;
+  }
+  MOZ_ASSERT(begin == escaped->length());
+  return taint;
+}
+
 // ES6 draft rev32 21.2.3.2.4.
-JSLinearString* js::EscapeRegExpPattern(JSContext* cx, Handle<JSAtom*> src) {
+JSLinearString* js::EscapeRegExpPattern(JSContext* cx,
+                                        Handle<JSLinearString*> src) {
   // Step 2.
   if (src->length() == 0) {
     return cx->names().emptyRegExp_;
@@ -541,17 +596,18 @@ JSLinearString* js::EscapeRegExpPattern(JSContext* cx, Handle<JSAtom*> src) {
   if (sb.empty()) {
     return src;
   }
-  return sb.finishString();
+  JSLinearString* escaped = sb.finishString();
+  if (escaped && MOZ_UNLIKELY(src->isTainted())) {
+    escaped->setTaint(cx, TaintOfEscapedPattern(src, escaped));
+  }
+  return escaped;
 }
 
 // ES6 draft rev32 21.2.5.14. Optimized for RegExpObject.
 JSLinearString* RegExpObject::toString(JSContext* cx,
                                        Handle<RegExpObject*> obj) {
   // Steps 3-4.
-  Rooted<JSAtom*> src(cx, obj->getSource());
-  if (!src) {
-    return nullptr;
-  }
+  Rooted<JSLinearString*> src(cx, obj->sourceText());
   Rooted<JSLinearString*> escapedSrc(cx, EscapeRegExpPattern(cx, src));
 
   // Step 7.

@@ -157,8 +157,7 @@ static MOZ_ALWAYS_INLINE JSInlineString* NewInlineString(
   if (optTaint != nullptr) {
     s->setTaint(*optTaint);
   } else if (base->isTainted()) {
-    SafeStringTaint newTaint = base->taint().safeSubTaint(start, start + length);
-    s->setTaint(newTaint);
+    s->setTaint(base->taint().safeSubTaint(start, start + length));
   }
 
   return s;

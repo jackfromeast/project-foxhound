@@ -1379,7 +1379,10 @@ static bool CompileLazyFunctionToStencilMaybeInstantiate(
     return false;
   }
 
-  Parser<FullParseHandler, Unit> parser(fc, input.options, units, length, EmptyTaintRef(),
+  // Foxhound: the parser counts from the start of the whole source, as the
+  // ranges do.
+  Parser<FullParseHandler, Unit> parser(fc, input.options, units, length,
+                                        input.source->inputTaint(),
                                         compilationState,
                                         /* syntaxParser = */ nullptr);
   if (!parser.checkOptions()) {

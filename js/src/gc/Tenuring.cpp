@@ -742,7 +742,8 @@ void JSLinearString::maybeCloneCharsOnPromotionTyped(JSLinearString* str) {
   // Clone the chars.
   js::AutoEnterOOMUnsafeRegion oomUnsafe;
   size_t len = str->length();
-  SafeStringTaint taint = str->Taint().safeCopy();
+  // Foxhound: moved, since the new string below forgets what the old one held.
+  SafeStringTaint taint(std::move(str->Taint()));
   size_t nbytes = len * sizeof(CharT);
   CharT* data =
       str->zone()->pod_arena_malloc<CharT>(js::StringBufferArena, len);
@@ -762,7 +763,7 @@ void JSLinearString::maybeCloneCharsOnPromotionTyped(JSLinearString* str) {
   MOZ_ASSERT((str->flags() &
               StringFlags::PRESERVE_LINEAR_NONATOM_BITS_ON_REPLACE) == 0);
   str->setHeaderLengthAndFlags(len, str->flags() | saved_flags);
-  str->setTaint(taint);
+  str->setTaint(std::move(taint));
   if (str->isTenured()) {
     str->zone()->addCellMemory(str, nbytes, js::MemoryUse::StringContents);
   } else {

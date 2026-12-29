@@ -255,6 +255,16 @@
       frame.remove();
     });
 
+    add_task(async function test_raw_text_of_a_utf8_script() {
+      const value = "fx\u20acrawtxt4";
+      const frame = await openFrame(`mode=rawpage&q=${encodeURIComponent(value)}`, "fxRaw");
+      is(frame.contentWindow.fxRaw, `\u{1F600}\u20ac\n${value}\\n`, "the raw text");
+      fullyReflected(frame, `fxRaw.slice(4, ${4 + value.length})`, "the raw text of a template");
+      is(opsIn(frame, `fxRaw.slice(0, 4)`).length, 0, "the text in front of the value stays untainted");
+      is(opsIn(frame, `fxRaw.slice(${4 + value.length})`).length, 0, "the text behind the value stays untainted");
+      frame.remove();
+    });
+
     add_task(async function test_fetch_and_xhr() {
       const frame = await openFrame("mode=landing&q=fxfetchq01&x=fxxhrval02&c=fxcorsval03");
       const win = frame.contentWindow;

@@ -450,6 +450,19 @@ class JSString : public js::gc::CellWithLengthAndFlags {
     }
   }
 
+  // As above, but takes the ranges over instead of copying them.
+  void setTaint(JSContext* cx, StringTaint&& taint) {
+    if (!isAtom()) {
+      setTaint(std::move(taint));
+    }
+  }
+
+  void setTaint(StringTaint&& taint) {
+    if (length() > 0 && taint.hasTaint()) {
+      d.taint_ = std::move(taint);
+    }
+  }
+
   // Direct access to the associated taint information.
   const StringTaint& taint() const { return d.taint_; }
   const StringTaint& Taint() const { return d.taint_; }

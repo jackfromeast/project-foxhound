@@ -10,6 +10,7 @@
 #include "mozilla/DeclarationBlock.h"
 #include "mozilla/Span.h"
 #include "mozilla/StaticPtr.h"
+#include "mozilla/dom/Document.h"
 #include "mozilla/dom/Element.h"
 #include "nsCSSProps.h"
 #include "nsContentUtils.h"
@@ -486,6 +487,20 @@ static void MoveTaintOf(const StyleParsing& aParsing,
   aTo.AssignTaint(taint);
 }
 
+nsCString KeptStyleValue(const StyleParsing& aParsing,
+                         const nsACString& aProperty,
+                         const nsACString& aValue) {
+  const auto block = MakeRefPtr<DeclarationBlock>();
+  nsAutoCString kept;
+  if (Servo_DeclarationBlock_SetProperty(
+          block->Raw(), &aProperty, &aValue, /* is_important */ false,
+          aParsing.mUrlData, StyleParsingMode::DEFAULT, aParsing.mMode,
+          /* loader */ nullptr, StyleCssRuleType::Style, {})) {
+    block->GetPropertyValue(aProperty, kept);
+  }
+  return kept;
+}
+
 void CopyStyleTaint(const StyleParsing& aParsing, const nsAString& aFrom,
                     nsAString& aTo) {
   MoveTaintOf(aParsing, DeclarationsOf(aFrom), aTo);
@@ -613,6 +628,11 @@ void StyleInputs::CopyValueTaint(const StyleParsing& aParsing,
     mAnswers.Clear();
   }
   mAnswers.AppendElement(Answer{property.mName, nsString(aValue)});
+}
+
+StyleParsing StyleParsingOf(const Element& aElement) {
+  return {aElement.GetURLDataForStyleAttr(),
+          aElement.OwnerDoc()->GetCompatibilityMode()};
 }
 
 StyleInputs& StyleInputsOf(Element& aElement) {

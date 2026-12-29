@@ -1108,6 +1108,11 @@ class nsDocShell final : public nsDocLoader,
       mozilla::dom::NavigationHistoryBehavior aHistoryHandling,
       nsIURI* aCurrentURI, bool aEqualURIs, bool aFiredNavigateEvent = true);
 
+  // Foxhound: |aURI| is the address that the page writes. When it is the one
+  // that it has, only the inputs of the text are taken over. No event, no entry
+  // of the history and no notice tells of that.
+  void TakeInputsOfEqualURI(nsIURI* aURI);
+
   bool IsSameDocumentAsActiveEntry(
       const mozilla::dom::SessionHistoryInfo& aSHInfo);
 

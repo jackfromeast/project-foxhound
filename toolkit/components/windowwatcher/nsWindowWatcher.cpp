@@ -707,7 +707,8 @@ nsresult nsWindowWatcher::OpenWindowInternal(
 
   bool nameSpecified = false;
   if (!aName.IsEmpty()) {
-    CopyUTF8toUTF16(aName, name);
+    // Foxhound: this conversion keeps the taint.
+    name = NS_ConvertUTF8toUTF16(aName);
     nameSpecified = true;
   } else {
     name.SetIsVoid(true);

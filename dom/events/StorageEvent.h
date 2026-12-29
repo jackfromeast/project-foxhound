@@ -72,6 +72,10 @@ class StorageEvent : public Event {
 
   void GetUrl(nsString& aRetVal) const { Read(mUrl, aRetVal, "url"); }
 
+  // Foxhound: the fields as they are kept, for a copy of the event. The page
+  // has not read them, so they get no source.
+  void CopyFieldsTo(StorageEventInit& aInit) const;
+
   Storage* GetStorageArea() const { return mStorageArea; }
 
   // Non WebIDL methods

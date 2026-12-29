@@ -6,6 +6,8 @@
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
+      SimpleTest.requestFlakyTimeout("Counts what does not happen.");
+
       const T = (value, source = "location.hash") => String.tainted(value, source);
 
       // The places of the inputs, with the source of each.
@@ -93,6 +95,90 @@
           const moved = make(T(head) + tail);
           moved.setAttribute(name, head + T(tail));
           is(read(moved), expected, `<${tag} ${name}>: an input at another place`);
+        }
+      });
+
+      add_task(async function test_properties_of_a_style() {
+        for (const [name, before, after] of [["--x", "", ""], ["font-family", "", ""], ["content", '"', '"'], ["background-image", 'url("data:,', '")']]) {
+          const value = text => before + text + after;
+          const at = before.length + 1;
+          for (const [what, first, second, expected] of [
+            ["an input after none", () => "abc", () => "a" + T("bc"), `bc@${at}:location.hash`],
+            ["none after an input", () => "a" + T("bc"), () => "abc", ""],
+            ["another input", () => T("abc"), () => T("abc", "location.search"), `abc@${at - 1}:location.search`],
+          ]) {
+            const {style} = document.createElement("p");
+            style.setProperty("top", "1px");
+            style.setProperty(name, value(first()));
+            style.setProperty(name, value(second()));
+            is(style.getPropertyValue(name), value("abc"), `the value of ${name}`);
+            is(inputs(style.getPropertyValue(name)), expected, `${name}: ${what}`);
+          }
+        }
+        // The parser refuses the second value, so the first one stays.
+        const {style} = document.createElement("p");
+        style.setProperty("font-family", T("abc"));
+        style.setProperty("font-family", T("1", "location.search"));
+        is(inputs(style.fontFamily), "abc@0:location.hash", "a value that is refused");
+      });
+
+      // Most values are kept in another way than a page writes them.
+      add_task(async function test_values_that_are_kept_in_another_way() {
+        for (const [name, value] of [
+          ["color", "#f00"], ["color", "rgb(255,0,0)"], ["color", "RED"], ["color", "red"],
+          ["background-image", "url(/x.png)"], ["background-image", "url('/x.png')"], ["background", "#f00 url(/x.png)"],
+          ["margin", "0"], ["margin", "0 1px 0 1px"], ["width", ".5px"], ["width", "50%"], ["font-family", "'a b'"],
+          ["transform", "translate(1px,2px)"], ["--own", " abc "], ["content", "'abc'"], ["border", "red 1px solid"],
+          ["background-image", "url(data:,a;b)"],
+        ]) {
+          const styleWith = (...texts) => {
+            const {style} = document.createElement("p");
+            style.setProperty("top", "1px");
+            texts.forEach(text => style.setProperty(name, text));
+            return [style.getPropertyValue(name), inputs(style.getPropertyValue(name)), inputs(style.cssText)];
+          };
+          const written = `${name}: ${value}`;
+          const once = styleWith(T(value));
+          ok(once[1], `${written}: a style has the input`);
+          SimpleTest.isDeeply(styleWith(value, T(value)), once, `${written}: an input after none`);
+          SimpleTest.isDeeply(styleWith(T(value), value), [once[0], "", ""], `${written}: none after an input`);
+          SimpleTest.isDeeply(styleWith(T(value), T(value, "location.search")),
+            once.map((text) => text.replaceAll("location.hash", "location.search")), `${written}: another input`);
+          // Behind a declaration of a style these would be fine, but no property takes them.
+          for (const refused of ["nothing of a value)", `${value} !important`, `${value};`, `${value};;`, `${value}; left: 9px`]) {
+            SimpleTest.isDeeply(styleWith(T(value), refused), once, `${name}: ${refused} is refused`);
+            SimpleTest.isDeeply(styleWith(value, T(refused)), [once[0], "", ""], `${name}: ${refused} of an input is refused`);
+          }
+        }
+        const {style} = document.createElement("p");
+        style.setProperty("top", "1px");
+        style.setProperty("color", T("no color"));
+        is(style.cssText, "top: 1px;", "a refused value for a property that is not set");
+        is(inputs(style.cssText), "", "and it has no input");
+      });
+
+      // Writes that leave the text as it is, but for the first ones all without
+      // the input that is in it.
+      add_task(async function test_writes_that_change_nothing() {
+        const input = () => "x " + T("abc");
+        const declaration = () => "top: 1px; --x: " + T("abc") + ";";
+        for (const [what, name, text, write] of [
+          ["className += nothing", "class", input, e => { e.className += ""; }],
+          ["dataset, written back", "data-x", input, e => { e.dataset.x = e.dataset.x; }],
+          ["classList.add of a name that is there", "class", input, e => e.classList.add("x")],
+          ["classList.remove of none", "class", input, e => e.classList.remove("y")],
+          ["classList.toggle", "class", input, e => e.classList.toggle("x", true)],
+          ["classList.replace by the same", "class", input, e => e.classList.replace("x", "x")],
+          ["part.add", "part", input, e => e.part.add("x")],
+          ["an equal property of a style", "style", declaration, e => { e.style.top = "1px"; }],
+          ["style.cssText += nothing", "style", declaration, e => { e.style.cssText += ""; }],
+          ["toggleAttribute", "title", input, e => e.toggleAttribute("title", true)],
+        ]) {
+          const element = document.createElement("p");
+          element.setAttribute(name, text());
+          write(element);
+          is(element.getAttribute(name), String(text()), `the text, ${what}`);
+          ok(inputs(element.getAttribute(name)).startsWith("abc@"), `${what} keeps the input`);
         }
       });
 
@@ -196,13 +282,15 @@
         "a handler": [NONE, NONE, "p", "onclick", {}],
         "a style": [NONE, ONE, "p", "style", {}, "p", ["background: url(", ")"]],
         "a custom element": [NONE, NONE, "equal-attributes", "title", {}],
+        "a property of a style": [NONE, NONE, "p", "font-family", {}, "p", ['"', '"'], (e, name, text) => { e.style[name] = text; }],
       };
       const EVENTS = ["load", "error", "loadstart", "emptied", "abort", "input", "change", "beforeunload", "securitypolicyviolation"];
 
       // What the page sees of an element whose attribute gets the texts one after
       // the other: events, records of an observer, calls of a custom element, and
       // requests.
-      async function whatIsSeen([loads, requests, tag, attribute, attributes, parent, [before, after] = ["", ""]], address, texts) {
+      async function whatIsSeen(acting, address, texts) {
+        const [loads, requests, tag, attribute, attributes, parent, [before, after] = ["", ""], write = (e, name, text) => e.setAttribute(name, text)] = acting;
         const loadsOf = () => seen.filter(what => what == "load" || what == "error").length;
         const requestsOf = () => performance.getEntriesByType("resource").filter(({name}) => name.includes(address)).length;
         const seen = [];
@@ -222,17 +310,16 @@
         const host = parent ? document.body.appendChild(document.createElement(parent)) : document.body;
         host.append(element);
         for (const [i, text] of texts.entries()) {
-          element.setAttribute(attribute, before + text + after);
+          write(element, attribute, before + text + after);
           await waitFor(`<${tag} ${attribute}>, what write ${i + 1} brings`,
                         () => loadsOf() >= loads[i] && requestsOf() >= requests[i]);
         }
-        const inputsAtTheEnd = inputs(element.getAttribute(attribute));
+        const inputsAtTheEnd = inputs(element.getAttribute(attribute) ?? element.style[attribute]);
         (parent ? host : element).remove();
         return [`${requestsOf()} requests, ${seen.join(", ")}`.replaceAll(address, "ADDRESS"), inputsAtTheEnd];
       }
 
       add_task(async function test_what_the_page_sees() {
-        SimpleTest.requestFlakyTimeout("Counts what does not happen.");
         customElements.define("equal-attributes", class extends HTMLElement {
           static observedAttributes = ["title"];
           attributeChangedCallback(...change) {

@@ -150,7 +150,7 @@
           "another property": [style => { style.height = "2px"; }, "--a: <one>; color: <red>; width: 1px; height: 2px;"],
           "an input into another": [style => { style.height = input("2px"); }, "--a: <one>; color: <red>; width: 1px; height: <2px>;"],
           "the same property": [style => { style.color = "blue"; }, "--a: <one>; color: blue; width: 1px;"],
-          "the same text by the page": [style => { style.color = "red"; }, "--a: <one>; color: <red>; width: 1px;"],
+          "the same text by the page": [style => { style.color = "red"; }, "--a: <one>; color: red; width: 1px;"],
           "removed": [style => { style.removeProperty("--a"); }, "color: <red>; width: 1px;"],
           "removed by an empty text": [style => { style.color = ""; }, "--a: <one>; width: 1px;"],
           "important": [style => { style.setProperty("color", input("blue"), "important"); }, "--a: <one>; color: <blue> !important; width: 1px;"],

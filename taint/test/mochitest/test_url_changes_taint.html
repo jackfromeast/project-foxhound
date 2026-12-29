@@ -376,6 +376,7 @@
         ["", "https://«host».test:81/«dir»/b/f?q=«val»"],
         ["?n", "https://«host».test:81/«dir»/b/f?n"],
         ["#n", "https://«host».test:81/«dir»/b/f?q=«val»#n"],
+        ["#old", "https://«host».test:81/«dir»/b/f?q=«val»#old"],
         ["x", "https://«host».test:81/«dir»/b/x"],
         ["../x/./y", "https://«host».test:81/«dir»/x/y"],
         ["../../../x", "https://«host».test:81/x"],
@@ -393,6 +394,26 @@
         const both = new URL("é/" + T("new") + "/../x?" + T("query"), BASE()).href;
         is(marked(both, ["location.hash"]), "https://«host».test:81/«dir»/b/%C3%A9/x?query", "the inputs of the base");
         is(marked(both), "https://host.test:81/dir/b/%C3%A9/x?«query»", "the inputs of the URL");
+      });
+
+      // The fragment is the one that the relative URL gives, also when it is the
+      // same as that of the base.
+      add_task(function test_a_fragment_like_that_of_the_base() {
+        const doc = document.implementation.createHTMLDocument();
+        const base = doc.head.appendChild(doc.createElement("base"));
+        for (const [what, ofBase, own, expected] of [
+          ["the page's own over an input", T("abc"), "abc", "abc"],
+          ["an input over the page's own", "abc", "a" + T("bc"), "a«bc»"],
+          ["an input over another", T("abc"), T("a", "document.referrer") + "bc", "«a»bc"],
+          ["none", "abc", "abc", "abc"],
+        ]) {
+          const address = `https://a.test/p#${ofBase}`;
+          is(marked(new URL(`#${own}`, address).href), `https://a.test/p#${expected}`, `new URL(), ${what}`);
+          base.href = address;
+          const a = doc.body.appendChild(doc.createElement("a"));
+          a.href = `#${own}`;
+          is(marked(a.href), `https://a.test/p#${expected}`, `a link, ${what}`);
+        }
       });
 
       // The page's own origin is no input, nor is a text that only an element

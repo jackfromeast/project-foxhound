@@ -136,7 +136,7 @@ nsresult HTMLAnchorElement::PostHandleEvent(EventChainPostVisitor& aVisitor) {
 }
 
 void HTMLAnchorElement::GetLinkTargetImpl(nsAString& aTarget) {
-  GetAttr(nsGkAtoms::target, aTarget);
+  GetAttr(nsGkAtoms::target, aTarget, /* doTainting = */ false);
   if (aTarget.IsEmpty()) {
     GetBaseTarget(aTarget);
   }
@@ -145,6 +145,9 @@ void HTMLAnchorElement::GetLinkTargetImpl(nsAString& aTarget) {
 void HTMLAnchorElement::GetTarget(nsAString& aValue) const {
   if (!GetAttr(nsGkAtoms::target, aValue)) {
     GetBaseTarget(aValue);
+    if (!aValue.IsEmpty()) {
+      SetTaintSourceGetAttr(nsGkAtoms::target, aValue);
+    }
   }
 }
 

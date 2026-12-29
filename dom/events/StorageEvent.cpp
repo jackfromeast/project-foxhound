@@ -82,6 +82,13 @@ void StorageEvent::InitStorageEvent(const nsAString& aType, bool aCanBubble,
   mStorageArea = aStorageArea;
 }
 
+void StorageEvent::CopyFieldsTo(StorageEventInit& aInit) const {
+  aInit.mKey = mKey;
+  aInit.mOldValue = mOldValue;
+  aInit.mNewValue = mNewValue;
+  aInit.mUrl = mUrl;
+}
+
 /* static */
 void StorageEvent::Read(const nsString& aStored, nsString& aValue,
                         const char* aOperation) {

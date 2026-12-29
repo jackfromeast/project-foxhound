@@ -1,0 +1,153 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the address of a page has the taint of the last text that was written, also when the texts are equal</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("Counts what does not happen.");
+
+      const PATH = "/tests/taint/test/mochitest/";
+      const T = (value, source = "window.name") => String.tainted(value, source);
+
+      // The inputs behind the origin, with the source of each.
+      const inputs = address => Array.from(address.taint, ({begin, end, flow}) => {
+        const source = flow.find(({operation}) => ["window.name", "document.referrer"].includes(operation));
+        return source && `${address.slice(begin, end)}:${source.operation}`;
+      }).filter(Boolean).join();
+
+      const READS = {
+        "location.href": win => win.location.href,
+        "document.URL": win => win.document.URL,
+        "document.baseURI": win => win.document.baseURI,
+        "navigation.currentEntry.url": win => win.navigation.currentEntry.url,
+      };
+
+      async function openFrame(address) {
+        const frame = document.createElement("iframe");
+        frame.src = PATH + address;
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        document.body.append(frame);
+        await loaded;
+        // The page is no part of the history before that.
+        await new Promise(resolve => { setTimeout(resolve); });
+        return frame;
+      }
+
+      // Each writes the query or the fragment of a page at frame.html?abc#abc.
+      const WAYS = {
+        replaceState: (win, text) => win.history.replaceState(null, "", PATH + "frame.html?" + text + "#abc"),
+        pushState: (win, text) => win.history.pushState(null, "", PATH + "frame.html?" + text + "#abc"),
+        "replaceState with a whole address": (win, text) =>
+          win.history.replaceState(null, "", location.origin + PATH + "frame.html?" + text + "#abc"),
+        "location.hash": (win, text) => { win.location.hash = text; },
+        "location.hash with its sign": (win, text) => { win.location.hash = "#" + text; },
+      };
+
+      add_task(async function test_equal_addresses() {
+        for (const [way, write] of Object.entries(WAYS)) {
+          for (const [what, before, after, expected] of [
+            ["an input after none", () => "abc", () => "a" + T("bc"), "bc:window.name"],
+            ["none after an input", () => "a" + T("bc"), () => "abc", ""],
+            ["an input at another place", () => T("a") + "bc", () => "a" + T("bc"), "bc:window.name"],
+            ["another input", () => T("abc"), () => T("abc", "document.referrer"), "abc:document.referrer"],
+          ]) {
+            const frame = await openFrame("frame.html?abc#abc");
+            const win = frame.contentWindow;
+            write(win, before());
+            write(win, after());
+            for (const [name, read] of Object.entries(READS)) {
+              is(inputs(read(win)), expected, `${way}, ${what}: ${name}`);
+            }
+            const link = Object.assign(win.document.createElement("a"), {href: ""});
+            is(inputs(link.href), way.startsWith("location") ? "" : expected, `${way}, ${what}: a relative link`);
+            frame.remove();
+          }
+        }
+      });
+
+      add_task(async function test_entries_of_the_history() {
+        const frame = await openFrame("frame.html?abc#abc");
+        const win = frame.contentWindow;
+        const first = win.navigation.currentEntry.index;
+        const entries = () => win.navigation.entries().slice(first).map(({url}) => inputs(url));
+        const [none, one, other] = ["", "bc:window.name", "a:document.referrer"];
+        WAYS.pushState(win, "a" + T("bc"));
+        SimpleTest.isDeeply(entries(), [none, one], "an equal pushState() leaves the entry before it");
+        WAYS.pushState(win, "abc");
+        SimpleTest.isDeeply(entries(), [none, one, none], "and so does one without an input");
+        WAYS.replaceState(win, T("a", "document.referrer") + "bc");
+        SimpleTest.isDeeply(entries(), [none, one, other], "an equal replaceState() changes the last entry");
+        WAYS["location.hash"](win, "a" + T("bc"));
+        SimpleTest.isDeeply(entries(), [none, one, `${other},${one}`], "location.hash changes the last entry");
+        const isBack = new Promise((resolve) => { win.onpopstate = resolve; });
+        win.history.go(-2);
+        await isBack;
+        is(inputs(win.navigation.currentEntry.url), none, "the entry of the first address");
+        is(inputs(win.location.href), none, "the first address");
+        frame.remove();
+      });
+
+      // A page often writes its own address back, to change its state alone.
+      add_task(async function test_own_address() {
+        const frame = await openFrame("frame.html?abc#abc");
+        const win = frame.contentWindow;
+        const {history} = win;
+        win.location.hash = "a" + T("bc");
+        const steps = address => Math.max(...Array.from(address.taint, ({flow}) => flow.length));
+        const before = steps(win.location.href);
+        for (let i = 0; i < 20; i++) {
+          history.replaceState({i}, "", win.location.href);
+          win.location.hash = win.location.hash;
+        }
+        is(steps(win.location.href), before, "the steps after 20 rounds");
+        is(inputs(win.location.href), "bc:window.name", "the input after 20 rounds");
+        frame.remove();
+      });
+
+      // What a page can see of its history and its address.
+      const EVENTS = ["popstate", "hashchange", "scroll", "beforeunload", "pagehide", "unload", "load"];
+      const NAVIGATION_EVENTS = ["navigate", "navigatesuccess", "navigateerror", "currententrychange"];
+
+      async function whatIsSeen(write, texts) {
+        const frame = await openFrame("frame.html?abc#abc");
+        const win = frame.contentWindow;
+        const seen = [];
+        for (const event of EVENTS) {
+          win.addEventListener(event, () => seen.push(event));
+        }
+        for (const event of NAVIGATION_EVENTS) {
+          win.navigation.addEventListener(event, () => seen.push(event));
+        }
+        frame.addEventListener("load", () => seen.push("load of the frame"));
+        const [length, entries] = [win.history.length, win.navigation.entries().length];
+        const link = Object.assign(win.document.createElement("a"), {href: "other"});
+        win.document.body.append(link);
+        for (const text of texts) {
+          const {id, key} = win.navigation.currentEntry;
+          const [doc, base, target] = [win.document, win.document.baseURI, win.document.querySelector(":target")];
+          write(win, text);
+          seen.push([
+            win.location.href, win.document.URL, link.href, win.navigation.currentEntry.url, JSON.stringify(win.history.state),
+            win.history.length - length, win.navigation.entries().length - entries,
+            id == win.navigation.currentEntry.id, key == win.navigation.currentEntry.key,
+            doc == win.document, base == win.document.baseURI, target == win.document.querySelector(":target"),
+          ].join());
+          await new Promise(resolve => { setTimeout(resolve, 200); });
+        }
+        frame.remove();
+        return seen.join(" ");
+      }
+
+      add_task(async function test_what_the_page_sees() {
+        for (const [way, write] of Object.entries(WAYS)) {
+          const control = await whatIsSeen(write, ["abc", "abc", "abc"]);
+          is(await whatIsSeen(write, ["abc", T("abc"), "abc"]), control, `${way}: the page sees the same with an input and without`);
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

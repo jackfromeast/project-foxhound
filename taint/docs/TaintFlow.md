@@ -36,7 +36,7 @@ The string methods that are written in script, such as `slice` and `replace`, no
 
 A replacement text can have signs, such as `$&` for the match or `$'` for the text behind it. The characters that a sign copies keep their taint. Those without taint get the taint of the sign: they are the page's characters, but whoever wrote the sign decided that they stand there. So an input of signs alone leaves taint too. A sign without taint gives none.
 
-An attribute that is written with an equal text takes over the inputs of the new text, and so do the kept address of a link and the base of the document. The page sees no more of it than of any equal text: nothing loads, and no event, record or call comes on top. A relative link whose address was parsed before keeps the inputs of the old base, and the kept address of an SVG link with `xlink:href` those of the old text.
+An attribute that is written with an equal text takes over the inputs of the new text, and so do the kept address of a link, the base of the document, the value of a field and an item of `localStorage` or `sessionStorage`. The page sees no more of it than of any equal text: nothing loads, and no event, record or call comes on top. A relative link whose address was parsed before keeps the inputs of the old base, and the kept address of an SVG link with `xlink:href` those of the old text.
 
 A literal of code with taint is a string of the script with the taint of its place in the code. When the code is optimized, the literals become atoms, which hold no taint. Only a literal with a value of an attacker (`ScriptSource::holdsInput`), such as a reflected parameter, stays as it is and keeps its taint for good. For the compiler each constant is a text without taint, so this literal is no constant there (`MTaintedLiteral`). The literals of code that came by `fetch` or `XMLHttpRequest` have taint only until the code is optimized. Each join with them is a call that notes a step, and a page can fetch all of its code.
 
@@ -80,6 +80,8 @@ Firefox also parses each answer of XML whose request has no `responseType` of it
 A text of a page or of a document takes only ranges that are places in it: each has characters, begins behind the one before and ends within the text. `JSString::setTaint()` and `nsTSubstring::AssignTaint()` cut off everything else. A range that does not fit comes from an operation that changed a text and not its ranges, so its other marks are on wrong characters as well. A build with assertions stops there, and the stack names the operation. A page can write any range to `text.taint`, so the setter cuts them before, and nothing stops there. Tests make a text with other ranges by the testing function `setTaintRanges()`, which no page has.
 
 ## What a flow leaves out
+
+What the browser fetches for itself is no read of the page and gets no source. `window.name` of a frame has the source `window.name`, although the browser took the name from an attribute, and `input.value`, `textarea.value` and `select.value` have only their own. A mark that the text has already stays. `element.attribute` is the source of what the page reads from an attribute, by `getAttribute()` or a property such as `title`.
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces.
 

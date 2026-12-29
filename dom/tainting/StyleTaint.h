@@ -40,6 +40,13 @@ struct StyleParsing {
   RefPtr<URLExtraData> mUrlData;
   nsCompatibility mMode;
 };
+StyleParsing StyleParsingOf(const Element& aElement);
+
+// What the style system keeps of a value that a page writes for a property,
+// such as url("a") for url(a). Empty when it refuses the value, as it does with
+// "red;", which is fine in the text of a style.
+nsCString KeptStyleValue(const StyleParsing& aParsing,
+                         const nsACString& aProperty, const nsACString& aValue);
 
 // For the text of a whole style.
 void CopyStyleTaint(const StyleParsing& aParsing, const nsAString& aFrom,

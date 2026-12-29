@@ -16,6 +16,7 @@
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/CSSStylePropertiesBinding.h"
 #include "nsCSSProps.h"
+#include "nsStyledElement.h"
 #include "nsTaintingUtils.h"
 
 using namespace mozilla;
@@ -302,6 +303,13 @@ nsresult nsDOMCSSDeclaration::ModifyDeclaration(
   RefPtr<Block> decl = EnsureBlockMutable(olddecl);
   bool changed = MOZ_TRY(aFunc(decl, servoEnv));
   if (!changed) {
+    // Foxhound: the value was equal, or the parser refused it.
+    if (aClosureData && aClosureData->mPropertyValue) {
+      if (auto* element =
+              nsStyledElement::FromNodeOrNull(aClosureData->mElement)) {
+        element->TakeInputsOfEqualStyle(*aClosureData);
+      }
+    }
     return NS_OK;
   }
 

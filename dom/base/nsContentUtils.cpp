@@ -4204,8 +4204,9 @@ const nsDependentSubstring nsContentUtils::TrimWhitespace(const nsAString& aStr,
 
   // Return a substring for the string w/o leading and/or trailing
   // whitespace
-
-  return Substring(start, end);
+  // Foxhound: by its place, since a part between iterators has no taint.
+  return Substring(aStr, start.get() - aStr.BeginReading(),
+                   end.get() - start.get());
 }
 
 // Declaring the templates we are going to use avoid linking issues without

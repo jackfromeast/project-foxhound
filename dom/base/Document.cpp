@@ -7312,12 +7312,19 @@ nsIURI* Document::GetBaseURI(bool aTryUseXHRDocBaseURI) const {
   return GetDocBaseURI();
 }
 
-void Document::RefreshTaintOfBaseURI(nsIURI* aURI) {
+static void TakeEqualURI(nsCOMPtr<nsIURI>& aOld, nsIURI* aNew) {
   bool isEqual = false;
-  if (aURI && mDocumentBaseURI &&
-      NS_SUCCEEDED(mDocumentBaseURI->Equals(aURI, &isEqual)) && isEqual) {
-    mDocumentBaseURI = aURI;
+  if (aNew && aOld && NS_SUCCEEDED(aOld->Equals(aNew, &isEqual)) && isEqual) {
+    aOld = aNew;
   }
+}
+
+void Document::RefreshTaintOfURI(nsIURI* aURI) {
+  TakeEqualURI(mDocumentURI, aURI);
+}
+
+void Document::RefreshTaintOfBaseURI(nsIURI* aURI) {
+  TakeEqualURI(mDocumentBaseURI, aURI);
 }
 
 void Document::SetBaseURI(nsIURI* aURI) {

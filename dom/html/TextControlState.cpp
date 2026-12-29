@@ -49,6 +49,7 @@
 #include "nsIWidget.h"
 #include "nsPIDOMWindow.h"
 #include "nsServiceManagerUtils.h"
+#include "nsTaintingUtils.h"
 #include "nsTextControlFrame.h"
 #include "nsTextNode.h"
 
@@ -2505,6 +2506,14 @@ bool TextControlState::SetValueWithTextEditor(
 
   // this is necessary to avoid infinite recursion
   if (isSameAsCurrentValue) {
+    // Foxhound: the text takes the inputs of an equal value over. No event, no
+    // selection and no flag tells of that.
+    const nsAString& value = aHandlingSetValue.GetSettingValue();
+    const Element* root = mTextEditor->GetRoot();
+    Text* text = Text::FromNodeOrNull(root ? root->GetFirstChild() : nullptr);
+    if (text && !HaveSameInputs(value.Taint(), text->DataBuffer().Taint())) {
+      text->TakeTaintOf(value);
+    }
     return true;
   }
 
@@ -2631,6 +2640,11 @@ bool TextControlState::SetValueWithoutTextEditor(
     // FIXME(emilio): Unclear if this is still true.
     if (IsSelectionCached()) {
       GetSelectionProperties().SetIsDirty();
+    }
+    // Foxhound: only the inputs of an equal value are taken over.
+    if (!HaveSameInputs(aHandlingSetValue.GetSettingValue().Taint(),
+                        mValue.Taint())) {
+      mValue = aHandlingSetValue.GetSettingValue();
     }
     return true;
   }

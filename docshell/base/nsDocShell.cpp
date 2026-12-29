@@ -229,6 +229,7 @@
 #include "nsSHistory.h"
 #include "nsStructuredCloneContainer.h"
 #include "nsSubDocumentFrame.h"
+#include "nsTaintingUtils.h"
 #include "nsURILoader.h"
 #include "nsURLHelper.h"
 #include "nsViewSourceHandler.h"
@@ -1583,6 +1584,51 @@ void nsDocShell::SetCurrentURIInternal(nsIURI* aURI) {
   mCurrentURI = aURI;
   if (mBrowsingContext) {
     mBrowsingContext->ClearCachedValuesOfLocations();
+  }
+}
+
+void nsDocShell::TakeInputsOfEqualURI(nsIURI* aURI) {
+  // Pages write their own address back, often only to change their state.
+  constexpr uint32_t kOwnAddress =
+      AttackerSourceBit("HashChangeEvent") |
+      AttackerSourceBit("NavigationDestination.url") |
+      AttackerSourceBit("NavigationHistoryEntry.url") |
+      AttackerSourceBit("document.baseURI") |
+      AttackerSourceBit("document.documentURI") |
+      AttackerSourceBit("location.hash") | AttackerSourceBit("location.href") |
+      AttackerSourceBit("location.pathname") |
+      AttackerSourceBit("location.search");
+  bool isEqual = false;
+  if (!mCurrentURI || NS_FAILED(mCurrentURI->Equals(aURI, &isEqual)) ||
+      !isEqual) {
+    return;
+  }
+  nsAutoCString oldSpec;
+  nsAutoCString newSpec;
+  mCurrentURI->GetSpec(oldSpec);
+  aURI->GetSpec(newSpec);
+  if (HaveSameInputs(newSpec.Taint(), oldSpec.Taint(), kOwnAddress)) {
+    return;
+  }
+  SetCurrentURIInternal(aURI);
+  if (mActiveEntry) {
+    mActiveEntry->SetURI(aURI);
+  }
+  RefPtr<Document> document = GetExtantDocument();
+  if (!document) {
+    return;
+  }
+  document->RefreshTaintOfURI(aURI);
+  nsPIDOMWindowInner* window = document->GetInnerWindow();
+  if (RefPtr<Navigation> navigation = window ? window->Navigation() : nullptr) {
+    // During pushState() this is the entry before the new one, which keeps the
+    // inputs that it has.
+    RefPtr entry = navigation->GetCurrentEntry();
+    if (entry && mActiveEntry &&
+        entry->SessionHistoryInfo()->NavigationId() ==
+            mActiveEntry->NavigationId()) {
+      entry->SessionHistoryInfo()->SetURI(aURI);
+    }
   }
 }
 
@@ -11109,6 +11155,7 @@ nsresult nsDocShell::UpdateURLAndHistory(
     // URI.
     CopyFavicon(aCurrentURI, aNewURI, UsePrivateBrowsing());
   } else {
+    TakeInputsOfEqualURI(aNewURI);
     FireDummyOnLocationChange();
   }
   aDocument->SetStateObject(aData);

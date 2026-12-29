@@ -774,6 +774,9 @@ class Document : public nsINode,
    */
   void SetDocumentURI(nsIURI* aURI);
 
+  // Foxhound: takes |aURI| if it is equal to the URI, for its taint.
+  void RefreshTaintOfURI(nsIURI* aURI);
+
   /**
    * Set the URI for the document loaded via XHR, when accessed from
    * chrome privileged script.

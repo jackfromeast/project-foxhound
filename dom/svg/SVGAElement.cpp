@@ -210,7 +210,11 @@ already_AddRefed<nsIURI> SVGAElement::GetHrefURI() const {
 }
 
 void SVGAElement::GetLinkTargetImpl(nsAString& aTarget) {
-  mStringAttributes[TARGET].GetAnimValue(aTarget, this);
+  if (mStringAttributes[TARGET].IsAnimated()) {
+    mStringAttributes[TARGET].GetAnimValue(aTarget, this);
+  } else {
+    GetAttr(nsGkAtoms::target, aTarget, /* doTainting = */ false);
+  }
   if (aTarget.IsEmpty()) {
     static Element::AttrValuesArray sShowVals[] = {nsGkAtoms::_new,
                                                    nsGkAtoms::replace, nullptr};

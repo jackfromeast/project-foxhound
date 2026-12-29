@@ -202,9 +202,11 @@ nsFrameLoader::~nsFrameLoader() {
 static void GetFrameName(Element* aOwnerContent, nsAString& aFrameName) {
   int32_t namespaceID = aOwnerContent->GetNameSpaceID();
   if (namespaceID == kNameSpaceID_XHTML && !aOwnerContent->IsInHTMLDocument()) {
-    aOwnerContent->GetAttr(nsGkAtoms::id, aFrameName);
+    aOwnerContent->GetAttr(nsGkAtoms::id, aFrameName,
+                           /* doTainting = */ false);
   } else {
-    aOwnerContent->GetAttr(nsGkAtoms::name, aFrameName);
+    aOwnerContent->GetAttr(nsGkAtoms::name, aFrameName,
+                           /* doTainting = */ false);
     // XXX if no NAME then use ID, after a transition period this will be
     // changed so that XUL only uses ID too (bug 254284).
     if (aFrameName.IsEmpty() && namespaceID == kNameSpaceID_XUL) {

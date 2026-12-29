@@ -5723,10 +5723,7 @@ already_AddRefed<StorageEvent> nsGlobalWindowInner::CloneStorageEvent(
 
   dict.mBubbles = aEvent->Bubbles();
   dict.mCancelable = aEvent->Cancelable();
-  aEvent->GetKey(dict.mKey);
-  aEvent->GetOldValue(dict.mOldValue);
-  aEvent->GetNewValue(dict.mNewValue);
-  aEvent->GetUrl(dict.mUrl);
+  aEvent->CopyFieldsTo(dict);
 
   RefPtr<Storage> storageArea = aEvent->GetStorageArea();
 

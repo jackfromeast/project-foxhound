@@ -160,6 +160,9 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   HTMLOptionElement* GetSelectedOption(IgnoredOptionList = {}) const;
   void SetSelectedIndex(int32_t aIdx);
   void GetValue(nsAString& aValue) const;
+  // Foxhound: the value of an option as the page reads it from this list. The
+  // browser alone reads the attribute.
+  void GetValueOf(HTMLOptionElement& aOption, nsAString& aValue) const;
   void SetValue(const nsAString& aValue);
 
   // Override SetCustomValidity so we update our state properly when it's called

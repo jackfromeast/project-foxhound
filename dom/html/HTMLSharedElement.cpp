@@ -142,7 +142,8 @@ static void SetBaseTargetUsingFirstBaseWithTarget(Document* aDocument,
       }
 
       nsString target;
-      child->AsElement()->GetAttr(nsGkAtoms::target, target);
+      child->AsElement()->GetAttr(nsGkAtoms::target, target,
+                                  /* doTainting = */ false);
       aDocument->SetBaseTarget(target);
       return;
     }

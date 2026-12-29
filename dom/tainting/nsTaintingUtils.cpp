@@ -119,6 +119,7 @@ constexpr TaintPref kSourcePrefs[] = {
     {"location.protocol", StaticPrefs::tainting_source_location_protocol},
     {"location.search", StaticPrefs::tainting_source_location_search},
     {"script.innerHTML", StaticPrefs::tainting_source_script_innerHTML},
+    {"select.value", StaticPrefs::tainting_source_element_attribute},
     {"server.reflection", StaticPrefs::tainting_source_server_reflection},
     {"sessionStorage.getItem", StaticPrefs::tainting_source_sessionStorage_getItem},
     {"textarea.value", StaticPrefs::tainting_source_textarea_value},
@@ -669,6 +670,39 @@ nsresult MarkTaintSource(nsACString &str, const char* name)
   return NS_OK;
 }
 
+struct InputPart {
+  uint32_t mBegin;
+  uint32_t mEnd;
+  uint32_t mSources;
+  bool operator==(const InputPart&) const = default;
+};
+
+static nsTArray<InputPart> InputParts(const StringTaint& aTaint,
+                                      uint32_t aIgnoredSources) {
+  nsTArray<InputPart> parts;
+  for (const TaintRange& range : aTaint) {
+    const TaintNode* head = range.flow().head();
+    const uint32_t sources =
+        head ? head->attackerSourceMask() & ~aIgnoredSources : 0;
+    if (!sources) {
+      continue;
+    }
+    if (!parts.IsEmpty() && parts.LastElement().mEnd == range.begin() &&
+        parts.LastElement().mSources == sources) {
+      parts.LastElement().mEnd = range.end();
+    } else {
+      parts.AppendElement(InputPart{range.begin(), range.end(), sources});
+    }
+  }
+  return parts;
+}
+
+bool HaveSameInputs(const StringTaint& aOne, const StringTaint& aOther,
+                    uint32_t aIgnoredSources) {
+  return InputParts(aOne, aIgnoredSources) ==
+         InputParts(aOther, aIgnoredSources);
+}
+
 // The length of the origin that the text of uri begins with, when it is the
 // one of page, else 0. A page in a sandbox has the origin that it had without.
 static uint32_t OwnOriginLength(nsIURI* uri, nsIPrincipal* page) {
@@ -806,6 +840,15 @@ nsresult MarkTaintSourceElement(mozilla::dom::DOMString &str, const char* name, 
     return MarkTaintSource(str, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, node));
   }
   return NS_OK;
+}
+
+void MarkTaintSourceValue(nsAString& aValue, const char* aName,
+                          const Element& aElement) {
+  if (!aValue.IsEmpty()) {
+    aValue.Taint().overlay(0, aValue.Length(),
+                           aElement.GetSelectorTaintFlow());
+    MarkTaintSourceElement(aValue, aName, &aElement);
+  }
 }
 
 nsresult MarkTaintSourceAttribute(nsAString &str, const char* name, const mozilla::dom::Element* element,

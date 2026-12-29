@@ -61,6 +61,7 @@ class SVGAnimatedString : public SVGAnimatedClassOrString {
   // If this returns false, the animated value is still valid, that is,
   // usable, and represents the default base value of the attribute.
   bool IsExplicitlySet() const { return !mAnimVal.IsVoid() || mIsBaseSet; }
+  bool IsAnimated() const { return !mAnimVal.IsVoid(); }
 
   std::unique_ptr<SMILAttr> ToSMILAttr(SVGElement* aSVGElement);
 

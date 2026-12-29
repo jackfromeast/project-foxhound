@@ -95,17 +95,12 @@ static bool GetTaintedStyle(const Element* aElement, nsAString& aStyle) {
   return true;
 }
 
-static StyleParsing ParsingOf(const Element& aElement) {
-  return {aElement.GetURLDataForStyleAttr(),
-          aElement.OwnerDoc()->GetCompatibilityMode()};
-}
-
 void nsDOMCSSAttributeDeclaration::GetCssText(nsACString& aCssText) {
   nsDOMCSSDeclaration::GetCssText(aCssText);
   nsAutoString style;
   if (!mIsSMILOverride && GetTaintedStyle(mElement, style)) {
     NS_ConvertUTF8toUTF16 text(aCssText);
-    CopyStyleTaint(ParsingOf(*mElement), style, text);
+    CopyStyleTaint(StyleParsingOf(*mElement), style, text);
     aCssText.AssignTaint(text.Taint());
   }
 }
@@ -127,7 +122,7 @@ void nsDOMCSSAttributeDeclaration::AssignTaintOfProperty(
   nsString style;
   if (!mIsSMILOverride && GetTaintedStyle(mElement, style)) {
     NS_ConvertUTF8toUTF16 value(aValue);
-    StyleInputsOf(*mElement).CopyValueTaint(ParsingOf(*mElement), style,
+    StyleInputsOf(*mElement).CopyValueTaint(StyleParsingOf(*mElement), style,
                                             aPropertyName, value);
     aValue.AssignTaint(value.Taint());
   }

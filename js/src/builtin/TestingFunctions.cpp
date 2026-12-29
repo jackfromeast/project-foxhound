@@ -10364,6 +10364,10 @@ static bool SetTaintRanges(JSContext* cx, unsigned argc, Value* vp) {
     taint.append(TaintRange(ends[0], ends[1],
                             TaintFlow::append(TaintFlow(), flow)));
   }
+  if (!JSString::registerForTaint(cx, text)) {
+    ReportOutOfMemory(cx);
+    return false;
+  }
   text->taint() = taint;
 
   args.rval().setUndefined();

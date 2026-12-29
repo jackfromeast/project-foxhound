@@ -1613,7 +1613,7 @@ nsPipeInputStream::TaintedReadSegments(nsWriteTaintedSegmentFun aWriter,
 
 // Foxhound
 NS_IMETHODIMP
-nsPipeInputStream::SetTaint(StringTaint aTaint)
+nsPipeInputStream::SetTaint(const StringTaint& aTaint)
 {
   ReentrantMonitorAutoEnter mon(mPipe->mReentrantMonitor);
   mPipe->SetTaint(aTaint);

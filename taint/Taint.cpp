@@ -1383,23 +1383,21 @@ bool ParseStringTaintForE2E(const std::string& input, StringTaint& taint) {
       return false;
     }
 
-    uint32_t begin = elem["begin"].get<uint32_t>();
-    uint32_t end = elem["end"].get<uint32_t>();
-    std::string source = elem["source"].get<std::string>();
-
-    TaintOperation op(source.c_str());
-    op.setSource();
-    TaintRange range = TaintRange(begin, end, TaintFlow(op));
-
-    if (begin < lastEnd || end <= begin) {
+    const uint64_t begin = elem["begin"].get<uint64_t>();
+    const uint64_t end = elem["end"].get<uint64_t>();
+    if (begin < lastEnd || end <= begin || end > UINT32_MAX) {
 #if (DEBUG_E2E_TAINTING)
-      std::cout << "Error: Invalid range, empty or not behind the previous one"
+      std::cout << "Error: Invalid range, empty, too large or not behind the "
+                   "previous one"
                 << std::endl;
 #endif
       return false;
     }
-    taint.append(range);
-    lastEnd = range.end();
+
+    TaintOperation op(elem["source"].get<std::string>().c_str());
+    op.setSource();
+    taint.append(TaintRange(begin, end, TaintFlow(op)));
+    lastEnd = end;
   }
 
 #if (DEBUG_E2E_TAINTING)
@@ -1410,8 +1408,8 @@ bool ParseStringTaintForE2E(const std::string& input, StringTaint& taint) {
   return true;
 }
 
-StringTaint ParseStringTaintForE2E(const std::string& input) {
-  StringTaint taint;
+SafeStringTaint ParseStringTaintForE2E(const std::string& input) {
+  SafeStringTaint taint;
   if (!ParseStringTaintForE2E(input, taint)) {
     taint.clear();
   }

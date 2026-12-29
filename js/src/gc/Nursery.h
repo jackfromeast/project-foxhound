@@ -297,9 +297,8 @@ class Nursery {
 
   bool enableProfiling() const { return enableProfiling_; }
 
+  // Foxhound: a string can be added twice, the second time its taint is gone.
   bool addStringWithNurseryMemory(JSString* str) {
-    MOZ_ASSERT_IF(!stringsWithNurseryMemory_.empty(),
-                  stringsWithNurseryMemory_.back() != str);
     return stringsWithNurseryMemory_.append(str);
   }
 

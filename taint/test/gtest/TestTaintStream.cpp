@@ -10,6 +10,9 @@
 
 #include "mozilla/Encoding.h"
 #include "nsCOMPtr.h"
+#include "nsIOutputStream.h"
+#include "nsIPipe.h"
+#include "nsITaintableInputStream.h"
 #include "nsITaintawareInputStream.h"
 #include "nsNetUtil.h"
 #include "nsStringStream.h"
@@ -63,6 +66,46 @@ TEST(TestTaintStream, ReadInPieces)
     EXPECT_EQ((all.mTaint.end() - 1)->end(), 9u);
   }
   EXPECT_TRUE(operation.expired());
+}
+
+// The taint of an answer comes from a header, which can name bytes that the body
+// does not have. A reader gets only the taint of the bytes that he reads.
+TEST(TestTaintStream, TaintBehindTheEnd)
+{
+  const SafeStringTaint taint(2, 40, TaintOperation("source"));
+  nsCOMPtr<nsIInputStream> bytes;
+  ASSERT_EQ(
+      NS_NewByteInputStream(getter_AddRefs(bytes),
+                            mozilla::Span(kText, kLength),
+                            NS_ASSIGNMENT_COPY, taint),
+      NS_OK);
+  nsCOMPtr<nsIInputStream> pipe;
+  nsCOMPtr<nsIOutputStream> writer;
+  NS_NewPipe(getter_AddRefs(pipe), getter_AddRefs(writer));
+  nsCOMPtr<nsITaintableInputStream> taintable = do_QueryInterface(pipe);
+  ASSERT_TRUE(taintable);
+  ASSERT_EQ(taintable->SetTaint(taint), NS_OK);
+  uint32_t written = 0;
+  ASSERT_EQ(writer->Write(kText, kLength, &written), NS_OK);
+  ASSERT_EQ(writer->Close(), NS_OK);
+
+  for (const auto& stream : {bytes, pipe}) {
+    nsCOMPtr<nsITaintawareInputStream> tainted = do_QueryInterface(stream);
+    ASSERT_TRUE(tainted);
+    uint32_t length = 0;
+    uint32_t read = 0;
+    do {
+      char piece[4];
+      SafeStringTaint taintOfPiece;
+      ASSERT_EQ(
+          tainted->TaintedRead(piece, sizeof(piece), &taintOfPiece, &read),
+          NS_OK);
+      EXPECT_TRUE(taintOfPiece.fits(read));
+      EXPECT_EQ(taintOfPiece.hasTaint(), read > 0);
+      length += read;
+    } while (read > 0);
+    EXPECT_EQ(length, kLength);
+  }
 }
 
 static void ExpectOneRange(const nsACString& aText, uint32_t aBegin,

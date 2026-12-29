@@ -1235,7 +1235,7 @@ void PrintTaint(const StringTaint& taint);
  * Parse a StringTaint object from a valid JSON string.
  * Required for incoming taint information in an end-to-end tainting scenario.
  */
-StringTaint ParseStringTaintForE2E(const std::string& input);
+SafeStringTaint ParseStringTaintForE2E(const std::string& input);
 
 /*
  * Serialize a StringTaint object into a JSON string:

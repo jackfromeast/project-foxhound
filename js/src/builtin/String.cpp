@@ -467,8 +467,13 @@ str_taint_setter(JSContext* cx, unsigned argc, Value* vp)
   bool valid;
   if (!read_taint_ranges(cx, args.get(0), str->length(), taint, &valid))
     return false;
-  if (valid)
+  if (valid) {
+    if (!JSString::registerForTaint(cx, str)) {
+      ReportOutOfMemory(cx);
+      return false;
+    }
     str->setTaint(cx, std::move(taint));
+  }
 
   args.rval().setUndefined();
   return true;

@@ -3376,29 +3376,7 @@ JS_PUBLIC_API JSString* js::ToStringSlow(JSContext* cx, HandleValue v) {
 
 /* static */
 void JSString::sweepAfterMinorGC(JS::GCContext* gcx, JSString* str) {
-  if (!str) {
-    return;
-  }
-
-  if (IsInsideNursery(str) && !IsForwarded(str) && str->isTainted()) {
-#ifdef JS_TAINTSPEW_NURSERY
-    printf("-----------------------------------------------------\n");
-    printf("Str: %p\n", str);
-    str->dumpRepresentationHeader();
-#endif
-    auto* ptr = reinterpret_cast<uint8_t*>(str) + offsetOfTaint();
-#ifdef JS_TAINTSPEW_NURSERY
-    printf("Ptr: %p\n", ptr);
-    printf("Before: %p\n", *reinterpret_cast<void**>(ptr));
-#endif
+  if (str && IsInsideNursery(str) && !IsForwarded(str)) {
     str->clearTaint();
-#ifdef JS_TAINTSPEW_NURSERY
-    printf("After Clear: %p\n", *reinterpret_cast<void**>(ptr));
-#endif
-    AlwaysPoison(ptr, 0x7A, sizeof(StringTaint), MemCheckKind::MakeNoAccess);
-#ifdef JS_TAINTSPEW_NURSERY
-    printf("After Poison: %p\n", *reinterpret_cast<void**>(ptr));
-    printf("-----------------------------------------------------\n");
-#endif
   }
 }

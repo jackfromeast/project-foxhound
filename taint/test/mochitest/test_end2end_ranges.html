@@ -1,0 +1,51 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Ranges of an X-Taint header that do not fit the answer</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const TEXT = "0123456789";
+
+      // The text of an answer with these ranges in its header, with a line for each
+      // character without their taint. Each piece of the answer has ranges of its own.
+      async function taintedPartOf(taint) {
+        // Three pieces, so that the answer does not tell its length.
+        const bytes = ["01234", "56", "789"].map((piece) =>
+          Array.from(piece, (c) => c.charCodeAt(0).toString(16)).join("")).join();
+        const query = new URLSearchParams({
+          type: "text/plain", bytes, taint: JSON.stringify(taint.map(([begin, end]) => ({begin, end, source: "e2e"}))),
+        });
+        const request = new XMLHttpRequest();
+        request.open("GET", `file_answer_in_pieces.sjs?${query}`);
+        await new Promise((resolve) => {
+          request.onloadend = resolve;
+          request.send();
+        });
+        const text = request.responseText;
+        is(text, TEXT, `${JSON.stringify(taint)}: the text`);
+        const ranges = text.taint.filter(({flow}) => flow.at(-1).operation === "e2e");
+        ok(ranges.every(({begin, end}) => begin < end && end <= text.length), `${JSON.stringify(taint)}: the ranges fit`);
+        return Array.from(text, (c, i) => ranges.some(({begin, end}) => begin <= i && i < end) ? c : "-").join("");
+      }
+
+      add_task(async function test_ranges_in_the_text() {
+        is(await taintedPartOf([[2, 9]]), "--2345678-", "a range over all three pieces");
+      });
+
+      // A browser with assertions ends when somebody makes such a range.
+      add_task(async function test_ranges_that_are_none() {
+        for (const taint of [[[5, 2]], [[3, 3]], [[0, 4], [2, 6]], [[1, 3], [5, 4]], [[2 ** 32 + 1, 2 ** 32 + 3]]]) {
+          is(await taintedPartOf(taint), "----------", `${JSON.stringify(taint)}: no range is taken`);
+        }
+      });
+
+      add_task(async function test_ranges_behind_the_end() {
+        is(await taintedPartOf([[2, 40]]), "--23456789", "a range ends with the text");
+        is(await taintedPartOf([[0, 1], [20, 40]]), "0---------", "a range behind the end is not there");
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

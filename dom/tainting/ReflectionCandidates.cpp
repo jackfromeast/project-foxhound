@@ -600,6 +600,24 @@ void ReflectionUrlFor(const nsACString& aUrl, nsIPrincipal* aPrincipal,
   ReflectionOriginAndPath(uri, aOut);
 }
 
+void KeepReflectionsWithTaint(net::ReflectionLoadData& aData) {
+  aData.candidates().RemoveElementsBy(
+      [](const net::ReflectionCandidate& aCandidate) {
+        return !aCandidate.taint();
+      });
+  nsTArray<nsCString> urls;
+  for (net::ReflectionCandidate& candidate : aData.candidates()) {
+    const nsCString& url = aData.urls()[candidate.url()];
+    size_t index = urls.IndexOf(url);
+    if (index == urls.NoIndex) {
+      index = urls.Length();
+      urls.AppendElement(url);
+    }
+    candidate.url() = index;
+  }
+  aData.urls() = std::move(urls);
+}
+
 bool ReflectionSameOrigin(nsIURI* aA, nsIURI* aB) {
   return aA && aB && NS_SecurityCompareURIs(aA, aB, false);
 }

@@ -1,0 +1,155 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Answers and requests that the page makes itself, and a worker's own answers</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+const input = text => String.tainted(text, "location.search");
+const encode = text => new TextEncoder().encode(text);
+
+// The parts of a text that come from |source|, as [begin, end].
+function rangesOf(text, source = "location.search") {
+  const ranges = [];
+  for (const {begin, end, flow} of text.taint) {
+    if (!flow.some(({operation}) => operation === source)) {
+      continue;
+    }
+    if (ranges.at(-1)?.[1] === begin) {
+      ranges.at(-1)[1] = end;
+    } else {
+      ranges.push([begin, end]);
+    }
+  }
+  return JSON.stringify(ranges);
+}
+
+// The window of a frame with the page |url|.
+async function windowOf(url) {
+  const frame = document.createElement("iframe");
+  frame.src = url;
+  await new Promise(resolve => {
+    frame.onload = resolve;
+    document.body.append(frame);
+  });
+  return frame.contentWindow;
+}
+
+const post = body => new Request("/x", {method: "POST", body});
+
+add_task(async function test_text() {
+  const text = `é<${input("value")}>`;
+  const ways = {
+    "a text": () => new Response(text),
+    "an array": () => new Response(encode(text)),
+    "a buffer": () => new Response(encode(text).buffer),
+    "a part of a buffer": () => new Response(encode(`own${text}own`).subarray(3, -3)),
+    "a Blob": () => new Response(new Blob([text])),
+    "a clone": () => new Response(text).clone(),
+    "a clone of a clone": () => new Response(text).clone().clone(),
+    "a request": () => post(text),
+    "a request with an array": () => post(encode(text)),
+    "a clone of a request": () => post(text).clone(),
+    "a request of a request": () => new Request(post(text)),
+  };
+  for (const [name, make] of Object.entries(ways)) {
+    const read = await make().text();
+    is(read, text, `${name}: the same text`);
+    is(rangesOf(read), "[[2,7]]", `${name}: the input stays one`);
+    is(rangesOf(read, "fetch.text()"), "[[0,8]]", `${name}: and all of it is an answer`);
+    for (const reader of ["arrayBuffer", "bytes"]) {
+      is(rangesOf(new TextDecoder().decode(await make()[reader]())), "[[2,7]]", `${name}: ${reader}()`);
+    }
+  }
+  const original = new Response(text);
+  original.clone();
+  is(rangesOf(await original.text()), "[[2,7]]", "what was cloned");
+});
+
+add_task(async function test_other_bodies() {
+  is(rangesOf(await new Response(new URLSearchParams({a: input("é b"), c: "d"})).text()), "[[2,10]]", "URLSearchParams");
+  const {own, deep: [text]} = await new Response(JSON.stringify({own: "own", deep: [input("value")]})).json();
+  is(rangesOf(own), "[]", "json(): a text of the page");
+  is(rangesOf(text), "[[0,5]]", "json(): an input");
+  is(rangesOf(await new Response("own").text()), "[]", "a plain text");
+  // A text that is equal by chance is none.
+  is(rangesOf(await new Response("value").text()), "[]", "the same text of the page");
+  todo_is(rangesOf((await Response.json({text: input("value")}).json()).text), "[[0,5]]", "Response.json()");
+  todo_is(rangesOf(await new Response(new Response(input("value")).body).text()), "[[0,5]]", "a stream");
+  todo_is(rangesOf(await (await new Response(input("value")).blob()).text()), "[[0,5]]", "blob()");
+});
+
+add_task(async function test_the_cache() {
+  // Only a window that is made behind this has a cache here.
+  await SpecialPowers.pushPrefEnv({set: [["dom.caches.testing.enabled", true]]});
+  const win = await windowOf("frame.html");
+  const cache = await win.caches.open("own answers");
+  const text = `é<${input("value")}>`;
+  const bodies = {text, bytes: encode(text), json: JSON.stringify({text}), plain: "words of the page", part: "value"};
+  for (const [name, body] of Object.entries(bodies)) {
+    await cache.put(`/own/${name}`, new win.Response(body));
+  }
+  const answer = name => cache.match(`/own/${name}`);
+  for (const name of ["text", "bytes"]) {
+    const read = await (await answer(name)).text();
+    is(read, text, `${name}: the same text`);
+    is(rangesOf(read), "[[2,7]]", `${name}: the input stays one`);
+    is(rangesOf(read, "fetch.text()"), "[[0,8]]", `${name}: and all of it is an answer`);
+  }
+  is(rangesOf((await (await answer("json")).json()).text), "[[2,7]]", "json()");
+  is(rangesOf(await (await answer("plain")).text()), "[]", "words of the page");
+  is(rangesOf(await (await answer("part")).text()), "[]", "words that an input holds too");
+  await win.caches.delete("own answers");
+});
+
+// These requests go through the parent process too.
+add_task(async function test_a_request_that_outlives_the_page() {
+  await SpecialPowers.pushPrefEnv({set: [["tainting.input_report.enabled", true]]});
+  const value = "fxkeptvalue22";
+  const win = await windowOf(`input_reflection.sjs?mode=landing&x=${value}`);
+  const url = new URL(`input_reflection.sjs?mode=api&q=${value}`, location.href).href;
+  const wanted = `[[6,${6 + value.length}]]`;
+  for (const keepalive of [false, true]) {
+    const text = await (await win.fetch(url, {keepalive})).text();
+    is(rangesOf(text, "server.reflection"), wanted, `keepalive: ${keepalive}`);
+  }
+});
+
+// A worker has the inputs that the page's address had, as the server can write one
+// back to it too. Its requests go through the parent process, or as they did before
+// by the thread of the page.
+add_task(async function test_a_worker() {
+  const value = "fxworkervalue1";
+  const url = new URL(`input_reflection.sjs?mode=api&q=${value}`, location.href).href;
+  const code = `onmessage = async () => {
+    const text = await (await fetch("${url}")).text();
+    const {q} = await (await fetch("${url}")).json();
+    const bytes = new TextDecoder().decode(await (await fetch("${url}")).arrayBuffer());
+    const own = await new Response("<" + q + ">").text();
+    postMessage({text, q, bytes, own});
+  };`;
+  for (const byParent of [true, false]) {
+    await SpecialPowers.pushPrefEnv({set: [
+      // The answers of a server are searched only for who asks for records.
+      ["tainting.input_report.enabled", true],
+      ["dom.workers.pFetch.enabled", byParent],
+    ]});
+    await windowOf(`input_reflection.sjs?mode=landing&x=${value}`);
+    const worker = new Worker(URL.createObjectURL(new Blob([code])));
+    const {text, q, bytes, own} = await new Promise(resolve => {
+      worker.onmessage = ({data}) => resolve(data);
+      worker.postMessage(0);
+    });
+    worker.terminate();
+    const way = byParent ? "by the parent process" : "by the page's thread";
+    const at = text.indexOf(value);
+    const wanted = JSON.stringify([[at, at + value.length]]);
+    is(rangesOf(text, "server.reflection"), wanted, `${way}: text()`);
+    is(rangesOf(text, "fetch.text()"), `[[0,${text.length}]]`, `${way}: which is an answer as a whole`);
+    is(rangesOf(q, "server.reflection"), `[[0,${value.length}]]`, `${way}: json()`);
+    is(rangesOf(bytes, "server.reflection"), wanted, `${way}: arrayBuffer()`);
+    is(rangesOf(own, "server.reflection"), `[[1,${value.length + 1}]]`, `${way}: an answer that the worker makes of it`);
+  }
+});
+</script>

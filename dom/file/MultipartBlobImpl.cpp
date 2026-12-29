@@ -9,6 +9,7 @@
 #include "jsfriendapi.h"
 #include "mozilla/dom/BlobSet.h"
 #include "mozilla/dom/FileBinding.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UnionTypes.h"
 #include "nsComponentManagerUtils.h"
 #include "nsContentUtils.h"
@@ -232,7 +233,16 @@ void MultipartBlobImpl::InitializeBlob(const Sequence<Blob::BlobPart>& aData,
         return;
       }
 
-      aRv = blobSet.AppendVector(blobData.ref().extract());
+      Vector<uint8_t> bytes = blobData.ref().extract();
+      SafeStringTaint taint;
+      {
+        JS::AutoCheckCannotGC nogc;
+        taint = TaintOfPageBytes(data.IsArrayBuffer()
+                                     ? data.GetAsArrayBuffer().Obj()
+                                     : data.GetAsArrayBufferView().Obj(),
+                                 Span(bytes.begin(), bytes.length()), nogc);
+      }
+      aRv = blobSet.AppendVector(std::move(bytes), taint);
       if (aRv.Failed()) {
         return;
       }

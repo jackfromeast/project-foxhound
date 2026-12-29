@@ -85,6 +85,10 @@ nsresult ExtractByteStreamFromBody(const fetch::BodyInit& aBodyInit,
  * Non-owning version. This method should go away when BodyInit will contain
  * ReadableStream.
  */
+// Foxhound: the taint of what the functions here make of a body, by its bytes.
+SafeStringTaint TaintOfBody(const fetch::OwningBodyInit& aBodyInit);
+SafeStringTaint TaintOfBody(const fetch::ResponseBodyInit& aBodyInit);
+
 nsresult ExtractByteStreamFromBody(const fetch::ResponseBodyInit& aBodyInit,
                                    nsIInputStream** aStream,
                                    nsCString& aContentType,

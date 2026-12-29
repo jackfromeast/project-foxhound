@@ -41,6 +41,7 @@
 #include "js/SharedArrayBuffer.h"
 #include "js/Wrapper.h"
 #include "util/WindowsWrapper.h"
+#include "vm/BufferTaint.h"
 #include "vm/GlobalObject.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
@@ -2176,6 +2177,7 @@ ArrayBufferObject* ArrayBufferObject::wasmGrowToPagesInPlace(
 
   // Set |newBuf|'s contents to |oldBuf|'s original contents.
   newBuf->initialize(newSize, oldContents);
+  MoveTaintOfBytes(oldBuf, newBuf);
   AddCellMemory(newBuf, newSize, MemoryUse::ArrayBufferContents);
 
   return newBuf;
@@ -2233,6 +2235,7 @@ ArrayBufferObject* ArrayBufferObject::wasmMovingGrowToPages(
   newBuf->initialize(newSize, contents);
 
   memcpy(newBuf->dataPointer(), oldBuf->dataPointer(), oldBuf->byteLength());
+  MoveTaintOfBytes(oldBuf, newBuf);
   ArrayBufferObject::detach(cx, oldBuf);
 
   return newBuf;
@@ -2598,6 +2601,7 @@ template <class ArrayBufferType>
     }
 
     std::copy_n(source->dataPointer(), sourceByteLength, toFill);
+    CopyTaintOfBytes(buffer, 0, source, 0, sourceByteLength);
 
     return buffer;
   }
@@ -2612,6 +2616,7 @@ template <class ArrayBufferType>
   }
 
   std::uninitialized_copy_n(source->dataPointer(), newByteLength, toFill);
+  CopyTaintOfBytes(buffer, 0, source, 0, newByteLength);
 
   return buffer;
 }
@@ -2634,6 +2639,7 @@ template <class ArrayBufferType>
 
   size_t nbytes = std::min(newByteLength, sourceByteLength);
   std::copy_n(source->dataPointer(), nbytes, toFill);
+  CopyTaintOfBytes(buffer, 0, source, 0, nbytes);
 
   return buffer;
 }
@@ -2702,6 +2708,7 @@ template <class ArrayBufferType>
 
   // Set |newBuffer|'s contents to |source|'s original contents.
   newBuffer->initialize(newByteLength, contents);
+  MoveTaintOfBytes(source, newBuffer);
   AddCellMemory(newBuffer, newByteLength, MemoryUse::ArrayBufferContents);
 
   return newBuffer;
@@ -2755,6 +2762,7 @@ template <class ArrayBufferType>
 
   // Set |newBuffer|'s contents to |newContents|.
   newBuffer->initialize(newByteLength, newContents);
+  MoveTaintOfBytes(source, newBuffer);
   AddCellMemory(newBuffer, newByteLength, MemoryUse::ArrayBufferContents);
 
   // Zero initialize the newly allocated memory, if necessary.
@@ -2824,6 +2832,7 @@ ResizableArrayBufferObject::copyAndDetachSteal(
 
   // Set |newBuffer|'s contents to |source|'s original contents.
   newBuffer->initialize(newByteLength, maxByteLength, contents);
+  MoveTaintOfBytes(source, newBuffer);
   AddCellMemory(newBuffer, maxByteLength, MemoryUse::ArrayBufferContents);
 
   // Clear the bytes between `data[newByteLength..sourceByteLength]`.
@@ -2856,6 +2865,7 @@ ResizableArrayBufferObject::copyAndDetachSteal(
   if (newByteLength > 0) {
     std::uninitialized_copy_n(source->dataPointer() + sourceByteOffset,
                               newByteLength, toFill);
+    CopyTaintOfBytes(newBuffer, 0, source, sourceByteOffset, newByteLength);
   }
 
   return newBuffer;
@@ -2984,8 +2994,10 @@ ArrayBufferType* ArrayBufferObject::createFromWasmObject(
   RemoveCellMemory(donor, donor->byteLength(), MemoryUse::ArrayBufferContents);
 
   MOZ_RELEASE_ASSERT(donor->isWasm());
-  // The only flag allowed to be set on the `donor` is the resizable flag.
-  MOZ_RELEASE_ASSERT((donor->flags() & ~KIND_MASK & ~RESIZABLE) == 0);
+  // The only flags allowed to be set on the `donor` are the resizable flag and
+  // the one of its taint.
+  MOZ_RELEASE_ASSERT(
+      (donor->flags() & ~KIND_MASK & ~RESIZABLE & ~HAS_TAINT_ENTRY) == 0);
   BufferContents contents(donor->dataPointer(), WASM);
   size_t byteLength = donor->byteLength();
   [[maybe_unused]] size_t maxByteLength = donor->wasmClampedMaxByteLength();
@@ -3001,6 +3013,7 @@ ArrayBufferType* ArrayBufferObject::createFromWasmObject(
         std::is_same_v<ArrayBufferType, FixedLengthArrayBufferObject>);
     buffer->initialize(byteLength, contents);
   }
+  MoveTaintOfBytes(donor, buffer);
 
   AddCellMemory(buffer, buffer->byteLength(), MemoryUse::ArrayBufferContents);
   return buffer;
@@ -3280,6 +3293,7 @@ void ArrayBufferObject::copyData(ArrayBufferObject* toBuffer, size_t toIndex,
 
   memcpy(toBuffer->dataPointer() + toIndex,
          fromBuffer->dataPointer() + fromIndex, count);
+  CopyTaintOfBytes(toBuffer, toIndex, fromBuffer, fromIndex, count);
 }
 
 template <class ArrayBufferType>
@@ -3304,6 +3318,20 @@ size_t ArrayBufferObject::objectMoved(JSObject* obj, JSObject* old) {
   }
 
   return 0;
+}
+
+void ArrayBufferObject::setHasTaintedBytes() {
+  if (JSObject* view = firstView()) {
+    view->as<ArrayBufferViewObject>().noteTaintedBytes();
+  }
+  auto& innerViews = ObjectRealm::get(this).innerViews.get();
+  if (InnerViewTable::ViewVector* views =
+          innerViews.maybeViewsUnbarriered(this)) {
+    AutoTouchingGrayThings tgt;
+    for (auto& view : *views) {
+      view->noteTaintedBytes();
+    }
+  }
 }
 
 JSObject* ArrayBufferObject::firstView() {
@@ -3374,6 +3402,9 @@ void ForEachArrayBufferFlag(uint32_t flags, KnownF known, UnknownF unknown) {
         break;
       case ArrayBufferObject::ArrayBufferFlags::FOR_ASMJS:
         known("FOR_ASMJS");
+        break;
+      case ArrayBufferObject::ArrayBufferFlags::HAS_TAINT_ENTRY:
+        known("HAS_TAINT_ENTRY");
         break;
       default:
         unknown(i);

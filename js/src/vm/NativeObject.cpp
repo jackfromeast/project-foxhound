@@ -45,6 +45,8 @@ struct EmptyObjectElements {
       : emptyElementsHeader(0, 0), val(UndefinedValue()) {}
   explicit constexpr EmptyObjectElements(ObjectElements::SharedMemory shmem)
       : emptyElementsHeader(0, 0, shmem), val(UndefinedValue()) {}
+  explicit constexpr EmptyObjectElements(ObjectElements::TaintedBytes tainted)
+      : emptyElementsHeader(0, 0, tainted), val(UndefinedValue()) {}
 };
 
 static constexpr EmptyObjectElements emptyElementsHeader;
@@ -59,6 +61,12 @@ static constexpr EmptyObjectElements emptyElementsHeaderShared(
 /* Objects with no elements share one empty set of elements. */
 HeapSlot* const js::emptyObjectElementsShared = reinterpret_cast<HeapSlot*>(
     uintptr_t(&emptyElementsHeaderShared) + sizeof(ObjectElements));
+
+static constexpr EmptyObjectElements emptyElementsHeaderTainted(
+    ObjectElements::TaintedBytes::HasTaint);
+
+HeapSlot* const js::emptyObjectElementsTainted = reinterpret_cast<HeapSlot*>(
+    uintptr_t(&emptyElementsHeaderTainted) + sizeof(ObjectElements));
 
 struct EmptyObjectSlots : public ObjectSlots {
   explicit constexpr EmptyObjectSlots(size_t dictionarySlotSpan)
@@ -166,6 +174,9 @@ void ForEachObjectElementsFlag(uint16_t flags, KnownF known, UnknownF unknown) {
         break;
       case ObjectElements::Flags::NONWRITABLE_ARRAY_LENGTH:
         known("NONWRITABLE_ARRAY_LENGTH");
+        break;
+      case ObjectElements::Flags::TAINTED_BYTES:
+        known("TAINTED_BYTES");
         break;
       case ObjectElements::Flags::SHARED_MEMORY:
         known("SHARED_MEMORY");

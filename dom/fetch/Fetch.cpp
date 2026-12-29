@@ -22,6 +22,8 @@
 #include "js/RootingAPI.h"
 #include "js/Value.h"
 #include "mozilla/CycleCollectedJSContext.h"
+#include "TaintUTF8.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "nsTaintingUtils.h"
 
 #include "mozilla/ErrorResult.h"
@@ -1358,6 +1360,49 @@ nsresult ExtractByteStreamFromBody(const fetch::ResponseBodyInit& aBodyInit,
   return NS_ERROR_FAILURE;
 }
 
+template <typename BodyInit>
+static SafeStringTaint TaintOfAnyBody(const BodyInit& aBodyInit) {
+  if (aBodyInit.IsUSVString()) {
+    if (!aBodyInit.GetAsUSVString().isTainted()) {
+      return SafeStringTaint();
+    }
+    const NS_ConvertUTF16toUTF8 text(aBodyInit.GetAsUSVString());
+    return TaintOfBytes(text, text.Taint(), 0, text.Length());
+  }
+  if (aBodyInit.IsURLSearchParams()) {
+    // Percent-encoded, so it has a byte for each character.
+    nsAutoCString text;
+    const URLSearchParams& params = aBodyInit.GetAsURLSearchParams();
+    params.Serialize(text);
+    return text.Taint().safeCopy();
+  }
+  if (aBodyInit.IsBlob()) {
+    const Blob& blob = aBodyInit.GetAsBlob();
+    return blob.Impl()->Taint();
+  }
+  const auto taintOf = [](const auto& aArray) {
+    return aArray.ProcessData(
+        [&](const Span<const uint8_t>& aData, JS::AutoCheckCannotGC&& aNoGC) {
+          return TaintOfPageBytes(aArray.Obj(), aData, aNoGC);
+        });
+  };
+  if (aBodyInit.IsArrayBuffer()) {
+    return taintOf(aBodyInit.GetAsArrayBuffer());
+  }
+  if (aBodyInit.IsArrayBufferView()) {
+    return taintOf(aBodyInit.GetAsArrayBufferView());
+  }
+  return SafeStringTaint();
+}
+
+SafeStringTaint TaintOfBody(const fetch::OwningBodyInit& aBodyInit) {
+  return TaintOfAnyBody(aBodyInit);
+}
+
+SafeStringTaint TaintOfBody(const fetch::ResponseBodyInit& aBodyInit) {
+  return TaintOfAnyBody(aBodyInit);
+}
+
 NS_IMPL_CYCLE_COLLECTION(FetchBodyBase, mReadableStreamBody)
 
 NS_IMPL_CYCLE_COLLECTING_ADDREF(FetchBodyBase)
@@ -1532,21 +1577,26 @@ already_AddRefed<Promise> FetchBody<Derived>::ConsumeBody(
   nsCString initialURL;
   GetInitialURL(initialURL);
 
-  RefPtr<ReflectionData> reflectionData;
+  BodyInputs inputs;
   if constexpr (std::is_same_v<Derived, Response>) {
+    SafeRefPtr<InternalResponse> internal =
+        DerivedClass()->GetInternalResponse();
+    inputs.mTaint = internal->BodyTaint();
+    inputs.mIsOwnFromCache = internal->IsOwnFromCache();
     if (MOZ_UNLIKELY(InputReflectionsEnabled()) &&
         (DerivedClass()->Type() == ResponseType::Basic ||
          DerivedClass()->Type() == ResponseType::Cors)) {
-      SafeRefPtr<InternalResponse> internal =
-          DerivedClass()->GetInternalResponse();
-      reflectionData = internal->GetReflectionData();
+      inputs.mReflectionData = internal->GetReflectionData();
     }
+  } else if constexpr (std::is_same_v<Derived, Request>) {
+    SafeRefPtr<InternalRequest> internal = DerivedClass()->GetInternalRequest();
+    inputs.mTaint = internal->BodyTaint();
   }
 
   RefPtr<Promise> promise = BodyConsumer::Create(
       global, mMainThreadEventTarget, bodyStream, signalImpl, aType,
       BodyBlobImpl(), BodyLocalPath(), mimeType, mixedCaseMimeType,
-      blobStorageType, initialURL, aRv, reflectionData);
+      blobStorageType, initialURL, aRv, std::move(inputs));
   if (NS_WARN_IF(aRv.Failed())) {
     return nullptr;
   }

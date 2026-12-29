@@ -11,6 +11,7 @@
 class nsIInputStream;
 
 namespace mozilla {
+class Encoding;
 class ErrorResult;
 
 namespace dom {
@@ -30,6 +31,10 @@ class FileReaderSync final : public NonRefcountedDOMObject {
 
   nsresult SyncRead(nsIInputStream* aStream, char* aBuffer,
                     uint32_t aBufferSize, uint32_t* aTotalBytesRead);
+
+  void AssignTaintOfText(Blob& aBlob, uint64_t aLength,
+                         const StringTaint& aTaint, const Encoding& aEncoding,
+                         nsAString& aText);
 
  public:
   static UniquePtr<FileReaderSync> Constructor(const GlobalObject& aGlobal);

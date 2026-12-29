@@ -1068,7 +1068,8 @@ void StringTaint::removeOverlaps() {
     // Internal methods should ensure that ranges are self-consistent
     MOZ_ASSERT(last->begin() <= last->end());
     MOZ_ASSERT(current->begin() <= current->end());
-    MOZ_ASSERT(current->begin() > last->begin());
+    // The last range can have moved up to where this one begins.
+    MOZ_ASSERT(current->begin() >= last->begin());
     // Check if two adjacent ranges overlap
     if (last->end() > current->begin()) {
       // Assign current iterator

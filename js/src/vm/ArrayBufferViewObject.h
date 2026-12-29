@@ -137,6 +137,12 @@ class ArrayBufferViewObject : public NativeObject {
   Value bufferValue() const { return getFixedSlot(BUFFER_SLOT); }
   bool hasBuffer() const { return bufferValue().isObject(); }
 
+  // Foxhound: whether the zone can have taint for the bytes, see
+  // vm/BufferTaint.h. All typed arrays of a buffer that has taint know it. A
+  // DataView does not, and no copy asks it.
+  bool hasTaintEntry() const { return getElementsHeader()->hasTaintedBytes(); }
+  void noteTaintedBytes();
+
   ArrayBufferObject* bufferUnshared() const {
     MOZ_ASSERT(!isSharedMemory());
     ArrayBufferObjectMaybeShared* obj = bufferEither();
@@ -154,11 +160,10 @@ class ArrayBufferViewObject : public NativeObject {
     return &obj->as<SharedArrayBufferObject>();
   }
   ArrayBufferObjectMaybeShared* bufferEither() const {
-    JSObject* obj =
-        bufferValue().isBoolean() ? nullptr : bufferValue().toObjectOrNull();
-    if (!obj) {
+    if (!hasBuffer()) {
       return nullptr;
     }
+    JSObject* obj = &bufferValue().toObject();
     MOZ_ASSERT(isSharedMemory() ? obj->is<SharedArrayBufferObject>()
                                 : obj->is<ArrayBufferObject>());
     return &obj->as<ArrayBufferObjectMaybeShared>();
@@ -207,6 +212,9 @@ class ArrayBufferViewObject : public NativeObject {
     if (buffer.isBoolean()) {
       return buffer.toBoolean();
     }
+    if (buffer.isInt32()) {
+      return buffer.toInt32() & 1;
+    }
     if (isSharedMemory()) {
       return true;
     }
@@ -225,15 +233,32 @@ class ArrayBufferViewObject : public NativeObject {
 
     // No ArrayBuffer (data is inline in the view). bufferValue() is a
     // BooleanValue saying whether the length is currently pinned.
-    MOZ_ASSERT(bufferValue().isBoolean());
-
-    bool wasPinned = bufferValue().toBoolean();
-    if (wasPinned == pin) {
+    // Foxhound: or an Int32Value, see setKnownBytes().
+    if (isLengthPinned() == pin) {
       return false;
     }
 
-    setFixedSlot(BUFFER_SLOT, JS::BooleanValue(pin));
+    if (bufferValue().isInt32()) {
+      setFixedSlot(BUFFER_SLOT, JS::Int32Value(bufferValue().toInt32() ^ 1));
+    } else {
+      setFixedSlot(BUFFER_SLOT, JS::BooleanValue(pin));
+    }
     return true;
+  }
+
+  // Foxhound: a view that has no buffer notes itself that the browser wrote its
+  // bytes, and needs no entry in a table for it (vm/BufferTaint.h). It keeps 31
+  // bits of their hash, since a store by the page is not noticed, and in the
+  // lowest bit whether the length is pinned.
+  void setKnownBytes(uint32_t hash) {
+    MOZ_ASSERT(!hasBuffer());
+    setFixedSlot(BUFFER_SLOT,
+                 JS::Int32Value(int32_t(hash << 1 | isLengthPinned())));
+  }
+  bool hasKnownBytes() const { return bufferValue().isInt32(); }
+  bool hasKnownBytes(uint32_t hash) const {
+    return hasKnownBytes() &&
+           (uint32_t(bufferValue().toInt32()) ^ hash << 1) <= 1;
   }
 
   static bool ensureNonInline(JSContext* cx,

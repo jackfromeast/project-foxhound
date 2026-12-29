@@ -36,6 +36,7 @@
 #include "js/GCHashTable.h"
 #include "js/Vector.h"
 #include "vm/AtomsTable.h"
+#include "vm/BufferTaint.h"
 #include "vm/InputObject.h"
 #include "vm/InvalidatingFuse.h"
 #include "vm/JSObject.h"
@@ -1068,9 +1069,13 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
     return count;
   }
 
+  // Foxhound: what is known of the bytes of buffers.
+  js::BufferTaintTable& bufferTaint() { return bufferTaint_; }
+
  private:
   js::InputObjectMetadataMap inputObjectMetadata_;
   uint32_t droppedZoneMarkCap_ = 0;
+  js::BufferTaintTable bufferTaint_;
 
   js::jit::JitZone* createJitZone(JSContext* cx);
 

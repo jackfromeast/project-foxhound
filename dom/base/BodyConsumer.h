@@ -19,6 +19,22 @@ class Promise;
 class ReflectionData;
 class ThreadSafeWorkerRef;
 
+// Foxhound: what tells of the inputs in a body. ReflectionData.h needs headers
+// that are generated for IPC, which many users of Blob.h cannot include.
+struct BodyInputs {
+  BodyInputs();
+  BodyInputs(BodyInputs&&);
+  BodyInputs& operator=(BodyInputs&&);
+  ~BodyInputs();
+
+  // What the server can have written back.
+  RefPtr<ReflectionData> mReflectionData;
+  // By bytes, of a body that the page made.
+  SafeStringTaint mTaint;
+  // Such a body out of the cache, which keeps no taint.
+  bool mIsOwnFromCache = false;
+};
+
 // In order to keep alive the object all the time, we use a ThreadSafeWorkerRef,
 // if created on workers.
 class BodyConsumer final : public AbortFollower,
@@ -66,12 +82,15 @@ class BodyConsumer final : public AbortFollower,
       const nsACString& aMixedCaseMimeType,
       MutableBlobStorage::MutableBlobStorageType aBlobStorageType,
       const nsACString& aInitialURL, ErrorResult& aRv,
-      ReflectionData* aReflectionData = nullptr);
+      BodyInputs&& aInputs = BodyInputs());
 
   void ReleaseObject();
 
   // Foxhound: records the request parameters aText reflects.
-  void ScanReflections(nsAString& aText);
+  template <typename CharT>
+  void ScanReflections(Span<const CharT> aText, StringTaint& aTaint);
+  Maybe<SafeStringTaint> SearchAnswer(Span<const uint8_t> aBytes);
+  SafeStringTaint TaintOfOwnBody(Span<const uint8_t> aBytes);
 
   void BeginConsumeBodyMainThread(ThreadSafeWorkerRef* aWorkerRef);
 
@@ -150,7 +169,7 @@ class BodyConsumer final : public AbortFollower,
   TaintLocation mTaintLocation;
 
   // Foxhound: Wave 4, the request parameters a text or JSON body may reflect.
-  RefPtr<ReflectionData> mReflectionData;
+  BodyInputs mInputs;
 
   // touched only on the target thread.
   bool mBodyConsumed;

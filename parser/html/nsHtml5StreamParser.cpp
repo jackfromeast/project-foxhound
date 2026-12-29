@@ -54,7 +54,7 @@
 #include "nsIInputStream.h"
 #include "nsINestedURI.h"
 #include "nsITaintawareInputStream.h"
-#include "TaintUTF8.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "nsIObserverService.h"
 #include "nsIRequest.h"
 #include "nsIRunnable.h"
@@ -914,12 +914,10 @@ nsresult nsHtml5StreamParser::WriteStreamBytes(
     if (aTaint.hasTaint() || mLastBuffer->getTaint().hasTaint()) {
       const int32_t end = mLastBuffer->getEnd();
       SafeStringTaint taint = mLastBuffer->getTaint().safeSubTaint(0, end);
-      SafeStringTaint added = aTaint.safeSubTaint(totalRead, totalRead + read);
-      if (mEncoding == UTF_8_ENCODING) {
-        const nsDependentCSubstring chunk(AsChars(src.To(read)));
-        added = TaintOfDecoded(chunk, added, written, true);
-      }
-      taint.concat(added.safeSubTaint(0, written), end);
+      const SafeStringTaint added =
+          aTaint.safeSubTaint(totalRead, totalRead + read);
+      taint.concat(TaintOfText(src.To(read), added, *mEncoding, true, written),
+                   end);
       mLastBuffer->setTaint(taint);
     }
 

@@ -306,6 +306,9 @@ already_AddRefed<Response> Response::Redirect(const GlobalObject& aGlobal,
     }
 
     internalResponse->SetBody(bodyStream, bodySize);
+    if (!body.IsReadableStream()) {
+      internalResponse->SetBodyTaint(TaintOfBody(body));
+    }
 
     if (!contentTypeWithCharset.IsVoid() &&
         !internalResponse->Headers()->Has("Content-Type"_ns, aRv)) {

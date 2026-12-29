@@ -5,6 +5,7 @@
 #include "FileReader.h"
 
 #include "js/ArrayBuffer.h"  // JS::NewArrayBufferWithContents
+#include "js/friend/BufferTaint.h"
 #include "mozilla/Base64.h"
 #include "mozilla/CheckedInt.h"
 #include "mozilla/Encoding.h"
@@ -15,6 +16,7 @@
 #include "mozilla/dom/FileReaderBinding.h"
 #include "mozilla/dom/ProgressEvent.h"
 #include "mozilla/dom/ScriptSettings.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UnionTypes.h"
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerRef.h"
@@ -204,6 +206,7 @@ void FileReader::OnLoadEndArrayBuffer() {
       JS::NewArrayBufferOutOfMemory::CallerMustFreeMemory);
   if (mResultArrayBuffer) {
     mFileData = nullptr;  // Transfer ownership
+    JS::SetTaintOfBytes(mResultArrayBuffer, SIZE_MAX, mBlob->Impl()->Taint());
     FreeDataAndDispatchSuccess();
     return;
   }
@@ -479,8 +482,13 @@ nsresult FileReader::GetAsText(Blob* aBlob, const nsACString& aCharset,
 
   auto data = Span(reinterpret_cast<const uint8_t*>(aFileData), aDataLen);
   nsresult rv;
-  std::tie(rv, std::ignore) = encoding->Decode(data, aResult);
-  return NS_FAILED(rv) ? rv : NS_OK;
+  std::tie(rv, encoding) = encoding->Decode(data, aResult);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+  aResult.AssignTaint(TaintOfText(data, aBlob->Impl()->Taint(), *encoding,
+                                  false, aResult.Length()));
+  return NS_OK;
 }
 
 nsresult FileReader::GetAsDataURL(Blob* aBlob, const char* aFileData,
@@ -496,7 +504,12 @@ nsresult FileReader::GetAsDataURL(Blob* aBlob, const char* aFileData,
   }
   aResult.AppendLiteral(";base64,");
 
-  return Base64EncodeAppend(aFileData, aDataLen, aResult);
+  const uint32_t begin = aResult.Length();
+  nsresult rv = Base64EncodeAppend(aFileData, aDataLen, aResult);
+  if (NS_SUCCEEDED(rv)) {
+    TaintBase64(aResult, begin, aBlob->Impl()->Taint());
+  }
+  return rv;
 }
 
 /* virtual */
@@ -707,9 +720,10 @@ void FileReader::OnLoadEnd(nsresult aStatus) {
 
   nsresult rv = NS_OK;
 
-  // We don't do anything special for Binary format.
-
-  if (mDataFormat == FILE_AS_DATAURL) {
+  if (mDataFormat == FILE_AS_BINARY) {
+    // Each byte is a character.
+    mResult.AssignTaint(mBlob->Impl()->Taint());
+  } else if (mDataFormat == FILE_AS_DATAURL) {
     rv = GetAsDataURL(mBlob, mFileData, mDataLen, mResult);
   } else if (mDataFormat == FILE_AS_TEXT) {
     if (!mFileData && mDataLen) {

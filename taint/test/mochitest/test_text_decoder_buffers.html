@@ -1,0 +1,195 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The taint of the bytes in a buffer</title>
+<script src="/tests/SimpleTest/SimpleTest.js"></script>
+<link rel="stylesheet" href="/tests/SimpleTest/test.css">
+<script>
+"use strict";
+
+const input = text => String.tainted(text, "location.search");
+
+// The tainted parts of a text, as [begin, end].
+function rangesOf(text) {
+  const ranges = [];
+  for (const {begin, end} of text.taint) {
+    if (ranges.at(-1)?.[1] === begin) {
+      ranges.at(-1)[1] = end;
+    } else {
+      ranges.push([begin, end]);
+    }
+  }
+  return JSON.stringify(ranges);
+}
+
+const encode = text => new TextEncoder().encode(text);
+const decode = bytes => new TextDecoder().decode(bytes);
+
+async function answerOf(code, message, transfer = []) {
+  const worker = new Worker(URL.createObjectURL(new Blob([code])));
+  const answer = new Promise(resolve => { worker.onmessage = ({data}) => resolve(data); });
+  worker.postMessage(message, transfer);
+  const data = await answer;
+  worker.terminate();
+  return data;
+}
+
+add_task(async function test_a_worker() {
+  const code = "onmessage = ({data}) => postMessage(new TextDecoder().decode(new TextEncoder().encode(data)));";
+  const text = await answerOf(code, "li, " + input("canary") + ", div");
+  is(text, "li, canary, div", "the same text");
+  is(rangesOf(text), "[[4,10]]", "bytes have taint in a worker too");
+});
+
+add_task(async function test_messages_and_clones() {
+  const code = "onmessage = ({data: {bytes}}) => postMessage(new TextDecoder().decode(bytes));";
+  const echo = "onmessage = ({data}) => postMessage(data, [data.buffer]);";
+  for (const text of ["li, " + input("canary") + ", div",
+                      "a long text, ".repeat(100) + input("canary")]) {
+    const wanted = rangesOf(text);
+    is(rangesOf(await answerOf(code, {text, bytes: encode(text)})), wanted, "a copy for a worker");
+    const {buffer} = encode(text);
+    is(rangesOf(await answerOf(code, {text, bytes: buffer}, [buffer])), wanted,
+       "a buffer that goes to a worker");
+    is(buffer.byteLength, 0, "and is gone here");
+    const bytes = encode(text);
+    is(rangesOf(decode(await answerOf(echo, bytes, [bytes.buffer]))), wanted, "and comes back");
+    is(rangesOf(decode(structuredClone(encode(text)))), wanted, "structuredClone()");
+    history.replaceState({bytes: encode(text)}, "");
+    is(rangesOf(decode(history.state.bytes)), wanted, "a state of the history");
+    const {port1, port2} = new MessageChannel();
+    const answer = new Promise(resolve => { port2.onmessage = ({data}) => resolve(data); });
+    port1.postMessage(encode(text));
+    is(rangesOf(decode(await answer)), wanted, "a message through a port");
+  }
+});
+
+add_task(function test_a_buffer_that_is_used_again() {
+  const own = new TextEncoder().encode("https://a.test/xyz/two/xhree");
+  const buffer = new Uint8Array(28);
+  const encodeInput = () => new TextEncoder().encodeInto(input("https://a.test/one/two/three"), buffer);
+  encodeInput();
+  buffer.set(own);
+  is(rangesOf(decode(buffer)), "[]", "set() takes the taint away");
+  encodeInput();
+  for (let i = 0; i < own.length; i++) {
+    buffer[i] = own[i];
+  }
+  todo_is(rangesOf(decode(buffer)), "[]", "a loop, where both texts are alike");
+});
+
+add_task(function test_encode_into() {
+  // One that is too small for a buffer object of its own, and a large one.
+  for (const length of [24, 4000]) {
+    const bytes = new Uint8Array(length).fill(46);
+    const encoder = new TextEncoder();
+    encoder.encodeInto("\u00e9" + input("canary") + "li", bytes.subarray(4));
+    is(rangesOf(decode(bytes)), "[[5,11]]", `${length} bytes: only the input`);
+    is(rangesOf(decode(bytes.subarray(8, 14))), "[[0,4]]", "a part of it");
+    encoder.encodeInto("div", bytes.subarray(6));
+    is(rangesOf(decode(bytes)), "[[8,11]]", "a text of the page takes its place");
+    encoder.encodeInto(input("canary"), bytes.subarray(length - 3));
+    is(rangesOf(decode(bytes.subarray(length - 5))), "[[2,5]]", "what the bytes have room for");
+  }
+});
+
+add_task(function test_page_code_writes() {
+  const bytes = encode(input("one") + ", li, " + input("a longer input"));
+  bytes[1] = 78;
+  is(decode(bytes), "oNe, li, a longer input", "the page wrote a letter");
+  is(rangesOf(decode(bytes)), "[[9,23]]", "what is left of a short input is no proof");
+  for (let i = 9; i < 15; i++) {
+    bytes[i] = 46;
+  }
+  is(rangesOf(decode(bytes)), "[[15,23]]", "of a longer one the rest stays");
+});
+
+add_task(function test_page_code_writes_an_input() {
+  // The browser made these bytes and knows that they have no taint.
+  const bytes = encode("a text of the page, long enough");
+  is(rangesOf(decode(bytes)), "[]", "no taint");
+  const binary = atob(input(btoa("canary")));
+  is(rangesOf(decode(bytes)), "[]", "nor when there are inputs");
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i + 2] = binary.charCodeAt(i);
+  }
+  is(rangesOf(decode(bytes.subarray(2, 8))), "[[0,6]]", "a number has no taint, but the bytes are found");
+});
+
+add_task(function test_page_code_moves_an_input() {
+  const bytes = encode(input("aaaabbbbcccccccc"));
+  for (let i = 0; i < 14; i++) {
+    bytes[i] = bytes[i + 2];
+  }
+  is(rangesOf(decode(bytes.subarray(0, 14))), "[[0,14]]",
+     "all of it, though only the end looks as before");
+});
+
+add_task(function test_known_bytes_that_an_input_holds_too() {
+  atob(input(btoa("home, words of the page")));
+  for (const text of ["home", "words of the page"]) {
+    is(rangesOf(decode(encode(text))), "[]", `"${text}" of the page has no taint`);
+    is(rangesOf(decode(Uint8Array.from(text, c => c.charCodeAt(0)))), `[[0,${text.length}]]`,
+       "nobody knows who made these bytes, so they have it");
+  }
+});
+
+// The page hands the bytes to the browser and gets others back. Nobody has
+// searched those, so they are looked for as before.
+add_task(async function test_bodies_of_the_page() {
+  const text = "a " + input("longer canary") + " of the page";
+  const streamOf = bytes => new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+  const through = (bytes, stream) => new Response(streamOf(bytes).pipeThrough(stream));
+  for (const [name, read] of Object.entries({
+    "Blob.arrayBuffer()": bytes => new Blob([bytes]).arrayBuffer(),
+    "Blob.bytes()": bytes => new Blob([bytes]).bytes(),
+    "a Response of bytes": bytes => new Response(bytes).arrayBuffer(),
+    "a Response of a stream": bytes => new Response(streamOf(bytes)).bytes(),
+    "fetch() of a blob: address": async bytes =>
+      (await fetch(URL.createObjectURL(new Blob([bytes])))).arrayBuffer(),
+    "a text that was compressed": async bytes => through(
+      new Uint8Array(await through(bytes, new CompressionStream("gzip")).arrayBuffer()),
+      new DecompressionStream("gzip")).arrayBuffer(),
+  })) {
+    const decoded = decode(await read(encode(text)));
+    is(decoded, text, `${name}: the same text`);
+    is(rangesOf(decoded), "[[2,15]]", `${name}: the same ranges`);
+  }
+});
+
+async function streamed(chunks) {
+  const stream = new ReadableStream({
+    start(controller) {
+      chunks.forEach(chunk => controller.enqueue(chunk));
+      controller.close();
+    },
+  });
+  let text = "";
+  const reader = stream.pipeThrough(new TextEncoderStream())
+    .pipeThrough(new TextDecoderStream()).getReader();
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    text += read.value;
+  }
+  return text;
+}
+
+add_task(async function test_streams() {
+  const [high, low] = "\u{1f600}".split("");
+  for (const [name, chunks] of [
+    ["one chunk", ["li, " + input("canary") + ", div"]],
+    ["three chunks", ["\u00e9li, " + input("can"), input("ary"), ", div"]],
+    ["a pair of units in two chunks", ["li" + high, low + input("canary") + "\u6f22"]],
+    ["a pair of an input", ["li" + input(high), input(low + "canary") + "\u6f22"]],
+    ["half of a pair at the end", ["li" + input("canary") + high]],
+  ]) {
+    const wanted = chunks.join("");
+    const text = await streamed(chunks);
+    is(text, wanted.toWellFormed(), `${name}: the same text`);
+    is(rangesOf(text), rangesOf(wanted), `${name}: the same ranges`);
+  }
+});
+</script>

@@ -31,7 +31,7 @@ Other common decoders lose the taint as well, and need more than tainted charact
 1. Base64 decoders that look each character up in an alphabet with `alphabet.indexOf(c)`. The number depends on the character through a lookup, not through its value.
 2. Hex decoders that build each character with `String.fromCharCode(parseInt(h, 16))`. The number comes from `parseInt`.
 
-The base64 to UTF-8 idiom of MDN's `Window.btoa()` page, `new TextDecoder().decode(Uint8Array.from(atob(s), (m) => m.codePointAt(0)))`, keeps the taint. The main thread remembers the last 32 tainted texts of at most 1 MiB that `atob` or `TextEncoder.encode` turned into bytes, and `TextDecoder.decode` gives each character the taint that it had there. Its bytes, at least four of them, have to lie within those of one such text. This holds for UTF-8 and for encodings with one byte for each character. In another encoding, or when the bytes are no UTF-8, the whole decoded text is tainted.
+The base64 to UTF-8 idiom of MDN's `Window.btoa()` page, `new TextDecoder().decode(Uint8Array.from(atob(s), (m) => m.codePointAt(0)))`, keeps the taint, since the browser finds the bytes among the latest results of `atob`. See [Bytes](TaintFlow.md#bytes).
 
 In the JS shell of `main` at b6e597d, a base64 decoder built on `alphabet.indexOf` and a hex decoder built on `parseInt` return the right string from a tainted input, without taint.
 

@@ -123,6 +123,12 @@ ArrayBufferObjectMaybeShared* ArrayBufferViewObject::ensureBufferObject(
   return buffer;
 }
 
+void ArrayBufferViewObject::noteTaintedBytes() {
+  if (is<TypedArrayObject>()) {
+    setHasTaintedBytes();
+  }
+}
+
 bool ArrayBufferViewObject::init(JSContext* cx,
                                  ArrayBufferObjectMaybeShared* buffer,
                                  size_t byteOffset, size_t length,
@@ -193,6 +199,9 @@ bool ArrayBufferViewObject::init(JSContext* cx,
   if (buffer && buffer->is<ArrayBufferObject>()) {
     if (!buffer->as<ArrayBufferObject>().addView(cx, this)) {
       return false;
+    }
+    if (MOZ_UNLIKELY(buffer->as<ArrayBufferObject>().hasTaintEntry())) {
+      noteTaintedBytes();
     }
   }
 

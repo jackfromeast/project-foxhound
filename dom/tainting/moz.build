@@ -19,12 +19,14 @@ EXPORTS.mozilla.dom += [
     "ReflectionMatcher.h",
     "ReflectionStore.h",
     "ReflectionTypes.h",
+    "TaintedBytes.h",
     "TaintReport.h",
 ]
 
 UNIFIED_SOURCES += [
     "InputReport.cpp",
     "nsTaintingUtils.cpp",
+    "TaintedBytes.cpp",
     "TaintReport.cpp",
 ]
 

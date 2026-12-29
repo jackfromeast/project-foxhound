@@ -9,13 +9,13 @@ function ViewedArrayBufferIfReified(tarray) {
 
   var buf = UnsafeGetReservedSlot(tarray, JS_TYPEDARRAYLAYOUT_BUFFER_SLOT);
   assert(
-    buf === false ||
-    buf === true ||
-    (IsObject(buf) &&
-      (GuardToArrayBuffer(buf) !== null ||
-        GuardToSharedArrayBuffer(buf) !== null)),
-    "unexpected value in buffer slot"
-  );
+      buf === false || buf === true ||
+          // Foxhound: a hash of known bytes, see ArrayBufferViewObject.h.
+          typeof buf === 'number' ||
+          (IsObject(buf) &&
+           (GuardToArrayBuffer(buf) !== null ||
+            GuardToSharedArrayBuffer(buf) !== null)),
+      'unexpected value in buffer slot');
   return IsObject(buf) ? buf : null;
 }
 

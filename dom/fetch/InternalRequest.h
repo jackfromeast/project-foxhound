@@ -348,6 +348,10 @@ class InternalRequest final : public AtomicSafeRefCounted<InternalRequest> {
 
   BlobImpl* BodyBlobImpl() const { return mBodyBlobImpl; }
 
+  // Foxhound: the taint of the body, by bytes.
+  void SetBodyTaint(const StringTaint& aTaint) { mBodyTaint = aTaint; }
+  const StringTaint& BodyTaint() const { return mBodyTaint; }
+
   void SetBodyLocalPath(nsAString& aLocalPath) { mBodyLocalPath = aLocalPath; }
 
   const nsAString& BodyLocalPath() const { return mBodyLocalPath; }
@@ -473,6 +477,7 @@ class InternalRequest final : public AtomicSafeRefCounted<InternalRequest> {
   nsTArray<NotNull<RefPtr<nsIURI>>> mURLList;
   RefPtr<InternalHeaders> mHeaders;
   RefPtr<BlobImpl> mBodyBlobImpl;
+  SafeStringTaint mBodyTaint;
   nsString mBodyLocalPath;
   nsCOMPtr<nsIInputStream> mBodyStream;
 

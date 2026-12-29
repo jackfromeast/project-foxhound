@@ -69,6 +69,27 @@ The nodes that one operation adds to the ranges of a text share one copy of the 
 
 A build without `repeats` cannot read a text with such a node from IndexedDB. It refuses the whole record as `bad serialized structured data (taint)`.
 
+## Bytes
+
+The bytes of an `ArrayBuffer` have taint like the characters of a text: ranges, each with its flow. All views of the buffer show it. The interface is `js/public/friend/BufferTaint.h`.
+
+| | |
+|---|---|
+| Give taint to bytes | `TextEncoder`, `TextEncoderStream`, and `arrayBuffer()` and `bytes()` of an answer of `fetch()` that writes an input back |
+| Carry it along | `slice`, `set`, `copyWithin`, an array made of another one, `transfer`, `resize`, a structured clone, a message and what it transfers, and the growth of the memory of WebAssembly |
+| Take it over into a text | `TextDecoder`, `TextDecoderStream`, and all that reads a `Blob` |
+
+**A store is not noticed**, neither in the interpreter nor in compiled code, so no store is slower. The zone keeps a copy of the tainted bytes beside the buffer, and who asks for the taint compares them. A byte that is another one by now has none. When a range was written over in part, a rest of fewer than four bytes has none either, since those can be equal by chance. **So a longer part that is equal keeps its taint**, as when a loop of the page writes an address of its own over one of an input and both begin alike.
+
+**Bytes that code of the page writes** come from numbers, and a number has no taint, as in `Uint8Array.from(atob(text), c => c.charCodeAt(0))`. So each thread remembers the last 32 tainted texts and answers that became bytes, at most 1 MB each and 4 MB in all. `TextDecoder` looks for its bytes in them, at least four, when the browser does not know who wrote these. It knows it of what an encoder gave and of an answer that was searched for inputs, but not of a copy of these, up to 1 MB and while the thread remembers anything, for as long as the bytes have the same hash. After 65,536 such buffers without taint it forgets them, and begins again. **Equal bytes that the page wrote itself get the taint of the input too.**
+
+**A `Blob` has the taint of its parts by bytes** (`BlobImpl::Taint()`). That of a text part stands with its string, and an array is asked for its own when the `Blob` is made. `text()`, `bytes()`, `arrayBuffer()`, `FileReader`, `FileReaderSync` and a slice take it over. A `Blob` that comes from another process has none: one that `fetch()` or a stream gives, and one out of IndexedDB.
+
+**So has the body of a request or an answer that the page makes**, of a text, an array, a `Blob` or `URLSearchParams`, also after `clone()`. `text()` and `json()` lay `fetch.text()` or `fetch.json()` over it, as over an answer of a server, since the page can have made the body of one that lost its taint. The Cache API keeps no taint. So the thread remembers the bytes of what the page puts there, as it does for bytes that code of the page writes, and an answer that the page made looks for its own among them. `Response.json()`, a stream as a body, and `blob()` lose the taint. So does a body that goes to a service worker, and one that a service worker answers with.
+
+A character has the taint of its bytes, also in other encodings than UTF-8 and among bytes that are no text. Only there the character behind a range can have it too, when it has one byte.
+
+A buffer without taint has a bit in its flags that is not set, and nothing else. A typed array that has no buffer object yet has its taint beside itself, until it gets one. A `SharedArrayBuffer` has no taint.
 
 ## Literals of long code
 

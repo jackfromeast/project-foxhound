@@ -1,0 +1,183 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the text of a Blob has its marks on the right characters</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = value => String.tainted(value, "location.hash");
+
+      // A string with the characters that come from an input between « and ».
+      function marked(str) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          if (flow.some(({operation}) => operation == "location.hash")) {
+            out += str.slice(at, begin) + "«" + str.slice(begin, end) + "»";
+            at = end;
+          }
+        }
+        return out + str.slice(at);
+      }
+
+      // The strings of a blob and its bytes both give marks, and count in units
+      // of their own.
+      add_task(async function test_text() {
+        for (const [what, blob, expected] of [
+          ["one string", new Blob(["é" + T("in") + "b"]), "é«in»b"],
+          ["characters of several bytes", new Blob(["\u{1F600}é" + T("i\u{1F600}n") + "é"]), "\u{1F600}é«i\u{1F600}n»é"],
+          ["strings and bytes", new Blob(["é", T("in"), new TextEncoder().encode("é"), T("two")]), "é«in»é«two»"],
+          ["a part", new Blob(["éa" + T("in") + "b"]).slice(3, 5), "«in»"],
+          ["no input", new Blob(["é own"]), "é own"],
+        ]) {
+          is(marked(await blob.text()), expected, `text() of ${what}`);
+          is(marked(new TextDecoder().decode(await blob.arrayBuffer())), expected, `arrayBuffer() of ${what}`);
+          is(marked(await new Promise(resolve => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.readAsText(blob);
+          })), expected, `a FileReader of ${what}`);
+        }
+      });
+
+      const readIn = (reader, way, blob) => new Promise(resolve => {
+        reader.onload = () => resolve(reader.result);
+        reader[way](blob);
+      });
+
+      // Each way to read a blob, and the parts of its text that are an input.
+      add_task(async function test_all_readers() {
+        const parts = () => ["own ", T("one"), new TextEncoder().encode("é" + T("two")), " end"];
+        const text = "own «one»é«two» end";
+        const decode = bytes => new TextDecoder().decode(bytes);
+        for (const [what, read] of Object.entries({
+          "bytes()": async blob => decode(await blob.bytes()),
+          "readAsArrayBuffer()": async blob => decode(await readIn(new FileReader(), "readAsArrayBuffer", blob)),
+          "a File": blob => new File([blob], "a.txt").text(),
+          "a Blob of the Blob": blob => new Blob(["", blob]).text(),
+          "structuredClone()": blob => structuredClone(blob).text(),
+          "a Response of a Blob": blob => new Response(blob).text(),
+        })) {
+          is(marked(await read(new Blob(parts()))), text, what);
+        }
+
+        // It comes from another process.
+        const answer = await fetch(URL.createObjectURL(new Blob(parts())));
+        todo_is(marked(await answer.text()), text, "fetch() of a blob: address");
+
+        const binary = await readIn(new FileReader(), "readAsBinaryString", new Blob(parts()));
+        is(marked(binary), "own «one»\xc3\xa9«two» end", "readAsBinaryString()");
+        // Three bytes are four signs, and the third of them is of both parts.
+        const url = await readIn(new FileReader(), "readAsDataURL", new Blob(["own", T("on"), "eend"]));
+        is(marked(url), "data:application/octet-stream;base64,b3du«b25»lZW5k", "readAsDataURL()");
+        is(marked(await readIn(new FileReader(), "readAsText", new Blob(["\ufeffé", T("one")]))), "é«one»",
+           "a byte order mark is no part of the text");
+        const wide = new Blob([new Uint8Array(await new Blob(["a\0b\0", T("o\0n\0")]).arrayBuffer())]);
+        const reader = new FileReader();
+        const loaded = new Promise(resolve => { reader.onload = resolve; });
+        reader.readAsText(wide, "utf-16le");
+        await loaded;
+        is(marked(reader.result), "ab«on»", "in another encoding");
+      });
+
+      // Each text of a large JSON can have a range of its own.
+      add_task(async function test_many_ranges() {
+        const json = JSON.stringify(Array.from({length: 3000}, (_, id) => ({id, own: "é", text: T("in " + id)})));
+        is(json.taint.length, 3000, "a range for each text");
+        const text = await new Blob([json]).text();
+        ok(marked(text) === marked(json), "the same ranges");
+        ok(text.taint.length > 6000, "and what lies between them is an answer");
+        is(text.taint.at(-1).end, text.length, "up to the end");
+      });
+
+      // The length of a file counts for the parts behind it, and the file can be
+      // another one when it is read.
+      add_task(async function test_a_file_that_becomes_shorter() {
+        const script = SpecialPowers.loadChromeScript(() => {
+          /* eslint-env mozilla/chrome-script */
+          Cu.importGlobalProperties(["File"]);
+          const file = Cc["@mozilla.org/file/directory_service;1"]
+            .getService(Ci.nsIProperties).get("TmpD", Ci.nsIFile);
+          file.append("shorter.txt");
+          file.createUnique(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
+          const write = text => {
+            const stream = Cc["@mozilla.org/network/file-output-stream;1"]
+              .createInstance(Ci.nsIFileOutputStream);
+            // For writing, and cut to no length.
+            stream.init(file, 0x02 | 0x20, -1, 0);
+            stream.write(text, text.length);
+            stream.close();
+          };
+          write("x".repeat(300));
+          File.createFromNsIFile(file).then(made => sendAsyncMessage("made", made));
+          addMessageListener("cut", () => {
+            write("x");
+            sendAsyncMessage("cut");
+          });
+          addMessageListener("end", () => file.remove(false));
+        });
+        const file = SpecialPowers.unwrap(await script.promiseOneMessage("made"));
+        const blob = new Blob([file, T("input")]);
+        is(blob.size, 305, "a file and an input behind it");
+        const cut = script.promiseOneMessage("cut");
+        script.sendAsyncMessage("cut");
+        await cut;
+        const code = `onmessage = ({data}) => {
+          const texts = {};
+          for (const [way, encoding] of [["readAsBinaryString"], ["readAsText", "windows-1252"], ["readAsText", "utf-8"], ["readAsDataURL"]]) {
+            try {
+              const text = new FileReaderSync()[way](data, encoding);
+              texts[way + (encoding ?? "")] = [text.length, ...text.taint.map(({end}) => end)];
+            } catch (e) {
+              texts[way + (encoding ?? "")] = String(e);
+            }
+          }
+          postMessage(texts);
+        };`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const answer = new Promise(resolve => { worker.onmessage = ({data}) => resolve(data); });
+        worker.postMessage(blob);
+        for (const [way, found] of Object.entries(await answer)) {
+          if (typeof found === "string") {
+            info(`${way}: ${found}`);
+            continue;
+          }
+          const [length, ...ends] = found;
+          ok(ends.every(end => end <= length), `${way}: ranges up to ${ends.at(-1)} in ${length} characters`);
+        }
+        worker.terminate();
+        script.sendAsyncMessage("end");
+        script.destroy();
+      });
+
+      add_task(async function test_bytes_of_the_page() {
+        const bytes = Uint8Array.from(atob(T(btoa("canary"))), c => c.charCodeAt(0));
+        is(marked(await new Blob(["own ", bytes]).text()), "own «canary»",
+           "bytes that the page made of an input are found");
+        is(marked(await new Blob(["canary"]).text()), "canary", "a text of the page is no input");
+      });
+
+      add_task(async function test_a_worker() {
+        const code = `onmessage = ({data}) => {
+          const reader = new FileReaderSync();
+          postMessage([reader.readAsText(data), reader.readAsBinaryString(data), reader.readAsDataURL(data),
+                       new TextDecoder().decode(reader.readAsArrayBuffer(data)),
+                       reader.readAsText(new Blob(["\ufeff", data]))]);
+        };`;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        const answer = new Promise(resolve => { worker.onmessage = ({data}) => resolve(data); });
+        worker.postMessage(new Blob(["own", T("on"), new TextEncoder().encode("eend" + T("two"))]));
+        const [text, binary, url, decoded, second] = await answer;
+        const wanted = "own«on»eend«two»";
+        is(marked(text), wanted, "readAsText()");
+        is(marked(binary), wanted, "readAsBinaryString()");
+        is(marked(url), "data:application/octet-stream;base64,b3du«b25»lZW5k«dHdv»", "readAsDataURL()");
+        is(marked(decoded), wanted, "readAsArrayBuffer()");
+        is(marked(second), wanted, "with a byte order mark");
+        worker.terminate();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

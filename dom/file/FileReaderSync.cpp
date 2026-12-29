@@ -7,11 +7,13 @@
 #include "js/ArrayBuffer.h"  // JS::NewArrayBufferWithContents
 #include "js/RootingAPI.h"   // JS::{,Mutable}Handle
 #include "js/Utility.h"  // js::ArrayBufferContentsArena, JS::FreePolicy, js_pod_arena_malloc
+#include "js/friend/BufferTaint.h"
 #include "mozilla/Base64.h"
 #include "mozilla/CheckedInt.h"
 #include "mozilla/Encoding.h"
 #include "mozilla/dom/File.h"
 #include "mozilla/dom/FileReaderSyncBinding.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/WorkerPrivate.h"
 #include "mozilla/dom/WorkerRunnable.h"
 #include "nsCExternalHandlerService.h"
@@ -89,6 +91,7 @@ void FileReaderSync::ReadAsArrayBuffer(JSContext* aCx,
     return;
   }
 
+  JS::SetTaintOfBytes(arrayBuffer, SIZE_MAX, aBlob.Impl()->Taint());
   aRetval.set(arrayBuffer);
 }
 
@@ -115,6 +118,32 @@ void FileReaderSync::ReadAsBinaryString(Blob& aBlob, nsAString& aResult,
       return;
     }
   } while (numRead > 0);
+  // Each byte is a character. A file can have become shorter since the Blob was
+  // made of it.
+  aResult.AssignTaint(aBlob.Impl()->Taint().safeSubTaint(0, aResult.Length()));
+}
+
+// Foxhound: the text was made by a stream that has not kept the bytes, and the
+// taint counts them. So they are read once more.
+void FileReaderSync::AssignTaintOfText(Blob& aBlob, uint64_t aLength,
+                                       const StringTaint& aTaint,
+                                       const Encoding& aEncoding,
+                                       nsAString& aText) {
+  IgnoredErrorResult rv;
+  nsCOMPtr<nsIInputStream> stream;
+  aBlob.CreateInputStream(getter_AddRefs(stream), rv);
+  nsCString bytes;
+  uint32_t numRead = 0;
+  if (rv.Failed() || !bytes.SetLength(aLength, fallible) ||
+      NS_FAILED(SyncRead(stream, bytes.BeginWriting(), aLength, &numRead)) ||
+      numRead != aLength) {
+    return;
+  }
+  const auto data = AsBytes(Span(bytes));
+  // The stream looks for a byte order mark too.
+  const auto [marked, length] = Encoding::ForBOM(data);
+  aText.AssignTaint(TaintOfText(data, aTaint, marked ? *marked : aEncoding,
+                                false, aText.Length()));
 }
 
 void FileReaderSync::ReadAsText(Blob& aBlob,
@@ -220,6 +249,11 @@ void FileReaderSync::ReadAsText(Blob& aBlob,
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
+
+  const SafeStringTaint taint = aBlob.Impl()->Taint();
+  if (taint.hasTaint()) {
+    AssignTaintOfText(aBlob, blobSize, taint, *encoding, aResult);
+  }
 }
 
 void FileReaderSync::ReadAsDataURL(Blob& aBlob, nsAString& aResult,
@@ -274,7 +308,9 @@ void FileReaderSync::ReadAsDataURL(Blob& aBlob, nsAString& aResult,
     return;
   }
 
+  const uint32_t begin = scratchResult.Length();
   scratchResult.Append(encodedData);
+  TaintBase64(scratchResult, begin, aBlob.Impl()->Taint());
 
   aResult = scratchResult;
 }

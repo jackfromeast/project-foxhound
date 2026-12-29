@@ -35,9 +35,11 @@ class MemoryBlobImpl final : public BaseBlobImpl {
 
   // Blob constructor.
   MemoryBlobImpl(void* aMemoryBuffer, uint64_t aLength,
-                 const nsAString& aContentType)
+                 const nsAString& aContentType,
+                 const StringTaint& aTaint = EmptyTaint)
       : BaseBlobImpl(aContentType, aLength),
-        mDataOwner(new DataOwner(aMemoryBuffer, aLength)) {
+        mDataOwner(new DataOwner(aMemoryBuffer, aLength)),
+        mTaint(aTaint) {
     MOZ_ASSERT(mDataOwner && mDataOwner->mData, "must have data");
   }
 
@@ -49,6 +51,8 @@ class MemoryBlobImpl final : public BaseBlobImpl {
                                          ErrorResult& aRv) const override;
 
   bool IsMemoryFile() const override { return true; }
+
+  SafeStringTaint Taint() const override { return mTaint; }
 
   size_t GetAllocationSize() const override { return mLength; }
 
@@ -148,7 +152,8 @@ class MemoryBlobImpl final : public BaseBlobImpl {
   MemoryBlobImpl(const MemoryBlobImpl* aOther, uint64_t aStart,
                  uint64_t aLength, const nsAString& aContentType)
       : BaseBlobImpl(aContentType, aOther->mStart + aStart, aLength),
-        mDataOwner(aOther->mDataOwner) {
+        mDataOwner(aOther->mDataOwner),
+        mTaint(aOther->mTaint.safeSubTaint(aStart, aStart + aLength)) {
     MOZ_ASSERT(mDataOwner && mDataOwner->mData, "must have data");
   }
 
@@ -156,6 +161,9 @@ class MemoryBlobImpl final : public BaseBlobImpl {
 
   // Used when backed by a memory store
   RefPtr<DataOwner> mDataOwner;
+
+  // Foxhound: by bytes, of an array that the page made a Blob of.
+  const SafeStringTaint mTaint;
 };
 
 }  // namespace mozilla::dom

@@ -9,6 +9,7 @@
 
 #include "mozilla/Encoding.h"
 #include "mozilla/dom/BufferSourceBinding.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UnionTypes.h"
 #include "nsContentUtils.h"
 
@@ -97,6 +98,21 @@ void TextDecoderCommon::DecodeNative(Span<const uint8_t> aInput,
   }
 }
 
+void TextDecoderCommon::DecodeWithTaint(JSObject* aObject,
+                                        Span<const uint8_t> aInput,
+                                        const bool aStream, const char* aName,
+                                        nsAString& aOutDecodedString,
+                                        ErrorResult& aRv,
+                                        const JS::AutoRequireNoGC& aNoGC) {
+  DecodeNative(aInput, aStream, aOutDecodedString, aRv);
+  if (!aRv.Failed()) {
+    aOutDecodedString.AssignTaint(TaintOfText(
+        aInput, TaintOfPageBytes(aObject, aInput, aNoGC), *mDecoder->Encoding(),
+        aStream, aOutDecodedString.Length()));
+    MarkTaintOperation(aOutDecodedString, aName);
+  }
+}
+
 void TextDecoder::Decode(const Optional<BufferSource>& aBuffer,
                          const TextDecodeOptions& aOptions,
                          nsAString& aOutDecodedString, ErrorResult& aRv) {
@@ -105,16 +121,15 @@ void TextDecoder::Decode(const Optional<BufferSource>& aBuffer,
     return;
   }
 
-  ProcessTypedArrays(aBuffer.Value(), [&](const Span<uint8_t>& aData,
-                                          JS::AutoCheckCannotGC&&) {
-    DecodeNative(aData, aOptions.mStream, aOutDecodedString, aRv);
-    if (!aRv.Failed()) {
-      aOutDecodedString.AssignTaint(
-          RecallTaintedBytes(aData, *mDecoder->Encoding(), aOptions.mStream,
-                             aOutDecodedString.Length()));
-      MarkTaintOperation(aOutDecodedString, "TextDecoder.decode");
-    }
-  });
+  const BufferSource& source = aBuffer.Value();
+  ProcessTypedArrays(
+      source, [&](const Span<uint8_t>& aData, JS::AutoCheckCannotGC&& aNoGC) {
+        DecodeWithTaint(source.IsArrayBuffer()
+                            ? source.GetAsArrayBuffer().Obj()
+                            : source.GetAsArrayBufferView().Obj(),
+                        aData, aOptions.mStream, "TextDecoder.decode",
+                        aOutDecodedString, aRv, aNoGC);
+      });
 }
 
 void TextDecoderCommon::GetEncoding(nsAString& aEncoding) {

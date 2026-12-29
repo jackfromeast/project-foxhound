@@ -21,6 +21,7 @@ UNIFIED_SOURCES += [
     "AsyncIteration.cpp",
     "BigIntType.cpp",
     "BoundFunctionObject.cpp",
+    "BufferTaint.cpp",
     "BuildId.cpp",
     "BuiltinObjectKind.cpp",
     "BytecodeLocation.cpp",

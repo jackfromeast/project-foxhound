@@ -17,6 +17,7 @@
 #include "mozilla/dom/cache/CacheTypes.h"
 #include "mozilla/dom/cache/ReadStream.h"
 #include "mozilla/ipc/BackgroundChild.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/ipc/IPCStreamUtils.h"
 #include "mozilla/ipc/InputStreamUtils.h"
 #include "mozilla/ipc/PBackgroundChild.h"
@@ -26,6 +27,7 @@
 #include "nsIIPCSerializableInputStream.h"
 #include "nsPromiseFlatString.h"
 #include "nsQueryObject.h"
+#include "nsNetUtil.h"
 #include "nsStreamUtils.h"
 #include "nsString.h"
 #include "nsURLParsers.h"
@@ -210,6 +212,29 @@ void TypeUtils::ToCacheResponseWithoutBody(CacheResponse& aOut,
   aOut.paddingSize() = aIn.GetPaddingSize();
 }
 
+// Foxhound: keeps the taint of what the page puts into the cache.
+static void RememberBody(const InternalResponse& aResponse,
+                         nsCOMPtr<nsIInputStream>& aBody) {
+  if (MOZ_LIKELY(!aResponse.BodyTaint().hasTaint()) || !aBody) {
+    return;
+  }
+  nsCOMPtr<nsIInputStream> clone;
+  nsCOMPtr<nsIInputStream> replacement;
+  if (NS_FAILED(NS_CloneInputStream(aBody, getter_AddRefs(clone),
+                                    getter_AddRefs(replacement)))) {
+    return;
+  }
+  if (replacement) {
+    aBody = std::move(replacement);
+  }
+  uint64_t length = 0;
+  nsAutoCString bytes;
+  if (NS_SUCCEEDED(clone->Available(&length)) && length <= kTaintedBytesMax &&
+      NS_SUCCEEDED(NS_ReadInputStreamToString(clone, bytes, length))) {
+    RememberTaintedBytes(AsBytes(Span(bytes)), aResponse.BodyTaint());
+  }
+}
+
 void TypeUtils::ToCacheResponse(JSContext* aCx, CacheResponse& aOut,
                                 Response& aIn, ErrorResult& aRv) {
   if (aIn.BodyUsed()) {
@@ -232,6 +257,7 @@ void TypeUtils::ToCacheResponse(JSContext* aCx, CacheResponse& aOut,
     }
   }
 
+  RememberBody(*ir, stream);
   SerializeCacheStream(stream, &aOut.body(), aRv);
   if (NS_WARN_IF(aRv.Failed())) {
     return;
@@ -300,6 +326,7 @@ already_AddRefed<Response> TypeUtils::ToResponse(const CacheResponse& aIn) {
       ir = ir->CORSResponse();
       break;
     case ResponseType::Default:
+      ir->SetIsOwnFromCache();
       break;
     case ResponseType::Opaque:
       ir = ir->OpaqueResponse();

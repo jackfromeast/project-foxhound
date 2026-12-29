@@ -49,6 +49,7 @@
 #include "js/ColumnNumber.h"  // JS::ColumnNumberOneOrigin, JS::TaggedColumnNumberOneOrigin
 #include "js/Date.h"
 #include "js/experimental/TypedData.h"  // JS_NewDataView, JS_New{{Ui,I}nt{8,16,32},Float{32,64},Uint8Clamped,Big{Ui,I}nt64}ArrayWithBuffer
+#include "js/friend/BufferTaint.h"
 #include "js/friend/ErrorMessages.h"    // js::GetErrorMessage, JSMSG_*
 #include "js/friend/TaintCanary.h"
 #include "js/GCAPI.h"
@@ -61,6 +62,7 @@
 #include "js/Wrapper.h"
 #include "util/DifferentialTesting.h"
 #include "vm/BigIntType.h"
+#include "vm/BufferTaint.h"
 #include "vm/ErrorObject.h"
 #include "vm/InputObject.h"
 #include "vm/JSContext.h"
@@ -188,6 +190,8 @@ static constexpr uint32_t SCTAG_STRING_TAINT = 0xFFFF7F00;
 // structured clone buffers to preserve its attacker-source mask, with a bit
 // that says whether an attacker can have chosen a key.
 static constexpr uint32_t SCTAG_INPUT_OBJECT_MARK = 0xFFFF7F01;
+// Foxhound: precedes an ArrayBuffer whose bytes have taint.
+static constexpr uint32_t SCTAG_BYTES_TAINT = 0xFFFF7F02;
 static constexpr uint32_t kMarkHasInputKey = uint32_t{1} << 31;
 static_assert((kValidAttackerSourceMask & kMarkHasInputKey) == 0u);
 
@@ -496,6 +500,9 @@ struct JSStructuredCloneReader {
   JSString* readTaintedString(uint32_t nranges, ShouldAtomizeStrings atomize,
                               uint32_t* tag);
   bool readStringTaint(uint32_t nranges, StringTaint& taint, uint32_t* end);
+  // Reads the taint record of an ArrayBuffer, whose number of ranges is in
+  // |data|, and then the pair that the buffer begins with.
+  bool readBytesTaint(StringTaint& taint, uint32_t* tag, uint32_t* data);
   bool readTaintNode(TaintFlow& flow);
   bool readTaintString(std::u16string& string);
   bool readTaintName();
@@ -694,7 +701,8 @@ struct JSStructuredCloneWriter {
   }
   bool writeSinkText(JSString* str);
   bool writeSourceTaint(HandleObject obj);
-  bool writeTaintRecord(const StringTaint& taint, uint32_t length);
+  bool writeTaintRecord(const StringTaint& taint, uint32_t length,
+                        uint32_t tag = SCTAG_STRING_TAINT);
   bool writeTaintNode(const TaintNode& node);
   bool writeTaintString(const std::u16string& string);
 
@@ -1531,8 +1539,11 @@ bool JSStructuredCloneWriter::writeSourceTaint(HandleObject obj) {
 // A node is written once per clone buffer, parents first, and takes the next
 // index. Later records refer to it, so the clone shares the nodes that the
 // original flows share.
+//
+// The record of an ArrayBuffer begins with SCTAG_BYTES_TAINT, and its ranges
+// count bytes.
 bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
-                                               uint32_t length) {
+                                               uint32_t length, uint32_t tag) {
   Vector<TaintNode*, 8, SystemAllocPolicy> newNodes;
   Vector<uint64_t, 8, SystemAllocPolicy> ranges;
   uint32_t lastEnd = 0;
@@ -1610,7 +1621,7 @@ bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
   }
 
   const uint64_t start = out.tell();
-  if (!out.writePair(SCTAG_STRING_TAINT, uint32_t(ranges.length() / 2)) ||
+  if (!out.writePair(tag, uint32_t(ranges.length() / 2)) ||
       !out.write(newNodes.length())) {
     return false;
   }
@@ -1794,6 +1805,16 @@ bool JSStructuredCloneWriter::writeArrayBuffer(HandleObject obj) {
   Rooted<ArrayBufferObject*> buffer(context(),
                                     obj->maybeUnwrapAs<ArrayBufferObject>());
   JSAutoRealm ar(context(), buffer);
+
+  {
+    JS::AutoCheckCannotGC nogc;
+    bool changed;
+    const SafeStringTaint taint = JS::GetTaintOfBytes(buffer, &changed, nogc);
+    if (taint.hasTaint() &&
+        !writeTaintRecord(taint, buffer->byteLength(), SCTAG_BYTES_TAINT)) {
+      return false;
+    }
+  }
 
   StructuredDataType type =
       buffer->isResizable()   ? SCTAG_RESIZABLE_ARRAY_BUFFER_OBJECT
@@ -2703,6 +2724,11 @@ bool JSStructuredCloneWriter::transferOwnership() {
              transferableObjects.length());
   point++;
 
+  // Foxhound: the reader takes the buffers at the end of the clone first, so
+  // their taint must not refer to the nodes of the objects before them.
+  taintNodeIndexes.clear();
+  taintCutNodes.clear();
+
   JSContext* cx = context();
   RootedObject obj(cx);
   JS::StructuredCloneScope scope = output().scope();
@@ -2749,7 +2775,7 @@ bool JSStructuredCloneWriter::transferOwnership() {
 
       if (scope == JS::StructuredCloneScope::DifferentProcess ||
           scope == JS::StructuredCloneScope::DifferentProcessForIndexedDB ||
-          arrayBuffer->isResizable()) {
+          arrayBuffer->isResizable() || HasTaintOfBytes(arrayBuffer)) {
         // Write Transferred ArrayBuffers in DifferentProcess scope at
         // the end of the clone buffer, and store the offset within the
         // buffer to where the ArrayBuffer was written. Note that this
@@ -2758,7 +2784,8 @@ bool JSStructuredCloneWriter::transferOwnership() {
         // Resizable ArrayBuffers need to store two extra data, the byte length
         // and the maximum byte length, but the current transferables format
         // supports only a single additional datum. Therefore resizable buffers
-        // currently go through this slower code path.
+        // currently go through this slower code path. So do those whose bytes
+        // have taint.
 
         size_t pointOffset = out.offset(point);
         tag = SCTAG_TRANSFER_MAP_STORED_ARRAY_BUFFER;
@@ -3211,6 +3238,19 @@ bool JSStructuredCloneReader::readStringTaint(uint32_t nranges,
     *end = rangeEnd;
   }
   return true;
+}
+
+static bool IsArrayBufferTag(uint32_t tag) {
+  return tag == SCTAG_ARRAY_BUFFER_OBJECT_V2 ||
+         tag == SCTAG_ARRAY_BUFFER_OBJECT ||
+         tag == SCTAG_RESIZABLE_ARRAY_BUFFER_OBJECT ||
+         tag == SCTAG_IMMUTABLE_ARRAY_BUFFER_OBJECT;
+}
+
+bool JSStructuredCloneReader::readBytesTaint(StringTaint& taint, uint32_t* tag,
+                                             uint32_t* data) {
+  uint32_t end;
+  return readStringTaint(*data, taint, &end) && in.readPair(tag, data);
 }
 
 JSString* JSStructuredCloneReader::readTaintedString(
@@ -3969,6 +4009,22 @@ bool JSStructuredCloneReader::startReadUnchecked(
                                 JSMSG_SC_BAD_SERIALIZED_DATA, "invalid input");
       return false;
 
+    case SCTAG_BYTES_TAINT: {
+      SafeStringTaint taint;
+      uint32_t bufferTag;
+      if (!readBytesTaint(taint, &bufferTag, &data)) {
+        return false;
+      }
+      if (!IsArrayBufferTag(bufferTag)) {
+        return reportBadTaint();
+      }
+      if (!readArrayBuffer(StructuredDataType(bufferTag), data, vp)) {
+        return false;
+      }
+      JS::SetTaintOfBytes(&vp.toObject(), SIZE_MAX, taint);
+      break;
+    }
+
     case SCTAG_ARRAY_BUFFER_OBJECT_V2:
     case SCTAG_ARRAY_BUFFER_OBJECT:
     case SCTAG_RESIZABLE_ARRAY_BUFFER_OBJECT:
@@ -4319,10 +4375,11 @@ bool JSStructuredCloneReader::readTransferMap() {
       if (!in.readPair(&tag, &data)) {
         return false;
       }
-      if (tag != SCTAG_ARRAY_BUFFER_OBJECT_V2 &&
-          tag != SCTAG_ARRAY_BUFFER_OBJECT &&
-          tag != SCTAG_RESIZABLE_ARRAY_BUFFER_OBJECT &&
-          tag != SCTAG_IMMUTABLE_ARRAY_BUFFER_OBJECT) {
+      SafeStringTaint taint;
+      if (tag == SCTAG_BYTES_TAINT && !readBytesTaint(taint, &tag, &data)) {
+        return false;
+      }
+      if (!IsArrayBufferTag(tag)) {
         ReportDataCloneError(cx, callbacks, JS_SCERR_TRANSFERABLE, closure);
         return false;
       }
@@ -4331,6 +4388,7 @@ bool JSStructuredCloneReader::readTransferMap() {
         return false;
       }
       obj = &val.toObject();
+      JS::SetTaintOfBytes(obj, SIZE_MAX, taint);
       tailEndPos = mozilla::Some(in.tell());
     } else {
       if (!callbacks || !callbacks->readTransfer) {
@@ -4364,6 +4422,10 @@ bool JSStructuredCloneReader::readTransferMap() {
       return false;
     }
   }
+
+  // Foxhound: the main object counts its nodes of taint anew, see
+  // JSStructuredCloneWriter::transferOwnership().
+  taintFlows.clear();
 
   // Mark the whole transfer map as consumed.
 #ifdef DEBUG

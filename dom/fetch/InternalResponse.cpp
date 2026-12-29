@@ -96,6 +96,13 @@ template <typename T>
 
   response->mCredentialsMode = aIPCResponse.metadata().credentialsMode();
 
+  if constexpr (std::is_same_v<T, ParentToChildInternalResponse>) {
+    if (aIPCResponse.reflections()) {
+      response->SetReflectionData(new ReflectionData(
+          net::ReflectionLoadData(*aIPCResponse.reflections())));
+    }
+  }
+
   switch (aIPCResponse.metadata().type()) {
     case ResponseType::Basic:
       response = response->BasicResponse();
@@ -201,7 +208,16 @@ InternalResponse::ToParentToParentInternalResponse() {
 ParentToChildInternalResponse
 InternalResponse::ToParentToChildInternalResponse() {
   ParentToChildInternalResponse result(GetMetadata(), Nothing(),
-                                       UNKNOWN_BODY_SIZE, Nothing());
+                                       UNKNOWN_BODY_SIZE, Nothing(), Nothing());
+
+  // Foxhound: only for an answer that the page may read, and nothing of what
+  // its headers wrote back, since they can be ones that the page does not see.
+  if (mType == ResponseType::Basic || mType == ResponseType::Cors) {
+    if (const ReflectionData* data = GetReflectionData()) {
+      result.reflections().emplace(data->Data());
+      result.reflections()->pending().Clear();
+    }
+  }
 
   nsCOMPtr<nsIInputStream> body;
   int64_t bodySize;
@@ -253,6 +269,8 @@ SafeRefPtr<InternalResponse> InternalResponse::Clone(CloneType aCloneType) {
   clone->mCacheInfoChannel = mCacheInfoChannel;
   clone->mCredentialsMode = mCredentialsMode;
   clone->mReflectionData = mReflectionData;
+  clone->mBodyTaint = mBodyTaint;
+  clone->mIsOwnFromCache = mIsOwnFromCache;
 
   if (mWrappedResponse) {
     clone->mWrappedResponse = mWrappedResponse->Clone(aCloneType);
@@ -440,7 +458,8 @@ SafeRefPtr<InternalResponse> InternalResponse::CreateIncompleteCopy() {
 ParentToChildInternalResponse ToParentToChild(
     const ParentToParentInternalResponse& aResponse) {
   ParentToChildInternalResponse result(aResponse.metadata(), Nothing(),
-                                       aResponse.bodySize(), Nothing());
+                                       aResponse.bodySize(), Nothing(),
+                                       Nothing());
 
   if (aResponse.body().isSome()) {
     result.body() = Some(

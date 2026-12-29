@@ -8,6 +8,7 @@
 #include "js/experimental/TypedData.h"
 #include "mozilla/Encoding.h"
 #include "mozilla/dom/BindingUtils.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/TextEncoderStreamBinding.h"
 #include "mozilla/dom/TransformStream.h"
 #include "mozilla/dom/TransformerCallbackHelpers.h"
@@ -131,6 +132,7 @@ class TextEncoderStreamAlgorithms : public TransformerAlgorithmsWrapper {
     EncodeNative(aCx, mEncoderStream->Decoder(), aInput, aFlush, &outView, aRv);
 
     if (JS_GetTypedArrayLength(outView) > 0) {
+      TaintNewStreamedUtf8(outView, aInput, aFlush);
       // Step 4.2.2.2. Enqueue chunk into encoder’s transform.
       JS::Rooted<JS::Value> value(aCx, JS::ObjectValue(*outView));
       aController.Enqueue(aCx, value, aRv);

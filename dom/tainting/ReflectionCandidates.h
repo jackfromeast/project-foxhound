@@ -25,6 +25,7 @@ namespace mozilla {
 
 namespace net {
 class ReflectionCandidate;
+class ReflectionLoadData;
 }  // namespace net
 
 namespace dom {
@@ -97,6 +98,12 @@ bool ReflectionSameOrigin(const nsACString& aA, nsIURI* aB);
 // The eTLD+1 of aURI, or host:port for IP literals and hosts without a public
 // suffix.
 void ReflectionSiteKey(nsIURI* aURI, nsACString& aOut);
+
+// Leaves of the inputs that a response is searched for only those that give
+// taint, and their URLs. A worker makes no records, so all others, such as the
+// values of earlier requests to the site, are of no use to it and stay in the
+// parent.
+void KeepReflectionsWithTaint(net::ReflectionLoadData& aData);
 
 }  // namespace dom
 }  // namespace mozilla

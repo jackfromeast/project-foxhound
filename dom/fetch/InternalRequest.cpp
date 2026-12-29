@@ -34,6 +34,7 @@ SafeRefPtr<InternalRequest> InternalRequest::GetRequestConstructorCopy(
   copy->SetUnsafeRequest();
   copy->mBodyStream = mBodyStream;
   copy->mBodyLength = mBodyLength;
+  copy->mBodyTaint = mBodyTaint;
   // The "client" is not stored in our implementation. Fetch API users should
   // use the appropriate window/document/principal and other Gecko security
   // mechanisms as appropriate.
@@ -78,6 +79,7 @@ SafeRefPtr<InternalRequest> InternalRequest::Clone() {
   }
 
   clone->mBodyStream.swap(clonedBody);
+  clone->mBodyTaint = mBodyTaint;
   if (replacementBody) {
     mBodyStream.swap(replacementBody);
   }

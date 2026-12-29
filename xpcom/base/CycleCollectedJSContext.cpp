@@ -32,6 +32,7 @@
 #include "mozilla/dom/PromiseRejectionEventBinding.h"
 #include "mozilla/dom/RootedDictionary.h"
 #include "mozilla/dom/ScriptSettings.h"
+#include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UserActivation.h"
 #include "mozilla/dom/WebTaskScheduler.h"
 #include "nsContentUtils.h"

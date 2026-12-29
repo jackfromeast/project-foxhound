@@ -244,10 +244,14 @@ bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
 bool js::LooselyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
                              JS::Handle<JS::Value> rval, InputCompareOp op,
                              bool* result) {
-  return LooselyEqualImpl(cx, lval, rval,
-                          MOZ_UNLIKELY(InputComparisonsEnabled()) ? &op
-                                                                  : nullptr,
-                          result);
+  bool record = MOZ_UNLIKELY(InputComparisonsEnabled());
+  if (!LooselyEqualImpl(cx, lval, rval, record ? &op : nullptr, result)) {
+    return false;
+  }
+  if (record && lval.isObject() && rval.isObject()) {
+    js::RecordInputCompareWindows(cx, lval, rval, *result, op);
+  }
+  return true;
 }
 
 JS_PUBLIC_API bool JS::LooselyEqual(JSContext* cx, Handle<Value> value1,
@@ -297,9 +301,12 @@ bool js::StrictlyEqualForPage(JSContext* cx, JS::Handle<JS::Value> lval,
   if (!js::StrictlyEqual(cx, lval, rval, equal)) {
     return false;
   }
-  if (MOZ_UNLIKELY(InputComparisonsEnabled()) &&
-      (lval.isString() || rval.isString())) {
-    js::RecordInputCompareValues(cx, lval, rval, *equal, op);
+  if (MOZ_UNLIKELY(InputComparisonsEnabled())) {
+    if (lval.isString() || rval.isString()) {
+      js::RecordInputCompareValues(cx, lval, rval, *equal, op);
+    } else if (lval.isObject() && rval.isObject()) {
+      js::RecordInputCompareWindows(cx, lval, rval, *equal, op);
+    }
   }
   return true;
 }

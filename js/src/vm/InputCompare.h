@@ -81,6 +81,25 @@ void RecordInputCompareValues(JSContext* cx, JS::HandleValue lhs,
                               JS::HandleValue rhs, bool equal,
                               InputCompareOp op);
 
+// Whether an object is a window that code of the page can hold: that of its own
+// process or of another one, also through a wrapper. Other wrapped objects can
+// count too, since their handler does not tell them apart.
+bool MayBeWindowProxy(JSObject* obj);
+
+// Two objects compared for equality. Handed to the embedder, which knows the
+// senders of messages, when one can be a window and code of the realm has read
+// the source of a message (JS::NoteMessageSourceRead).
+void RecordInputCompareWindows(JSContext* cx, JS::HandleValue lhs,
+                               JS::HandleValue rhs, bool equal,
+                               InputCompareOp op);
+
+// The same for code of the page that compares at |place|, a number for its
+// source and position. With it a repeat is told without a walk through the
+// stack.
+void RecordInputCompareWindows(JSContext* cx, JS::HandleObject lhs,
+                               JS::HandleObject rhs, bool equal,
+                               InputCompareOp op, uint64_t place);
+
 // A string search of |needle| in |haystack|. |fromPosition| says that an
 // indexOf started past the first character.
 void RecordInputCompareSearch(JSContext* cx, JS::HandleString haystack,

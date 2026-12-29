@@ -670,6 +670,17 @@ template bool StringsEqual<EqualityKind::NotEqual>(JSContext* cx,
                                                    HandleString lhs,
                                                    HandleString rhs, bool* res);
 
+// Foxhound: see CompareIRGenerator::tryAttachWindows.
+bool CompareWindows(JSContext* cx, HandleObject lhs, HandleObject rhs,
+                    int32_t op, const void* place, bool* res) {
+  const JSOp jsop = JSOp(op);
+  const bool equal = lhs == rhs;
+  RecordInputCompareWindows(cx, lhs, rhs, equal, InputCompareOpForJSOp(jsop),
+                            uintptr_t(place));
+  *res = equal == (jsop == JSOp::Eq || jsop == JSOp::StrictEq);
+  return true;
+}
+
 bool StringsEqualAndRecord(JSContext* cx, HandleString lhs, HandleString rhs,
                            int32_t op, bool* res) {
   // The JIT comes here for every tainted operand, so lengths and atoms are

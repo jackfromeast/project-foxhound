@@ -6632,23 +6632,42 @@ bool Element::Translate() const {
   return true;
 }
 
+// How much the flow of a lookup counts.
+enum class LookupRank : uint8_t { NoInput, StoredInput, DirectInput };
+
+static uint32_t AttackerSourcesOf(const TaintFlow& aFlow) {
+  return aFlow ? aFlow.head()->attackerSourceMask() : 0u;
+}
+
+static LookupRank RankOf(const TaintFlow& aFlow) {
+  const uint32_t sources = AttackerSourcesOf(aFlow);
+  if ((sources & ~kStoredAttackerSourceMask) != 0u) {
+    return LookupRank::DirectInput;
+  }
+  return sources != 0u ? LookupRank::StoredInput : LookupRank::NoInput;
+}
+
 void Element::TaintSelectorOperation(const char* operation, const nsAString& aElementId) {
-  // An attribute that is read from the element starts with the flow of the first
-  // lookup, so further ones are not kept.
-  if (mSelectorTaintFlow) {
+  // The part of the selector that counts most, and of these the first one. A
+  // cookie alone counts nothing: input records leave out what a cookie names,
+  // and an attribute of the element can be the key of one.
+  TaintFlow flow;
+  for (const TaintRange& range : aElementId.Taint()) {
+    const uint32_t sources = AttackerSourcesOf(range.flow());
+    if (sources != 0u && (sources & ~kSecretAttackerSourceMask) == 0u) {
+      continue;
+    }
+    if (!flow || RankOf(range.flow()) > RankOf(flow)) {
+      flow = range.flow();
+    }
+  }
+
+  // An attribute that is read from the element starts with the flow of one
+  // lookup: the first one of those that count most.
+  if (mSelectorTaintFlow && RankOf(flow) <= RankOf(mSelectorTaintFlow)) {
     return;
   }
 
-  // Check if there is a direct flow
-  const StringTaint& aTaint = aElementId.Taint();
-  TaintFlow flow;
-  if (aTaint.hasTaint()) {
-    // Take the first range of an attacker source, else the first range
-    auto range = std::find_if(aTaint.begin(), aTaint.end(), [](const auto& r) {
-      return r.flow().head() && r.flow().head()->attackerSourceMask() != 0u;
-    });
-    flow = (range != aTaint.end() ? range : aTaint.begin())->flow();
-  }
   // Mark this operation as a source, so even if there is not a direct flow,
   // we might still be able to find an indirect one.
   MarkTaintSource(flow, operation, aElementId);

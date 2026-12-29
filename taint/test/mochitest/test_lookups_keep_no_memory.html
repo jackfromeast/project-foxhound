@@ -16,8 +16,10 @@
           .getService(SpecialPowers.Ci.nsIMemoryReporterManager).heapAllocated / 2 ** 20;
       }
 
+      const input = String.tainted("one", "location.hash");
       const lookups = {
         "getElementById": [100000, () => document.getElementById("one")],
+        "getElementById by an input": [100000, () => document.getElementById(input)],
         "querySelector": [100000, () => document.querySelector("#one")],
         "closest": [100000, () => document.getElementById("one").closest("div")],
         "querySelectorAll": [200, () => document.querySelectorAll("li")],

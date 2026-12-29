@@ -8199,9 +8199,12 @@ already_AddRefed<ContentList> nsContentUtils::GetElementsByClassName(
     nsINode* aRootNode, const nsAString& aClasses) {
   MOZ_ASSERT(aRootNode, "Must have root node");
 
-  return GetFuncStringContentList<CacheableFuncStringHTMLCollection>(
-      aRootNode, MatchClassNames, DestroyClassNameArray, AllocClassMatchingInfo,
-      aClasses);
+  RefPtr<ContentList> list =
+      GetFuncStringContentList<CacheableFuncStringHTMLCollection>(
+          aRootNode, MatchClassNames, DestroyClassNameArray,
+          AllocClassMatchingInfo, aClasses);
+  list->TaintElements("document.getElementsByClassName", aClasses);
+  return list.forget();
 }
 
 PresShell* nsContentUtils::FindPresShellForDocument(const Document* aDocument) {

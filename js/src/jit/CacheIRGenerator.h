@@ -1051,6 +1051,9 @@ class MOZ_RAII CompareIRGenerator : public IRGenerator {
   // attach so that a pref change on another thread cannot split the decision.
   bool recordsInputComparisons() const { return recordInputComparisons_; }
   bool recordInputComparisons_;
+  // Foxhound: a comparison with a window goes to the VM, which records it.
+  AttachDecision tryAttachWindows(ValOperandId lhsId, ValOperandId rhsId);
+  void guardNoWindow(ObjOperandId objId, JSObject* obj);
   AttachDecision tryAttachPrimitiveSymbol(ValOperandId lhsId,
                                           ValOperandId rhsId);
   AttachDecision tryAttachBigIntInt32(ValOperandId lhsId, ValOperandId rhsId);

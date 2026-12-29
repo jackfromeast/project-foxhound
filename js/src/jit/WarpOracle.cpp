@@ -886,6 +886,12 @@ bool WarpOracle::addFuseDependency(RealmFuses::FuseIndex fuseIndex) {
                               CompilationDependency::Type::RegExpPrototype>;
       return addDep(Dependency());
     }
+    case RealmFuses::FuseIndex::NoMessageSourceReadFuse: {
+      using Dependency =
+          RealmFuseDependency<&RealmFuses::noMessageSourceReadFuse,
+                              CompilationDependency::Type::NoMessageSourceRead>;
+      return addDep(Dependency());
+    }
     default:
       MOZ_CRASH("Unexpected invalidating fuse");
   }

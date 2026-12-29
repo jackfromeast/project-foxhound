@@ -1490,6 +1490,34 @@ bool IonCacheIRCompiler::emitCompareStringResult(JSOp op, StringOperandId lhsId,
   return true;
 }
 
+// Foxhound: see CompareIRGenerator::tryAttachWindows.
+bool IonCacheIRCompiler::emitCompareWindowsResult(JSOp op, ObjOperandId lhsId,
+                                                  ObjOperandId rhsId,
+                                                  uint32_t placeOffset) {
+  JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
+  AutoSaveLiveRegisters save(*this);
+  AutoOutputRegister output(*this);
+
+  Register left = allocator.useRegister(masm, lhsId);
+  Register right = allocator.useRegister(masm, rhsId);
+
+  allocator.discardStack(masm);
+
+  enterStubFrame(masm, save);
+
+  masm.Push(ImmPtr(rawPointerStubField<const void*>(placeOffset)));
+  masm.Push(Imm32(int32_t(op)));
+  masm.Push(right);
+  masm.Push(left);
+  using Fn = bool (*)(JSContext*, HandleObject, HandleObject, int32_t,
+                      const void*, bool*);
+  callVM<Fn, jit::CompareWindows>(masm);
+
+  MOZ_ASSERT(!output.hasValue());
+  masm.storeCallBoolResult(output.typedReg().gpr());
+  return true;
+}
+
 bool IonCacheIRCompiler::emitStoreFixedSlot(ObjOperandId objId,
                                             uint32_t offsetOffset,
                                             ValOperandId rhsId) {

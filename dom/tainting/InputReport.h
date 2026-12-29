@@ -44,8 +44,12 @@ enum class InputReportKind : uint8_t {
   Compare,
   Lookup,
   Reflection,
+  // A comparison of the sender of a message with a window.
+  Sender,
   Throw
 };
+
+struct RecentPlace;
 
 // A read of an input, as its report point describes it. Every pointer is
 // borrowed for the call only.
@@ -60,6 +64,14 @@ struct InputRead {
   // The listed names of an enumeration.
   const nsTArray<nsString>* mNames = nullptr;
   const nsTArray<nsCString>* mNamesUTF8 = nullptr;
+  // The attributes of the frame that a sender was compared with, both or none.
+  const nsString* mFrameName = nullptr;
+  const nsString* mFrameSrc = nullptr;
+  // Whether a sender was compared in a later task than that which read it.
+  bool mIsOfLaterTask = false;
+  // What tells a repeat of a comparison of windows, when the engine has its
+  // place.
+  const RecentPlace* mWindowCheck = nullptr;
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
@@ -150,6 +162,11 @@ void ReportJSValueRead(JSContext* aCx, const char* aSource,
 // source.
 void ReportURLRead(const char* aSource, const char* aOperation,
                    const nsACString& aValue, nsIURI* aURI);
+
+// Notes that the calling script read the window that sent a message, so that its
+// comparisons of this window are recorded. Call only when InputReportsEnabled().
+class BrowsingContext;
+void NoteMessageSender(BrowsingContext* aSender);
 
 // Records that the URL constructor threw a TypeError on aText. Call only when
 // InputReportsEnabled().

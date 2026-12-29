@@ -208,6 +208,9 @@ void MessageEvent::GetSource(
     Nullable<OwningWindowProxyOrMessagePortOrServiceWorker>& aValue) const {
   if (mWindowSource) {
     aValue.SetValue().SetAsWindowProxy() = mWindowSource;
+    if (MOZ_UNLIKELY(InputReportsEnabled())) {
+      NoteMessageSender(mWindowSource);
+    }
   } else if (mPortSource) {
     aValue.SetValue().SetAsMessagePort() = mPortSource;
   } else if (mServiceWorkerSource) {

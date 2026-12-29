@@ -1343,9 +1343,8 @@ void LabelsNodeList::LastRelease() {
 
 }  // namespace mozilla::dom
 
-already_AddRefed<ContentList> NS_GetContentList(nsINode* aRootNode,
-                                                int32_t aMatchNameSpaceId,
-                                                const nsAString& aTagname) {
+static already_AddRefed<ContentList> GetCachedContentList(
+    nsINode* aRootNode, int32_t aMatchNameSpaceId, const nsAString& aTagname) {
   NS_ASSERTION(aRootNode, "content list has to have a root");
 
   RefPtr<ContentList> list;
@@ -1387,6 +1386,36 @@ already_AddRefed<ContentList> NS_GetContentList(nsINode* aRootNode,
   }
 
   p.Set(list);
+  return list.forget();
+}
+
+void ContentList::TaintElements(const char* aOperation,
+                                const nsAString& aName) {
+  if (CollectAttackerSourceMask(aName.Taint()) == 0u) {
+    return;
+  }
+  const bool wasUpToDate = mState == State::UpToDate;
+  // Without a flush, as the lookup itself makes none.
+  for (uint32_t i = 0, length = Length(false); i < length; i++) {
+    Item(i, false)->TaintSelectorOperation(aOperation, aName);
+  }
+  // So the walk can have met children that the parser has not told of yet. When
+  // it does, a list that is up to date would add them a second time.
+  if (!wasUpToDate) {
+    SetDirty();
+  }
+}
+
+already_AddRefed<ContentList> NS_GetContentList(nsINode* aRootNode,
+                                                int32_t aMatchNameSpaceId,
+                                                const nsAString& aTagname) {
+  RefPtr<ContentList> list =
+      GetCachedContentList(aRootNode, aMatchNameSpaceId, aTagname);
+  const bool hasNamespace = aMatchNameSpaceId != kNameSpaceID_Unknown &&
+                            aMatchNameSpaceId != kNameSpaceID_Wildcard;
+  list->TaintElements(hasNamespace ? "document.getElementsByTagNameNS"
+                                   : "document.getElementsByTagName",
+                      aTagname);
   return list.forget();
 }
 

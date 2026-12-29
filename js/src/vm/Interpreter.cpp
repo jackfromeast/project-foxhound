@@ -2601,6 +2601,11 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
          (rval.isString() && lval.isNumber()))) {                           \
       RecordInputCompareValues(cx, REGS.stackHandleAt(-2),                  \
                                REGS.stackHandleAt(-1), equal, (RECORD_OP)); \
+    } else if (MOZ_UNLIKELY(InputComparisonsEnabled()) &&                   \
+               lval.isObject() && rval.isObject()) {                        \
+      RecordInputCompareWindows(cx, REGS.stackHandleAt(-2),                 \
+                                REGS.stackHandleAt(-1), equal,              \
+                                (RECORD_OP));                               \
     }                                                                       \
     (COND) = equal OP true;                                                 \
     REGS.sp--;                                                              \

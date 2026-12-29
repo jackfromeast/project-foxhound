@@ -28,6 +28,7 @@ struct CompilationDependency : public TempObject {
     ArrayExceedsInt32Length,
     ObjectFuseProperty,
     DefaultCaseMapping,
+    NoMessageSourceRead,
     Limit
   };
 

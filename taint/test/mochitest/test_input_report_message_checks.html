@@ -2,14 +2,13 @@
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Known failures: what a handler asks of a text message and of the sender</title>
+    <title>Known failures: what a handler asks of a text message</title>
     <script src="/tests/SimpleTest/SimpleTest.js"></script>
     <script src="input_report_utils.js"></script>
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
-      // The names that a handler asks a message for, and the window that it
-      // takes messages from, tell which message it waits for. Both are
-      // recorded, whatever the message was.
+      // The names that a handler asks a message for tell which message it waits
+      // for. They are recorded, whatever the message was.
 
       SimpleTest.requestFlakyTimeout("messages are asynchronous");
 
@@ -42,60 +41,6 @@
         await SpecialPowers.popPrefEnv();
       });
 
-      // The two sides of the comparison are the same window or not. The key is
-      // what the page compared the sender with.
-      function checkSender(records, name, operation, present, key) {
-        let found = records.filter(r => r.kind === "compare" && r.site?.function === name);
-        todo_is(found.map(r => `${r.operation} ${r.present}`).join(), `${operation} ${present}`,
-                `${name}: a record with the result`);
-        todo_is(found[0]?.key, key, `${name}: the sender was compared with ${key}`);
-      }
-
-      add_task(async function test_the_sender_of_a_message() {
-        await setInputPrefs();
-        const CHECKS = `
-          const child = document.body.appendChild(document.createElement("iframe"));
-          function fxFromSelf(e) { return e.source === window; }
-          function fxFromParent(e) { return e.source === parent; }
-          function fxNotFromParent(e) { return e.source !== parent; }
-          function fxFromChild(e) { return e.source == child.contentWindow; }
-          function fxOrigin(e) { return e.origin === "https://trusted.example"; }
-          addEventListener("message", e => {
-            window.results = [fxFromSelf(e), fxFromParent(e), fxNotFromParent(e), fxFromChild(e),
-                              fxOrigin(e)].join();
-          });
-        `;
-        let results;
-        let records = await recordsOfHandler(CHECKS, win => {
-          win.postMessage("fxcanary", "*");
-          win.addEventListener("message", () => { results = win.results; });
-        });
-        is(results, "false,true,false,false,false", "the message came from the parent");
-        is(records.filter(r => r.kind === "compare" && r.site?.function === "fxOrigin").length, 1,
-           "the origin check has a record");
-        checkSender(records, "fxFromSelf", "StrictEq", false, "self");
-        checkSender(records, "fxFromParent", "StrictEq", true, "parent");
-        checkSender(records, "fxNotFromParent", "StrictNe", true, "parent");
-        checkSender(records, "fxFromChild", "Eq", false, "frame");
-        await SpecialPowers.popPrefEnv();
-      });
-
-      add_task(async function test_the_opener_as_the_sender() {
-        await setInputPrefs([["dom.disable_open_during_load", false]]);
-        let popup = window.open("frame.html");
-        await new Promise(resolve => { popup.onload = resolve; });
-        let state = listenForInputReports(popup);
-        runInFrame(state, `
-          function fxFromOpener(e) { return e.source === opener; }
-          addEventListener("message", e => { window.results = fxFromOpener(e); });
-        `);
-        popup.postMessage("fxcanary", "*");
-        await settle(100);
-        is(popup.results, true, "the message came from the opener");
-        checkSender(recordsOf(state), "fxFromOpener", "StrictEq", true, "opener");
-        popup.close();
-        await SpecialPowers.popPrefEnv();
-      });
     </script>
   </head>
   <body>

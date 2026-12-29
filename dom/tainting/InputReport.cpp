@@ -28,9 +28,13 @@
 #include "mozilla/StaticPrefs_javascript.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/TimeStamp.h"
+#include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/CustomEvent.h"
 #include "mozilla/dom/Document.h"
+#include "mozilla/dom/Element.h"
 #include "mozilla/dom/InputReflection.h"
+#include "mozilla/dom/PrototypeList.h"
+#include "mozilla/dom/RemoteObjectProxy.h"
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/WorkerCommon.h"
 #include "mozilla/dom/WorkerPrivate.h"
@@ -38,6 +42,7 @@
 #include "mozilla/dom/workerinternals/RuntimeService.h"
 #include "nsClassHashtable.h"
 #include "nsContentUtils.h"
+#include "nsGkAtoms.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIGlobalObject.h"
 #include "nsIScriptError.h"
@@ -79,16 +84,12 @@ constexpr uint32_t kValuesAtOnce = 5;
 constexpr uint32_t kOwnRecords = 4096;
 constexpr size_t kOwnBytes = 1024 * 1024;
 constexpr uint32_t kKeylessSitesPerSource = 256;
+// The senders of messages that a document remembers.
+constexpr size_t kMaxSenders = 64;
+constexpr size_t kRepeatedChecks = 256;
 // The sources whose values are compare inputs only for cookies, behind
 // tainting.input_comparisons.cookies (js/src/vm/InputCompare.cpp).
-constexpr uint32_t kCookieAndStorageSourceMask =
-    kSecretAttackerSourceMask | AttackerSourceBit("StorageEvent") |
-    AttackerSourceBit("localStorage.getItem") |
-    AttackerSourceBit("sessionStorage.getItem");
-static_assert(AttackerSourceBit("StorageEvent") != 0u &&
-                  AttackerSourceBit("localStorage.getItem") != 0u &&
-                  AttackerSourceBit("sessionStorage.getItem") != 0u,
-              "storage attacker sources must be in kAttackerSources");
+constexpr uint32_t kCookieAndStorageSourceMask = kStoredAttackerSourceMask;
 constexpr uint32_t kEnumerateRecords = 1024;
 constexpr uint32_t kDedupEntries = 65536;
 constexpr size_t kByteCap = 4 * 1024 * 1024;
@@ -154,6 +155,7 @@ struct Dropped {
   uint32_t mLookupBudget = 0;
   uint32_t mReflectionValues = 0;
   uint32_t mComparedInputsBudget = 0;
+  uint32_t mSenders = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -172,6 +174,7 @@ struct Dropped {
     mLookupBudget += aOther.mLookupBudget;
     mReflectionValues += aOther.mReflectionValues;
     mComparedInputsBudget += aOther.mComparedInputsBudget;
+    mSenders += aOther.mSenders;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -205,6 +208,7 @@ const char* KindName(InputReportKind aKind) {
     case InputReportKind::Property:
       return "property";
     case InputReportKind::Compare:
+    case InputReportKind::Sender:
       return "compare";
     case InputReportKind::Lookup:
       return "lookup";
@@ -255,6 +259,10 @@ struct InputReportRecord {
   bool mHasNames = false;
   nsTArray<nsString> mNames;
   bool mNamesCut = false;
+  bool mHasFrame = false;
+  nsString mFrameName;
+  nsString mFrameSrc;
+  bool mIsOfLaterTask = false;
   bool mPresent = false;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
@@ -308,7 +316,8 @@ struct InputReportRecord {
                         mFunction.Length() + mOrigin.Length() +
                         mInputUrl.Length() + mWorkerUrl.Length() +
                         mCanary.Length() + mError.Length() + mTable.Length() +
-                        mOtherExcerpt.Length()) +
+                        mOtherExcerpt.Length() + mFrameName.Length() +
+                        mFrameSrc.Length()) +
                    mScriptHash.Length() + mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
@@ -371,6 +380,12 @@ struct RecentPlace {
 
   bool operator==(const RecentPlace&) const = default;
 };
+
+size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
+  return HashGeneric(aPlace.mSourceStart, aPlace.mPcOffset, aPlace.mKey,
+                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent) %
+         aSize;
+}
 
 // The records of a document that take nothing from the budgets of the others: so
 // many in all, and so many bytes between two events.
@@ -480,12 +495,27 @@ class InputReportBuffer final {
                    const JS::InputReadSite& aSite);
   bool CountAtFullPlace(const JS::InputRecord& aCompare,
                         const JS::InputReadSite& aSite);
+  // Counts a comparison of windows that came with the same answer before.
+  bool CountRepeatedCheck(const RecentPlace& aCheck, const nsString& aFrameName,
+                          const nsString& aFrameSrc);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
   void AddReflectionDrops(const ReflectionDrops& aDrops);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
                      const nsAString& aWorkerUrl, const Dropped& aDropped);
   void AddZoneMarkDrops(uint32_t aCount);
   void NoteZoneMarkDrops(JS::Zone* aZone);
+  // Returns whether no other source was read in this task.
+  bool NoteSender(uint64_t aWindow);
+  void EndTaskOfSenders();
+  bool HasSenders() const { return !mSenders.IsEmpty(); }
+  // Of two windows that code compared, the one that is the sender of a message,
+  // or nothing when none is.
+  struct FoundSender {
+    bool mIsSecond;
+    // Whether the source of its message was read in this task.
+    bool mIsOfThisTask;
+  };
+  Maybe<FoundSender> FindSender(uint64_t aFirst, uint64_t aSecond) const;
   MOZ_CAN_RUN_SCRIPT void Flush();
 
  private:
@@ -552,7 +582,27 @@ class InputReportBuffer final {
   // looks each character of a text up in one table, and finds its place here
   // without the strings of its key.
   std::array<std::pair<RecentPlace, ReadPlace*>, 256> mRecentPlaces;
+  // The last comparisons of windows, empty before the first one. A page that
+  // looks for the sender among its frames makes one for each frame and message.
+  struct RepeatedCheck {
+    RecentPlace mCheck;
+    // The attributes of the frame. While they are held here no other text can
+    // have their buffers, so the same buffer is the same text, however long it
+    // is.
+    nsString mFrameName;
+    nsString mFrameSrc;
+    ReadPlace* mReads = nullptr;
+    HashNumber mValue = 0;
+  };
+  nsTArray<RepeatedCheck> mRepeatedChecks;
   uint32_t mEnumerates = 0;
+  // The windows, by their ids, whose messages had their source read, the last one
+  // read at the end.
+  struct Sender {
+    uint64_t mWindow;
+    bool mIsOfThisTask;
+  };
+  nsTArray<Sender> mSenders;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
   size_t mBytes = 0;
@@ -698,6 +748,15 @@ bool DefineSite(JSContext* aCx, const InputReportRecord& aRecord,
          DefineAscii(aCx, aObj, "tier", TierName(aRecord.mTier));
 }
 
+// The frame that a sender was compared with.
+bool DefineFrame(JSContext* aCx, JS::Handle<JSObject*> aObj,
+                 const nsString& aName, const nsString& aSrc) {
+  JS::Rooted<JSObject*> frame(aCx, NewNullProtoObject(aCx));
+  return frame && DefineString(aCx, frame, "name", aName) &&
+         DefineString(aCx, frame, "src", aSrc) &&
+         JS_DefineProperty(aCx, aObj, "key_frame", frame, JSPROP_ENUMERATE);
+}
+
 bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
                 int32_t aWorker, JS::MutableHandle<JSObject*> aOut) {
   JS::Rooted<JSObject*> obj(aCx, NewNullProtoObject(aCx));
@@ -711,6 +770,13 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
     return false;
   }
   if (aRecord.mKeyCut && !DefineBool(aCx, obj, "key_cut", true)) {
+    return false;
+  }
+  if (aRecord.mHasFrame &&
+      !DefineFrame(aCx, obj, aRecord.mFrameName, aRecord.mFrameSrc)) {
+    return false;
+  }
+  if (aRecord.mIsOfLaterTask && !DefineBool(aCx, obj, "later_task", true)) {
     return false;
   }
   if (aRecord.mHasNames) {
@@ -848,6 +914,9 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
       (aDropped.mComparedInputsBudget != 0 &&
        !JS_DefineProperty(aCx, obj, "compared_inputs_budget",
                           aDropped.mComparedInputsBudget, JSPROP_ENUMERATE)) ||
+      (aDropped.mSenders != 0 &&
+       !JS_DefineProperty(aCx, obj, "senders", aDropped.mSenders,
+                          JSPROP_ENUMERATE)) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -934,6 +1003,10 @@ HashNumber HashOfValue(const InputRead& aRead) {
   if (aRead.mCompare) {
     hash = AddToHash(hash, SourcesOfInput(*aRead.mCompare));
   }
+  if (aRead.mFrameName) {
+    addText(*aRead.mFrameName);
+    addText(*aRead.mFrameSrc);
+  }
   return hash;
 }
 
@@ -1010,6 +1083,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mSource = aRead.mSource;
   record.mOperation = aRead.mOperation;
   record.mPresent = aRead.mPresent;
+  record.mIsOfLaterTask = aRead.mIsOfLaterTask;
   record.mMarkId = aRead.mMarkId;
   record.mVia = aRead.mVia;
   record.mInputNames = aRead.mInputNames;
@@ -1047,6 +1121,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (record.mInputNames) {
     distinctKey.AppendLiteral("|input names");
   }
+  // So that a search through many frames never crowds out the one that matched.
+  if (record.mKind == InputReportKind::Sender) {
+    distinctKey.AppendPrintf("|%d|%s|%d", record.mPresent, aRead.mValueTag,
+                             record.mIsOfLaterTask);
+  }
   if (record.mHasFlags) {
     distinctKey.AppendPrintf("|%s", record.mFlags.get());
   }
@@ -1078,6 +1157,14 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   ReadPlace* known = mPlaces.Get(dedupKey);
   if (known && aRead.mRepeats) {
     NoteRecent(*aRead.mRepeats, aSite, known);
+  }
+  if (known && aRead.mWindowCheck &&
+      !StaticPrefs::tainting_input_report_tier_in_key()) {
+    mRepeatedChecks.EnsureLengthAtLeast(kRepeatedChecks);
+    mRepeatedChecks[RecentIndex(*aRead.mWindowCheck, kRepeatedChecks)] = {
+        *aRead.mWindowCheck,
+        aRead.mFrameName ? *aRead.mFrameName : EmptyString(),
+        aRead.mFrameSrc ? *aRead.mFrameSrc : EmptyString(), known, value};
   }
   if (known && CountKnownValue(*known, value, 1)) {
     return;
@@ -1165,6 +1252,13 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
   if (aRead.mLookup && !CopyTable(aCx, *aRead.mLookup->table, record)) {
     JS_ClearPendingException(aCx);
+  }
+  if (aRead.mFrameName) {
+    record.mHasFrame = true;
+    CopyUntainted(*aRead.mFrameName, record.mFrameName);
+    CopyUntainted(*aRead.mFrameSrc, record.mFrameSrc);
+    CutTo(record.mFrameName, kKeyCut);
+    CutTo(record.mFrameSrc, kKeyCut);
   }
   record.mCount = aRead.mCount;
   record.mValueMatch = aRead.mValueMatch;
@@ -1431,6 +1525,40 @@ void InputReportBuffer::NoteNeedle(const Needle& aNeedle, uint64_t aSeq) {
   place->mNeedles++;
 }
 
+bool InputReportBuffer::NoteSender(uint64_t aWindow) {
+  const bool isFirstOfTask =
+      mSenders.IsEmpty() || !mSenders.LastElement().mIsOfThisTask;
+  mSenders.RemoveElementsBy(
+      [aWindow](const Sender& known) { return known.mWindow == aWindow; });
+  if (mSenders.Length() >= kMaxSenders) {
+    mSenders.RemoveElementAt(0);
+    mDropped.mSenders++;
+    mDroppedChanged = true;
+    QueueFlush();
+  }
+  mSenders.AppendElement(Sender{aWindow, true});
+  return isFirstOfTask;
+}
+
+void InputReportBuffer::EndTaskOfSenders() {
+  for (Sender& sender : mSenders) {
+    sender.mIsOfThisTask = false;
+  }
+}
+
+// When both sent messages, the sender is the one whose message the code looked
+// at last.
+Maybe<InputReportBuffer::FoundSender> InputReportBuffer::FindSender(
+    uint64_t aFirst, uint64_t aSecond) const {
+  for (const Sender& sender : Reversed(mSenders)) {
+    if (sender.mWindow == aFirst || sender.mWindow == aSecond) {
+      return Some(
+          FoundSender{sender.mWindow == aSecond, sender.mIsOfThisTask});
+    }
+  }
+  return Nothing();
+}
+
 void InputReportBuffer::Count(Admission aAdmission, const char* aSource) {
   switch (aAdmission) {
     case Admission::Enumerate:
@@ -1498,12 +1626,6 @@ RecentPlace PlaceOfRepeats(const JS::InputRecord& aRecord,
                      : AddToHash(HashOfNeedle(aRecord), aRecord.inputNames));
 }
 
-size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
-  return HashGeneric(aPlace.mSourceStart, aPlace.mPcOffset, aPlace.mKey,
-                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent) %
-         aSize;
-}
-
 }  // namespace
 
 void InputReportBuffer::NoteRecent(const JS::InputRecord& aRecord,
@@ -1538,6 +1660,37 @@ bool InputReportBuffer::CountRecent(const JS::InputRecord& aRecord,
     return false;
   }
   CountOtherValue(*reads, 1);
+  return true;
+}
+
+// Of two equal texts in different buffers it says no, which costs time only.
+static bool HasSameBuffer(const nsString& aOne, const nsString& aOther) {
+  return aOne.Length() == aOther.Length() &&
+         (aOne.IsEmpty() || aOne.get() == aOther.get());
+}
+
+bool InputReportBuffer::CountRepeatedCheck(const RecentPlace& aCheck,
+                                           const nsString& aFrameName,
+                                           const nsString& aFrameSrc) {
+  if (mRepeatedChecks.IsEmpty()) {
+    return false;
+  }
+  const RepeatedCheck& known =
+      mRepeatedChecks[RecentIndex(aCheck, kRepeatedChecks)];
+  if (!known.mReads || known.mCheck != aCheck ||
+      !HasSameBuffer(known.mFrameName, aFrameName) ||
+      !HasSameBuffer(known.mFrameSrc, aFrameSrc)) {
+    return false;
+  }
+  if (CountKnownValue(*known.mReads, known.mValue, 1)) {
+    return true;
+  }
+  if (mBytes <= kByteCap / 2 && mLaterValues.HasRoom() &&
+      known.mReads->HasRoom()) {
+    // It gets a record.
+    return false;
+  }
+  CountOtherValue(*known.mReads, 1);
   return true;
 }
 
@@ -1891,12 +2044,19 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     const bool hasComparedInputs =
         std::any_of(aRecords.begin(), aRecords.end(),
                     [](const auto& record) { return record.IsOfTwoInputs(); });
+    const bool hasSenderChecks = std::any_of(
+        aRecords.begin(), aRecords.end(), [](const auto& record) {
+          return record.mKind == InputReportKind::Sender;
+        });
     JS::Rooted<JSObject*> comparedInputs(
         cx, hasComparedInputs ? JS::NewArrayObject(cx, 0) : nullptr);
+    JS::Rooted<JSObject*> senderChecks(
+        cx, hasSenderChecks ? JS::NewArrayObject(cx, 0) : nullptr);
     JS::Rooted<JSObject*> workers(cx, JS::NewArrayObject(cx, 0));
     JS::Rooted<JSObject*> dropped(cx);
     if (!detail || !records || !throws || !workers ||
-        (hasComparedInputs && !comparedInputs)) {
+        (hasComparedInputs && !comparedInputs) ||
+        (hasSenderChecks && !senderChecks)) {
       JS_ClearPendingException(cx);
       CountLostBatch(aRecords.Length(), aSubframe);
       return;
@@ -1906,6 +2066,7 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
     uint32_t recordCount = 0;
     uint32_t throwCount = 0;
     uint32_t comparedCount = 0;
+    uint32_t senderCount = 0;
     for (uint32_t i = 0; i < aRecords.Length(); i++) {
       int32_t worker = -1;
       if (!aRecords[i].mWorkerUrl.IsEmpty()) {
@@ -1919,11 +2080,14 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
       JS::Rooted<JSObject*> record(cx);
       const bool isThrow = aRecords[i].mKind == InputReportKind::Throw;
       const bool isOfTwoInputs = aRecords[i].IsOfTwoInputs();
+      const bool isSender = aRecords[i].mKind == InputReportKind::Sender;
       JS::Handle<JSObject*> list = isThrow         ? throws
                                    : isOfTwoInputs ? comparedInputs
+                                   : isSender      ? senderChecks
                                                    : records;
       const uint32_t index = isThrow         ? throwCount++
                              : isOfTwoInputs ? comparedCount++
+                             : isSender      ? senderCount++
                                              : recordCount++;
       if (!RecordToJS(cx, aRecords[i], worker, &record) ||
           !JS_DefineElement(cx, list, index, record, JSPROP_ENUMERATE)) {
@@ -1949,6 +2113,9 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
         !JS_DefineProperty(cx, detail, "throws", throws, JSPROP_ENUMERATE) ||
         (hasComparedInputs &&
          !JS_DefineProperty(cx, detail, "compared_inputs", comparedInputs,
+                            JSPROP_ENUMERATE)) ||
+        (hasSenderChecks &&
+         !JS_DefineProperty(cx, detail, "sender_checks", senderChecks,
                             JSPROP_ENUMERATE)) ||
         !DefineCounts(cx, detail, "counts", aGrown.mCounts) ||
         !DefineCounts(cx, detail, "other_values", aGrown.mOthers) ||
@@ -2237,6 +2404,30 @@ void ReportURLRead(const char* aSource, const char* aOperation,
   ReportInputRead(read);
 }
 
+void NoteMessageSender(BrowsingContext* aSender) {
+  if (!NS_IsMainThread() ||
+      !StaticPrefs::tainting_input_comparisons_enabled()) {
+    return;
+  }
+  JSContext* cx = nsContentUtils::GetCurrentJSContext();
+  Maybe<Reader> reader = FindReader(cx);
+  if (!reader) {
+    return;
+  }
+  RefPtr<nsIGlobalObject> global = reader->mGlobal;
+  // A record tells whether it is of a later task, since a window means mostly
+  // something else then: a page asks with window !== parent whether it is framed.
+  if (global->EnsureInputReports().NoteSender(aSender->Id())) {
+    nsContentUtils::RunInStableState(
+        NS_NewRunnableFunction("dom::EndTaskOfMessageSenders", [global] {
+          if (InputReportBuffer* buffer = global->GetInputReports()) {
+            buffer->EndTaskOfSenders();
+          }
+        }));
+  }
+  JS::NoteMessageSourceRead(cx, reader->mSite.realm);
+}
+
 void ReportInvalidURL(const nsACString& aText) {
   if (!aText.Taint().hasTaint()) {
     return;
@@ -2319,8 +2510,128 @@ void FlushInputReports(nsIGlobalObject* aGlobal) {
 
 namespace {
 
+// The browsing context of an object that is a window, or null.
+BrowsingContext* WindowOf(JSObject* aObject) {
+  if (IsRemoteObjectProxy(aObject, prototypes::id::Window)) {
+    return static_cast<BrowsingContext*>(
+        RemoteObjectProxyBase::GetNative(aObject));
+  }
+  nsGlobalWindowInner* window = xpc::WindowOrNull(
+      js::UncheckedUnwrap(aObject, /* stopAtWindowProxy = */ false));
+  return window ? window->GetBrowsingContext() : nullptr;
+}
+
+// What a window is to the reader, the first word that fits. A page that nobody
+// frames is its own parent and top.
+const char* RelationTo(BrowsingContext* aReader, BrowsingContext* aWindow) {
+  if (!aWindow) {
+    return "other";
+  }
+  if (aWindow == aReader) {
+    return "self";
+  }
+  if (aWindow == aReader->GetParent()) {
+    return "parent";
+  }
+  RefPtr<BrowsingContext> opener = aReader->GetOpener();
+  if (aWindow == opener) {
+    return "opener";
+  }
+  if (aWindow == aReader->Top()) {
+    return "top";
+  }
+  return aWindow->GetParent() == aReader ? "frame" : "other";
+}
+
+void ReportSenderCheck(JSContext* aCx, const JS::InputRecord& aRecord) {
+  nsGlobalWindowInner* window =
+      NS_IsMainThread() ? xpc::CurrentWindowOrNull(aCx) : nullptr;
+  if (!window || !window->GetBrowsingContext() || !window->GetInputReports() ||
+      !window->GetInputReports()->HasSenders()) {
+    return;
+  }
+  InputReportBuffer& buffer = *window->GetInputReports();
+  BrowsingContext* leftWindow = WindowOf(*aRecord.leftObject);
+  BrowsingContext* rightWindow = WindowOf(*aRecord.rightObject);
+  const uint64_t leftId = leftWindow ? leftWindow->Id() : 0;
+  const uint64_t rightId = rightWindow ? rightWindow->Id() : 0;
+  Maybe<InputReportBuffer::FoundSender> found =
+      buffer.FindSender(leftId, rightId);
+  if (!found) {
+    return;
+  }
+  RefPtr<BrowsingContext> own = window->GetBrowsingContext();
+  RefPtr<BrowsingContext> sender = found->mIsSecond ? rightWindow : leftWindow;
+  RefPtr<BrowsingContext> compared =
+      found->mIsSecond ? leftWindow : rightWindow;
+  // A page can hold many frames, so the record tells which one it was, by the
+  // attributes that the page gave it, but shows no text of a cookie.
+  nsString frameName;
+  nsString frameSrc;
+  Element* element = compared && compared->GetParent() == own
+                         ? compared->GetEmbedderElement()
+                         : nullptr;
+  if (element) {
+    auto attribute = [element](const nsAtom* aName, nsString& aOut) {
+      element->GetAttr(aName, aOut, /* doTainting = */ false);
+      if ((CollectAttackerSourceMask(aOut.Taint()) &
+           kSecretAttackerSourceMask) != 0u) {
+        aOut.Truncate();
+      }
+      aOut.AssignTaint(EmptyTaint);
+    };
+    attribute(nsGkAtoms::name, frameName);
+    attribute(nsGkAtoms::src, frameSrc);
+  }
+
+  RecentPlace check;
+  check.mOperation = aRecord.operation;
+  check.mSourceId = uint32_t(aRecord.place >> 32);
+  check.mSourceStart = uint32_t(aRecord.place);
+  // A window keeps its id when the page takes its opener away, which the record
+  // tells.
+  check.mKey = HashGeneric(leftId, rightId, found->mIsSecond,
+                           found->mIsOfThisTask, own->GetOpenerId());
+  check.mPresent = aRecord.present;
+  if (aRecord.place != 0 &&
+      buffer.CountRepeatedCheck(check, frameName, frameSrc)) {
+    return;
+  }
+  Maybe<Reader> reader = FindReader(aCx);
+  if (!reader || reader->mGlobal != window) {
+    return;
+  }
+  nsDependentCString key(RelationTo(own, compared));
+
+  InputRead read;
+  read.mKind = InputReportKind::Sender;
+  read.mSource = aRecord.source;
+  read.mOperation = aRecord.operation;
+  read.mPresent = aRecord.present;
+  read.mKeyUTF8 = &key;
+  read.mNeedleType = "window";
+  read.mValueTag = RelationTo(own, sender);
+  read.mIsOfLaterTask = !found->mIsOfThisTask;
+  if (aRecord.place != 0) {
+    read.mWindowCheck = &check;
+  }
+  nsTArray<nsCString> sources;
+  sources.AppendElement("MessageEvent.source"_ns);
+  read.mTaintSources = &sources;
+  if (element && key.EqualsLiteral("frame")) {
+    read.mFrameName = &frameName;
+    read.mFrameSrc = &frameSrc;
+  }
+  buffer.Add(aCx, read, reader->mSite,
+             reader->mHasInputUrl ? &reader->mInputUrl : nullptr);
+}
+
 void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   if (!InputReportsEnabled()) {
+    return;
+  }
+  if (aRecord.leftObject) {
+    ReportSenderCheck(aCx, aRecord);
     return;
   }
   InputRead read;

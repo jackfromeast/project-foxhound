@@ -11,6 +11,7 @@ function blocksOf(source, call, name = "f") {
   let whole;
   dbg.onNewScript = script => { whole = script; };
   g.eval(source + "\n" + call);
+  drainJobQueue();
   const script = whole.getChildScripts().find(s => s.displayName === name);
   const flat = script.getBlocksCoverage(false, true);
   return script.getBlocksCoverage(false).map((block, i) => {
@@ -55,11 +56,24 @@ for (const source of [
   "function f(x) { const y = x + 1; if (y > 5) { g = y; } return; }",
   "function f(x) { if (x) return; else return; const y = 1; }",
   "function f(x) { for (const y of [x]) { if (y) return; g = y; } }",
+  "async function f(x) { const y = x + 1; if (y > 5) { g = y; } }",
+  "async function f(x) { if (x) return; await x; }",
+  "const f = async x => { if (x > 5) throw x; };",
 ]) {
-  for (const [text] of blocksOf(source, "f(1); f(7);")) {
+  for (const [text] of blocksOf(source, "f(1); f(7)?.catch(() => {});")) {
     assertEq(text.startsWith("}"), false, source);
   }
 }
 
 // An empty function has one.
 assertEq(JSON.stringify(blocksOf("function f() {}", "f();")), '[["}",1]]');
+assertEq(blocksOf("async function f() {}", "f();").length, 1);
+
+// The end of the last statement can stand in one block with what settles the
+// promise. Then the block stays, and tells that the statement never ended.
+for (const [source, call, counts] of [
+  ["async function f(x) { g = x ? 1 : 2; }", "f(1);", "1,1,0,1"],
+  ["async function f() { g = await Promise.reject(1); }", "f().catch(() => {});", "1,1,1,0"],
+]) {
+  assertEq(blocksOf(source, call).map(([, count]) => count).join(), counts, source);
+}

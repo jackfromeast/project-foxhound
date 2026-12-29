@@ -63,6 +63,13 @@ void ReflectionSubToken(const nsACString& aValue, nsACString& aOut);
 uint32_t AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
                                nsTArray<net::ReflectionCandidate>& aOut);
 
+// Appends the values in the addresses that parameters of aURI carry, such as the
+// one to go back to, at most aMax, each pointing at URL index aUrlIndex. The key
+// of `q` in the address of `next` is "next.q". Returns how many it left out.
+uint32_t AppendAddressCandidates(nsIURI* aURI, uint32_t aUrlIndex,
+                                 uint32_t aMax,
+                                 nsTArray<net::ReflectionCandidate>& aOut);
+
 // Appends the candidates of aURI's path segments, at most aMax and
 // kReflectionMaxPathCandidatesPerUrl, each pointing at URL index aUrlIndex.
 // Returns how many it left out.

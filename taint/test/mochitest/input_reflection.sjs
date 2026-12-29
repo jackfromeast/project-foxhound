@@ -236,6 +236,25 @@ const MODES = {
     const data = p.e ? { q: p.q || "", e: p.e } : { q: p.q || "" };
     send(response, "text/javascript; charset=utf-8", `${callback}(${scriptJson(data)});`);
   },
+  // Values out of the address in |next|, and |back|, which goes back as it is.
+  address(p, response) {
+    const queryOf = address => parseQuery((address || "").replace(/^[^?]*\?/, "").replace(/#.*$/, ""));
+    const inner = queryOf(p.next);
+    page(
+      response,
+      `<p id="q">${escapeHtml(inner.q || "")}</p><p id="last">${escapeHtml(p.last || "")}</p>` +
+        `<p id="deep">${escapeHtml(queryOf(inner.to).q || "")}</p>` +
+        `<p id="words">1 true en enabled</p><a href="${escapeHtml(p.back || "")}">back</a>`
+    );
+  },
+  // As a script of an advertiser does, which gets the address of the page.
+  addressscript(p, response) {
+    send(response, "text/javascript; charset=utf-8", `var fxUrl = "${encodeURIComponent(p.url)}";`);
+  },
+  addresspage(p, response) {
+    const own = `https://page.example/?q=${p.q}&pad=${"x-".repeat(300)}&other=fxotherval2`;
+    page(response, `<script src="input_reflection.sjs?mode=addressscript&url=${encodeURIComponent(own)}"></script>`);
+  },
   jsonppage(p, response) {
     const callback = p.cb || "fxCallback";
     page(

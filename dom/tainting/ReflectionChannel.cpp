@@ -177,6 +177,10 @@ uint32_t BuildCandidates(nsIChannel* aChannel, const Scope& aScope,
         kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
         aOut.candidates());
   }
+  aOut.droppedCandidates() += AppendAddressCandidates(
+      aScope.mURI, 0,
+      kReflectionMaxCandidatesPerUrl - aOut.candidates().Length(),
+      aOut.candidates());
   uint32_t own = aOut.candidates().Length();
   nsAutoCString site;
   ReflectionSiteKey(aScope.mURI, site);
@@ -334,6 +338,8 @@ void ReflectionOnOpen(nsIChannel* aChannel) {
     store->Add(attrs, site, candidates, url);
   }
   if (scope.mNavigation) {
+    AppendAddressCandidates(scope.mURI, 0, kReflectionMaxCandidatesPerUrl,
+                            candidates);
     nsTArray<nsCString> values;
     for (const net::ReflectionCandidate& candidate : candidates) {
       AddValueAndSubToken(candidate.value(), values);
@@ -362,7 +368,7 @@ void ReflectionOnResponseHeaders(nsIChannel* aChannel,
     return;
   }
   net::ReflectionLoadData candidates;
-  BuildCandidates(aChannel, scope, candidates);
+  const uint32_t own = BuildCandidates(aChannel, scope, candidates);
   // The body of an answer is searched for the same values, and counts what it
   // leaves out. A redirect has none.
   const uint32_t leftOut =
@@ -370,6 +376,8 @@ void ReflectionOnResponseHeaders(nsIChannel* aChannel,
   if (candidates.candidates().IsEmpty() && leftOut == 0) {
     return;
   }
+  // The matcher keeps a value that gives taint within one that gives none.
+  SetTaintFlags(aChannel, scope, own, candidates);
   ReflectionMatcher matcher(candidates.candidates());
   net::ReflectionLoadData data;
   data.droppedCandidates() = leftOut;

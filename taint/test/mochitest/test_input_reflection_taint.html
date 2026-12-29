@@ -173,6 +173,18 @@
       frame.remove();
     });
 
+    // As behind a sign-in page that got the address to go on to.
+    add_task(async function test_value_within_one_of_an_earlier_page() {
+      (await openFrame(`mode=attributes&v=${encodeURIComponent("/x?next=fxwithin01")}`)).remove();
+      const frame = await openFrame("mode=attributes&a=fxwithin01");
+      reflected(frame, `document.querySelector('a[href*="next="]').getAttribute("href")`,
+                "a value within a longer one of an earlier page");
+      const records = Array.from(frame.contentWindow.fxRecords, r => `${r.key} ${r.canary} ${r.taint_sources}`);
+      SimpleTest.isDeeply(records.sort(), ["a fxwithin01 server.reflection", "v /x?next=fxwithin01 "],
+                          "both have a record");
+      frame.remove();
+    });
+
     add_task(async function test_atom_attributes() {
       const frame = await openFrame("mode=attributes&i=fxidval001");
       const win = frame.contentWindow;

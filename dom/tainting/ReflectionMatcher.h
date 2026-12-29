@@ -48,7 +48,7 @@ class ReflectionMatcher final {
 
   // Appends the matches that end after aMinEnd and start at or after
   // aMinBegin, sorted by start. A match that lies inside a longer accepted
-  // match is dropped.
+  // match is dropped, unless it gives taint and the longer one does not.
   void Scan(Span<const char16_t> aText, uint32_t aMinEnd,
             nsTArray<Match>& aOut, uint32_t aMinBegin = 0) const;
   void Scan(Span<const char> aText, uint32_t aMinEnd,
@@ -74,9 +74,11 @@ class ReflectionMatcher final {
               nsTArray<Match>& aOut) const;
   };
 
-  static void KeepOutermost(nsTArray<Match>& aMatches, size_t aFrom);
+  void KeepOutermost(nsTArray<Match>& aMatches, size_t aFrom) const;
 
   nsTArray<nsTArray<Owner>> mOwners;
+  // For each needle whether an owner gives taint.
+  nsTArray<bool> mGivesTaint;
   Table<char> mUtf8;
   Table<char16_t> mUtf16;
 };

@@ -1,0 +1,102 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>The values in an address that a parameter carries are looked for in the answer</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <script src="input_report_utils.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
+  <script>
+    "use strict";
+
+    SimpleTest.requestFlakyTimeout("Waits for frames to flush their records.");
+
+    // The records of a page, the marks of the texts of |selectors|, and the counts.
+    async function open(query, ...expressions) {
+      const frame = document.createElement("iframe");
+      frame.src = `input_reflection.sjs?${query}`;
+      await new Promise(resolve => {
+        frame.onload = resolve;
+        document.body.append(frame);
+      });
+      await settle(100);
+      const {fxRecords, fxDropped} = frame.contentWindow;
+      const marks = expressions.map(expression => frame.contentWindow.eval(`(() => {
+        const text = ${expression};
+        return Array.from(text.taint).filter(({flow}) => flow.some(({operation}) => operation == "server.reflection"))
+          .map(({begin, end}) => text.slice(begin, end)).join();
+      })()`));
+      const records = Array.from(fxRecords, ({key, where, canary}) => `${key} ${where} ${canary.slice(0, 40)}`);
+      const leftOut = fxDropped.reflection_values ?? 0;
+      frame.remove();
+      return {records, marks, leftOut};
+    }
+    const textOf = id => `document.getElementById("${id}").textContent`;
+    const HREF = `document.querySelector("a").getAttribute("href")`;
+    const LONG = "x-".repeat(300);
+    // Values of earlier pages are looked for as well, so each case has its own.
+    let last = 100;
+    const newValue = () => `fxinner${last++}`;
+
+    add_task(setInputPrefs);
+
+    add_task(async function test_a_value_out_of_the_address() {
+      for (const [before, after] of [["/p?q=", ""], ["/p?a=1&q=", "#end"], ["https://other.example/p?q=", ""], ["HTTP://other.example?q=", ""], ["//other.example/?q=", ""], ["/p?q=", `&pad=${LONG}`]]) {
+        const value = newValue();
+        const address = before + value + after;
+        const {records, marks, leftOut} = await open(`mode=address&next=${encodeURIComponent(address)}`, textOf("q"));
+        const what = address.slice(0, 50);
+        SimpleTest.isDeeply(records, [`next.q text ${value}`], `${what}, the record`);
+        is(marks[0], value, `${what}, the mark`);
+        is(leftOut, address.length > 512 ? 2 : 0, `${what}, the values that are too long`);
+      }
+    });
+
+    add_task(async function test_the_address_as_it_is() {
+      const address = `/p?q=${newValue()}&r=${newValue()}`;
+      const {records, marks} = await open(`mode=address&back=${encodeURIComponent(address)}`, HREF);
+      SimpleTest.isDeeply(records, [`back attribute ${address}`], "one record for the whole address");
+      is(marks[0], address, "one mark");
+
+      const value = newValue();
+      const long = `/p?q=${value}&pad=${LONG}`;
+      const {records: ofLong, marks: ofLongMarks} = await open(`mode=address&back=${encodeURIComponent(long)}`, HREF);
+      SimpleTest.isDeeply(ofLong, [`back.q attribute ${value}`], "a long address, its value");
+      is(ofLongMarks[0], value, "a long address, the mark");
+    });
+
+    add_task(async function test_what_has_no_mark() {
+      for (const [what, next, id] of [
+        ["short and common values", "/p?n=1&b=true&l=en&s=enabled&q=true", "words"],
+        ["a short value", "/p?q=true", "q"],
+        ["a number", "/p?q=20271228", "q"],
+        ["a word with a hyphen", "/p?q=self-managed", "q"],
+        ["an address in the address", `/p?to=${encodeURIComponent(`/r?q=${newValue()}`)}`, "deep"],
+        ["a text that is no address", `page?q=${newValue()}`, "q"],
+        ["another scheme", `app:/p?q=${newValue()}`, "q"],
+      ]) {
+        const {records, marks} = await open(`mode=address&next=${encodeURIComponent(next)}`, textOf(id));
+        SimpleTest.isDeeply(records, [], `${what}, no record`);
+        is(marks[0], "", `${what}, no mark`);
+      }
+    });
+
+    add_task(async function test_the_values_of_the_request_go_first() {
+      const many = Array.from({length: 140}, (_, i) => `m${i}=fxmany${String(i).padStart(3, "0")}`);
+      const {records, marks, leftOut} = await open(`mode=address&next=${encodeURIComponent(`/p?${many.join("&")}`)}&last=fxlastval3`, textOf("last"));
+      SimpleTest.isDeeply(records, ["last text fxlastval3"], "a parameter behind an address with many values");
+      is(marks[0], "fxlastval3", "its mark");
+      // The address itself is too long. It leaves room for 127 of its values.
+      is(leftOut, 14, "the values without room are counted");
+    });
+
+    add_task(async function test_a_script_that_gets_the_address_of_the_page() {
+      const {records, marks} = await open("mode=addresspage&q=fxpageval1", "fxUrl");
+      ok(records.includes("url.q response body fxpageval1"), "the value of the page");
+      ok(records.includes("url.other response body fxotherval2"), "another value of the address");
+      is(marks[0], "fxpageval1", "only the one that came in the link of the page has a mark");
+    });
+  </script>
+</head>
+<body></body>
+</html>

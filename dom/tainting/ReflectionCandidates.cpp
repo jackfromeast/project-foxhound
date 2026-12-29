@@ -119,11 +119,15 @@ Variety VarietyOf(const nsACString& aValue) {
   return variety;
 }
 
+bool HasHttpScheme(const nsACString& aValue) {
+  return StringBeginsWith(aValue, "http://"_ns,
+                          nsCaseInsensitiveCStringComparator) ||
+         StringBeginsWith(aValue, "https://"_ns,
+                          nsCaseInsensitiveCStringComparator);
+}
+
 bool IsOwnOrigin(const nsACString& aValue, nsIURI* aRequest) {
-  if (!aRequest || !(StringBeginsWith(aValue, "http://"_ns,
-                                      nsCaseInsensitiveCStringComparator) ||
-                     StringBeginsWith(aValue, "https://"_ns,
-                                      nsCaseInsensitiveCStringComparator))) {
+  if (!aRequest || !HasHttpScheme(aValue)) {
     return false;
   }
   nsCOMPtr<nsIURI> uri;
@@ -465,6 +469,82 @@ uint32_t AppendQueryCandidates(nsIURI* aURI, uint32_t aUrlIndex,
                                                   false, false, EmptyCString(),
                                                   EmptyCString()));
       added++;
+    }
+  }
+  return leftOut;
+}
+
+namespace {
+
+// The query of an http or https URL or of a path, without the fragment.
+bool QueryOfAddress(const nsACString& aValue, nsACString& aOut) {
+  if (!StringBeginsWith(aValue, "/"_ns) && !HasHttpScheme(aValue)) {
+    return false;
+  }
+  const int32_t fragment = aValue.FindChar('#');
+  const nsDependentCSubstring address(
+      aValue, 0, fragment < 0 ? aValue.Length() : uint32_t(fragment));
+  const int32_t question = address.FindChar('?');
+  if (question < 0) {
+    return false;
+  }
+  aOut.Assign(Substring(address, question + 1));
+  return true;
+}
+
+}  // namespace
+
+uint32_t AppendAddressCandidates(nsIURI* aURI, uint32_t aUrlIndex,
+                                 uint32_t aMax,
+                                 nsTArray<net::ReflectionCandidate>& aOut) {
+  nsAutoCString query;
+  if (!aURI || NS_FAILED(aURI->GetQuery(query)) || query.IsEmpty()) {
+    return 0;
+  }
+  nsTArray<std::pair<nsCString, nsCString>> pairs;
+  ParseReflectionQuery(query, pairs);
+  const uint32_t minLength = ReflectionMinLength();
+  const size_t before = aOut.Length();
+  uint32_t leftOut = 0;
+  const auto add = [&](const nsACString& aKey, const nsCString& aValue) {
+    // The rule of the path, since words such as self-managed are in many texts.
+    if (!IsReflectionPathValue(aValue, aURI, minLength)) {
+      leftOut += aValue.Length() > kReflectionMaxValueBytes;
+      return;
+    }
+    nsAutoCString key(aKey);
+    const bool keyCut =
+        NS_ConvertUTF8toUTF16(key).Length() > kReflectionKeyCut16;
+    CutUTF8(key, kReflectionKeyCutBytes);
+    for (size_t i = before; i < aOut.Length(); i++) {
+      if (aOut[i].key() == key && aOut[i].value() == aValue) {
+        return;
+      }
+    }
+    if (aOut.Length() - before == aMax) {
+      leftOut++;
+      return;
+    }
+    nsAutoCString subToken;
+    ReflectionSubToken(aValue, subToken);
+    aOut.AppendElement(net::ReflectionCandidate(
+        key, keyCut, aValue, subToken, aUrlIndex, false, false, EmptyCString(),
+        EmptyCString()));
+  };
+  pairs.TruncateLength(
+      std::min<size_t>(pairs.Length(), kReflectionMaxPairsPerUrl));
+  for (const auto& [name, value] : pairs) {
+    nsAutoCString inner;
+    if (name.IsEmpty() || !QueryOfAddress(value, inner)) {
+      continue;
+    }
+    nsTArray<std::pair<nsCString, nsCString>> fields;
+    ParseReflectionQuery(inner, fields);
+    const size_t examined =
+        std::min<size_t>(fields.Length(), kReflectionMaxPairsPerUrl);
+    leftOut += fields.Length() - examined;
+    for (size_t i = 0; i < examined; i++) {
+      add(name + "."_ns + fields[i].first, fields[i].second);
     }
   }
   return leftOut;

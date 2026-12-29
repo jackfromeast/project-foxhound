@@ -296,7 +296,7 @@ A call that the page is not allowed to make tells nothing.
 
 Every other way into a `<style>` has a sink: `innerHTML`, and the insertion of the element or of its text by `appendChild()`, `append()`, `range.insertNode()` and the like. These report marks of all sources. On the same pages this was so for 275 of the 278 marked texts. So a `<style>` outside of a document reports nothing until it is inserted, and no text is reported twice.
 
-An `@import` has no sink of its own. Its address stands in one of these texts. `selectorText`, `media.mediaText`, `appendMedium()`, the name of keyframes and the source of a `FontFace` have no sink.
+An `@import` has no sink of its own. Its address stands in one of these texts. `selectorText`, `media.mediaText`, `appendMedium()`, the name of keyframes and the source of a `FontFace` have no sink. Neither has `navigator.clipboard.writeText()`, since the text that it writes runs nothing and loads nothing.
 
 ## Editors and ranges
 

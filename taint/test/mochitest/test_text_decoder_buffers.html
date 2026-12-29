@@ -107,6 +107,127 @@ add_task(function test_encode_into() {
   }
 });
 
+// (module (memory (export "memory") 1)
+//   (func (export "copy") (param i32 i32 i32)
+//     local.get 0 local.get 1 local.get 2 memory.copy))
+const COPIES = Uint8Array.fromHex("0061736d01000000" + "01070160037f7f7f00" + "03020100" +
+  "0503010001" + "071102066d656d6f7279020004636f70790000" +
+  "0a0e010c00200020012002fc0a00000b");
+
+// A module writes into its memory unseen, so a text in it is found by its bytes.
+add_task(async function test_texts_in_the_memory_of_webassembly() {
+  const encoder = new TextEncoder();
+  let count = 0;
+  const textOf = (length, first) =>
+    input(`${first}${++count}`.padEnd(length, " a text of the address,").slice(0, length));
+  for (const [name, write] of Object.entries({
+    "encodeInto()": (text, bytes) => encoder.encodeInto(text, bytes).written,
+    "encode() and set()": (text, bytes) => {
+      const encoded = encoder.encode(text);
+      bytes.set(encoded);
+      return encoded.length;
+    },
+  })) {
+    for (const length of [4, 40, 4000]) {
+      for (const first of ["a", "\u6f22"]) {
+        const {memory, copy} = (await WebAssembly.instantiate(COPIES)).instance.exports;
+        const part = (begin, size) => new Uint8Array(memory.buffer, begin, size);
+        const label = `${name}, ${length} characters, "${first}"`;
+        const text = textOf(length, first);
+        const written = write(text, part(100, 20000));
+        copy(30000, 100, written);
+        is(decode(part(30000, written)), text, `${label}: the same text`);
+        is(rangesOf(decode(part(30000, written))), `[[0,${length}]]`, `${label}: a copy`);
+        memory.grow(1);
+        copy(70000, 100, written);
+        is(rangesOf(decode(part(70000, written))), `[[0,${length}]]`, `${label}: a larger memory`);
+        if (length > 4) {
+          is(rangesOf(decode(part(70000 + 5, written - 9))), `[[0,${decode(part(70000 + 5, written - 9)).length}]]`,
+             `${label}: a part of the copy`);
+          copy(80000, 70000, 10);
+          is(rangesOf(decode(part(80000, 10))), `[[0,${decode(part(80000, 10)).length}]]`,
+             `${label}: a copy of a part`);
+        }
+      }
+    }
+  }
+  const {memory, copy} = (await WebAssembly.instantiate(COPIES)).instance.exports;
+  const bytes = new Uint8Array(memory.buffer);
+  const {written} = encoder.encodeInto(`own ${input("words")} own`, bytes);
+  copy(100, 0, written);
+  is(rangesOf(decode(bytes.subarray(100, 100 + written))), "[[4,9]]", "only the input of a text");
+  encoder.encodeInto("a text of the page", bytes);
+  copy(200, 0, 18);
+  is(rangesOf(decode(bytes.subarray(200, 218))), "[]", "a text without an input");
+
+  // The code that Rust puts around a module writes numbers up to the first
+  // character that is not ASCII.
+  const glued = text => {
+    let i = 0;
+    for (; i < text.length && text.charCodeAt(i) < 128; i++) {
+      bytes[i] = text.charCodeAt(i);
+    }
+    return i === text.length ? i : i + encoder.encodeInto(text.slice(i), bytes.subarray(i)).written;
+  };
+  for (const [text, isFound] of [["\u6f22 at the start", true], ["at the end \u6f22", false],
+                                 ["only letters", false]]) {
+    const length = glued(input(text));
+    copy(300, 0, length);
+    (isFound ? is : todo_is)(rangesOf(decode(bytes.subarray(300, 300 + length))),
+                             `[[0,${text.length}]]`, `the way of Rust: "${text}"`);
+  }
+});
+
+// A long text of few words, so that its parts look alike.
+add_task(function test_parts_of_a_long_text() {
+  const words = ["the", "input", "of", "a", "page", "has", "\u6f22", "words"];
+  let seed = 7;
+  const next = () => (seed = seed * 48271 % 2147483647);
+  const text = Array.from({length: 30000}, () => words[next() % words.length]).join(" ");
+  const bytes = encode(input(text));
+  const own = Uint8Array.from(bytes, byte => byte);
+  let found = 0;
+  for (let i = 0; i < 300; i++) {
+    const begin = next() % (own.length - 100);
+    const part = decode(own.subarray(begin, begin + 4 + next() % 96));
+    found += rangesOf(part) === `[[0,${part.length}]]`;
+  }
+  is(found, 300, "each part of it is found");
+  is(rangesOf(decode(own)), `[[0,${text.length}]]`, "all of it is found");
+  for (const other of ["words of another page", "inputs", "the end"]) {
+    is(rangesOf(decode(Uint8Array.from(other, c => c.charCodeAt(0)))), "[]", `"${other}" is not in it`);
+  }
+});
+
+add_task(function test_a_text_that_comes_again() {
+  const encoder = new TextEncoder();
+  const buffer = new Uint8Array(100);
+  encode(input("the first one"));
+  for (let i = 0; i < 100; i++) {
+    encoder.encodeInto(input("the same again"), buffer);
+  }
+  is(rangesOf(decode(Uint8Array.from("the first one", c => c.charCodeAt(0)))), "[[0,13]]",
+     "does not push out another one");
+});
+
+add_task(function test_the_same_text_with_fewer_marks() {
+  const encoder = new TextEncoder();
+  const buffer = new Uint8Array(100);
+  const byHand = text => decode(Uint8Array.from(text, c => c.charCodeAt(0)));
+  for (const [name, write, first, second] of [
+    ["encode()", text => encoder.encode(text), "first half", "second half"],
+    ["encodeInto()", text => encoder.encodeInto(text, buffer), "early part", "later part"],
+  ]) {
+    write(input(`${first}, ${second}`));
+    // More often than there are places, so each of the two has to be kept once.
+    for (let i = 0; i < 100; i++) {
+      write(`${first}, ${input(second)}`);
+    }
+    is(rangesOf(byHand(first)), `[[0,${first.length}]]`, `${name}: what only the first one marks`);
+    is(rangesOf(byHand(second)), `[[0,${second.length}]]`, `${name}: what both of them mark`);
+  }
+});
+
 add_task(function test_page_code_writes() {
   const bytes = encode(input("one") + ", li, " + input("a longer input"));
   bytes[1] = 78;

@@ -14,6 +14,7 @@
 #include "js/experimental/TypedData.h"
 #include "mozilla/CycleCollectedJSContext.h"
 #include "mozilla/Encoding.h"
+#include "mozilla/MathAlgorithms.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/UniquePtr.h"
@@ -124,8 +125,30 @@ void TaintedBytesRing::RemoveAt(size_t aIndex) {
   mEntries.RemoveElementAt(aIndex);
 }
 
+static bool HaveSamePlaces(const StringTaint& aOne, const StringTaint& aOther) {
+  return std::equal(aOne.begin(), aOne.end(), aOther.begin(), aOther.end(),
+                    [](const TaintRange& aLeft, const TaintRange& aRight) {
+                      return aLeft.begin() == aRight.begin() &&
+                             aLeft.end() == aRight.end();
+                    });
+}
+
 void TaintedBytesRing::Remember(Span<const uint8_t> aBytes,
                                 const StringTaint& aTaint, bool aIsAnswer) {
+  SafeStringTaint taint = aTaint.safeSubTaint(0, aBytes.Length());
+  // A text that comes again and again must not push the others out. With taint
+  // at other places it is another one: each tells of what the other one lacks.
+  for (size_t i = mEntries.Length(); i-- > 0;) {
+    if (mEntries[i].mIsAnswer == aIsAnswer &&
+        Span<const uint8_t>(mEntries[i].mBytes) == aBytes &&
+        HaveSamePlaces(mEntries[i].mTaint, taint)) {
+      Entry entry = std::move(mEntries[i]);
+      mEntries.RemoveElementAt(i);
+      entry.mTaint = std::move(taint);
+      mEntries.AppendElement(std::move(entry));
+      return;
+    }
+  }
   const auto isAnswer = [](const Entry& aEntry) { return aEntry.mIsAnswer; };
   if (aIsAnswer && std::count_if(mEntries.begin(), mEntries.end(), isAnswer) >=
                        kTaintedAnswers) {
@@ -142,10 +165,37 @@ void TaintedBytesRing::Remember(Span<const uint8_t> aBytes,
                                    fallible)) {
     return;
   }
-  entry.mTaint = aTaint.safeSubTaint(0, aBytes.Length());
+  entry.mTaint = std::move(taint);
   entry.mIsAnswer = aIsAnswer;
   mTotal += aBytes.Length();
   mEntries.AppendElement(std::move(entry));
+}
+
+bool TaintedBytesRing::Entry::MayHold(Span<const uint8_t> aBytes) {
+  constexpr size_t kGroup = sizeof(uint32_t);
+  constexpr size_t kBits = 64;
+  MOZ_ASSERT(aBytes.Length() >= kGroup && mBytes.Length() >= kGroup);
+  // At least a bit for each group.
+  const auto placeOf = [&](const uint8_t* aGroup) {
+    uint32_t group;
+    memcpy(&group, aGroup, kGroup);
+    return (group * 0x9E3779B97F4A7C15u >> 32) & (mGroups.Length() * kBits - 1);
+  };
+  if (mGroups.IsEmpty()) {
+    mGroups.SetLength(RoundUpPow2(mBytes.Length() / kBits + 1));
+    std::fill(mGroups.begin(), mGroups.end(), 0);
+    for (size_t i = 0; i + kGroup <= mBytes.Length(); i++) {
+      const size_t place = placeOf(&mBytes[i]);
+      mGroups[place / kBits] |= uint64_t(1) << (place % kBits);
+    }
+  }
+  for (size_t i = 0; i + kGroup <= aBytes.Length(); i++) {
+    const size_t place = placeOf(&aBytes[i]);
+    if (!(mGroups[place / kBits] >> (place % kBits) & 1)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool TaintedBytesRing::HoldsAnyOf(size_t aLength) const {
@@ -164,8 +214,12 @@ SafeStringTaint TaintedBytesRing::TaintOfWhole(
   return SafeStringTaint();
 }
 
-SafeStringTaint TaintedBytesRing::TaintOf(Span<const uint8_t> aBytes) const {
+SafeStringTaint TaintedBytesRing::TaintOf(Span<const uint8_t> aBytes) {
   for (size_t i = mEntries.Length(); i-- > 0;) {
+    if (aBytes.Length() > mEntries[i].mBytes.Length() ||
+        !mEntries[i].MayHold(aBytes)) {
+      continue;
+    }
     const Span<const uint8_t> kept(mEntries[i].mBytes);
     const SafeStringTaint& taint = mEntries[i].mTaint;
     size_t searched = 0;
@@ -339,7 +393,7 @@ SafeStringTaint TaintOfPageBytes(JSObject* aObject, Span<const uint8_t> aBytes,
                                  const JS::AutoRequireNoGC& aNoGC) {
   bool changed;
   SafeStringTaint own = JS::GetTaintOfBytes(aObject, &changed, aNoGC);
-  const TaintedBytesRing* ring = CurrentRing();
+  TaintedBytesRing* ring = CurrentRing();
   if ((!own.hasTaint() || changed) && ring && aBytes.Length() >= 4 &&
       ring->HoldsAnyOf(aBytes.Length()) && !JS::AreBytesKnown(aObject, aNoGC)) {
     SafeStringTaint found = ring->TaintOf(aBytes);

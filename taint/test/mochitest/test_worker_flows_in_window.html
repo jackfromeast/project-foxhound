@@ -85,6 +85,7 @@
       add_task(async function test_a_worker_that_ends() {
         const reports = hear(window);
         const worker = new Worker(addressOf(`${WRITER} write(String.tainted("fxlast")); close();`));
+        await SimpleTest.promiseWaitForCondition(() => reports.length, "a report of the worker", 50, 1200);
         await settle();
         is(reports.map(({detail}) => detail.str).join(), "/*fxlast*/", "the window hears of a worker that has ended");
         worker.terminate();

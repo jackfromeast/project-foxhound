@@ -51,7 +51,7 @@ class TaintedBytesRing {
                 bool aIsAnswer);
   // The taint of |aBytes| as they stand in bytes that are remembered. None when
   // they do not lie within any.
-  SafeStringTaint TaintOf(Span<const uint8_t> aBytes) const;
+  SafeStringTaint TaintOf(Span<const uint8_t> aBytes);
   // The same when they are all of what is remembered.
   SafeStringTaint TaintOfWhole(Span<const uint8_t> aBytes) const;
   bool HoldsAnyOf(size_t aLength) const;
@@ -62,6 +62,12 @@ class TaintedBytesRing {
     // Its ranges count bytes.
     SafeStringTaint mTaint;
     bool mIsAnswer = false;
+    // Which groups of four bytes are in it, a bit for the hash of each. Made
+    // when somebody looks for bytes, and empty until then.
+    nsTArray<uint64_t> mGroups;
+
+    // Says at once of nearly all bytes that are not in it that they are not.
+    bool MayHold(Span<const uint8_t> aBytes);
   };
   void RemoveAt(size_t aIndex);
 

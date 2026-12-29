@@ -20,6 +20,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <vector>
 
 #include "jstypes.h"
 
@@ -27,6 +28,7 @@
 #include "js/TypeDecls.h"
 
 class StringTaint;
+class TaintLocation;
 
 namespace JS {
 
@@ -64,6 +66,22 @@ struct InputReadSite {
 // Finds the reading frame. Returns false when there is no frame with a script
 // that is not self-hosted. Never GCs.
 extern JS_PUBLIC_API bool GetInputReadSite(JSContext* cx, InputReadSite* site);
+
+// A hash of the innermost |frames| frames of page code, which costs a small
+// part of what GetInputReadCallers does. One that is known tells that the
+// places are known too. A new one tells nothing, since a function that is
+// compiled anew gives new ones. As it is a hash, two stacks can share one.
+// Never GCs.
+extern JS_PUBLIC_API uint32_t HashOfPageStack(JSContext* cx, size_t frames);
+
+// Appends to |callers| the places of up to |max| frames below the frame of
+// GetInputReadSite, the nearest first. With |withOutermost| the last one is
+// that of the outermost frame, whatever stands between. Left out are
+// self-hosted frames, those of the debugger, and those whose principals the
+// reading frame does not subsume. Runs no code of the page.
+extern JS_PUBLIC_API void GetInputReadCallers(
+    JSContext* cx, size_t max, bool withOutermost,
+    std::vector<TaintLocation>* callers);
 
 // Tells the texts that one place reads apart. Page code can read a long text
 // again for each of its characters, so of a text past the limit only the two
@@ -150,6 +168,10 @@ struct InputRecord {
   const char* error = nullptr;
   // Of a lookup record.
   const InputTable* table = nullptr;
+  // Where the page read the origin of a message, when the record is of one. It
+  // belongs to the taint of the text that is compared or looked up, which
+  // whoever reports the record keeps rooted.
+  const TaintLocation* originSite = nullptr;
   // What GetInputReadSite gives, when the engine has read it already.
   const InputReadSite* site = nullptr;
 };

@@ -12,6 +12,30 @@
       // present when the promise resolves. The values they return are a taint
       // source, cookieStore.get, behind the pref tainting.source.cookieStore.
 
+      // The answer comes later, when the callers are gone from the stack.
+      add_task(async function test_callers() {
+        await setInputPrefs();
+        let state = await openInputFrame("?fxdecoy=1");
+        runInFrame(state, `
+          const getCookie = name => cookieStore.get(name);
+          function first() { return getCookie("fxname"); }
+          function second() { return getCookie("fxname"); }
+          window.fxDone = new Promise(resolve => {
+            setTimeout(() => resolve(Promise.all([first(), second()])));
+          });
+        `);
+        await state.win.fxDone;
+        await settle();
+        let names = callers => callers.map(place => place.function).join();
+        let [record] = findRecords(state, {source: "cookieStore", key: "fxname"});
+        is(names(record.callers), "first,window.fxDone</<", "the callers are those of the call");
+        let others = state.events.flatMap(d => d.other_callers ?? []);
+        is(others.map(([seq, callers]) => `${seq === record.seq} ${names(callers)}`).join(),
+           "true second,window.fxDone</<", "and of the second call at the place");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
       add_task(async function test_get_and_get_all() {
         await setInputPrefs();
         let state = await openInputFrame("?fxdecoy=1");

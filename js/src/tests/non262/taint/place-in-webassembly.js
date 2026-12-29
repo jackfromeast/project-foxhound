@@ -43,6 +43,22 @@ const CALLS = [
   ["toUpperCase", native(String.prototype.toUpperCase), ["a value with a long rest of it"], "A VALUE WITH A LONG REST OF IT"],
 ];
 
+// A read tells such a function among its callers.
+function checkCallers() {
+  const read = () => { new FakeDOMObject().doFoo("x"); };
+  setInputRecording(true, 1);
+  for (const [name, bytes] of NAMES) {
+    wasmCaller(read, bytes, 0)();
+    const callers = drainInputRecords().map(record => record.callers[0]);
+    assertEq(callers.length, 1, name);
+    // The shell keeps one byte of each unit.
+    if (/^[\0-\xff]*$/.test(name)) {
+      assertEq(callers[0].slice(0, callers[0].indexOf("@")), name);
+    }
+  }
+  setInputRecording(false);
+}
+
 function runAll() {
   for (const [name, bytes] of NAMES) {
     for (const [operation, target, texts, expected] of CALLS) {
@@ -65,6 +81,7 @@ function runAll() {
 
 if (typeof WebAssembly === "object") {
   runAll();
+  checkCallers();
 }
 
 if (typeof reportCompare === "function")

@@ -311,6 +311,21 @@ void SetValue(JS::InputRecord& record, JSString* text,
   record.valueHash = excerpt.hash;
 }
 
+// Where the page read the origin of a message that |text| is made of, or null.
+const TaintLocation* OriginSiteOf(JSString* text) {
+  for (const TaintRange& range : text->taint()) {
+    if (range.flow().head()->compareOnlySourceMask() == 0u) {
+      continue;
+    }
+    for (const TaintNode& node : range.flow()) {
+      if (CompareOnlySourceBit(node.operation().name()) != 0u) {
+        return &node.operation().location();
+      }
+    }
+  }
+  return nullptr;
+}
+
 void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
             JSString* needle, bool present, OpInfo info,
             const char* flags = nullptr, const char* needleType = nullptr,
@@ -341,6 +356,11 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.present = present;
   record.taintSourceMask = haystackMask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = haystackMask & kCompareOnlySourceMask;
+  if (record.compareOnlySourceMask != 0u) {
+    record.originSite = OriginSiteOf(haystack);
+  } else if ((record.otherSourceMask & kCompareOnlySourceMask) != 0u) {
+    record.originSite = OriginSiteOf(needle);
+  }
   SetValue(record, haystack, excerpt);
   record.site = site;
   JS::ReportInputRecord(cx, record);
@@ -977,6 +997,9 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
   record.present = present;
   record.taintSourceMask = mask & kValidAttackerSourceMask;
   record.compareOnlySourceMask = mask & kCompareOnlySourceMask;
+  if (record.compareOnlySourceMask != 0u) {
+    record.originSite = OriginSiteOf(text);
+  }
   SetValue(record, text, excerpt);
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;

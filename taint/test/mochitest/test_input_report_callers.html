@@ -1,0 +1,476 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a read of a name tells who called the function that reads</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("workers and timers of the page need time");
+
+      const QUERY = "?fxdecoy=1&other=2";
+      // The one function through which the code of a page reads.
+      const READER = `
+        const params = new URLSearchParams(location.search);
+        function getParam(name) { return params.get(name); }
+      `;
+
+      async function withFrame(run, prefs = []) {
+        await setInputPrefs(prefs);
+        let state = await openInputFrame(QUERY);
+        try {
+          await run(state);
+        } finally {
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      }
+
+      // Runs code of the frame in a task of its own, so that nothing of this page is
+      // below it.
+      async function runAlone(state, code) {
+        await new Promise(resolve => {
+          state.win.done = resolve;
+          runInFrame(state, `setTimeout(() => { ${code}\n; done(); });`);
+        });
+        await settle();
+      }
+
+      const reads = (state, key) => findRecords(state, {kind: "read", source: "URLSearchParams", key});
+      const names = callers => callers.map(place => place.function).join();
+      // All lists of callers that the page is told of a name: of its records, and of
+      // the reads that made none.
+      function listsOf(state, key) {
+        let records = reads(state, key);
+        let seqs = new Set(records.map(r => r.seq));
+        return [...records.map(r => r.callers),
+                ...state.events.flatMap(d => d.other_callers ?? [])
+                  .filter(([seq]) => seqs.has(seq)).map(([, callers]) => callers)];
+      }
+      const droppedOf = state => state.events.at(-1).dropped.callers ?? 0;
+
+      add_task(async function test_a_record_tells_its_callers() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            function theme() { return getParam("fxdecoy"); }
+            function start() { theme(); }
+            start();`);
+          let [record] = reads(state, "fxdecoy");
+          is(record.site.function, "getParam", "the read is in the one function");
+          is(names(record.callers), "theme,start,", "and these called it, the nearest first");
+          let [theme] = record.callers;
+          is(Object.keys(theme).join(), Object.keys(record.site).join(), "a caller has the form of a site");
+          is(theme.filename, record.site.filename, "in the same document");
+          is(theme.scripthash.length, 32, "with the hash of its script");
+          isnot(theme.scripthash, record.site.scripthash, "which is another one");
+          is(theme.scriptline, 1, "and its line");
+          ok(theme.line === 2 && theme.pos > 1, `at ${theme.line}:${theme.pos}`);
+          is(Object.getPrototypeOf(theme), null, "nothing of the page shows through");
+          ok(state.events.every(d => !("other_callers" in d)), "there are no others");
+        });
+      });
+
+      // Many names at one place keep the callers of each, in every tier.
+      add_task(async function test_sixty_names_of_sixty_callers() {
+        for (let rounds of [1, 3000]) {
+          await withFrame(async state => {
+            runInFrame(state, READER);
+            await runAlone(state, `
+              const askers = Array.from({length: 60}, (_, i) =>
+                new Function("getParam", "return function ask" + i + "() { return getParam('name" + i + "'); }")(getParam));
+              for (let round = 0; round < ${rounds}; round++) {
+                for (const ask of askers) {
+                  ask();
+                }
+              }`);
+            let wrong = Array.from({length: 60}, (_, i) => i)
+              .filter(i => listsOf(state, `name${i}`).map(list => list[0].function).join() !== `ask${i}`);
+            is(wrong.join(), "", `${rounds} rounds: each name has its own caller, and no other`);
+            is(droppedOf(state), 0, "none is left out");
+          });
+        }
+      });
+
+      // A caller that comes late, when the place is long known and its code is
+      // optimised, is told once.
+      add_task(async function test_a_later_caller() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            function early() { return getParam("fxdecoy"); }
+            for (let i = 0; i < 20000; i++) early();`);
+          is(listsOf(state, "fxdecoy").map(names).join("; "), "early,", "one list for many reads");
+          await runAlone(state, `
+            function late() { return getParam("fxdecoy"); }
+            late(); late();
+            for (let i = 0; i < 2; i++) late();`);
+          is(listsOf(state, "fxdecoy").map(names).join("; "), "early,; late,; late,; late,",
+             "a list for each place of a call, each once");
+          is(reads(state, "fxdecoy").length, 1, "and no record more");
+          let count = state.events.flatMap(d => d.counts)
+            .filter(([seq]) => seq === reads(state, "fxdecoy")[0].seq).at(-1)[1];
+          is(count, 20004, "all reads are counted");
+        });
+      });
+
+      // A record of a later value tells its own callers, and they are not told twice.
+      add_task(async function test_values() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const params = new URLSearchParams(location.search);
+            function getParam(name) { return params.get(name); }
+            function one() { return getParam("fxdecoy"); }
+            function two() { return getParam("fxdecoy"); }`);
+          await runAlone(state, `
+            one();
+            params.set("fxdecoy", location.search);
+            for (let i = 0; i < 3; i++) two();`);
+          let records = reads(state, "fxdecoy").filter(r => r.operation === "get");
+          is(records.map(r => names(r.callers)).join("; "), "one,; two,", "each value has its callers");
+          ok(state.events.every(d => !("other_callers" in d)), "and none stands in the event");
+        });
+      });
+
+      // The values of one caller take the room of one list.
+      add_task(async function test_many_values() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            function one() { return getParam("fxdecoy"); }
+            for (let i = 0; i < 5; i++) { params.set("fxdecoy", location.search + i); one(); }
+            ${Array.from({length: 7}, (_, i) => `(function caller${i}() { getParam("fxdecoy"); })();`).join("\n")}`);
+          let records = reads(state, "fxdecoy").filter(r => r.operation === "get");
+          is(records.map(r => names(r.callers)).join("; "), "one,; one,; one,; one,; one,", "a record for each value");
+          let others = state.events.flatMap(d => d.other_callers ?? []).map(([, callers]) => callers[0].function);
+          is(others.join(), Array.from({length: 7}, (_, i) => `caller${i}`).join(), "and each other caller");
+          is(droppedOf(state), 0, "none is left out");
+        });
+      });
+
+      // Code that is made anew each time stands at the same places.
+      add_task(async function test_code_made_anew() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            for (let i = 0; i < 20; i++) eval("(function made() { getParam('fxdecoy'); })()");
+            const button = document.createElement("button");
+            for (let i = 0; i < 20; i++) { button.setAttribute("onclick", "getParam('other')"); button.click(); }
+            (function last() { getParam("fxdecoy"); getParam("other"); })();`);
+          is(listsOf(state, "fxdecoy").map(list => list[0].function).join(), "made,last", "eval");
+          is(listsOf(state, "other").map(list => list[0].function).join(), "onclick,last", "an attribute");
+          is(droppedOf(state), 0, "none is left out");
+        });
+      });
+
+      add_task(async function test_limits() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          const calls = n => Array.from({length: n}, (_, i) =>
+            `(function caller${i}() { getParam("fxdecoy"); })();`).join("\n");
+          await runAlone(state, calls(8));
+          is(listsOf(state, "fxdecoy").length, 8, "8 lists for a name at a place");
+          is(droppedOf(state), 0, "none is left out");
+          await runAlone(state, calls(12));
+          is(listsOf(state, "fxdecoy").length, 8, "and no more");
+          is(droppedOf(state), 1, "the name counts once");
+          await runAlone(state, `(function other() { getParam("other"); })();`);
+          is(listsOf(state, "other").map(names).join(), "other,", "another name at the place has its own");
+
+          await runAlone(state, `
+            function deep(n) { return n ? deep(n - 1) : getParam("depth"); }
+            deep(6); deep(7); deep(20);`);
+          is(listsOf(state, "depth").map(list => list.length).join(), "8,8",
+             "a list has 8 places, and what differs behind them is no other list");
+        });
+      });
+
+      add_task(async function test_what_is_no_caller() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `getParam("fxdecoy");`);
+          is(names(reads(state, "fxdecoy")[0].callers), "", "code of a timer has no caller but itself");
+          await runAlone(state, `setTimeout(getParam, 0, "timer"); new Promise(r => setTimeout(r)).then(() => {});`);
+          await settle(20);
+          is(JSON.stringify(reads(state, "timer")[0].callers), "[]", "a read without one has an empty list");
+          await runAlone(state, `
+            async function later() { await null; getParam("async"); }
+            (function start() { later(); })();`);
+          is(names(reads(state, "async")[0].callers), "later", "it ends where a promise was awaited");
+          await runAlone(state, `["map"].map(function each(name) { getParam(name); });`);
+          is(names(reads(state, "map")[0].callers), "each,", "code of the engine is left out");
+          await SpecialPowers.spawn(state.frame, [], () => {
+            content.wrappedJSObject.getParam("chrome");
+          });
+          await settle();
+          is(reads(state, "chrome")[0].callers.length, 0, "and so is code of the browser");
+        });
+      });
+
+      // Nothing of the page runs, and nothing of it is kept.
+      add_task(async function test_the_page_sees_nothing() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            window.seen = 0;
+            Error.prepareStackTrace = () => { seen++; };
+            Object.defineProperty(Object.prototype, "callers", {set() { seen++; }, get() { seen++; }, configurable: true});
+            function asker() { return getParam("fxdecoy"); }
+            Object.defineProperty(asker, "name", {get() { seen++; return "seen"; }});
+            asker();
+            window.kept = new WeakRef((() => { const f = new Function("g", "g('fxdecoy')"); f(getParam); return f; })());`);
+          is(state.win.seen, 0, "no code of the page ran");
+          is(names(listsOf(state, "fxdecoy")[0]), "asker,", "the name is that of the code");
+          for (let i = 0; i < 5 && state.win.kept.deref(); i++) {
+            await settle();
+            await new Promise(resolve => SpecialPowers.exactGC(resolve));
+          }
+          is(state.win.kept.deref(), undefined, "a function that called is not kept");
+        });
+      });
+
+      add_task(async function test_other_records() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            function whole() { return location.search; }
+            function list() { return [...params.keys()]; }
+            function table() { return new Map([["1", 1]]).get(getParam("fxdecoy")); }
+            function compare() { return getParam("fxdecoy") === "no"; }
+            (function start() { whole(); list(); table(); compare(); })();`);
+          is(names(findRecords(state, {kind: "enumerate"})[0].callers), "start,", "a list of names tells them");
+          is(names(findRecords(state, {kind: "lookup"})[0].callers), "start,", "and a lookup");
+          for (let filter of [{source: "location.search"}, {kind: "compare", key: "no"}]) {
+            let [record] = findRecords(state, filter);
+            ok(record && !("callers" in record), `${record?.kind} of ${record?.source} does not`);
+          }
+        });
+      });
+
+      // A page can look for a name in the whole of its address.
+      add_task(async function test_a_search_for_a_name() {
+        const SEARCHES = {
+          "a pattern": `new RegExp("[?&]" + name + "=([^&]*)").exec(location.search)`,
+          "a pattern of a library": `location.search.match("(^|[?&])" + name + "(=([^&#]*)|&|#|$)")`,
+          "indexOf": `location.search.indexOf(name + "=")`,
+          "includes": `location.search.includes(name + "=")`,
+          "split": `location.search.split(name + "=")`,
+          "the parts": `location.search.slice(1).split("&").find(part => part.startsWith(name + "="))`,
+        };
+        for (let [what, search] of Object.entries(SEARCHES)) {
+          await withFrame(async state => {
+            runInFrame(state, `function getParam(name) { return ${search}; }`);
+            await runAlone(state, `
+              const askers = Array.from({length: 30}, (_, i) =>
+                new Function("getParam", "return function ask" + i + "() { return getParam('name" + i + "'); }")(getParam));
+              function theme() { return getParam("fxdecoy"); }
+              function late() { return getParam("fxdecoy"); }
+              for (let i = 0; i < 300; i++) {
+                for (const ask of askers) ask();
+                theme();
+              }
+              late();`);
+            let searches = findRecords(state, {kind: "compare"}).filter(r => r.key.includes("="));
+            let others = state.events.flatMap(d => d.other_callers ?? []);
+            // The function of a find() stands between.
+            const first = callers => names(callers.filter(place => !/getParam/.test(place.function)).slice(0, 1));
+            const askersOf = name => searches.filter(r => new RegExp(name + "\\b").test(r.key)).flatMap(r =>
+              [first(r.callers), ...others.filter(([seq]) => seq === r.seq).map(([, callers]) => first(callers))]);
+            is([...new Set(askersOf("fxdecoy"))].sort().join(), "late,theme", `${what}: both callers of one name`);
+            let wrong = Array.from({length: 30}, (_, i) => i)
+              .filter(i => [...new Set(askersOf(`name${i}`))].join() !== `ask${i}`);
+            is(wrong.join(), "", `${what}: and the one of each other name`);
+          });
+        }
+        await withFrame(async state => {
+          await runAlone(state, `
+            function start() {
+              location.search.split("=");
+              location.search.includes("fxdecoy");
+              location.search.slice(1).split("&").map(part => part.split("=")).find(([name]) => name === "fxdecoy");
+            }
+            start();`);
+          is(findRecords(state, {kind: "compare"}).filter(r => "callers" in r).map(r => r.key).join(), "",
+             "a = alone and a name without it tell none");
+          ok(findRecords(state, {kind: "compare"}).length > 2, "though they have records");
+        });
+      });
+
+      // Whether a listener checks who sent a message is decided in a helper on many
+      // pages. The record tells the listener that asked.
+      const CHECKS = {
+        "a comparison": `allowed === origin`,
+        "a list": `[allowed, "https://no.example"].includes(origin)`,
+        "a pattern": `new RegExp("^" + allowed + "$").test(origin)`,
+        "the end": `origin.endsWith(allowed)`,
+        "a host": `new URL(origin).host === allowed`,
+        "a Set": `new Set([allowed, "https://no.example"]).has(origin)`,
+        "a Map": `new Map([[allowed, 1], ["https://no.example", 2]]).get(origin)`,
+        "an object": `({[allowed]: 1, "https://no.example": 2})[origin]`,
+        "an input": `origin === new URLSearchParams(location.search).get("fxdecoy")`,
+      };
+      const checksOf = state => recordsOf(state).filter(r => r.origin_site);
+      // The lists of callers of checks, with the place that read the origin.
+      const askedBy = state => {
+        let checks = checksOf(state);
+        let seqs = new Set(checks.map(r => r.seq));
+        return [...checks.map(r => [r.callers, r.origin_site]),
+                ...state.events.flatMap(d => d.other_callers ?? [])
+                  .filter(([seq]) => seqs.has(seq)).map(([, ...list]) => list)];
+      };
+
+      async function send(state, times = 1) {
+        for (let i = 0; i < times; i++) {
+          state.win.postMessage({n: i}, "*");
+        }
+        await settle(20);
+        await settle();
+      }
+
+      add_task(async function test_a_check_of_the_origin() {
+        for (let [what, check] of Object.entries(CHECKS)) {
+          await withFrame(async state => {
+            runInFrame(state, `function doOriginsMatch(allowed, origin) { return ${check}; }`);
+            await runAlone(state, `
+              addEventListener("message", function first(e) { doOriginsMatch("https://a.example", e.origin); });
+              addEventListener("message", function second(e) { if (e.data) doOriginsMatch("https://a.example", e.origin); });
+              addEventListener("message", function third() {});`);
+            await send(state, 3);
+            let asked = askedBy(state);
+            const each = list => [...new Set(list)].join();
+            is(each(asked.map(([callers]) => callers.at(-1).function)), "first,second",
+               `${what}: the listeners that asked`);
+            is(each(asked.map(([, origin]) => origin.function)), "first,second",
+               `${what}: and read the origin`);
+            ok(asked.every(([callers, origin]) => callers.at(-1).filename === origin.filename &&
+              origin.line > 0 && Object.keys(origin).join() === Object.keys(callers[0]).join()),
+               `${what}: both in the form of a site`);
+          });
+        }
+      });
+
+      // A helper that compares other inputs too tells of a check only who checked.
+      add_task(async function test_a_helper_for_more_than_origins() {
+        const OTHERS = `for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+          params.set("q", "value" + n + location.search);
+          new Function("same", "return function other" + n + "(q) { same(q, 'https://a.example'); }")(same)(params.get("q"));
+        }`;
+        const LISTENERS = `
+          addEventListener("message", function first(e) { same(e.origin, "https://a.example"); });
+          addEventListener("message", function second(e) { same(e.origin, "https://a.example"); });`;
+        for (let isOtherFirst of [true, false]) {
+          await withFrame(async state => {
+            runInFrame(state, `function same(a, b) { return a === b; }
+              const params = new URLSearchParams(location.search);`);
+            await runAlone(state, isOtherFirst ? OTHERS : LISTENERS);
+            await send(state);
+            await runAlone(state, isOtherFirst ? LISTENERS : OTHERS);
+            await send(state, 2);
+            let what = isOtherFirst ? "the others first" : "the listeners first";
+            is(checksOf(state).length, 1, `${what}: the check has its record`);
+            is(askedBy(state).map(([callers]) => callers.at(-1).function).join(), "first,second",
+               `${what}: and each listener`);
+            is(droppedOf(state), 0, `${what}: none is left out`);
+            let seqs = new Set(recordsOf(state).filter(r => r.callers).map(r => r.seq));
+            ok(state.events.flatMap(d => d.other_callers ?? []).every(([seq]) => seqs.has(seq)),
+               `${what}: each list is of a record with callers`);
+          });
+        }
+      });
+
+      add_task(async function test_a_deep_check() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function check(origin) { return origin === "https://a.example"; }
+            function deep(n, origin) { return n ? deep(n - 1, origin) : check(origin); }`);
+          await runAlone(state, `
+            addEventListener("message", function one(e) { deep(20, e.origin); });
+            addEventListener("message", function two(e) { deep(30, e.origin); });
+            addEventListener("message", function near(e) { deep(5, e.origin); });`);
+          await send(state, 2);
+          is(askedBy(state).map(([callers]) => names(callers)).join("; "),
+             "deep,deep,deep,deep,deep,deep,deep,one; deep,deep,deep,deep,deep,deep,deep,two; " +
+             "deep,deep,deep,deep,deep,deep,near", "the seven nearest and the listener");
+        });
+      });
+
+      // Behind an await the listener is a caller when it goes on itself. When only a
+      // helper goes on, the place that read the origin still tells it.
+      add_task(async function test_a_check_behind_an_await() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            function check(origin) { return origin === "https://a.example"; }
+            async function checkLater(origin) { await null; return check(origin); }
+            async function checkMuchLater(origin) {
+              await new Promise(resolve => setTimeout(resolve, 5));
+              return check(origin);
+            }`);
+          await runAlone(state, `
+            addEventListener("message", async function itself(e) { await null; check(e.origin); });
+            addEventListener("message", function left(e) { checkLater(e.origin); });
+            addEventListener("message", async function waits(e) { if (await checkMuchLater(e.origin)) alert(1); });`);
+          await send(state);
+          await settle(50);
+          let asked = askedBy(state).map(([callers, origin]) => `${names(callers)} for ${origin.function}`);
+          is(asked.sort().join("; "), "checkLater for left; checkMuchLater for waits; itself for itself",
+             "who asked for each check");
+        });
+      });
+
+      add_task(async function test_a_check_of_the_source() {
+        await withFrame(async state => {
+          runInFrame(state, `function isFrom(e, win) { return e.source === win; }`);
+          await runAlone(state, `
+            addEventListener("message", function first(e) { isFrom(e, parent); });
+            addEventListener("message", function second(e) { isFrom(e, parent); });
+            addEventListener("message", function third({source}) {
+              // Without a read between them no other listener can compare.
+              for (let i = 0; i < 100; i++) isFrom({source}, parent);
+            });`);
+          await send(state, 40);
+          let checks = state.events.flatMap(d => d.sender_checks ?? []);
+          is(checks.length, 1, "one record at the place");
+          let lists = [checks[0].callers, ...state.events.flatMap(d => d.other_callers ?? [])
+            .filter(([seq]) => seq === checks[0].seq).map(([, callers]) => callers)];
+          is(lists.map(names).join("; "), "first; second; third", "with each listener");
+          ok(!("origin_site" in checks[0]), "a window has no such place");
+        });
+        // One listener reads the source and hands it to handlers that come later.
+        await withFrame(async state => {
+          runInFrame(state, `function isFrom(source, win) { return source === win; }`);
+          await runAlone(state, `
+            window.handlers = [function one(source) { isFrom(source, parent); }];
+            addEventListener("message", function dispatch({source}) { for (const handler of handlers) handler(source); });`);
+          await send(state, 15);
+          await runAlone(state, `handlers.push(function two(source) { isFrom(source, parent); });`);
+          await send(state, 3);
+          let checks = state.events.flatMap(d => d.sender_checks ?? []);
+          let lists = [checks[0].callers, ...state.events.flatMap(d => d.other_callers ?? []).map(([, callers]) => callers)];
+          is(lists.map(names).join("; "), "one,dispatch; two,dispatch", "each handler is told");
+        });
+      });
+
+      add_task(async function test_a_worker() {
+        await withFrame(async state => {
+          await runAlone(state, `
+            const code = \`
+              const params = new URLSearchParams(location.search + location.href);
+              function getParam(name) { return params.get(name); }
+              function one() { getParam("fxname"); }
+              function two() { getParam("fxname"); }
+              one(); two(); postMessage("done");\`;
+            window.worker = new Worker(URL.createObjectURL(new Blob([code])));
+            window.answered = new Promise(resolve => { worker.onmessage = resolve; });`);
+          await state.win.answered;
+          await settle(50);
+          let records = recordsOf(state).filter(r => r.key === "fxname");
+          is(records.map(r => names(r.callers)).join(), "one,", "a record of a worker has its callers");
+          is(droppedOf(state), 1, "others stay there and are counted");
+          state.win.worker.terminate();
+        });
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

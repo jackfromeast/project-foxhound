@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <type_traits>
+#include <vector>
 
 #include "Taint.h"
 #include "TaintReport.h"
@@ -83,6 +84,15 @@ constexpr uint32_t kValuesAtOnce = 5;
 // (OwnBudget), and take nothing from those of the others.
 constexpr uint32_t kOwnRecords = 4096;
 constexpr size_t kOwnBytes = 1024 * 1024;
+// The places that a record tells below its own, how many different lists of
+// them a name at a place has, and how many stacks that led to one of these are
+// known.
+constexpr uint32_t kCallers = 8;
+constexpr uint32_t kCallerLists = 8;
+constexpr size_t kKnownStacks = 16;
+// How many checks of a sender are looked at after each read of a source. A page
+// can read it once and hand it to several handlers.
+constexpr uint32_t kChecksPerSourceRead = 8;
 constexpr uint32_t kKeylessSitesPerSource = 256;
 // The senders of messages that a document remembers.
 constexpr size_t kMaxSenders = 64;
@@ -158,6 +168,7 @@ struct Dropped {
   uint32_t mComparedInputsBudget = 0;
   uint32_t mSenders = 0;
   uint32_t mStoredInputs = 0;
+  uint32_t mCallers = 0;
   uint32_t mOom = 0;
   uint32_t mNoWindow = 0;
 
@@ -179,6 +190,7 @@ struct Dropped {
     mComparedInputsBudget += aOther.mComparedInputsBudget;
     mSenders += aOther.mSenders;
     mStoredInputs += aOther.mStoredInputs;
+    mCallers += aOther.mCallers;
     mOom += aOther.mOom;
     mNoWindow += aOther.mNoWindow;
   }
@@ -249,6 +261,114 @@ void HexDigest(const TaintMd5& aDigest, nsCString& aOut) {
   }
 }
 
+// A place in the code of a page.
+struct CodePlace {
+  nsString mFilename;
+  uint32_t mLine = 0;
+  uint32_t mPos = 0;
+  uint32_t mScriptLine = 0;
+  nsString mFunction;
+  nsCString mScriptHash;
+
+  CodePlace() = default;
+  explicit CodePlace(const TaintLocation& aLocation)
+      : mFilename(aLocation.filename().data(), aLocation.filename().size()),
+        mLine(aLocation.line()),
+        mPos(aLocation.pos()),
+        mScriptLine(aLocation.scriptStartLine()),
+        mFunction(aLocation.function().data(), aLocation.function().size()) {
+    CutTo(mFilename, kFilenameCut);
+    CutTo(mFunction, kFunctionCut);
+    HexDigest(aLocation.scriptHash(), mScriptHash);
+  }
+
+  // Of all that is told of it. Code that is made anew, as by eval, has the
+  // same.
+  HashNumber Hash() const {
+    return HashGeneric(HashString(mFilename), mLine, mPos, mScriptLine,
+                       HashString(mFunction), HashString(mScriptHash));
+  }
+
+  // Without those of the object itself.
+  size_t Bytes() const {
+    return 2 * (mFilename.Length() + mFunction.Length()) + mScriptHash.Length();
+  }
+};
+
+// Where the page read the origin that a record compares or looks up, or null.
+const TaintLocation* OriginSiteOf(const InputRead& aRead) {
+  const JS::InputRecord* record =
+      aRead.mCompare ? aRead.mCompare : aRead.mLookup;
+  return record ? record->originSite : nullptr;
+}
+
+HashNumber HashOfOriginSite(const InputRead& aRead) {
+  const TaintLocation* site = OriginSiteOf(aRead);
+  return site ? HashGeneric(site->line(), site->pos(), site->scriptStartLine(),
+                            HashBytes(site->scriptHash().data(),
+                                      site->scriptHash().size()))
+              : 0;
+}
+
+// The callers of a read, the nearest first, and what tells them apart from
+// others.
+struct CallersOfRead {
+  HashNumber mHash = 0;
+  nsTArray<CodePlace> mPlaces;
+  // Of a check of the origin of a message. It tells the listener when that is
+  // no caller any more, as behind an await.
+  Maybe<CodePlace> mOriginSite;
+
+  static CallersOfRead Find(JSContext* aCx, const InputRead& aRead,
+                            bool aWithOutermost) {
+    std::vector<TaintLocation> locations;
+    JS::GetInputReadCallers(aCx, kCallers, aWithOutermost, &locations);
+    CallersOfRead callers;
+    for (const TaintLocation& location : locations) {
+      callers.mPlaces.AppendElement(CodePlace(location));
+      callers.mHash =
+          AddToHash(callers.mHash, callers.mPlaces.LastElement().Hash());
+    }
+    if (const TaintLocation* site = OriginSiteOf(aRead)) {
+      callers.mOriginSite.emplace(*site);
+      callers.mHash = AddToHash(callers.mHash, callers.mOriginSite->Hash());
+    }
+    return callers;
+  }
+  CallersOfRead Clone() const { return {mHash, mPlaces.Clone(), mOriginSite}; }
+  size_t Bytes() const {
+    size_t bytes = mOriginSite ? sizeof(CodePlace) + mOriginSite->Bytes() : 0;
+    for (const CodePlace& place : mPlaces) {
+      bytes += sizeof(place) + place.Bytes();
+    }
+    return bytes;
+  }
+};
+
+// The callers that are told of one name at one place.
+struct KnownCallers {
+  bool mWithOutermost = false;
+  nsTArray<HashNumber> mLists;
+  // Of the last stacks that led to one of the lists. A stack among them needs
+  // no walk through its frames.
+  std::array<HashNumber, kKnownStacks> mStacks = {};
+  size_t mNextStack = 0;
+  // Whether there was another list than the ones that are told. Then no more
+  // stacks are looked at.
+  bool mIsFull = false;
+  // Of a check of a sender: the last read of a source when it was looked at,
+  // and how often since.
+  uint32_t mSourceRead = 0;
+  uint32_t mChecks = 0;
+
+  bool HasStack(HashNumber aStack) const {
+    return std::find(mStacks.begin(), mStacks.end(), aStack) != mStacks.end();
+  }
+  void AddStack(HashNumber aStack) {
+    mStacks[mNextStack++ % kKnownStacks] = aStack;
+  }
+};
+
 }  // namespace
 
 // One record, as an __inputreport event carries it.
@@ -288,13 +408,11 @@ struct InputReportRecord {
   bool mHasOtherExcerpt = false;
   nsString mOtherExcerpt;
   uint32_t mOtherExcerptBegin = 0;
-  nsString mFilename;
-  uint32_t mLine = 0;
-  uint32_t mPos = 0;
-  uint32_t mScriptLine = 0;
-  nsString mFunction;
-  nsCString mScriptHash;
+  CodePlace mSite;
   JS::InputReadTier mTier = JS::InputReadTier::Interpreter;
+  // They have a budget of their own, so that they never push a record out, and
+  // Bytes() leaves them out.
+  Maybe<CallersOfRead> mCallers;
   const char* mChannel = nullptr;
   nsString mOrigin;
   Maybe<bool> mTrusted;
@@ -311,18 +429,39 @@ struct InputReportRecord {
   // Whether it draws from an OwnBudget.
   bool mHasOwnBudget = false;
 
+  // Whether it is a check of the origin or the source of a message.
+  bool mIsOfMessage = false;
+
   // Whether it has another input in place of a key.
   bool IsOfTwoInputs() const { return !mHasKey && !mOtherSources.IsEmpty(); }
+  // Whether it is one of the few records whose callers cost little. Code that
+  // compares or reads a property makes very many.
+  bool TellsCallers() const {
+    return HasListsOfCallers() || mKind == InputReportKind::Enumerate ||
+           mKind == InputReportKind::Lookup;
+  }
+  // Whether further reads at its place tell their callers too: pages read their
+  // parameters through one function. A check of who sent a message is of the
+  // listener that asked for it. And some pages search their whole address for a
+  // name, as in search.indexOf(name + "=").
+  bool HasListsOfCallers() const {
+    return mIsOfMessage ||
+           (mHasKey && (mKind == InputReportKind::Read || IsSearchForPair()));
+  }
+  bool IsSearchForPair() const {
+    return mKind == InputReportKind::Compare && mKey.Length() > 1 &&
+           mKey.FindChar('=') != kNotFound &&
+           (!strcmp(mSource, "string") || !strcmp(mSource, "RegExp"));
+  }
 
   size_t Bytes() const {
-    size_t bytes = sizeof(*this) +
-                   2 * (mKey.Length() + mExcerpt.Length() + mFilename.Length() +
-                        mFunction.Length() + mOrigin.Length() +
-                        mInputUrl.Length() + mWorkerUrl.Length() +
-                        mCanary.Length() + mError.Length() + mTable.Length() +
-                        mOtherExcerpt.Length() + mFrameName.Length() +
-                        mFrameSrc.Length()) +
-                   mScriptHash.Length() + mFlags.Length();
+    size_t bytes =
+        sizeof(*this) - sizeof(mCallers) + mSite.Bytes() +
+        2 * (mKey.Length() + mExcerpt.Length() + mOrigin.Length() +
+             mInputUrl.Length() + mWorkerUrl.Length() + mCanary.Length() +
+             mError.Length() + mTable.Length() + mOtherExcerpt.Length() +
+             mFrameName.Length() + mFrameSrc.Length()) +
+        mFlags.Length();
     for (const nsString& name : mNames) {
       bytes += kEntryOverhead + 2 * name.Length();
     }
@@ -350,6 +489,8 @@ struct ReadPlace {
   bool mOthersGrew = false;
   // Whether the place is among the buffer's grown ones.
   bool mGrew = false;
+  // Of a read of a name.
+  UniquePtr<KnownCallers> mCallers;
   // For how many more values there is room, as of a time.
   uint32_t mRoom = kValuesAtOnce;
   TimeStamp mRoomTime = TimeStamp::Now();
@@ -472,6 +613,8 @@ struct GrownCounts {
   ReadCounts mOtherKeys;
   // By the first record of an entry that further inputs share, theirs.
   ReadCounts mOtherInputs;
+  // By the first record of a name at a place, callers that no record tells.
+  nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
 };
 
 class InputReportBuffer final {
@@ -488,19 +631,22 @@ class InputReportBuffer final {
   }
   double NextSeq() { return double(mNextSeq++); }
 
-  // aLocation is the site's location when it was taken earlier, else it is
-  // computed from aCx.
+  // aLocation is the site's location and aCallers its callers when they were
+  // taken earlier, else they are computed from aCx.
   void Add(JSContext* aCx, const InputRead& aRead,
            const JS::InputReadSite& aSite, const nsAString* aInputUrl,
-           const TaintLocation* aLocation = nullptr);
-  // Counts a lookup, a comparison or a read of a name whose place is among the last
-  // ones. Returns false, with nothing counted, for one that Add() has to take.
-  bool CountRecent(const JS::InputRecord& aRecord, const InputRead& aRead,
-                   const JS::InputReadSite& aSite);
+           const TaintLocation* aLocation = nullptr,
+           const CallersOfRead* aCallers = nullptr);
+  // Counts a lookup, a comparison or a read of a name whose place is among the
+  // last ones. Returns false, with nothing counted, for one that Add() has to
+  // take.
+  bool CountRecent(JSContext* aCx, const JS::InputRecord& aRecord,
+                   const InputRead& aRead, const JS::InputReadSite& aSite);
   bool CountAtFullPlace(const JS::InputRecord& aCompare,
                         const JS::InputReadSite& aSite);
   // Counts a comparison of windows that came with the same answer before.
-  bool CountRepeatedCheck(const RecentPlace& aCheck, const nsString& aFrameName,
+  bool CountRepeatedCheck(JSContext* aCx, const RecentPlace& aCheck,
+                          const nsString& aFrameName,
                           const nsString& aFrameSrc);
   void AddReflection(const ReflectionRecord& aReflection, uint32_t aCount);
   void AddReflectionDrops(const ReflectionDrops& aDrops);
@@ -542,9 +688,13 @@ class InputReportBuffer final {
   bool LeavesNeedleOut(const Needle& aNeedle);
   void LeaveOut(const InputEntry& aInput);
   void NoteNeedle(const Needle& aNeedle, uint64_t aSeq);
+  void NoteListener(JSContext* aCx, ReadPlace& aPlace);
   bool CountKnownValue(ReadPlace& aPlace, HashNumber aValue, uint32_t aReads);
   void CountOtherValue(ReadPlace& aPlace, uint32_t aReads);
   void NoteGrown(ReadPlace& aPlace);
+  void NoteCallers(JSContext* aCx, const InputRead& aRead,
+                   const CallersOfRead* aCallers, ReadPlace& aPlace);
+  Maybe<CallersOfRead> AdmitCallers(CallersOfRead&& aCallers);
   OwnBudget* BudgetFor(const InputReportRecord& aRecord, bool aIsLaterValue,
                        const Needle& aNeedle);
   GrownCounts TakeGrownCounts();
@@ -572,6 +722,7 @@ class InputReportBuffer final {
   nsTArray<InputReportRecord> mPending;
   nsClassHashtable<nsCStringHashKey, ReadPlace> mPlaces;
   nsTArray<ReadPlace*> mGrownPlaces;
+  nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
   nsTHashSet<nsCStringHashKey> mDistinct;
   uint32_t mDistinctPerKind[uint8_t(InputReportKind::Throw) + 1] = {};
   uint32_t mRepeats = 0;
@@ -608,6 +759,8 @@ class InputReportBuffer final {
     bool mIsOfThisTask;
   };
   nsTArray<Sender> mSenders;
+  // How often code read the source of a message.
+  uint32_t mSourceReads = 0;
   nsTHashMap<nsCStringHashKey, uint32_t> mKeylessSites;
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
   size_t mBytes = 0;
@@ -616,6 +769,7 @@ class InputReportBuffer final {
   OwnBudget mComparedInputs;
   // The needles of a place beyond those that one input can have.
   OwnBudget mFurtherNeedles;
+  OwnBudget mCallerLists;
   Dropped mDropped;
   bool mDroppedChanged = false;
   bool mFlushQueued = false;
@@ -737,20 +891,78 @@ bool DefineCounts(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
   return JS_DefineProperty(aCx, aObj, aName, array, JSPROP_ENUMERATE);
 }
 
+JSObject* PlaceToJS(JSContext* aCx, const CodePlace& aPlace) {
+  JS::Rooted<JSObject*> place(aCx, NewNullProtoObject(aCx));
+  const bool isDone =
+      place && DefineString(aCx, place, "filename", aPlace.mFilename) &&
+      JS_DefineProperty(aCx, place, "line", aPlace.mLine, JSPROP_ENUMERATE) &&
+      JS_DefineProperty(aCx, place, "pos", aPlace.mPos, JSPROP_ENUMERATE) &&
+      DefineString(aCx, place, "function", aPlace.mFunction) &&
+      DefineString(aCx, place, "scripthash",
+                   NS_ConvertASCIItoUTF16(aPlace.mScriptHash)) &&
+      JS_DefineProperty(aCx, place, "scriptline", aPlace.mScriptLine,
+                        JSPROP_ENUMERATE);
+  return isDone ? place.get() : nullptr;
+}
+
+JSObject* PlacesToJS(JSContext* aCx, const nsTArray<CodePlace>& aPlaces) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  for (uint32_t i = 0; array && i < aPlaces.Length(); i++) {
+    JS::Rooted<JSObject*> place(aCx, PlaceToJS(aCx, aPlaces[i]));
+    if (!place || !JS_DefineElement(aCx, array, i, place, JSPROP_ENUMERATE)) {
+      return nullptr;
+    }
+  }
+  return array;
+}
+
+// Where the record was made, and from where.
 bool DefineSite(JSContext* aCx, const InputReportRecord& aRecord,
                 JS::Handle<JSObject*> aObj) {
-  JS::Rooted<JSObject*> site(aCx, NewNullProtoObject(aCx));
-  return site && DefineString(aCx, site, "filename", aRecord.mFilename) &&
-         JS_DefineProperty(aCx, site, "line", aRecord.mLine,
-                           JSPROP_ENUMERATE) &&
-         JS_DefineProperty(aCx, site, "pos", aRecord.mPos, JSPROP_ENUMERATE) &&
-         DefineString(aCx, site, "function", aRecord.mFunction) &&
-         DefineString(aCx, site, "scripthash",
-                      NS_ConvertASCIItoUTF16(aRecord.mScriptHash)) &&
-         JS_DefineProperty(aCx, site, "scriptline", aRecord.mScriptLine,
-                           JSPROP_ENUMERATE) &&
-         JS_DefineProperty(aCx, aObj, "site", site, JSPROP_ENUMERATE) &&
-         DefineAscii(aCx, aObj, "tier", TierName(aRecord.mTier));
+  JS::Rooted<JSObject*> site(aCx, PlaceToJS(aCx, aRecord.mSite));
+  if (!site || !JS_DefineProperty(aCx, aObj, "site", site, JSPROP_ENUMERATE) ||
+      !DefineAscii(aCx, aObj, "tier", TierName(aRecord.mTier))) {
+    return false;
+  }
+  if (!aRecord.mCallers) {
+    return true;
+  }
+  JS::Rooted<JSObject*> callers(aCx,
+                                PlacesToJS(aCx, aRecord.mCallers->mPlaces));
+  if (!callers ||
+      !JS_DefineProperty(aCx, aObj, "callers", callers, JSPROP_ENUMERATE)) {
+    return false;
+  }
+  if (!aRecord.mCallers->mOriginSite) {
+    return true;
+  }
+  JS::Rooted<JSObject*> origin(aCx,
+                               PlaceToJS(aCx, *aRecord.mCallers->mOriginSite));
+  return origin &&
+         JS_DefineProperty(aCx, aObj, "origin_site", origin, JSPROP_ENUMERATE);
+}
+
+// Defines the callers that no record tells as an array of [seq, places], and of
+// checks of an origin of [seq, places, where the origin was read].
+bool DefineOtherCallers(JSContext* aCx, JS::Handle<JSObject*> aObj,
+                        const GrownCounts& aGrown) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  for (uint32_t i = 0; array && i < aGrown.mOtherCallers.Length(); i++) {
+    const auto& [seq, read] = aGrown.mOtherCallers[i];
+    JS::Rooted<JSObject*> callers(aCx, PlacesToJS(aCx, read.mPlaces));
+    JS::Rooted<JSObject*> origin(
+        aCx, read.mOriginSite ? PlaceToJS(aCx, *read.mOriginSite) : nullptr);
+    JS::Rooted<JSObject*> pair(aCx, JS::NewArrayObject(aCx, 0));
+    if (!callers || !pair || (read.mOriginSite && !origin) ||
+        !JS_DefineElement(aCx, pair, 0, seq, JSPROP_ENUMERATE) ||
+        !JS_DefineElement(aCx, pair, 1, callers, JSPROP_ENUMERATE) ||
+        (origin && !JS_DefineElement(aCx, pair, 2, origin, JSPROP_ENUMERATE)) ||
+        !JS_DefineElement(aCx, array, i, pair, JSPROP_ENUMERATE)) {
+      return false;
+    }
+  }
+  return array &&
+         JS_DefineProperty(aCx, aObj, "other_callers", array, JSPROP_ENUMERATE);
 }
 
 // The frame that a sender was compared with.
@@ -928,6 +1140,9 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
       (aDropped.mStoredInputs != 0 &&
        !JS_DefineProperty(aCx, obj, "stored_inputs", aDropped.mStoredInputs,
                           JSPROP_ENUMERATE)) ||
+      (aDropped.mCallers != 0 &&
+       !JS_DefineProperty(aCx, obj, "callers", aDropped.mCallers,
+                          JSPROP_ENUMERATE)) ||
       !JS_DefineProperty(aCx, obj, "oom", aDropped.mOom, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(aCx, obj, "no_window", aDropped.mNoWindow,
                          JSPROP_ENUMERATE)) {
@@ -1088,13 +1303,16 @@ bool CopyTable(JSContext* aCx, const JS::InputTable& aTable,
 void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
                             const JS::InputReadSite& aSite,
                             const nsAString* aInputUrl,
-                            const TaintLocation* aLocation) {
+                            const TaintLocation* aLocation,
+                            const CallersOfRead* aCallers) {
   InputReportRecord record;
   record.mKind = aRead.mKind;
   record.mSource = aRead.mSource;
   record.mOperation = aRead.mOperation;
   record.mPresent = aRead.mPresent;
   record.mIsOfLaterTask = aRead.mIsOfLaterTask;
+  record.mIsOfMessage =
+      aRead.mKind == InputReportKind::Sender || OriginSiteOf(aRead);
   record.mMarkId = aRead.mMarkId;
   record.mVia = aRead.mVia;
   record.mInputNames = aRead.mInputNames;
@@ -1148,6 +1366,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (aRead.mCookieInput) {
     distinctKey.AppendLiteral("|cookie");
   }
+  // So does the origin of a message. A helper of the page can compare other
+  // inputs with the same text, whose callers check no sender.
+  if (OriginSiteOf(aRead)) {
+    distinctKey.AppendLiteral("|origin");
+  }
   if (aRead.HasOtherInput()) {
     distinctKey.AppendPrintf("|%u", aRead.mCompare->otherValueHash);
     for (const nsCString& source : *aRead.mOtherSources) {
@@ -1178,6 +1401,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
         aRead.mFrameSrc ? *aRead.mFrameSrc : EmptyString(), known, value};
   }
   if (known && CountKnownValue(*known, value, 1)) {
+    NoteCallers(aCx, aRead, aCallers, *known);
     return;
   }
 
@@ -1221,6 +1445,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       LeaveOut(input);
     } else {
       CountOtherValue(*known, 1);
+      NoteCallers(aCx, aRead, aCallers, *known);
     }
     return;
   }
@@ -1319,18 +1544,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
 
   // The full location is computed once per record, from the same frame as the
   // site key.
-  TaintLocation location =
-      aLocation ? *aLocation : JS_GetTaintLocation(aCx);
-  record.mFilename.Assign(location.filename().data(),
-                          location.filename().size());
-  CutTo(record.mFilename, kFilenameCut);
-  record.mLine = location.line();
-  record.mPos = location.pos();
-  record.mScriptLine = location.scriptStartLine();
-  record.mFunction.Assign(location.function().data(),
-                          location.function().size());
-  CutTo(record.mFunction, kFunctionCut);
-  HexDigest(location.scriptHash(), record.mScriptHash);
+  record.mSite = CodePlace(aLocation ? *aLocation : JS_GetTaintLocation(aCx));
   record.mTier = aSite.tier;
 
   record.mHasOwnBudget = own != nullptr;
@@ -1356,6 +1570,22 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     NoteNeedle(needle, record.mSeq);
   }
   ReadPlace* place = mPlaces.GetOrInsertNew(dedupKey);
+  if (record.TellsCallers()) {
+    CallersOfRead callers =
+        aCallers ? aCallers->Clone()
+                 : CallersOfRead::Find(aCx, aRead, record.mIsOfMessage);
+    if (record.HasListsOfCallers()) {
+      if (!place->mCallers) {
+        place->mCallers = MakeUnique<KnownCallers>();
+        place->mCallers->mWithOutermost = record.mIsOfMessage;
+      }
+      // Several values can come from the same callers.
+      if (!place->mCallers->mLists.Contains(callers.mHash)) {
+        place->mCallers->mLists.AppendElement(callers.mHash);
+      }
+    }
+    record.mCallers = AdmitCallers(std::move(callers));
+  }
   place->TakeRoom();
   place->mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq)});
   if (!own && !mDistinct.Contains(distinctKey)) {
@@ -1537,6 +1767,7 @@ void InputReportBuffer::NoteNeedle(const Needle& aNeedle, uint64_t aSeq) {
 }
 
 bool InputReportBuffer::NoteSender(uint64_t aWindow) {
+  mSourceReads++;
   const bool isFirstOfTask =
       mSenders.IsEmpty() || !mSenders.LastElement().mIsOfThisTask;
   mSenders.RemoveElementsBy(
@@ -1620,6 +1851,54 @@ void InputReportBuffer::NoteGrown(ReadPlace& aPlace) {
   QueueFlush();
 }
 
+// Notes the callers of a read that makes no record, when they are new.
+void InputReportBuffer::NoteCallers(JSContext* aCx, const InputRead& aRead,
+                                    const CallersOfRead* aCallers,
+                                    ReadPlace& aPlace) {
+  KnownCallers* known = aPlace.mCallers.get();
+  if (!known || known->mIsFull) {
+    return;
+  }
+  const bool withOutermost = known->mWithOutermost;
+  if (!aCallers) {
+    const HashNumber stack = AddToHash(
+        JS::HashOfPageStack(aCx, withOutermost ? SIZE_MAX : kCallers + 1),
+        HashOfOriginSite(aRead));
+    if (known->HasStack(stack)) {
+      return;
+    }
+    known->AddStack(stack);
+  }
+  CallersOfRead callers = aCallers
+                              ? aCallers->Clone()
+                              : CallersOfRead::Find(aCx, aRead, withOutermost);
+  if (known->mLists.Contains(callers.mHash)) {
+    return;
+  }
+  if (known->mLists.Length() >= kCallerLists) {
+    known->mIsFull = true;
+    Drop(mDropped.mCallers);
+    return;
+  }
+  known->mLists.AppendElement(callers.mHash);
+  if (Maybe<CallersOfRead> admitted = AdmitCallers(std::move(callers))) {
+    mOtherCallers.AppendElement(
+        std::make_pair(aPlace.mValues[0].mSeq, std::move(*admitted)));
+  }
+}
+
+// Takes room for the callers of one read, or gives nothing when there is none.
+Maybe<CallersOfRead> InputReportBuffer::AdmitCallers(CallersOfRead&& aCallers) {
+  const size_t bytes = aCallers.Bytes();
+  if (bytes != 0) {
+    if (!mCallerLists.HasRoom()) {
+      return Drop(mDropped.mCallers);
+    }
+    mCallerLists.Take(bytes);
+  }
+  return Some(std::move(aCallers));
+}
+
 namespace {
 
 RecentPlace PlaceOf(const JS::InputRecord& aRecord,
@@ -1650,9 +1929,10 @@ void InputReportBuffer::NoteRecent(const JS::InputRecord& aRecord,
   }
 }
 
-// Counts a repeat of what a place has a record for, or a lookup or a read of a name
-// that it would leave out, before a record is built.
-bool InputReportBuffer::CountRecent(const JS::InputRecord& aRecord,
+// Counts a repeat of what a place has a record for, or a lookup or a read of a
+// name that it would leave out, before a record is built.
+bool InputReportBuffer::CountRecent(JSContext* aCx,
+                                    const JS::InputRecord& aRecord,
                                     const InputRead& aRead,
                                     const JS::InputReadSite& aSite) {
   const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
@@ -1662,6 +1942,7 @@ bool InputReportBuffer::CountRecent(const JS::InputRecord& aRecord,
     return false;
   }
   if (CountKnownValue(*reads, HashOfValue(aRead), 1)) {
+    NoteCallers(aCx, aRead, nullptr, *reads);
     return true;
   }
   // A new text that is compared can need a record without room (IsNewNeedle).
@@ -1671,7 +1952,26 @@ bool InputReportBuffer::CountRecent(const JS::InputRecord& aRecord,
     return false;
   }
   CountOtherValue(*reads, 1);
+  NoteCallers(aCx, aRead, nullptr, *reads);
   return true;
+}
+
+// Notes who repeats a check of a sender. Mostly another read of the source of a
+// message brings another listener, and pages compare windows for other reasons
+// in hot code. So this looks a few times after each such read.
+void InputReportBuffer::NoteListener(JSContext* aCx, ReadPlace& aPlace) {
+  KnownCallers* known = aPlace.mCallers.get();
+  if (!known) {
+    return;
+  }
+  if (known->mSourceRead != mSourceReads) {
+    known->mSourceRead = mSourceReads;
+    known->mChecks = 0;
+  }
+  if (known->mChecks < kChecksPerSourceRead) {
+    known->mChecks++;
+    NoteCallers(aCx, InputRead(), nullptr, aPlace);
+  }
 }
 
 // Of two equal texts in different buffers it says no, which costs time only.
@@ -1680,7 +1980,8 @@ static bool HasSameBuffer(const nsString& aOne, const nsString& aOther) {
          (aOne.IsEmpty() || aOne.get() == aOther.get());
 }
 
-bool InputReportBuffer::CountRepeatedCheck(const RecentPlace& aCheck,
+bool InputReportBuffer::CountRepeatedCheck(JSContext* aCx,
+                                           const RecentPlace& aCheck,
                                            const nsString& aFrameName,
                                            const nsString& aFrameSrc) {
   if (mRepeatedChecks.IsEmpty()) {
@@ -1694,6 +1995,7 @@ bool InputReportBuffer::CountRepeatedCheck(const RecentPlace& aCheck,
     return false;
   }
   if (CountKnownValue(*known.mReads, known.mValue, 1)) {
+    NoteListener(aCx, *known.mReads);
     return true;
   }
   if (mBytes <= kByteCap / 2 && mLaterValues.HasRoom() &&
@@ -1702,6 +2004,7 @@ bool InputReportBuffer::CountRepeatedCheck(const RecentPlace& aCheck,
     return false;
   }
   CountOtherValue(*known.mReads, 1);
+  NoteListener(aCx, *known.mReads);
   return true;
 }
 
@@ -1760,6 +2063,8 @@ GrownCounts InputReportBuffer::TakeGrownCounts() {
     place->mGrew = false;
   }
   mGrownComparePlaces.Clear();
+  grown.mOtherCallers = std::move(mOtherCallers);
+  mOtherCallers.Clear();
   return grown;
 }
 
@@ -1783,8 +2088,8 @@ nsTArray<InputReportRecord> InputReportBuffer::TakePending() {
 }
 
 void InputReportBuffer::ForgetPendingBytes() {
-  for (OwnBudget* budget :
-       {&mLaterValues, &mLookups, &mComparedInputs, &mFurtherNeedles}) {
+  for (OwnBudget* budget : {&mLaterValues, &mLookups, &mComparedInputs,
+                            &mFurtherNeedles, &mCallerLists}) {
     budget->mBytes = 0;
   }
 }
@@ -1813,6 +2118,9 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
       continue;
     }
     record.mSeq = mNextSeq++;
+    if (record.mCallers) {
+      record.mCallers = AdmitCallers(std::move(*record.mCallers));
+    }
     if (!mPending.AppendElement(std::move(record), fallible)) {
       mDropped.mOom++;
       continue;
@@ -1921,7 +2229,10 @@ void InputReportBuffer::QueueFlush() {
 void InputReportBuffer::RelayToParent() {
   mFlushQueued = false;
   // Repeat counts stay in the worker. The window counts only its own records.
-  TakeGrownCounts();
+  if (const size_t lists = TakeGrownCounts().mOtherCallers.Length()) {
+    mDropped.mCallers += lists;
+    mDroppedChanged = true;
+  }
   if (mPending.IsEmpty() && !mDroppedChanged) {
     return;
   }
@@ -2142,6 +2453,8 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
          !DefineCounts(cx, detail, "other_keys", aGrown.mOtherKeys)) ||
         (!aGrown.mOtherInputs.IsEmpty() &&
          !DefineCounts(cx, detail, "other_inputs", aGrown.mOtherInputs)) ||
+        (!aGrown.mOtherCallers.IsEmpty() &&
+         !DefineOtherCallers(cx, detail, aGrown)) ||
         !DroppedToJS(cx, mDropped, &dropped) ||
         !JS_DefineProperty(cx, detail, "dropped", dropped, JSPROP_ENUMERATE) ||
         !DefineString(cx, detail, "doc", DocId()) ||
@@ -2304,6 +2617,7 @@ struct DeferredInputRead::Data {
   Reader mReader;
   nsCString mFilename;
   TaintLocation mLocation;
+  CallersOfRead mCallers;
 };
 
 /* static */
@@ -2321,6 +2635,7 @@ already_AddRefed<DeferredInputRead> DeferredInputRead::Capture() {
   }
   data->mReader.mSite.filename = nullptr;
   data->mLocation = JS_GetTaintLocation(cx);
+  data->mCallers = CallersOfRead::Find(cx, InputRead(), false);
   return do_AddRef(new DeferredInputRead(std::move(data)));
 }
 
@@ -2341,7 +2656,7 @@ void DeferredInputRead::Complete(const InputRead& aRead) {
   mData->mReader.mGlobal->EnsureInputReports().Add(
       nullptr, WithoutTextOfCookie(aRead), site,
       mData->mReader.mHasInputUrl ? &mData->mReader.mInputUrl : nullptr,
-      &mData->mLocation);
+      &mData->mLocation, &mData->mCallers);
 }
 
 namespace {
@@ -2621,7 +2936,7 @@ void ReportSenderCheck(JSContext* aCx, const JS::InputRecord& aRecord) {
                            found->mIsOfThisTask, own->GetOpenerId());
   check.mPresent = aRecord.present;
   if (aRecord.place != 0 &&
-      buffer.CountRepeatedCheck(check, frameName, frameSrc)) {
+      buffer.CountRepeatedCheck(aCx, check, frameName, frameSrc)) {
     return;
   }
   Maybe<Reader> reader = FindReader(aCx);
@@ -2699,7 +3014,8 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
       read.mRepeats = &aRecord;
     }
     InputReportBuffer& buffer = reader->mGlobal->EnsureInputReports();
-    if ((read.mRepeats && buffer.CountRecent(aRecord, read, reader->mSite)) ||
+    if ((read.mRepeats &&
+         buffer.CountRecent(aCx, aRecord, read, reader->mSite)) ||
         (read.mCompare && buffer.CountAtFullPlace(aRecord, reader->mSite))) {
       return;
     }

@@ -2527,6 +2527,8 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
     uint32_t endColumn = 0;
     uint64_t count = 0;
     size_t firstThrowZeroOffset = 0;
+    size_t firstBreakable = 0;
+    size_t lastOffset = 0;
     JSOp lastOp = JSOp::Nop;
     bool hasThrowZero = false;
     bool hasNonJumpTargetPos = false;
@@ -2584,8 +2586,14 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
     // code after an explicit terminator, and pure JumpTarget trampolines.
     // Always preserve the entry block at mainOffset (e.g. empty functions).
     bool isEntry = current.startOffset == mainOffset;
-    bool isSyntheticEpilogue = !isEntry && !current.hasNonEpilogueOp &&
-                               isEpilogueTerminator(current.lastOp);
+    // A `return;` of the page can have the operations of an epilogue, but the
+    // debugger can stop at it, and in an epilogue only at the last operation.
+    bool isSyntheticEpilogue =
+        !isEntry && !current.hasNonEpilogueOp &&
+        isEpilogueTerminator(current.lastOp) &&
+        (!current.hasBreakable ||
+         (nextOffset == scriptLen &&
+          current.firstBreakable == current.lastOffset));
     bool keep = true;
     if (isSyntheticEpilogue) {
       keep = false;
@@ -2651,8 +2659,12 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
       current.endColumn = colno;
     }
     if (r.frontIsBreakablePoint()) {
+      if (!current.hasBreakable) {
+        current.firstBreakable = offset;
+      }
       current.hasBreakable = true;
     }
+    current.lastOffset = offset;
 
     if (sc) {
       if (const PCCounts* throwCounts = sc->maybeGetThrowCounts(offset)) {

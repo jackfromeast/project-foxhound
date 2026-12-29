@@ -184,6 +184,8 @@ struct TaintReport {
   JS::Handle<JSObject*> stack;
   // What Date.now() gives at the sink.
   double timestamp;
+  // Whether the stack may lack who registered its outermost function.
+  bool isStackCut;
 };
 
 struct InputReportCallbacks {

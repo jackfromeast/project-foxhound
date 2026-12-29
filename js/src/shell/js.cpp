@@ -10163,6 +10163,9 @@ static bool ShellTaintReport(JSContext* cx, const JS::TaintReport& report,
       !JS_DefineProperty(cx, info, "stack", stack, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(cx, info, "timestamp", report.timestamp,
                          JSPROP_ENUMERATE) ||
+      (report.isStackCut &&
+       !JS_DefineProperty(cx, info, "stack_cut", JS::TrueHandleValue,
+                          JSPROP_ENUMERATE)) ||
       !JS_DefineProperty(cx, event, "info", info, JSPROP_ENUMERATE)) {
     return false;
   }

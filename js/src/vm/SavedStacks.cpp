@@ -1339,6 +1339,105 @@ bool SavedStacks::saveCurrentStack(
   return insertFrames(cx, frame, std::move(capture), startAt);
 }
 
+// Foxhound: the activation whose async stack insertFrames misses, or null, and
+// how many frames are above it. A function that enters a loop in the
+// interpreter goes on in compiled code, in a new activation. The one below
+// keeps the async stack, but its frame is running in the other one. FrameIter
+// passes such an activation without a frame, and insertFrames only asks those
+// of the frames that it sees. |gaveUp| tells that there may be one all the
+// same.
+static Activation* FindMissedAsyncStack(JSContext* cx, size_t* framesAbove,
+                                        bool* gaveUp) {
+  // Each report walks all these frames, so the time of a deep recursion with a
+  // sink at each level would grow with the square of its depth.
+  constexpr size_t kMaxFrames = 500;
+
+  auto isPassed = [](Activation* activation) {
+    if (!activation->isInterpreter() || !activation->asyncStack()) {
+      return false;
+    }
+    InterpreterFrameIterator frames(activation->asInterpreter());
+    return frames.frame()->runningInJit() && (++frames).done();
+  };
+  Activation* passed = cx->activation();
+  while (passed && !isPassed(passed)) {
+    passed = passed->prev();
+  }
+  if (!passed) {
+    return nullptr;
+  }
+
+  FrameIter iter(cx, FrameIter::IGNORE_DEBUGGER_EVAL_PREV_LINK);
+  for (*framesAbove = 1; !iter.done(); (*framesAbove)++) {
+    // The parent of such a frame is another one than the next.
+    if (iter.hasUsableAbstractFramePtr() && iter.isInterp() &&
+        iter.interpFrame()->isDebuggerEvalFrame()) {
+      *gaveUp = true;
+      return nullptr;
+    }
+    if (*framesAbove > kMaxFrames) {
+      *gaveUp = true;
+      return nullptr;
+    }
+    Activation* activation = iter.activation();
+    ++iter;
+    Activation* next = iter.done() ? nullptr : iter.activation();
+    for (Activation* a = activation; a != next; a = a->prev()) {
+      if (a->asyncStack() && (a->asyncCallIsExplicit() || iter.done())) {
+        // That of a frame itself was not missed.
+        return a == activation ? nullptr : a;
+      }
+    }
+  }
+  return nullptr;
+}
+
+bool SavedStacks::saveStackOfReport(JSContext* cx,
+                                    MutableHandle<SavedFrame*> frame,
+                                    bool* isCut) {
+  *isCut = false;
+  if (!saveCurrentStack(cx, frame)) {
+    return false;
+  }
+  if (!frame) {
+    return true;
+  }
+  size_t framesAbove;
+  Activation* activation = FindMissedAsyncStack(cx, &framesAbove, isCut);
+  if (!activation) {
+    return true;
+  }
+
+  Rooted<js::GCLookupVector> stackChain(cx, js::GCLookupVector(cx));
+  for (SavedFrame* saved = frame; stackChain.length() < framesAbove;
+       saved = saved->getParent()) {
+    if (!saved) {
+      return true;
+    }
+    if (!stackChain.emplaceBack(*saved)) {
+      ReportOutOfMemory(cx);
+      return false;
+    }
+  }
+
+  const char* cause = activation->asyncCause();
+  Rooted<JSAtom*> causeAtom(cx, AtomizeUTF8Chars(cx, cause, strlen(cause)));
+  Rooted<SavedFrame*> parent(cx, activation->asyncStack());
+  if (!causeAtom || !adoptAsyncStack(cx, &parent, causeAtom, Nothing())) {
+    return false;
+  }
+  for (size_t i = stackChain.length(); i != 0; i--) {
+    MutableHandle<SavedFrame::Lookup> lookup = stackChain[i - 1];
+    lookup.setParent(parent);
+    parent = getOrCreateSavedFrame(cx, lookup);
+    if (!parent) {
+      return false;
+    }
+  }
+  frame.set(parent);
+  return true;
+}
+
 bool SavedStacks::copyAsyncStack(JSContext* cx, HandleObject asyncStack,
                                  HandleString asyncCause,
                                  MutableHandle<SavedFrame*> adoptedStack,

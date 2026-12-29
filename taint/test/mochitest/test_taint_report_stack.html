@@ -1,0 +1,138 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>The stack of a taint report tells who registered the listener, also behind a loop</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // A loop in a listener goes on in compiled code, and there Firefox loses the
+      // part of the stack that tells who registered the listener. A report has it all
+      // the same. What a page asks for itself stays as it is in Firefox. The tiers
+      // are in js/src/tests/non262/taint/stack-behind-a-loop.js.
+
+      // SimpleTest puts a function of its own around setTimeout, and that one would
+      // stand in the stacks.
+      window.setTimeout = SimpleTest._originalSetTimeout ?? window.setTimeout;
+
+      const image = () => Object.assign(new Image(), {src: "data:,"});
+      const channel = () => { const {port1, port2} = new MessageChannel(); port2.postMessage(1); return port1; };
+      const WAYS = {
+        "a listener": f => image().addEventListener("error", f),
+        "a handler": f => { image().onerror = f; },
+        "a timer": f => setTimeout(f, 0),
+        "an interval": f => { const id = setInterval(function once() { clearInterval(id); f(); }, 1); },
+        "a promise": f => Promise.resolve().then(f),
+        "an async function": async f => { await null; f(); },
+        "a microtask": f => queueMicrotask(f),
+        "a message": f => { channel().onmessage = f; },
+        "a message to the window": f => { addEventListener("message", f, {once: true}); postMessage(1, "*"); },
+        "a frame": f => requestAnimationFrame(f),
+        "an observer": f => { const node = document.createElement("p"); new MutationObserver(f).observe(node, {attributes: true}); node.id = "a"; },
+      };
+      const ROUNDS = [5, 100, 5000];
+      // Firefox knows where a promise comes from only for a page with a debugger.
+      const FORGOTTEN = ["a promise", "an async function"];
+
+      // The names of a stack, and the reason of each part from before. The function by
+      // which some tiers resume an async one says nothing.
+      function framesOf(stack) {
+        const frames = [];
+        for (let frame = stack; frame; frame = frame.parent ?? frame.asyncParent) {
+          if (frame.functionDisplayName != "InterpretGeneratorResume") {
+            frames.push(`${frame.asyncCause ? `${frame.asyncCause}*` : ""}${frame.functionDisplayName}`);
+          }
+        }
+        return frames.join(" < ");
+      }
+
+      // The stack of the report, and that of an Error before it and behind it, for a
+      // listener of new code with so many rounds in front of its sink.
+      async function stacksOf(register, rounds) {
+        let inReport = "";
+        const hear = ({detail}) => { inReport = framesOf(detail.stack); };
+        addEventListener("__taintreport", hear);
+        const [before, behind] = await new Promise(resolve => {
+          const listener = new Function("sink", "resolve", `return function listener() {
+            for (let i = 0; i < ${rounds}; i++) {}
+            const stacks = []; for (const step of [() => {}, sink]) { step(); stacks.push(new Error().stack); }
+            resolve(stacks);
+          }`)(() => { document.createElement("p").innerHTML = String.tainted("fxstack", "location.hash"); }, resolve);
+          (function registers() { register(listener); })();
+        });
+        removeEventListener("__taintreport", hear);
+        return {inReport, before, behind};
+      }
+
+      add_task(async function test_who_registered_the_listener() {
+        await SpecialPowers.pushPrefEnv({set: [["javascript.options.asyncstack_capture_debuggee_only", false]]});
+        for (const [way, register] of Object.entries(WAYS)) {
+          const {inReport: expected} = await stacksOf(register, 0);
+          ok(/^\S* < listener < /.test(expected), `${way}: ${expected}`);
+          if (!FORGOTTEN.includes(way)) {
+            ok(/\*[^<]* < registers < /.test(expected), `${way}: the function that registered the listener`);
+          }
+          for (const rounds of ROUNDS) {
+            const {inReport, before, behind} = await stacksOf(register, rounds);
+            is(inReport, expected, `${way}, ${rounds} rounds`);
+            is(behind, before, `${way}, ${rounds} rounds: the stack of an Error is the same behind a report`);
+          }
+        }
+      });
+
+      // Known failure: a timer takes the stack along that it is set with, and the
+      // page's own stacks have that one too. So it lacks what Firefox has lost, and a
+      // report tells of the listener that set the timer, but not who registered it.
+      add_task(async function test_a_timer_of_such_a_listener() {
+        const stackOf = rounds => new Promise(resolve => {
+          addEventListener("__taintreport", ({detail}) => resolve(framesOf(detail.stack)), {once: true});
+          const listener = new Function("sink", `return function listener() {
+            for (let i = 0; i < ${rounds}; i++) {}
+            setTimeout(function later() { for (let i = 0; i < ${rounds}; i++) {} sink(); });
+          }`)(() => { document.createElement("p").innerHTML = String.tainted("fxstack", "location.hash"); });
+          (function registers() { image().addEventListener("error", listener); })();
+        });
+        const [expected, behindLoops] = [await stackOf(0), await stackOf(100)];
+        ok(/ < later < setTimeout handler\*listener < EventListener.handleEvent\*registers < /.test(expected), expected);
+        ok(/ < later < setTimeout handler\*listener/.test(behindLoops), `the listener that set the timer: ${behindLoops}`);
+        todo_is(behindLoops, expected, "who registered that listener");
+      });
+
+      // Behind such a loop a report looks at 500 frames at most. It says when it gave up.
+      add_task(async function test_a_deep_recursion() {
+        const recursion = (depth, sink) => `function listener() {
+          for (let i = 0; i < 100; i++) {}
+          (function deep(n) { n ? deep(n - 1) : ${sink}; })(${depth});
+        }`;
+        for (const [depth, isCut] of [[20, false], [600, true]]) {
+          const {detail} = await new Promise(resolve => {
+            addEventListener("__taintreport", resolve, {once: true});
+            setTimeout(new Function("text", `return ${recursion(depth, 'document.createElement("p").innerHTML = text')}`)(String.tainted("fxstack", "location.hash")));
+          });
+          is(detail.stack_cut, isCut ? true : undefined, `${depth} frames: stack_cut`);
+          is(framesOf(detail.stack).includes("setTimeout handler*"), !isCut, `${depth} frames: the call of the timer`);
+
+          const code = `setTimeout(${recursion(depth, 'eval("/*" + String.tainted("fxstack", "location.hash") + "*/")')});`;
+          const worker = new Worker(URL.createObjectURL(new Blob([code])));
+          const {detail: ofWorker} = await new Promise(resolve => addEventListener("__taintreport", resolve, {once: true}));
+          is(ofWorker.stack_cut, isCut ? true : undefined, `a worker, ${depth} frames: stack_cut`);
+          is(ofWorker.stack.includes("setTimeout handler*"), !isCut, `a worker, ${depth} frames: the call of the timer`);
+          worker.terminate();
+        }
+      });
+
+      // A window hears of a worker with the stack as text.
+      add_task(async function test_a_worker() {
+        for (const rounds of [0, 100]) {
+          const code = `function listener() { for (let i = 0; i < ${rounds}; i++) {} eval("/*" + String.tainted("fxstack", "location.hash") + "*/"); }
+            (function registers() { setTimeout(listener, 0); })();`;
+          const worker = new Worker(URL.createObjectURL(new Blob([code])));
+          const {detail} = await new Promise(resolve => addEventListener("__taintreport", resolve, {once: true}));
+          ok(/^listener@.*\nsetTimeout handler\*registers@/.test(detail.stack), `a worker, ${rounds} rounds: ${detail.stack}`);
+          worker.terminate();
+        }
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

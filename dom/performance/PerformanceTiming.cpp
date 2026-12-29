@@ -16,6 +16,7 @@
 #include "nsIDocShellTreeItem.h"
 #include "nsIHttpChannel.h"
 #include "nsITimedChannel.h"
+#include "nsURLHelper.h"
 
 namespace mozilla::dom {
 
@@ -61,6 +62,8 @@ UniquePtr<PerformanceTimingData> PerformanceTimingData::Create(
   nsAutoCString name;
   FragmentDirective::GetSpecIgnoringFragmentDirective(originalURI, name);
   CopyUTF8toUTF16(name, aEntryName);
+  // Foxhound: the address of a request keeps the inputs that it was made with.
+  aEntryName.AssignTaint(net_InputTaint(name, name.Length()));
 
   // The nsITimedChannel argument will be used to gather all the timings.
   // The nsIHttpChannel argument will be used to check if any cross-origin

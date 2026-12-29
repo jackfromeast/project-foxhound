@@ -12,6 +12,7 @@
 #include "nsTArray.h"
 #include "nsCRT.h"
 #include "nsASCIIMask.h"
+#include "TaintUTF8.h"
 
 static const char hexCharsUpper[] = "0123456789ABCDEF";
 static const char hexCharsUpperLower[] = "0123456789ABCDEFabcdef";
@@ -457,11 +458,24 @@ bool NS_EscapeURLSpan(mozilla::Span<const char> aStr, const StringTaint& aTaint,
   return appended;
 }
 
+// Foxhound: T_EscapeURL for a string from a page, whose taint counts characters
+// and not bytes.
+static nsresult EscapeURLString(const nsACString& aStr, uint32_t aFlags,
+                                const ASCIIMaskArray* aFilterMask,
+                                nsACString& aResult, bool& aAppended) {
+  nsresult rv = T_EscapeURL(aStr.Data(), aStr.Length(),
+                            TaintOfBytes(aStr, aStr.Taint(), 0, aStr.Length()),
+                            aFlags, aFilterMask, aResult, aAppended);
+  if (aAppended && aResult.isTainted()) {
+    aResult.AssignTaint(TaintOfCharacters(aResult, aResult.Taint()));
+  }
+  return rv;
+}
+
 nsresult NS_EscapeURL(const nsACString& aStr, uint32_t aFlags,
                       nsACString& aResult, const mozilla::fallible_t&) {
   bool appended = false;
-  nsresult rv = T_EscapeURL(aStr.Data(), aStr.Length(), aStr.Taint(),
-                            aFlags, nullptr, aResult, appended);
+  nsresult rv = EscapeURLString(aStr, aFlags, nullptr, aResult, appended);
   if (NS_FAILED(rv)) {
     aResult.Truncate();
     return rv;
@@ -479,8 +493,7 @@ nsresult NS_EscapeAndFilterURL(const nsACString& aStr, uint32_t aFlags,
                                nsACString& aResult,
                                const mozilla::fallible_t&) {
   bool appended = false;
-  nsresult rv = T_EscapeURL(aStr.Data(), aStr.Length(), aStr.Taint(),
-                            aFlags, aFilterMask, aResult, appended);
+  nsresult rv = EscapeURLString(aStr, aFlags, aFilterMask, aResult, appended);
   if (NS_FAILED(rv)) {
     aResult.Truncate();
     return rv;
@@ -651,7 +664,9 @@ nsresult NS_UnescapeURL(const char* aStr, int32_t aLen, const StringTaint& aTain
         if (aTaint.hasTaint()) {
           SafeStringTaint charTaint = aTaint.safeSubTaint(srcPos, srcPos + 3);
           // Take the taintflow of the first tainted character
-          aResult.Taint().set(destPos, charTaint.begin()->flow());
+          if (charTaint.hasTaint()) {
+            aResult.Taint().set(destPos, charTaint.begin()->flow());
+          }
         }
         destPos += 1;
         MOZ_ASSERT(destPos <= len);

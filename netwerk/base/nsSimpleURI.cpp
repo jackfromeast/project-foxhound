@@ -449,7 +449,7 @@ nsresult nsSimpleURI::SetRef(const nsACString& aRef) {
   }
 
   nsAutoCString filteredRef(aRef);
-  filteredRef.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
+  net_StripTaggedASCII(filteredRef, ASCIIMask::MaskCRLFTab());
 
   nsAutoCString ref;
   nsresult rv = NS_EscapeURL(filteredRef, esc_Ref, ref, fallible);

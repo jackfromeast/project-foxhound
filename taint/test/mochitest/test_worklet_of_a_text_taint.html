@@ -1,0 +1,65 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the code of a worklet keeps its taint when it comes from a blob: URL</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = value => String.tainted(value, "location.hash");
+
+      // A string with the characters that come from an input between « and », and
+      // those with other marks between ‹ and ›. The worklet has it too.
+      function marked(str) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          const [open, close] = flow.some(({operation}) => operation == "location.hash") ? "«»" : "‹›";
+          out += str.slice(at, begin) + open + str.slice(begin, end) + close;
+          at = end;
+        }
+        return out + str.slice(at);
+      }
+
+      const quoted = text => ['"', text, '"'];
+      const codeOf = (before, value, after) => [before, "const value = ", ...value, `; ${marked};
+        registerProcessor("tell", class extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            this.port.postMessage(marked(value));
+          }
+          process() {
+            return false;
+          }
+        });`, after];
+
+      const urlOf = (...parts) => URL.createObjectURL(new Blob(parts, {type: "text/javascript"}));
+
+      async function answerOf(url) {
+        const context = new OfflineAudioContext(1, 1280, 44100);
+        await context.audioWorklet.addModule(url);
+        const node = new AudioWorkletNode(context, "tell");
+        node.connect(context.destination);
+        const answer = new Promise(resolve => { node.port.onmessage = ({data}) => resolve(data); });
+        await context.startRendering();
+        return answer;
+      }
+
+      add_task(async function test_audio_worklet() {
+        const F = text => String.tainted(text, "fetch.text()");
+        const long = "/*x" + "\u{1F600}".repeat(2500) + "*/";
+        for (const [what, parts, expected] of [
+          ["an input", codeOf("", quoted("é" + T("in\u{1F600}") + "b"), ""), "é«in\u{1F600}»b"],
+          ["an input behind a long text", codeOf(long, quoted("a" + T("in")), long), "a«in»"],
+          ["no input", codeOf("", quoted("own"), ""), "own"],
+          ["fetched code", codeOf("", quoted(F("own")), F("//")), "own"],
+        ]) {
+          is(await answerOf(urlOf(...parts)), expected, `a worklet with ${what}`);
+        }
+        const imported = urlOf("export const text = ", ...quoted("a" + T("in")));
+        is(await answerOf(urlOf(...codeOf(`import {text} from "${imported}";`, ["text"], ""))), "a«in»", "a module that a worklet imports");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

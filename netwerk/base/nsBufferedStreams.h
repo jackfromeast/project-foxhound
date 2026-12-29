@@ -16,6 +16,7 @@
 #include "nsIAsyncInputStream.h"
 #include "nsICloneableInputStream.h"
 #include "nsIInputStreamLength.h"
+#include "nsITaintawareInputStream.h"
 #include "mozilla/Mutex.h"
 #include "mozilla/RecursiveMutex.h"
 
@@ -75,7 +76,8 @@ class nsBufferedInputStream final : public nsBufferedStream,
                                     public nsICloneableInputStream,
                                     public nsIInputStreamLength,
                                     public nsIAsyncInputStreamLength,
-                                    public nsIInputStreamLengthCallback {
+                                    public nsIInputStreamLengthCallback,
+                                    public nsITaintawareInputStream {
  public:
   NS_DECL_ISUPPORTS_INHERITED
   NS_DECL_NSIINPUTSTREAM
@@ -88,6 +90,7 @@ class nsBufferedInputStream final : public nsBufferedStream,
   NS_DECL_NSIINPUTSTREAMLENGTH
   NS_DECL_NSIASYNCINPUTSTREAMLENGTH
   NS_DECL_NSIINPUTSTREAMLENGTHCALLBACK
+  NS_DECL_NSITAINTAWAREINPUTSTREAM
 
   nsBufferedInputStream() = default;
 
@@ -117,6 +120,15 @@ class nsBufferedInputStream final : public nsBufferedStream,
   NS_IMETHOD Fill() override;
   NS_IMETHOD Flush() override { return NS_OK; }  // no-op for input streams
 
+  // Foxhound: one of the writers is null.
+  nsresult ReadSegmentsInternal(nsWriteSegmentFun aWriter,
+                                nsWriteTaintedSegmentFun aTaintedWriter,
+                                void* aClosure, uint32_t aCount,
+                                uint32_t* aResult);
+
+  // Foxhound: the taint of the text in mBuffer.
+  SafeStringTaint mBufferTaint MOZ_GUARDED_BY(mBufferMutex);
+
   mozilla::Mutex mMutex{"nsBufferedInputStream::mMutex"};
 
   // This value is protected by mutex.
@@ -131,6 +143,7 @@ class nsBufferedInputStream final : public nsBufferedStream,
   bool mIsCloneableInputStream{false};
   bool mIsInputStreamLength{false};
   bool mIsAsyncInputStreamLength{false};
+  bool mIsTaintaware{false};
 };
 
 ////////////////////////////////////////////////////////////////////////////////

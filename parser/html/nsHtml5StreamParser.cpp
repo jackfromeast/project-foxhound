@@ -54,6 +54,7 @@
 #include "nsIInputStream.h"
 #include "nsINestedURI.h"
 #include "nsITaintawareInputStream.h"
+#include "TaintUTF8.h"
 #include "nsIObserverService.h"
 #include "nsIRequest.h"
 #include "nsIRunnable.h"
@@ -434,7 +435,7 @@ nsHtml5StreamParser::SetupDecodingAndWriteSniffingBufferAndCurrentSegment(
     Span<const uint8_t> aPrefix, Span<const uint8_t> aFromSegment, const StringTaint& aTaint) {
   NS_ASSERTION(IsParserThread(), "Wrong thread!");
   mUnicodeDecoder = mEncoding->NewDecoderWithBOMRemoval();
-  nsresult rv = WriteStreamBytes(aPrefix, aTaint);
+  nsresult rv = WriteStreamBytes(aPrefix, EmptyTaint);
   NS_ENSURE_SUCCESS(rv, rv);
   return WriteStreamBytes(aFromSegment, aTaint);
 }
@@ -907,13 +908,18 @@ nsresult nsHtml5StreamParser::WriteStreamBytes(
       }
     }
 
-    // Foxhound: slight hack: propagate taint information after the conversion
-    // (should be done during the conversion)
-    if (aTaint.hasTaint()) {
-#if (DEBUG_E2E_TAINTING)
-      printf("+++++ Writing taint of length %d, %d/%lu bytes written +++++\n", aTaint.begin()->end(), read, written);
-#endif
-      SafeStringTaint taint = aTaint.safeSubTaint(totalRead, totalRead + read);
+    // Foxhound: the new text comes behind the one that is in the buffer, whose
+    // taint can also be that of a text before it, which the parser is through
+    // with.
+    if (aTaint.hasTaint() || mLastBuffer->getTaint().hasTaint()) {
+      const int32_t end = mLastBuffer->getEnd();
+      SafeStringTaint taint = mLastBuffer->getTaint().safeSubTaint(0, end);
+      SafeStringTaint added = aTaint.safeSubTaint(totalRead, totalRead + read);
+      if (mEncoding == UTF_8_ENCODING) {
+        const nsDependentCSubstring chunk(AsChars(src.To(read)));
+        added = TaintOfDecoded(chunk, added, written, true);
+      }
+      taint.concat(added.safeSubTaint(0, written), end);
       mLastBuffer->setTaint(taint);
     }
 
@@ -1519,6 +1525,7 @@ void nsHtml5StreamParser::DoDataAvailableBuffer(
       mDecodingLocalFileWithoutTokenizing &&
       mNumBytesBuffered < LOCAL_FILE_UTF_8_BUFFER_SIZE &&
       bufferedPlusLength.value() > LOCAL_FILE_UTF_8_BUFFER_SIZE;
+  mBufferedTaint.concat(aTaint, mNumBytesBuffered);
   if (!metaBoundaryWithinBuffer && !localFileLimitWithinBuffer) {
     // Truncation OK, because we just checked the range.
     mNumBytesBuffered = bufferedPlusLength.value();
@@ -1565,6 +1572,7 @@ void nsHtml5StreamParser::DoDataAvailableBuffer(
   // element of mBufferedBytes.
   if (!mBufferingBytes) {
     mBufferedBytes.Clear();
+    mBufferedTaint.clear();
   }
 }
 
@@ -2001,13 +2009,14 @@ void nsHtml5StreamParser::SwitchDecoderIfAsciiSoFar(
       continue;
     }
     if (skipped >= numAscii) {
-      WriteStreamBytes(buffer, EmptyTaint);
+      WriteStreamBytes(buffer,
+                       mBufferedTaint.safeSubTaint(skipped, nextSkipped));
       skipped = nextSkipped;
       continue;
     }
     size_t tailLength = nextSkipped - numAscii;
-    // Foxhound: TODO: check if EmptyTaint is correct here
-    WriteStreamBytes(Span<uint8_t>(buffer).From(buffer.Length() - tailLength), EmptyTaint);
+    WriteStreamBytes(Span<uint8_t>(buffer).From(buffer.Length() - tailLength),
+                     mBufferedTaint.safeSubTaint(numAscii, nextSkipped));
     skipped = nextSkipped;
   }
 }
@@ -2370,12 +2379,16 @@ bool nsHtml5StreamParser::ProcessLookingForMetaCharset(bool aEof) {
       MOZ_ASSERT(!mLookingForMetaCharset,
                  "Must have set mLookingForMetaCharset to false to report data "
                  "to dev tools below");
+      size_t begin = 0;
       for (auto&& buffer : mBufferedBytes) {
-        nsresult rv = WriteStreamBytes(buffer, EmptyTaint);
+        const size_t end = begin + buffer.Length();
+        nsresult rv =
+            WriteStreamBytes(buffer, mBufferedTaint.safeSubTaint(begin, end));
         if (NS_FAILED(rv)) {
           MarkAsBroken(rv);
           return false;
         }
+        begin = end;
       }
     }
   } else if (!mLookingForMetaCharset && !mDecodingLocalFileWithoutTokenizing) {
@@ -2398,6 +2411,7 @@ bool nsHtml5StreamParser::ProcessLookingForMetaCharset(bool aEof) {
       mFirstBufferOfMetaScan = nullptr;
       mBufferingBytes = false;
       mBufferedBytes.Clear();
+      mBufferedTaint.clear();
       mTreeBuilder->SetDocumentCharset(mEncoding, mCharsetSource, true);
       if (mMode == VIEW_SOURCE_HTML) {
         auto r = mTokenizer->FlushViewSource();

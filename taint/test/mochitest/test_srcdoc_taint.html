@@ -1,0 +1,119 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the document of a srcdoc keeps the taint of its text</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const T = (value, source = "location.hash") => String.tainted(value, source);
+
+      // A string with the characters that come from an input between « and », and
+      // those with other marks between ‹ and ›, unless they have the one of the
+      // read.
+      function marked(str, {source = "location.hash", read} = {}) {
+        let out = "", at = 0;
+        for (const {begin, end, flow} of str.taint) {
+          const steps = flow.map(({operation}) => operation).filter(name => name != "function");
+          const isInput = steps.includes(source);
+          if (isInput || steps[0] != read) {
+            const [open, close] = isInput ? "«»" : "‹›";
+            out += str.slice(at, begin) + open + str.slice(begin, end) + close;
+            at = end;
+          }
+        }
+        return out + str.slice(at);
+      }
+
+      const loadOf = frame => new Promise(resolve => {
+        frame.addEventListener("load", resolve, {once: true});
+      });
+
+      async function openFrame(srcdoc, add = frame => { frame.srcdoc = srcdoc; document.body.append(frame); }) {
+        const frame = document.createElement("iframe");
+        const loaded = loadOf(frame);
+        add(frame);
+        await loaded;
+        return frame;
+      }
+
+      const bodyOf = frame => frame.contentDocument.body;
+
+      add_task(async function test_text() {
+        for (const [srcdoc, expected] of [
+          [T("in"), "«in»"],
+          ["é<b>a" + T("in") + "b</b>\u{1F600}" + T("\u{1F600}é") + "c", "éa«in»b\u{1F600}«\u{1F600}é»c"],
+          ["a&amp;" + T("i&amp;n"), "a&«i&n»"],
+          ["own", "own"],
+        ]) {
+          is(marked(bodyOf(await openFrame(srcdoc)).textContent), expected, `the text of ${JSON.stringify(srcdoc)}`);
+        }
+      });
+
+      // The parser has buffers of 1,024 characters.
+      add_task(async function test_long_text() {
+        for (const pad of ["", "x", "xx"]) {
+          const long = pad + "\u{1F600}é".repeat(1500);
+          const text = bodyOf(await openFrame(`${long}${T("in")}b${long}${T("two")}`)).textContent;
+          is(marked(text).replaceAll(long, "-"), "-«in»b-«two»", `a long text with ${pad.length} characters in front`);
+        }
+      });
+
+      add_task(async function test_attribute_and_script() {
+        const frame = await openFrame(`<p title="é${T("own")}"></p><script>window.ran = "é${T("in")}b"</` + "script>");
+        is(marked(bodyOf(frame).firstChild.title, {read: "element.attribute"}), "é«own»", "an attribute");
+        is(marked(frame.contentWindow.ran), "é«in»b", "a text of a script");
+      });
+
+      add_task(async function test_other_ways_to_the_attribute() {
+        const srcdoc = "a" + T("in");
+        is(marked(bodyOf(await openFrame(srcdoc, frame => {
+          frame.setAttribute("srcdoc", srcdoc);
+          document.body.append(frame);
+        })).textContent), "a«in»", "setAttribute");
+        const div = document.createElement("div");
+        div.innerHTML = `<iframe srcdoc="${srcdoc}"></iframe>`;
+        const loaded = loadOf(div.firstChild);
+        document.body.append(div);
+        await loaded;
+        is(marked(bodyOf(div.firstChild).textContent), "a«in»", "innerHTML");
+      });
+
+      // The document has the marks that innerHTML gives the same text, with every
+      // source, no more and no less.
+      add_task(async function test_same_as_inner_html() {
+        const F = text => T(text, "fetch.text()");
+        const rangesOf = str => Array.from(str.taint, ({begin, end, flow}) =>
+          [str.slice(begin, end), flow.filter(step => step.source).map(step => step.operation).join()]);
+        for (const text of [
+          F('<p title="own">a&amp;b</p>'),
+          F('<p title="') + T("in") + F('">a') + T("i\u{1F600}n") + F("</p>"),
+          `<p title="own">a${T("in")}</p>`,
+        ]) {
+          const div = document.createElement("div");
+          div.innerHTML = text;
+          const [there, here] = [bodyOf(await openFrame(text)).firstChild, div.firstChild];
+          isDeeply(rangesOf(there.textContent), rangesOf(here.textContent), `the text of ${text}`);
+          isDeeply(rangesOf(there.title), rangesOf(here.title), `the attribute of ${text}`);
+        }
+      });
+
+      add_task(async function test_equal_texts() {
+        const [first, second] = [await openFrame(T("in")), await openFrame(T("in", "location.search"))];
+        is(marked(bodyOf(first).textContent), "«in»", "the input of the first frame");
+        is(marked(bodyOf(second).textContent), "‹in›", "it is not in the second frame");
+        is(marked(bodyOf(second).textContent, {source: "location.search"}), "«in»", "the input of the second frame");
+      });
+
+      add_task(async function test_new_text_and_reload() {
+        const frame = await openFrame("a" + T("in"));
+        let loaded = loadOf(frame);
+        frame.contentWindow.location.reload();
+        await loaded;
+        is(marked(bodyOf(frame).textContent), "a«in»", "after a reload");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

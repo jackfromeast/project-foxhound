@@ -10976,6 +10976,12 @@ nsresult nsDocShell::UpdateURLAndHistory(
   MOZ_LOG_FMT(gNavigationAPILog, LogLevel::Debug, "UpdateURLAndHistory {}",
               aHistoryHandling);
 
+  // Foxhound: a page can change its address, but not the origin of it. So an
+  // input that was the whole address chose nothing there.
+  nsCOMPtr<nsIURI> ownURI = aNewURI;
+  net_DropInputsOfOrigin(ownURI);
+  aNewURI = ownURI;
+
   // Implements
   // https://html.spec.whatwg.org/multipage/history.html#url-and-history-update-steps
   MOZ_ASSERT(aHistoryHandling != NavigationHistoryBehavior::Auto);

@@ -35,6 +35,7 @@
 #include "nsIClassInfoImpl.h"
 #include <string.h>
 #include "IPv4Parser.h"
+#include "TaintUTF8.h"
 
 //
 // setenv MOZ_LOG nsStandardURL:5
@@ -91,8 +92,7 @@ const char nsStandardURL::gHostLimitDigits[] = {'/', '\\', '?', '#', 0};
 // nsStandardURL::nsSegmentEncoder
 //----------------------------------------------------------------------------
 
-// Foxhound: the taint of |aSeg| of |aSpec|, by bytes. That of a UTF-8 string
-// counts UTF-16 characters, see net_UTF16Length.
+// Foxhound: the taint of |aSeg| of |aSpec|, by bytes.
 static SafeStringTaint SegmentTaint(const char* aSpec,
                                     const StringTaint& aTaint,
                                     const nsStandardURL::URLSegment& aSeg) {
@@ -100,22 +100,7 @@ static SafeStringTaint SegmentTaint(const char* aSpec,
     return SafeStringTaint();
   }
   const uint32_t end = aSeg.mPos + aSeg.mLen;
-  if (IsAscii(Span(aSpec, end))) {
-    return aTaint.safeSubTaint(aSeg.mPos, end);
-  }
-  SafeStringTaint out;
-  const TaintFlow* flow = nullptr;
-  uint32_t offset = 0;
-  for (uint32_t i = 0; i < end; i++) {
-    if (const uint32_t length = net_UTF16Length(aSpec[i])) {
-      flow = aTaint.at(offset);
-      offset += length;
-    }
-    if (flow && i >= aSeg.mPos) {
-      out.append(TaintRange(i - aSeg.mPos, i - aSeg.mPos + 1, *flow));
-    }
-  }
-  return out;
+  return TaintOfBytes({aSpec, end}, aTaint, aSeg.mPos, end);
 }
 
 nsStandardURL::nsSegmentEncoder::nsSegmentEncoder(const Encoding* encoding)
@@ -522,7 +507,7 @@ static SafeStringTaint CoalescedPathTaint(const nsCString& aPath,
   const char* const pathEnd = at + strcspn(at, "?#");
   const auto keepUntil = [&](const char* aEnd) {
     for (; at != aEnd; at++) {
-      for (uint32_t i = net_UTF16Length(*at); i > 0; i--) {
+      for (uint32_t i = TaintUTF16Length(*at); i > 0; i--) {
         kept.AppendElement(offset++);
       }
     }
@@ -565,7 +550,7 @@ static auto CoalesceDirs(const char* aSpec, char* aPath, StringTaint& aTaint) {
   const nsAutoCString before(aPath);
   auto result = net_CoalesceDirs(aPath);
   if (!before.Equals(aPath)) {
-    const uint32_t offset = net_UTF16Length(Span(aSpec, aPath - aSpec));
+    const uint32_t offset = TaintUTF16Length({aSpec, size_t(aPath - aSpec)});
     SafeStringTaint taint = CoalescedPathTaint(
         before, aTaint.safeSubTaint(offset, offset + before.Length()));
     aTaint.clearAfter(offset);
@@ -705,6 +690,17 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
       // :port
       portbuf.AppendInt(mPort);
       approxLen += portbuf.Length() + 1;
+      if (taint.hasTaint()) {
+        // Foxhound: the number stands in the text, maybe behind zeros.
+        const uint32_t begin = mHost.mPos + mHost.mLen + 1;
+        const int32_t at =
+            Substring(spec + begin, spec + mAuthority.mPos + mAuthority.mLen)
+                .Find(portbuf);
+        if (at != kNotFound) {
+          portbuf.AssignTaint(SegmentTaint(
+              spec, taint, URLSegment(begin + at, portbuf.Length())));
+        }
+      }
     }
 
     approxLen +=
@@ -848,6 +844,9 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
     if (mPort != -1 && mPort != mDefaultPort) {
       buf[i++] = ':';
       // Already formatted while building approxLen
+      if (portbuf.isTainted()) {
+        mSpec.Taint().concat(portbuf.Taint(), i);
+      }
       i = AppendToBuf(buf, i, portbuf.get(), portbuf.Length());
     }
   }
@@ -905,6 +904,10 @@ nsresult nsStandardURL::BuildNormalizedSpec(const char* spec,
     }
 
     if (mExtension.mLen >= 0) {
+      if (taint.hasTaint()) {
+        mSpec.Taint().concat(
+            SegmentTaint(spec, taint, URLSegment(extension.mPos - 1, 1)), i);
+      }
       buf[i++] = '.';
       i = AppendSegmentToBuf(buf, i, mSpec.Taint(), spec, taint, extension, mExtension, &encExtension,
                              useEncExtension, &diff);
@@ -2025,13 +2028,26 @@ nsresult nsStandardURL::SetHostPort(const nsACString& aValue) {
     return NS_OK;
   }
 
-  (void)SetPort(port);
+  // Foxhound: an equal port leaves the text alone, but it is a new one.
+  if (NS_SUCCEEDED(SetPort(port)) && mPort != -1 &&
+      (aValue.isTainted() || mSpec.isTainted())) {
+    nsAutoCString digits;
+    digits.AppendInt(mPort);
+    const uint32_t portEnd = mAuthority.mPos + mAuthority.mLen;
+    SafeStringTaint taint;
+    if (const int32_t at = portStr.Find(digits); at != kNotFound) {
+      const uint32_t from = Distance(start, iter) + at;
+      taint =
+          TaintOfBytes(aValue, aValue.Taint(), from, from + digits.Length());
+    }
+    mSpec.Taint().replace(portEnd - digits.Length(), portEnd, taint);
+  }
   return NS_OK;
 }
 
 nsresult nsStandardURL::SetHost(const nsACString& input) {
   nsAutoCString hostname(input);
-  hostname.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
+  net_StripTaggedASCII(hostname, ASCIIMask::MaskCRLFTab());
 
   LOG(("nsStandardURL::SetHost [host=%s]\n", hostname.get()));
 
@@ -2580,6 +2596,7 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
     if (relpath[0] == '/' && relpath[1] == '/') {
       // this URL //host/path is almost absolute
       result = AppendToSubstring(mScheme.mPos, mScheme.mLen + 1, relpath);
+      taint = net_InputTaint(mSpec, mScheme.mLen);
       taint.concat(buf.Taint(), mScheme.mLen + 1);
     } else {
       // then it must be relative
@@ -2626,6 +2643,7 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
         }
     }
     result = AppendToSubstring(0, len, realrelpath);
+    taint = net_InputTaint(mSpec, len);
     taint.concat(buf.Taint().safeSubTaint(offset, relpathLen), len);
     // locate result path
     resultPath = result + mPath.mPos;
@@ -2672,7 +2690,7 @@ nsStandardURL::Resolve(const nsACString& in, nsACString& out) {
   out.Adopt(result);
   if (taint.hasTaint()) {
     // Foxhound: the text ends at a NUL, the taint does not.
-    taint.clearAfter(net_UTF16Length(out));
+    taint.clearAfter(TaintUTF16Length(out));
   }
   out.AssignTaint(taint);
   return NS_OK;
@@ -2882,7 +2900,7 @@ nsStandardURL::GetFileExtension(nsACString& result) {
 
 nsresult nsStandardURL::SetFilePath(const nsACString& input) {
   nsAutoCString str(input);
-  str.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
+  net_StripTaggedASCII(str, ASCIIMask::MaskCRLFTab());
   const char* filepath = str.get();
 
   LOG(("nsStandardURL::SetFilePath [filepath=%s]\n", filepath));
@@ -2945,6 +2963,9 @@ nsresult nsStandardURL::SetFilePath(const nsACString& input) {
           esc_FileBaseName | esc_AlwaysCopy, spec, ignoredOut);
     }
     if (extLen >= 0) {
+      spec.Taint().concat(
+          SegmentTaint(filepath, str.Taint(), URLSegment(extPos - 1, 1)),
+          spec.Length());
       spec.Append('.');
       if (extLen > 0) {
         encoder.EncodeSegmentCount(
@@ -3027,7 +3048,7 @@ nsresult nsStandardURL::SetQueryWithEncoding(const nsACString& input,
 
   // filter out unexpected chars "\r\n\t" if necessary
   nsAutoCString filteredURI(flat);
-  filteredURI.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
+  net_StripTaggedASCII(filteredURI, ASCIIMask::MaskCRLFTab());
 
   nsDependentCSubstring value(filteredURI, filteredURI.get()[0] == '?' ? 1 : 0);
 
@@ -3098,7 +3119,7 @@ nsresult nsStandardURL::SetRef(const nsACString& input) {
 
   // filter out unexpected chars "\r\n\t" if necessary
   nsAutoCString filteredURI(flat);
-  filteredURI.StripTaggedASCII(ASCIIMask::MaskCRLFTab());
+  net_StripTaggedASCII(filteredURI, ASCIIMask::MaskCRLFTab());
 
   nsDependentCSubstring value(filteredURI, filteredURI.get()[0] == '#' ? 1 : 0);
 

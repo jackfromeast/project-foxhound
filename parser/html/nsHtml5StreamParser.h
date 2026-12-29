@@ -689,6 +689,9 @@ class nsHtml5StreamParser final : public nsISupports {
 
   nsTArray<mozilla::Buffer<uint8_t>> mBufferedBytes;
 
+  // Foxhound: the taint of mBufferedBytes, counted through all of them.
+  SafeStringTaint mBufferedTaint;
+
   /**
    * True to terminate early.
    */

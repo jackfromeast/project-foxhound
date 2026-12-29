@@ -18,6 +18,8 @@
 #include "nsIURIWithSizeOf.h"
 #include "nsLayoutUtils.h"
 #include "nsString.h"
+#include "nsTaintingUtils.h"
+#include "nsURLHelper.h"
 
 namespace mozilla::dom {
 
@@ -237,7 +239,7 @@ void Link::SetPort(const nsACString& aPort) {
     }
   }
 
-  rv = NS_MutateURI(uri).SetPort(port).Finalize(uri);
+  rv = net_SetPort(uri, port, aPort);
   if (NS_FAILED(rv)) {
     return;
   }
@@ -270,6 +272,16 @@ void ReportLinkRead(const char* aOperation, const nsACString& aValue,
   }
 }
 
+// Foxhound: a link keeps its parsed URL, in which the step of the attribute has
+// the place of the code that had it parsed: another read, a write, or none. To
+// ask for the place of the running code takes longer than the read, so a part
+// without an input keeps that place.
+void SetPlaceOfRead(nsACString& aValue) {
+  if (CollectAttackerSourceMask(aValue.Taint())) {
+    MoveTaintOperationHere(aValue, "element.attribute");
+  }
+}
+
 }  // namespace
 
 void Link::GetOrigin(nsACString& aOrigin) {
@@ -281,6 +293,7 @@ void Link::GetOrigin(nsACString& aOrigin) {
   }
 
   nsContentUtils::GetWebExposedOriginSerialization(uri, aOrigin);
+  SetPlaceOfRead(aOrigin);
   ReportLinkRead("origin", aOrigin, uri);
 }
 
@@ -291,6 +304,7 @@ void Link::GetProtocol(nsACString& aProtocol) {
   }
   aProtocol.Append(':');
   if (uri) {
+    SetPlaceOfRead(aProtocol);
     ReportLinkRead("protocol", aProtocol, uri);
   }
 }
@@ -304,6 +318,7 @@ void Link::GetUsername(nsACString& aUsername) {
   }
 
   uri->GetUsername(aUsername);
+  SetPlaceOfRead(aUsername);
   ReportLinkRead("username", aUsername, uri);
 }
 
@@ -316,6 +331,7 @@ void Link::GetPassword(nsACString& aPassword) {
   }
 
   uri->GetPassword(aPassword);
+  SetPlaceOfRead(aPassword);
   ReportLinkRead("password", aPassword, uri);
 }
 
@@ -329,6 +345,7 @@ void Link::GetHost(nsACString& aHost) {
   }
 
   uri->GetHostPort(aHost);
+  SetPlaceOfRead(aHost);
   ReportLinkRead("host", aHost, uri);
 }
 
@@ -342,6 +359,7 @@ void Link::GetHostname(nsACString& aHostname) {
   }
 
   nsContentUtils::GetHostOrIPv6WithBrackets(uri, aHostname);
+  SetPlaceOfRead(aHostname);
   ReportLinkRead("hostname", aHostname, uri);
 }
 
@@ -355,6 +373,7 @@ void Link::GetPathname(nsACString& aPathname) {
   }
 
   uri->GetFilePath(aPathname);
+  SetPlaceOfRead(aPathname);
   ReportLinkRead("pathname", aPathname, uri);
 }
 
@@ -372,6 +391,7 @@ void Link::GetSearch(nsACString& aSearch) {
   if (NS_SUCCEEDED(rv) && !aSearch.IsEmpty()) {
     aSearch.Insert('?', 0);
   }
+  SetPlaceOfRead(aSearch);
   ReportLinkRead("search", aSearch, uri);
 }
 
@@ -384,13 +404,8 @@ void Link::GetPort(nsACString& aPort) {
     return;
   }
 
-  int32_t port;
-  nsresult rv = uri->GetPort(&port);
-  // Note that failure to get the port from the URI is not necessarily a bad
-  // thing.  Some URIs do not have a port.
-  if (NS_SUCCEEDED(rv) && port != -1) {
-    aPort.AppendInt(port, 10);
-  }
+  net_GetPortText(uri, aPort);
+  SetPlaceOfRead(aPort);
   ReportLinkRead("port", aPort, uri);
 }
 
@@ -408,6 +423,7 @@ void Link::GetHash(nsACString& aHash) {
   if (NS_SUCCEEDED(rv) && !aHash.IsEmpty()) {
     aHash.Insert('#', 0);
   }
+  SetPlaceOfRead(aHash);
   ReportLinkRead("hash", aHash, uri);
 }
 

@@ -20,7 +20,7 @@
                        "hostname", "port", "pathname", "search", "hash"];
 
       // The origin of the page's own address has a source of its own.
-      const ORIGIN_MEMBERS = ["origin", "protocol", "host", "hostname"];
+      const ORIGIN_MEMBERS = ["origin", "protocol", "host", "hostname", "port"];
 
       function checkSource(record, member, what) {
         let source = ORIGIN_MEMBERS.includes(member) ? "location.origin" : "location.href";

@@ -9,6 +9,7 @@
 #include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_javascript.h"
 #include "mozilla/TaskQueue.h"
+#include "mozilla/dom/BlobURLProtocolHandler.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/Fetch.h"
 #include "mozilla/dom/Request.h"
@@ -164,7 +165,8 @@ class FetchCompleteRunnable final : public Runnable {
                         bool aHasWasmMimeTypeEssence,
 #endif
                         UniquePtr<uint8_t[]> aScriptBuffer = nullptr,
-                        size_t aScriptLength = 0)
+                        size_t aScriptLength = 0,
+                        const StringTaint& aScriptTaint = EmptyTaint)
       : Runnable("Worklet::FetchCompleteRunnable"),
         mWorkletImpl(aWorkletImpl),
         mURI(aURI),
@@ -173,7 +175,8 @@ class FetchCompleteRunnable final : public Runnable {
         mHasWasmMimeTypeEssence(aHasWasmMimeTypeEssence),
 #endif
         mScriptBuffer(std::move(aScriptBuffer)),
-        mScriptLength(aScriptLength) {
+        mScriptLength(aScriptLength),
+        mScriptTaint(aScriptTaint) {
     MOZ_ASSERT(NS_IsMainThread());
   }
 
@@ -192,6 +195,7 @@ class FetchCompleteRunnable final : public Runnable {
 #endif
   UniquePtr<uint8_t[]> mScriptBuffer;
   size_t mScriptLength;
+  SafeStringTaint mScriptTaint;
 };
 
 NS_IMETHODIMP
@@ -234,9 +238,8 @@ NS_IMETHODIMP FetchCompleteRunnable::RunOnWorkletThread() {
   if (mScriptBuffer) {
     UniquePtr<ScriptDecoder> decoder = MakeUnique<ScriptDecoder>(
         UTF_8_ENCODING, ScriptDecoder::BOMHandling::Remove);
-    // Foxhound(david): Is this sane?
     rv = decoder->DecodeRawData(request, mScriptBuffer.get(), mScriptLength,
-                                true, EmptyTaint);
+                                true, mScriptTaint);
     NS_ENSURE_SUCCESS(rv, rv);
   }
 
@@ -634,12 +637,18 @@ NS_IMETHODIMP WorkletScriptHandler::OnStreamComplete(nsIStreamLoader* aLoader,
   UniquePtr<uint8_t[]> scriptTextBuf = MakeUnique<uint8_t[]>(aStringLen);
   memcpy(scriptTextBuf.get(), aString, aStringLen);
 
+  // Foxhound: an answer to a fetch has no taint of the blob that it is from.
+  SafeStringTaint taint;
+  if (IsBlobURI(mURI)) {
+    taint = BlobURLProtocolHandler::GetTaint(mURI->GetSpecOrDefault());
+  }
+
   nsCOMPtr<nsIRunnable> runnable =
       new FetchCompleteRunnable(mWorklet->mImpl, mURI, NS_OK,
 #ifdef NIGHTLY_BUILD
                                 mHasWasmMimeTypeEssence,
 #endif
-                                std::move(scriptTextBuf), aStringLen);
+                                std::move(scriptTextBuf), aStringLen, taint);
 
   if (NS_FAILED(mWorklet->mImpl->SendControlMessage(runnable.forget()))) {
     HandleFailure(NS_ERROR_FAILURE);

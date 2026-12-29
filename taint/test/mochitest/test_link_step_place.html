@@ -1,0 +1,104 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a read of a link tells its own place</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      const PLAIN = "https://own:pass@a.test:81/p?q=1#h";
+      const ADDRESS = String.tainted(PLAIN, "location.hash");
+
+      // Each gives the line that it is on and what it reads there.
+      const READS = {
+        origin: a => [new Error().lineNumber, a.origin],
+        protocol: a => [new Error().lineNumber, a.protocol],
+        username: a => [new Error().lineNumber, a.username],
+        password: a => [new Error().lineNumber, a.password],
+        host: a => [new Error().lineNumber, a.host],
+        port: a => [new Error().lineNumber, a.port],
+        hostname: a => [new Error().lineNumber, a.hostname],
+        pathname: a => [new Error().lineNumber, a.pathname],
+        search: a => [new Error().lineNumber, a.search],
+        hash: a => [new Error().lineNumber, a.hash],
+        href: a => [new Error().lineNumber, a.href],
+      };
+
+      // The steps of all ranges, the newest first, a line for those of a name.
+      const stepsOf = (str, name = "element.attribute") => Array.from(str.taint, ({flow}) =>
+        flow.filter(({operation}) => operation != "function")
+          .map(({operation, location}) => operation == name ? location.line : operation));
+
+      function linkOf(address) {
+        const a = document.createElement("a");
+        a.href = address;
+        return a;
+      }
+
+      // An idle task parses the address of a link that came into the document, and
+      // from then on each write to it does.
+      async function linkInDocument(address) {
+        const a = linkOf(address);
+        document.body.append(a);
+        await new Promise(resolve => { requestIdleCallback(resolve); });
+        return a;
+      }
+
+      function checkReads(a, what) {
+        for (const [name, read] of Object.entries(READS)) {
+          for (const time of ["first", "second"]) {
+            const [line, value] = read(a);
+            isnot(value.taint.length, 0, `${name} has marks`);
+            isDeeply([...new Set(stepsOf(value).map(steps => steps[0]))], [line], `the ${time} read of ${name}, ${what}`);
+          }
+        }
+      }
+
+      add_task(function test_address_that_a_read_parses() {
+        checkReads(linkOf(ADDRESS), "after a read");
+      });
+
+      add_task(async function test_address_that_an_idle_task_parses() {
+        checkReads(await linkInDocument(ADDRESS), "after an idle task");
+      });
+
+      add_task(async function test_address_that_a_write_parses() {
+        const a = await linkInDocument("/other");
+        a.setAttribute("href", ADDRESS);
+        checkReads(a, "after a write");
+      });
+
+      // To ask for the place costs more than the read, so a part without an input
+      // has its mark, but not its place.
+      add_task(async function test_address_without_an_input() {
+        const a = await linkInDocument(PLAIN);
+        for (const [name, read] of Object.entries(READS)) {
+          const [, value] = read(a);
+          is([...new Set(Array.from(value.taint, ({flow}) => flow[0].operation))].join(), "element.attribute", `the mark of ${name} without an input`);
+        }
+      });
+
+      // Only the step of the read moves.
+      add_task(async function test_other_steps_stay() {
+        const input = String.tainted("in", "location.hash");
+        const line = new Error().lineNumber + 1;
+        const address = "/p/" + input + "/x?q=1";
+        const a = await linkInDocument("/other");
+        a.setAttribute("href", address);
+        for (let i = 0; i < 2; i++) {
+          const {pathname} = a;
+          isDeeply(Array.from(pathname.taint, ({begin, end}) => pathname.slice(begin, end)), ["/p/", "in", "/x"], "the marks");
+          isDeeply(stepsOf(pathname, "concat").map(steps => steps.slice(1)), [[], [line, line, "location.hash"], []], "the steps before the read");
+        }
+      });
+
+      // A relative address takes over what the base gives without a mark.
+      add_task(function test_text_of_the_base() {
+        const {pathname} = linkOf("x");
+        isDeeply(Array.from(pathname.taint, ({begin, end}) => pathname.slice(begin, end)), ["x"], "the marks of a relative address");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

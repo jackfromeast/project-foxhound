@@ -168,15 +168,31 @@
         base.remove();
       });
 
+      // A page can change its address, but not to one on another origin.
       add_task(async function test_an_origin_that_is_an_input() {
+        const isInput = text => taintOperationsOf(text).has("window.name");
         await withFrame({src: "frame.html"}, win => {
-          win.history.replaceState(null, "", String.tainted(`${window.origin}/fxinput`, "window.name"));
-          let sources = Array.from(win.location.href.taint, ({flow}) =>
-            Array.from(flow).find(step => step.source).operation);
-          is([...new Set(sources)].join(), "location.href", "every range of an address that an input gave");
-          ok(taintOperationsOf(win.location.href).has("window.name"), "the address has the input");
+          win.history.replaceState(null, "", String.tainted(`${window.origin}/fx/input`, "window.name"));
+          checkSplit(win.location.href, "location.href", "an address that an input gave as a whole");
+          let link = Object.assign(win.document.createElement("a"), {href: "other"});
+          for (let [what, address] of Object.entries({
+            "location.href": win.location.href,
+            "document.baseURI": win.document.baseURI,
+            "a relative link": link.href,
+            "a URL": new win.URL("other", win.location.href).href,
+          })) {
+            ok(!isInput(address.slice(0, OWN)), `${what}: no input in the origin`);
+            ok(isInput(address.slice(OWN)), `${what}: the input in the path`);
+          }
           win.history.pushState(null, "", "/fxpushed");
           checkSplit(win.location.href, "location.href", "an address that the page gave itself");
+          ok(!isInput(win.location.href), "nothing is left of the input");
+        });
+        // There an input can choose the host.
+        await withFrame({src: "frame.html"}, win => {
+          let base = win.document.head.appendChild(win.document.createElement("base"));
+          base.href = String.tainted(`${window.origin}/fx/`, "window.name");
+          ok(isInput(win.document.baseURI.slice(0, OWN)), "the input in the host of a base element");
         });
       });
 
@@ -190,9 +206,11 @@
         }
         let blob = URL.createObjectURL(new Blob([code]));
         is(await rangesIn(blob), `${blob}|0-${blob.length} WorkerLocation.href`, "a worker of a blob:");
+        // Its folder is of the page's address, an input, and its name is not.
         let script = new URL("own_origin_worker.js", location).href;
-        is(await rangesIn(script), `${script}|${split(script, "WorkerLocation.href")}`,
-           "a worker of a script of the page");
+        let folder = script.lastIndexOf("/") + 1;
+        is(await rangesIn(script), `${script}|0-${OWN} location.origin,${OWN}-${folder} location.href+WorkerLocation.href,` +
+           `${folder}-${script.length} WorkerLocation.href`, "a worker of a script of the page");
         // With the host as the user name the address begins like the origin.
         let [host, port] = [location.hostname, location.port];
         host.untaint();
@@ -200,8 +218,10 @@
         let user = new URL(script);
         user.username = host;
         user.password = port;
-        is(await rangesIn(user.href), `${user.href}|${whole(user.href, "WorkerLocation.href")}`,
-           "a worker of a script with a user name");
+        folder = user.href.lastIndexOf("/") + 1;
+        let path = folder - location.pathname.lastIndexOf("/") - 1;
+        is(await rangesIn(user.href), `${user.href}|0-${path} WorkerLocation.href,${path}-${folder} location.href+WorkerLocation.href,` +
+           `${folder}-${user.href.length} WorkerLocation.href`, "a worker of a script with a user name");
       });
 
       add_task(async function test_prefs() {

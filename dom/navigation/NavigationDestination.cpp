@@ -44,8 +44,9 @@ void NavigationDestination::GetUrl(nsString& aURL) const {
   }
 
   CopyUTF8toUTF16(uri, aURL);
-
-  // Foxhound: the destination URL is a source and an input.
+  // Foxhound: the destination URL is a source and an input, and keeps the taint
+  // of the text that it was made of.
+  aURL.AssignTaint(uri.Taint());
   MarkTaintSourceAddress(aURL, "NavigationDestination.url", mURL,
                          mGlobal ? mGlobal->PrincipalOrNull() : nullptr);
   if (MOZ_UNLIKELY(InputReportsEnabled())) {

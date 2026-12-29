@@ -12,6 +12,7 @@
 #include "mozilla/Vector.h"
 
 class nsIRequest;
+class nsITaintawareInputStream;
 
 namespace mozilla {
 namespace net {
@@ -33,6 +34,9 @@ class nsStreamLoader final : public nsIStreamLoader {
 
   static nsresult WriteSegmentFun(nsIInputStream*, void*, const char*, uint32_t,
                                   uint32_t, uint32_t*);
+  static nsresult WriteTaintedSegmentFun(nsITaintawareInputStream*, void*,
+                                         const char*, uint32_t, uint32_t,
+                                         const StringTaint&, uint32_t*);
 
   // Utility method to free mData, if present, and update other state to
   // reflect that no data has been allocated.
@@ -48,6 +52,8 @@ class nsStreamLoader final : public nsIStreamLoader {
   // Buffer to accumulate incoming data. We preallocate if contentSize is
   // available.
   mozilla::Vector<uint8_t, 0> mData;
+  // Foxhound: the taint of mData.
+  SafeStringTaint mTaint;
 };
 
 }  // namespace net

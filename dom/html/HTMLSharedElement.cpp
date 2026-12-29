@@ -76,8 +76,11 @@ static void SetBaseURIUsingFirstBaseWithHref(Document* aDocument,
 
       // Resolve the <base> element's href relative to our document's
       // fallback base URI.
+      // Foxhound: a mark of the attribute would come first in each address that
+      // the page reads back.
       nsAutoString href;
-      child->AsElement()->GetAttr(nsGkAtoms::href, href);
+      child->AsElement()->GetAttr(nsGkAtoms::href, href,
+                                  /* doTainting = */ false);
 
       nsCOMPtr<nsIURI> newBaseURI;
       nsContentUtils::NewURIWithDocumentCharset(

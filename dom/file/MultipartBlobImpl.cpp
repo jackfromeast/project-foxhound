@@ -105,6 +105,16 @@ void MultipartBlobImpl::CreateInputStream(nsIInputStream** aStream,
   CallQueryInterface(stream, aStream);
 }
 
+SafeStringTaint MultipartBlobImpl::Taint() const {
+  SafeStringTaint taint;
+  uint64_t offset = 0;
+  for (BlobImpl* blobImpl : mBlobImpls) {
+    taint.concat(blobImpl->Taint(), offset);
+    offset += blobImpl->GetSize(IgnoreErrors());
+  }
+  return taint;
+}
+
 already_AddRefed<BlobImpl> MultipartBlobImpl::CreateSlice(
     uint64_t aStart, uint64_t aLength, const nsAString& aContentType,
     ErrorResult& aRv) const {

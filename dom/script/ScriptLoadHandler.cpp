@@ -40,6 +40,7 @@
 #  include "mozilla/dom/ResourceHasher.h"
 #  include "mozilla/dom/WAICTUtils.h"
 #endif
+#include "TaintUTF8.h"
 #include "mozilla/dom/SRICheck.h"
 #include "mozilla/dom/ScriptDecoding.h"
 #include "nsCOMPtr.h"
@@ -117,11 +118,25 @@ nsresult ScriptDecoder::DecodeRawDataHelper(
   MOZ_ALWAYS_TRUE(scriptText.resize(haveRead));
   aRequest->SetReceivedScriptTextLength(scriptText.length());
 
-  // Foxhound: Append Taint
-  // Foxhound(David): Check if this really matches the prior semantics
-  SafeStringTaint taint(aRequest->Taint());
-  taint.concat(aTaint, chunkStart);
-  aRequest->SetReceivedScriptTaint(taint);
+  // Foxhound: the taint of the chunk goes behind that of the text before it.
+  if (aTaint.hasTaint()) {
+    const nsDependentCSubstring chunk(AsChars(Span(aData, aDataLength)));
+    SafeStringTaint taint =
+        mDecoder->Encoding() == UTF_8_ENCODING
+            ? TaintOfDecoded(chunk, aTaint, written,
+                             std::is_same_v<Unit, char16_t>, aEndOfStream)
+            : aTaint.safeSubTaint(0, written);
+    aRequest->AppendReceivedScriptTaint(taint, chunkStart);
+  }
+
+  // Foxhound: a text of the page is often code that it fetched, with a source
+  // on each character. A long range is code too, and can have come in pieces,
+  // so this waits for the whole text.
+  nsIURI* uri = aRequest->URI();
+  if (aEndOfStream && aRequest->Taint().hasTaint() &&
+      (uri->SchemeIs("blob") || uri->SchemeIs("data"))) {
+    aRequest->SetReceivedScriptTaint(AttackerTaintOf(aRequest->Taint()));
+  }
 
   return NS_OK;
 }

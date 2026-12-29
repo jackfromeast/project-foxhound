@@ -27,6 +27,8 @@ class StringBlobImpl final : public BaseBlobImpl, public nsIMemoryReporter {
                                          const nsAString& aContentType,
                                          ErrorResult& aRv) const override;
 
+  SafeStringTaint Taint() const override { return mData.Taint().safeCopy(); }
+
   size_t GetAllocationSize() const override { return mData.Length(); }
 
   size_t GetAllocationSize(

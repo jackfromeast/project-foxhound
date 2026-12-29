@@ -323,7 +323,7 @@ void HTMLScriptElement::FreezeExecutionAttrs(const Document* aOwnerDoc) {
   // need to be transfered when modifying.  Note that we don't use GetSrc here
   // because it will return the base URL when the attr value is "".
   nsAutoString src;
-  if (GetAttr(nsGkAtoms::src, src)) {
+  if (GetAttr(nsGkAtoms::src, src, /* doTainting = */ false)) {
     SourceLocation loc{OwnerDoc()->GetDocumentURI(), GetScriptLineNumber(),
                        GetScriptColumnNumber().oneOriginValue()};
     // Empty src should be treated as invalid URL.

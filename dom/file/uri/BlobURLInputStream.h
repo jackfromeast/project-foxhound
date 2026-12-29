@@ -10,6 +10,7 @@
 #include "nsCOMPtr.h"
 #include "nsIAsyncInputStream.h"
 #include "nsIInputStreamLength.h"
+#include "nsITaintawareInputStream.h"
 
 namespace mozilla::dom {
 
@@ -19,7 +20,8 @@ class BlobURLInputStream final : public nsIAsyncInputStream,
                                  public nsIInputStreamLength,
                                  public nsIAsyncInputStreamLength,
                                  public nsIInputStreamCallback,
-                                 public nsIInputStreamLengthCallback {
+                                 public nsIInputStreamLengthCallback,
+                                 public nsITaintawareInputStream {
  public:
   NS_DECL_THREADSAFE_ISUPPORTS
   NS_DECL_NSIINPUTSTREAM
@@ -28,6 +30,7 @@ class BlobURLInputStream final : public nsIAsyncInputStream,
   NS_DECL_NSIASYNCINPUTSTREAMLENGTH
   NS_DECL_NSIINPUTSTREAMCALLBACK
   NS_DECL_NSIINPUTSTREAMLENGTHCALLBACK
+  NS_DECL_NSITAINTAWAREINPUTSTREAM
 
   static already_AddRefed<nsIInputStream> Create(BlobURLChannel* const aChannel,
                                                  BlobURL* const aBlobURL);
@@ -63,6 +66,11 @@ class BlobURLInputStream final : public nsIAsyncInputStream,
   nsresult mError;
 
   int64_t mBlobSize;
+
+  // Foxhound: the parent process sends the blob without its taint, so this is
+  // that of the text as this process made it, and how much of it was read.
+  SafeStringTaint mTaint;
+  uint64_t mReadCount = 0;
 
   nsCOMPtr<nsIAsyncInputStream> mAsyncInputStream;
   nsCOMPtr<nsIInputStreamCallback> mAsyncWaitCallback;

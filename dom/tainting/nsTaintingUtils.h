@@ -47,6 +47,10 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsTArray<ns
 nsresult MarkTaintOperation(nsCString &str, const char* name, const nsTArray<nsCString> &arg);
 nsresult MarkTaintOperation(StringTaint& aTaint, const char* name);
 
+// Gives the newest step of each range the place of the running code, if it is
+// |name|. For text that is kept with its step and read at other places.
+void MoveTaintOperationHere(nsACString &str, const char* name);
+
 // Foxhound: Add taint source information to a string
 nsresult MarkTaintSource(nsAString &str, const char* name);
 nsresult MarkTaintSource(nsACString &str, const char* name);

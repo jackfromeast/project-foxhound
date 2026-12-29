@@ -7,6 +7,7 @@
 #include "MemoryBlobImpl.h"
 #include "MultipartBlobImpl.h"
 #include "StringBlobImpl.h"
+#include "TaintUTF8.h"
 #include "mozilla/dom/File.h"
 
 namespace mozilla::dom {
@@ -40,6 +41,11 @@ nsresult BlobSet::AppendUTF8String(const nsACString& aUTF8String,
   nsCString utf8Str;
   if (NS_WARN_IF(!utf8Str.Assign(aUTF8String, mozilla::fallible))) {
     return NS_ERROR_OUT_OF_MEMORY;
+  }
+  // Foxhound: a blob holds bytes.
+  if (utf8Str.isTainted()) {
+    utf8Str.AssignTaint(
+        TaintOfBytes(utf8Str, utf8Str.Taint(), 0, utf8Str.Length()));
   }
 
   if (nativeEOL) {

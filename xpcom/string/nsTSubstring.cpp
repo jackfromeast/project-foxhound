@@ -1700,6 +1700,29 @@ bool nsTSubstring<T>::ReplaceSubstring(const self_type& aTarget,
     return true;
   }
 
+  // Foxhound: what stays keeps its taint, and a new text has that of the text
+  // in whose place it comes.
+  SafeStringTaint taint;
+  if (this->isTainted()) {
+    uint32_t end = 0;
+    for (i = 0; i < nonMatching.Length(); ++i) {
+      const uint32_t begin = nonMatching[i].mBegin;
+      if (i > 0) {
+        SafeStringTaint replaced =
+            this->mTaint.safeSubTaint(begin - aTarget.Length(), begin);
+        if (replaced.hasTaint() && !aNewValue.IsEmpty()) {
+          taint.append(TaintRange(end, end + aNewValue.Length(),
+                                  replaced.begin()->flow()));
+        }
+        end += aNewValue.Length();
+      }
+      taint.concat(
+          this->mTaint.safeSubTaint(begin, begin + nonMatching[i].mLength),
+          end);
+      end += nonMatching[i].mLength;
+    }
+  }
+
   // Make sure that we can mutate our buffer.
   // Note that we always allocate at least an this->mLength sized buffer,
   // because the rest of the algorithm relies on having access to all of the
@@ -1749,6 +1772,9 @@ bool nsTSubstring<T>::ReplaceSubstring(const self_type& aTarget,
 
   // Adjust the length and make sure the string is null terminated.
   this->FinishBulkWriteImpl(newLength.value());
+  if (this->isTainted()) {
+    this->mTaint = taint;
+  }
 
   return true;
 }

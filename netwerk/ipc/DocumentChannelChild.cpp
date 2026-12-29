@@ -16,11 +16,13 @@
 #include "nsHashPropertyBag.h"
 #include "nsIHttpChannelInternal.h"
 #include "nsIObjectLoadingContent.h"
+#include "nsIURIMutator.h"
 #include "nsIXULRuntime.h"
 #include "nsIWritablePropertyBag.h"
 #include "nsFrameLoader.h"
 #include "nsFrameLoaderOwner.h"
 #include "nsQueryObject.h"
+#include "nsURLHelper.h"
 #include "nsDocShellLoadState.h"
 
 using namespace mozilla::dom;
@@ -222,6 +224,48 @@ IPCResult DocumentChannelChild::RecvDisconnectChildListeners(
   return IPC_OK();
 }
 
+// Foxhound: the text of a srcdoc comes from the parent process, which has no
+// taint, but the attribute of the frame still has it. That is the text itself,
+// without the mark that each read of an attribute adds.
+static void RecoverTaintOfSrcdoc(nsString& aSrcdoc, nsDocShell* aDocShell) {
+  if (aSrcdoc.IsEmpty() || !aDocShell) {
+    return;
+  }
+  RefPtr<dom::Element> frame =
+      aDocShell->GetBrowsingContext()->GetEmbedderElement();
+  nsAutoString text;
+  if (frame &&
+      frame->GetAttr(nsGkAtoms::srcdoc, text, /* doTainting = */ false) &&
+      text.isTainted() && text == aSrcdoc) {
+    aSrcdoc.AssignTaint(text.Taint());
+  }
+}
+
+// Foxhound: a link and a form read their address with the mark of the
+// attribute, which is on all of it, also on the colon behind "data". It would
+// be one of the whole document, so only the inputs stay.
+static already_AddRefed<nsIURI> WithoutTaintOfAttribute(nsIURI* aURI) {
+  nsCOMPtr<nsIURI> uri = aURI;
+  nsAutoCString spec;
+  (void)aURI->GetSpec(spec);
+  const TaintFlow* flow = spec.Taint().at(strlen("data"));
+  if (flow && !strcmp(flow->head()->operation().name(), "element.attribute")) {
+    spec.AssignTaint(net_InputTaint(spec, spec.Length()));
+    (void)NS_MutateURI(aURI).SetSpec(spec).Finalize(uri);
+  }
+  return uri.forget();
+}
+
+// Foxhound: a data: URL comes back without its taint too. The load has it when
+// it began in this process.
+static already_AddRefed<nsIURI> URIWithTaint(nsIURI* aURI, nsIURI* aURIOfLoad) {
+  bool isSame = false;
+  return aURI->SchemeIs("data") &&
+                 NS_SUCCEEDED(aURI->Equals(aURIOfLoad, &isSame)) && isSame
+             ? WithoutTaintOfAttribute(aURIOfLoad)
+             : do_AddRef(aURI);
+}
+
 IPCResult DocumentChannelChild::RecvRedirectToRealChannel(
     RedirectToRealChannelArgs&& aArgs,
     nsTArray<Endpoint<extensions::PStreamFilterParent>>&& aEndpoints,
@@ -253,9 +297,11 @@ IPCResult DocumentChannelChild::RecvRedirectToRealChannel(
   MOZ_ASSERT((aArgs.loadStateInternalLoadFlags() &
               nsDocShell::InternalLoad::INTERNAL_LOAD_FLAGS_IS_SRCDOC) ||
              aArgs.srcdocData().IsVoid());
+  RecoverTaintOfSrcdoc(aArgs.srcdocData(), GetDocShell());
+  nsCOMPtr<nsIURI> uri = URIWithTaint(aArgs.uri(), mLoadState->URI());
   nsresult rv = nsDocShell::CreateRealChannelForDocument(
-      getter_AddRefs(newChannel), aArgs.uri(), loadInfo, nullptr,
-      aArgs.newLoadFlags(), aArgs.srcdocData(), aArgs.baseUri());
+      getter_AddRefs(newChannel), uri, loadInfo, nullptr, aArgs.newLoadFlags(),
+      aArgs.srcdocData(), aArgs.baseUri());
   if (newChannel) {
     newChannel->SetLoadGroup(mLoadGroup);
   }

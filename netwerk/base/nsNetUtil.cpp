@@ -124,6 +124,7 @@
 #include "MediaContainerType.h"
 #include "DecoderTraits.h"
 #include "imgLoader.h"
+#include "TaintUTF8.h"
 
 #if defined(MOZ_THUNDERBIRD) || defined(MOZ_SUITE)
 #  include "nsNewMailnewsURI.h"
@@ -853,21 +854,14 @@ nsresult NS_NewInputStreamChannelInternal(nsIChannel** outChannel, nsIURI* aUri,
                                           const nsACString& aContentType,
                                           nsILoadInfo* aLoadInfo,
                                           bool aIsSrcdocChannel /* = false */) {
-  nsresult rv;
-  nsCOMPtr<nsIStringInputStream> stream;
-  stream = do_CreateInstance(NS_STRINGINPUTSTREAM_CONTRACTID, &rv);
-  NS_ENSURE_SUCCESS(rv, rv);
-#if (DEBUG_E2E_TAINTING)
-  if(aData.isTainted()) {
-    puts("++++ Losing Taint when writing to StringInputStream in NsNetUtil::NS_NewInputStreamChannelInternal +++");
-  } else {
-    puts("++++ NOT Losing Taint when writing to StringInputStream in NsNetUtil::NS_NewInputStreamChannelInternal +++");
-
-  }
-#endif
+  nsCOMPtr<nsIInputStream> stream;
   uint32_t len;
   char* utf8Bytes = ToNewUTF8String(aData, &len);
-  rv = stream->AdoptData(utf8Bytes, len);
+  // Foxhound: the stream keeps the taint, by bytes.
+  nsresult rv = NS_NewByteInputStream(
+      getter_AddRefs(stream), Span(utf8Bytes, len), NS_ASSIGNMENT_ADOPT,
+      TaintOfBytes({utf8Bytes, len}, aData.Taint(), 0, len));
+  NS_ENSURE_SUCCESS(rv, rv);
 
   nsCOMPtr<nsIChannel> channel;
   rv = NS_NewInputStreamChannelInternal(getter_AddRefs(channel), aUri,

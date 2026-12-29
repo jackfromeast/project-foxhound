@@ -75,6 +75,7 @@ void NavigationHistoryEntry::GetUrl(nsAString& aResult) const {
   nsCString uriSpec;
   uri->GetSpec(uriSpec);
   CopyUTF8toUTF16(uriSpec, aResult);
+  aResult.AssignTaint(uriSpec.Taint());
 }
 
 // https://html.spec.whatwg.org/#dom-navigationhistoryentry-key

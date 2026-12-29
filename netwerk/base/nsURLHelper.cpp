@@ -26,6 +26,7 @@
 #include "nsEscape.h"
 #include "nsDOMString.h"
 #include "nsTaintingUtils.h"
+#include "TaintUTF8.h"
 #include "mozilla/net/rust_helper.h"
 #include "mozilla/net/DNS.h"
 
@@ -460,6 +461,28 @@ bool net_IsAbsoluteURL(const nsACString& uri) {
   return false;
 }
 
+void net_StripTaggedASCII(nsACString& aText, const ASCIIMaskArray& aToStrip) {
+  if (MOZ_LIKELY(!aText.isTainted()) || IsAscii(aText)) {
+    aText.StripTaggedASCII(aToStrip);
+    return;
+  }
+  SafeStringTaint taint;
+  uint32_t from = 0;
+  uint32_t to = 0;
+  for (const char c : Span(aText)) {
+    const uint32_t length = TaintUTF16Length(c);
+    if (!ASCIIMask::IsMasked(aToStrip, static_cast<uint8_t>(c))) {
+      if (const TaintFlow* flow = aText.Taint().at(from); flow && length > 0) {
+        taint.append(TaintRange(to, to + length, *flow));
+      }
+      to += length;
+    }
+    from += length;
+  }
+  aText.StripTaggedASCII(aToStrip);
+  aText.AssignTaint(taint);
+}
+
 void net_FilterURIString(const nsACString& input, nsACString& result) {
   result.Truncate();
 
@@ -493,10 +516,13 @@ void net_FilterURIString(const nsACString& input, nsACString& result) {
   }
 
   result.Assign(Substring(newStart, newEnd));
-  result.AssignTaint(input.Taint().safeSubTaint(std::distance(start, newStart),
-                                                std::distance(start, newEnd)));
+  if (input.isTainted()) {
+    const uint32_t begin = std::distance(start, newStart);
+    result.AssignTaint(
+        input.Taint().safeSubTaint(begin, begin + TaintUTF16Length(result)));
+  }
   if (needsStrip) {
-    result.StripTaggedASCII(mask);
+    net_StripTaggedASCII(result, mask);
   }
 }
 
@@ -519,8 +545,11 @@ nsresult net_FilterAndEscapeURI(const nsACString& aInput, uint32_t aFlags,
 
   // Foxhound: the trimmed input keeps its taint.
   nsDependentCSubstring trimmed(newStart, newEnd);
-  trimmed.AssignTaint(aInput.Taint().safeSubTaint(
-      std::distance(start, newStart), std::distance(start, newEnd)));
+  if (aInput.isTainted()) {
+    const uint32_t begin = std::distance(start, newStart);
+    trimmed.AssignTaint(
+        aInput.Taint().safeSubTaint(begin, begin + TaintUTF16Length(trimmed)));
+  }
   return NS_EscapeAndFilterURL(trimmed, aFlags, &aFilterMask, aResult,
                                fallible);
 }
@@ -1134,6 +1163,72 @@ static void AssignMaybeInvalidUTF8String(const nsACString& aSource,
   }
 }
 
+SafeStringTaint net_InputTaint(const nsACString& aURL, uint32_t aLength) {
+  SafeStringTaint inputs;
+  if (aURL.isTainted()) {
+    for (const TaintRange& range : aURL.Taint().safeSubTaint(0, aLength)) {
+      if (range.flow().head()->sourceMask() != 0) {
+        inputs.append(range);
+      }
+    }
+  }
+  return inputs;
+}
+
+void net_DropInputsOfOrigin(nsCOMPtr<nsIURI>& aURI) {
+  nsAutoCString spec;
+  nsAutoCString origin;
+  if (NS_FAILED(aURI->GetSpec(spec)) || NS_FAILED(aURI->GetPrePath(origin)) ||
+      !net_InputTaint(spec, origin.Length()).hasTaint()) {
+    return;
+  }
+  spec.Taint().clearBetween(0, origin.Length());
+  nsCOMPtr<nsIURI> uri;
+  if (NS_SUCCEEDED(NS_MutateURI(aURI).SetSpec(spec).Finalize(uri))) {
+    aURI = std::move(uri);
+  }
+}
+
+void net_GetPortText(nsIURI* aURI, nsACString& aPort) {
+  aPort.Truncate();
+  int32_t port;
+  // Note that failure to get the port from the URI is not necessarily a bad
+  // thing.  Some URIs do not have a port.
+  if (NS_FAILED(aURI->GetPort(&port)) || port == -1) {
+    return;
+  }
+  aPort.AppendInt(port, 10);
+  nsAutoCString hostPort;
+  if (NS_SUCCEEDED(aURI->GetHostPort(hostPort)) && hostPort.isTainted()) {
+    aPort.AssignTaint(hostPort.Taint().safeSubTaint(
+        hostPort.Length() - aPort.Length(), hostPort.Length()));
+  }
+}
+
+nsresult net_SetPort(nsCOMPtr<nsIURI>& aURI, int32_t aPort,
+                     const nsACString& aText) {
+  nsresult rv = NS_MutateURI(aURI).SetPort(aPort).Finalize(aURI);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+  nsAutoCString port;
+  net_GetPortText(aURI, port);
+  if (!aText.isTainted() && !port.isTainted()) {
+    return rv;
+  }
+  const int32_t at = aText.Find(port);
+  nsAutoCString hostPort;
+  // The usual port of a scheme is left out.
+  if (port.IsEmpty() || at == kNotFound ||
+      NS_FAILED(aURI->GetHostPort(hostPort))) {
+    return rv;
+  }
+  hostPort.Taint().replace(hostPort.Length() - port.Length(), hostPort.Length(),
+                           port.Length(),
+                           aText.Taint().safeSubTaint(at, at + port.Length()));
+  return NS_MutateURI(aURI).SetHostPort(hostPort).Finalize(aURI);
+}
+
 SafeStringTaint net_MergedTaint(const StringTaint& aTaint, uint32_t aLength) {
   SafeStringTaint merged;
   nsTArray<const TaintOperation*> inputs;
@@ -1258,7 +1353,7 @@ void URLParams::DecodeString(const nsACString& aInput, nsACString& aOutput) {
   uint32_t outputOffset = aOutput.Length();
   const auto append = [&](char aByte, uint32_t aInputLength) {
     if (MOZ_UNLIKELY(isTainted)) {
-      const uint32_t length = net_UTF16Length(aByte);
+      const uint32_t length = TaintUTF16Length(aByte);
       const TaintFlow* flow = nullptr;
       for (uint32_t i = 0; i < aInputLength && !flow; i++) {
         flow = aInput.Taint().at(inputOffset + i);
@@ -1309,7 +1404,7 @@ void URLParams::DecodeString(const nsACString& aInput, nsACString& aOutput) {
       continue;
     }
 
-    append(*iter, net_UTF16Length(*iter));
+    append(*iter, TaintUTF16Length(*iter));
     ++iter;
   }
 
@@ -1318,7 +1413,7 @@ void URLParams::DecodeString(const nsACString& aInput, nsACString& aOutput) {
     // it, so each of them gets all taint.
     const SafeStringTaint taint(aOutput.Taint());
     AssignMaybeInvalidUTF8String(aOutput, aOutput);
-    aOutput.AssignTaint(net_MergedTaint(taint, net_UTF16Length(aOutput)));
+    aOutput.AssignTaint(net_MergedTaint(taint, TaintUTF16Length(aOutput)));
     return;
   }
   AssignMaybeInvalidUTF8String(aOutput, aOutput);
@@ -1361,7 +1456,7 @@ bool URLParams::ParseNextInternal(const char*& aStart, const char* const aEnd,
     const auto advance = [&](const char* aFrom, const char* aTo) {
       const uint32_t begin = aTaintOffset;
       for (; aFrom != aTo; ++aFrom) {
-        aTaintOffset += net_UTF16Length(*aFrom);
+        aTaintOffset += TaintUTF16Length(*aFrom);
       }
       return aTaint.safeSubTaint(begin, aTaintOffset);
     };
@@ -1430,7 +1525,7 @@ void URLParams::SerializeString(const nsACString& aInput, nsACString& aValue) {
       aValue.AppendPrintf("%%%.2X", *p);
     }
     if (MOZ_UNLIKELY(isTainted)) {
-      if (const uint32_t length = net_UTF16Length(*p)) {
+      if (const uint32_t length = TaintUTF16Length(*p)) {
         flow = aInput.Taint().at(offset);
         offset += length;
       }

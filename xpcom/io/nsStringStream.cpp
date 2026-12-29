@@ -87,11 +87,13 @@ class nsStringInputStream final : public nsIStringInputStream,
                                 uint32_t aCount,
                                 uint32_t* aReadCount);
 
-  StringTaint Taint() {
+  // The taint of the next |aCount| bytes.
+  SafeStringTaint Taint(uint32_t aCount) {
     ReentrantMonitorAutoEnter lock(mMon);
-    return mSource ? mSource->Taint().safeSubTaint(mOffset, Length()) : EmptyTaint;
+    return mSource ? mSource->Taint().safeSubTaint(mOffset, mOffset + aCount)
+                   : SafeStringTaint();
   }
-  
+
   size_t Length() const MOZ_REQUIRES(mMon) {
     return mSource ? mSource->Data().Length() : 0;
   }
@@ -350,8 +352,8 @@ nsStringInputStream::ReadSegmentsInternal(nsWriteSegmentFun aWriter, nsWriteTain
   if (aWriter) {
     rv = aWriter(this, aClosure, mSource->Data().Elements() + mOffset, 0, aCount, aResult);
   } else {
-    rv = aTaintedWriter(this, aClosure, mSource->Data().Elements() + mOffset, 0, aCount,
-                        Taint(), aResult);
+    rv = aTaintedWriter(this, aClosure, mSource->Data().Elements() + mOffset, 0,
+                        aCount, Taint(aCount), aResult);
   }
 
   if (Closed()) {

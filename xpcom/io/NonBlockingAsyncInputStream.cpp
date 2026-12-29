@@ -57,6 +57,8 @@ NS_INTERFACE_MAP_BEGIN(NonBlockingAsyncInputStream)
                                      mWeakSeekableInputStream)
   NS_INTERFACE_MAP_ENTRY_CONDITIONAL(nsITellableStream,
                                      mWeakTellableInputStream)
+  NS_INTERFACE_MAP_ENTRY_CONDITIONAL(nsITaintawareInputStream,
+                                     mWeakTaintawareInputStream)
   NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsISupports, nsIInputStream)
 NS_INTERFACE_MAP_END
 
@@ -96,6 +98,7 @@ NonBlockingAsyncInputStream::NonBlockingAsyncInputStream(
       mWeakIPCSerializableInputStream(nullptr),
       mWeakSeekableInputStream(nullptr),
       mWeakTellableInputStream(nullptr),
+      mWeakTaintawareInputStream(nullptr),
       mLock("NonBlockingAsyncInputStream::mLock"),
       mClosed(false) {
   MOZ_ASSERT(mInputStream);
@@ -120,6 +123,12 @@ NonBlockingAsyncInputStream::NonBlockingAsyncInputStream(
   nsCOMPtr<nsITellableStream> tellableStream = do_QueryInterface(mInputStream);
   if (tellableStream && SameCOMIdentity(mInputStream, tellableStream)) {
     mWeakTellableInputStream = tellableStream;
+  }
+
+  nsCOMPtr<nsITaintawareInputStream> taintawareStream =
+      do_QueryInterface(mInputStream);
+  if (taintawareStream && SameCOMIdentity(mInputStream, taintawareStream)) {
+    mWeakTaintawareInputStream = taintawareStream;
   }
 }
 
@@ -239,6 +248,26 @@ NS_IMETHODIMP
 NonBlockingAsyncInputStream::IsNonBlocking(bool* aNonBlocking) {
   *aNonBlocking = true;
   return NS_OK;
+}
+
+// nsITaintawareInputStream interface
+
+NS_IMETHODIMP
+NonBlockingAsyncInputStream::TaintedRead(char* aBuffer, uint32_t aCount,
+                                         StringTaint* aTaint,
+                                         uint32_t* aReadCount) {
+  NS_ENSURE_STATE(mWeakTaintawareInputStream);
+  return mWeakTaintawareInputStream->TaintedRead(aBuffer, aCount, aTaint,
+                                                 aReadCount);
+}
+
+NS_IMETHODIMP
+NonBlockingAsyncInputStream::TaintedReadSegments(
+    nsWriteTaintedSegmentFun aWriter, void* aClosure, uint32_t aCount,
+    uint32_t* aResult) {
+  NS_ENSURE_STATE(mWeakTaintawareInputStream);
+  return mWeakTaintawareInputStream->TaintedReadSegments(aWriter, aClosure,
+                                                         aCount, aResult);
 }
 
 // nsICloneableInputStream interface

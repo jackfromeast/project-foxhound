@@ -5,6 +5,10 @@
 #include "PerformanceEntry.h"
 
 #include "MainThreadUtils.h"
+#include "nsGkAtoms.h"
+#include "nsIGlobalObject.h"
+#include "nsNetUtil.h"
+#include "nsTaintingUtils.h"
 
 using namespace mozilla::dom;
 
@@ -20,9 +24,28 @@ NS_INTERFACE_MAP_END
 
 PerformanceEntry::PerformanceEntry(nsISupports* aParent, const nsAString& aName,
                                    const nsStaticAtom* aEntryType)
-    : mParent(aParent), mName(NS_Atomize(aName)), mEntryType(aEntryType) {}
+    : mParent(aParent),
+      mName(NS_Atomize(aName)),
+      mNameTaint(aName.Taint()),
+      mEntryType(aEntryType) {}
 
 PerformanceEntry::~PerformanceEntry() = default;
+
+void PerformanceEntry::GetName(nsAString& aName) const {
+  if (!mName) {
+    return;
+  }
+  mName->ToString(aName);
+  aName.AssignTaint(mNameTaint);
+  if (mEntryType == nsGkAtoms::navigation) {
+    // Foxhound: the name of this entry is the address of the page.
+    nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(mParent);
+    nsCOMPtr<nsIURI> uri;
+    NS_NewURI(getter_AddRefs(uri), aName);
+    MarkTaintSourceAddress(aName, "location.href", uri,
+                           global ? global->PrincipalOrNull() : nullptr);
+  }
+}
 
 size_t PerformanceEntry::SizeOfExcludingThis(
     mozilla::MallocSizeOf aMallocSizeOf) const {

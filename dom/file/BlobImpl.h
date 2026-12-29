@@ -86,6 +86,9 @@ class BlobImpl : public SupportsThreadSafeWeakPtr<BlobImpl>,
   virtual void CreateInputStream(nsIInputStream** aStream,
                                  ErrorResult& aRv) const = 0;
 
+  // Foxhound: the taint of the text in this blob, by bytes.
+  virtual SafeStringTaint Taint() const { return SafeStringTaint(); }
+
   virtual int64_t GetFileId() const = 0;
 
   nsresult GetSendInfo(nsIInputStream** aBody, uint64_t* aContentLength,

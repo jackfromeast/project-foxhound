@@ -30,11 +30,7 @@ class PerformanceEntry : public nsISupports, public nsWrapperCache {
 
   nsISupports* GetParentObject() const { return mParent; }
 
-  void GetName(nsAString& aName) const {
-    if (mName) {
-      mName->ToString(aName);
-    }
-  }
+  void GetName(nsAString& aName) const;
 
   const nsAtom* GetName() const { return mName; }
 
@@ -77,6 +73,8 @@ class PerformanceEntry : public nsISupports, public nsWrapperCache {
  private:
   nsCOMPtr<nsISupports> mParent;
   RefPtr<nsAtom> mName;
+  // Foxhound: an atom holds no taint.
+  SafeStringTaint mNameTaint;
   const nsStaticAtom* mEntryType;
 };
 

@@ -348,6 +348,10 @@ class LoadedScript final : public nsISupports {
     mScriptTextTaint = aTaint;
   }
 
+  void AppendReceivedScriptTaint(const StringTaint& aTaint, uint32_t aOffset) {
+    mScriptTextTaint.concat(aTaint, aOffset);
+  }
+
   const StringTaint& Taint() {
     return mScriptTextTaint;
   }
@@ -670,6 +674,10 @@ class LoadedScriptDelegate {
 
   void SetReceivedScriptTaint(const StringTaint& aTaint) {
     GetLoadedScript()->SetReceivedScriptTaint(aTaint);
+  }
+
+  void AppendReceivedScriptTaint(const StringTaint& aTaint, uint32_t aOffset) {
+    GetLoadedScript()->AppendReceivedScriptTaint(aTaint, aOffset);
   }
 
   // Get source text.  On success |aMaybeSource| will contain either UTF-8 or

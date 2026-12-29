@@ -10820,6 +10820,7 @@ nsresult Document::GetDocumentURI(nsString& aDocumentURI) const {
     NS_ENSURE_SUCCESS(rv, rv);
 
     CopyUTF8toUTF16(uri, aDocumentURI);
+    aDocumentURI.AssignTaint(uri.Taint());
 
     // Foxhound: document.documentURI taint source.
     MarkTaintSourceAddress(aDocumentURI, "document.documentURI", mDocumentURI,

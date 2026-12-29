@@ -187,8 +187,13 @@ static EvalJSONResult ParseEvalStringAsJSON(
                                      : mozilla::Range<const CharT>(
                                            chars.begin().get() + 1U, len - 2);
 
+  // The parser does not see the round brackets, so neither may the taint.
+  const SafeStringTaint within = chars[0] == '('
+                                     ? taint.safeSubTaint(1, len - 1)
+                                     : SafeStringTaint();
   Rooted<JSONParser<CharT>> parser(
-      cx, cx, jsonChars, taint, JSONParser<CharT>::ParseType::AttemptForEval);
+      cx, cx, jsonChars, chars[0] == '(' ? within : taint,
+      JSONParser<CharT>::ParseType::AttemptForEval);
   if (!parser.parse(rval)) {
     return EvalJSONResult::Failure;
   }

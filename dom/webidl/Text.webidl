@@ -16,6 +16,7 @@ interface Text : CharacterData {
 
   [Throws]
   Text splitText(unsigned long offset);
+  [BinaryName="wholeTextFromJS"]
   readonly attribute DOMString wholeText;
 };
 

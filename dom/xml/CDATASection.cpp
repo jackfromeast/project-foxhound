@@ -23,6 +23,7 @@ already_AddRefed<CharacterData> CDATASection::CloneDataNode(
   RefPtr<CDATASection> it = new (nim) CDATASection(ni.forget());
   if (aCloneText) {
     it->mBuffer = mBuffer;
+    it->SetFlags(GetFlags() & NS_TEXT_FROM_SERVER);
   }
 
   return it.forget();

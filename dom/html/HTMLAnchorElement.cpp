@@ -164,7 +164,9 @@ void HTMLAnchorElement::GetText(nsAString& aText,
   if (NS_WARN_IF(
           !nsContentUtils::GetNodeTextContent(this, true, aText, fallible))) {
     aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
+    return;
   }
+  MarkTextOfNode(aText, *this, "text");
 }
 
 void HTMLAnchorElement::SetText(const nsAString& aText, ErrorResult& aRv) {

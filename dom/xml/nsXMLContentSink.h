@@ -205,6 +205,10 @@ class nsXMLContentSink : public nsContentSink,
   // True to call prevent script execution in the fragment mode.
   bool mPreventScriptExecution : 1 = false;
 
+  // Foxhound: whether the text is that of a page of the server, for the source
+  // element.text.
+  bool mIsTextFromServer : 1 = false;
+
   nsTArray<StackNode> mContentStack;
 
   nsCOMPtr<nsIDocumentTransformer> mXSLTProcessor;

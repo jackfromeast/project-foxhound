@@ -29,6 +29,7 @@
 #include "mozilla/StaticMutex.h"
 #include "mozilla/StaticPrefs_tainting.h"
 #include "mozilla/StaticPtr.h"
+#include "mozilla/dom/CharacterData.h"
 #include "mozilla/dom/CharacterDataBuffer.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/FormData.h"
@@ -43,6 +44,7 @@
 #include "nsGkAtoms.h"
 #include "nsGlobalWindowInner.h"
 #include "nsIObserverService.h"
+#include "nsIScriptElement.h"
 #include "nsNetUtil.h"
 #include "nsReadableUtils.h"
 #include "nsString.h"
@@ -108,6 +110,7 @@ constexpr TaintPref kSourcePrefs[] = {
     {"document.referrer", StaticPrefs::tainting_source_document_referrer},
     {"element.attribute", StaticPrefs::tainting_source_element_attribute},
     {"element.closest", StaticPrefs::tainting_source_element_closest},
+    {"element.text", StaticPrefs::tainting_source_element_text},
     {"fetch.json()", StaticPrefs::tainting_source_fetch_json},
     {"fetch.text()", StaticPrefs::tainting_source_fetch_text},
     {"input.value", StaticPrefs::tainting_source_input_value},
@@ -930,6 +933,118 @@ void MarkTaintSourceValue(nsAString& aValue, const char* aName,
                            aElement.GetSelectorTaintFlow());
     MarkTaintSourceElement(aValue, aName, &aElement);
   }
+}
+
+namespace {
+
+// The element that a reader looks for in the markup: that of a text or a
+// comment, and the one that a fragment belongs to.
+const Element* ElementOfText(const nsINode& aNode) {
+  const nsINode* node = &aNode;
+  if (node->IsDocument()) {
+    return node->AsDocument()->GetRootElement();
+  }
+  if (node->IsCharacterData()) {
+    node = node->GetParentNode();
+  }
+  if (node && node->IsDocumentFragment()) {
+    node = node->AsDocumentFragment()->GetHost();
+  }
+  return Element::FromNodeOrNull(node);
+}
+
+bool IsTextOfCode(const nsINode& aNode) {
+  const nsINode* node =
+      aNode.IsCharacterData() ? aNode.GetParentNode() : &aNode;
+  nsCOMPtr<nsIScriptElement> script =
+      do_QueryInterface(const_cast<nsINode*>(node));
+  return script && script->CanRunText();
+}
+
+}  // namespace
+
+TextWriters WritersOfText(const nsINode& aNode, TextsOf aTexts) {
+  TextWriters writers;
+  if (aTexts == TextsOf::Unknown) {
+    return writers;
+  }
+  const bool isMarkup = aTexts == TextsOf::Markup;
+  for (const nsINode* node = &aNode;
+       node && writers != TextWriters(TextWriter::Server, TextWriter::Page);
+       node = node->GetNextNode(&aNode)) {
+    if (node->IsText() ||
+        (node->IsComment() && (isMarkup || node == &aNode))) {
+      const auto* text = CharacterData::FromNode(node);
+      if (text->TextDataLength()) {
+        writers +=
+            text->IsTextFromServer() ? TextWriter::Server : TextWriter::Page;
+      }
+    } else if (isMarkup) {
+      if (const auto* holder = HTMLTemplateElement::FromNode(node)) {
+        writers += WritersOfText(
+            *const_cast<HTMLTemplateElement*>(holder)->Content(), aTexts);
+      }
+    }
+  }
+  return writers;
+}
+
+static bool HasCharacterWithoutMark(const StringTaint& aTaint,
+                                    uint32_t aLength) {
+  uint32_t end = 0;
+  for (const TaintRange& range : aTaint) {
+    if (range.begin() > end) {
+      return true;
+    }
+    end = range.end();
+  }
+  return end < aLength;
+}
+
+void MarkTextOfDocument(StringTaint& aTaint, uint32_t aLength,
+                        const nsINode& aNode, const char* aRead,
+                        const mozilla::FunctionRef<TextWriters()>& aWriters) {
+  if (!HasCharacterWithoutMark(aTaint, aLength) ||
+      !isSourceActive("element.text") || IsTextOfCode(aNode)) {
+    return;
+  }
+
+  const Element* element = ElementOfText(aNode);
+  nsTArray<nsString> args(3);
+  DescribeElement(element, *args.AppendElement());
+  args.AppendElement(NS_ConvertASCIItoUTF16(aRead));
+  if (const TextWriters writers = aWriters(); !writers.isEmpty()) {
+    args.AppendElement(writers.size() > 1                     ? u"mixed"_ns
+                       : writers.contains(TextWriter::Server) ? u"server"_ns
+                                                              : u"page"_ns);
+  }
+  TaintOperation source = GetTaintOperation(
+      nsContentUtils::GetCurrentJSContext(), "element.text", args);
+  source.setSource();
+
+  // As for an attribute, the lookup that found the element comes first.
+  TaintFlow flow = element ? element->GetSelectorTaintFlow() : TaintFlow();
+  flow.extend(std::move(source));
+  SafeStringTaint taint;
+  uint32_t end = 0;
+  for (const TaintRange& range : aTaint) {
+    if (range.begin() > end) {
+      taint.append(TaintRange(end, range.begin(), flow));
+    }
+    taint.append(range);
+    end = range.end();
+  }
+  if (end < aLength) {
+    taint.append(TaintRange(end, aLength, flow));
+  }
+  aTaint = std::move(taint);
+}
+
+void MarkTextOfDocument(StringTaint& aTaint, uint32_t aLength,
+                        const nsINode& aNode, const char* aRead,
+                        TextsOf aTexts) {
+  MarkTextOfDocument(aTaint, aLength, aNode, aRead,
+                     [&] { return WritersOfText(aNode, aTexts); });
 }
 
 nsresult MarkTaintSourceAttribute(nsAString &str, const char* name, const mozilla::dom::Element* element,

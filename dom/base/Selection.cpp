@@ -75,6 +75,7 @@
 #include "nsTArray.h"
 #include "nsTableCellFrame.h"
 #include "nsTableWrapperFrame.h"
+#include "nsTaintingUtils.h"
 #include "nsTextFrame.h"
 #include "nsThreadUtils.h"
 
@@ -578,6 +579,26 @@ void Selection::Stringify(nsAString& aResult, CallerType aCallerType,
   ToStringWithFormat(u"text/plain"_ns, flags, 0, aResult, rv);
   if (rv.Failed()) {
     aResult.Truncate();
+  }
+  // Foxhound: which texts it took is not known here.
+  if (aCallerType == CallerType::NonSystem &&
+      nsINode::IsTextOfDocumentSource()) {
+    const nsINode* node = nullptr;
+    if (const nsRange* range = GetAnchorFocusRange()) {
+      node = range->GetClosestCommonInclusiveAncestor();
+    }
+    // What ToStringWithFormat() takes in place of this selection.
+    const PresShell* presShell = GetPresShell();
+    const nsFrameSelection* last =
+        flags & nsIDocumentEncoder::MimicChromeToStringBehaviour && presShell
+            ? presShell->GetLastSelectionForToString()
+            : nullptr;
+    if (last && last->IsIndependentSelection()) {
+      node = last->GetIndependentSelectionRootParentElement();
+    }
+    if (node) {
+      MarkTextOfNode(aResult, *node, "toString", TextsOf::Unknown);
+    }
   }
 }
 

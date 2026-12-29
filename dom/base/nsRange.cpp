@@ -48,6 +48,7 @@
 #include "nsString.h"
 #include "nsStyleStruct.h"
 #include "nsStyleStructInlines.h"
+#include "nsTaintingUtils.h"
 #include "nsTextFrame.h"
 #include "nscore.h"
 
@@ -1717,6 +1718,9 @@ static already_AddRefed<nsINode> CutCharacterData(
       if (NS_WARN_IF(aRv.Failed())) {
         return nullptr;
       }
+      if (aCharacterData.IsTextFromServer()) {
+        CharacterData::FromNode(clone)->SetTextFromServer();
+      }
     }
 
     aCharacterData.DeleteData(startOffset, endOffset - startOffset, aRv);
@@ -1744,6 +1748,9 @@ static already_AddRefed<nsINode> CutCharacterData(
       if (NS_WARN_IF(aRv.Failed())) {
         return nullptr;
       }
+      if (aCharacterData.IsTextFromServer()) {
+        CharacterData::FromNode(clone)->SetTextFromServer();
+      }
     }
 
     aCharacterData.DeleteData(startOffset, dataLength, aRv);
@@ -1769,6 +1776,9 @@ static already_AddRefed<nsINode> CutCharacterData(
     clone->SetNodeValueInternal(cutValue, aRv);
     if (NS_WARN_IF(aRv.Failed())) {
       return nullptr;
+    }
+    if (aCharacterData.IsTextFromServer()) {
+      CharacterData::FromNode(clone)->SetTextFromServer();
     }
   }
 
@@ -2711,6 +2721,41 @@ void nsRange::ToString(nsAString& aReturn, ErrorResult& aErr) {
 #ifdef DEBUG_range
   printf("End Range dump: -----------------------\n");
 #endif /* DEBUG */
+}
+
+// Not inline for the reason that MarkTextOfNode() gives.
+static MOZ_NEVER_INLINE void MarkTextOfRange(nsAString& aText,
+                                             nsRange& aRange) {
+  MarkTextOfDocument(
+      aText.Taint(), aText.Length(),
+      *aRange.GetClosestCommonInclusiveAncestor(), "toString", [&] {
+        TextWriters writers;
+        PostContentIterator iter;
+        if (NS_SUCCEEDED(iter.Init(&aRange))) {
+          for (; !iter.IsDone(); iter.Next()) {
+            if (const Text* text = iter.GetCurrentNode()->GetAsText()) {
+              const uint32_t begin = text == aRange.GetStartContainer()
+                                         ? aRange.StartOffset()
+                                         : 0;
+              const uint32_t end = text == aRange.GetEndContainer()
+                                       ? aRange.EndOffset()
+                                       : text->TextLength();
+              // A text that the range only touches gives nothing.
+              if (begin < end) {
+                writers += WritersOfText(*text, TextsOf::Node);
+              }
+            }
+          }
+        }
+        return writers;
+      });
+}
+
+void nsRange::ToStringFromJS(nsAString& aReturn, ErrorResult& aErr) {
+  ToString(aReturn, aErr);
+  if (nsINode::IsTextOfDocumentSource() && mIsPositioned && !aErr.Failed()) {
+    MarkTextOfRange(aReturn, *this);
+  }
 }
 
 void nsRange::Detach() {}

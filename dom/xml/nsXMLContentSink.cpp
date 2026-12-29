@@ -95,6 +95,10 @@ nsresult nsXMLContentSink::Init(Document* aDoc, nsIURI* aURI,
   nsresult rv = nsContentSink::Init(aDoc, aURI, aContainer, aChannel);
   NS_ENSURE_SUCCESS(rv, rv);
 
+  mIsTextFromServer = nsINode::IsTextOfDocumentSource() &&
+                      !aDoc->IsLoadedAsData() &&
+                      mozilla::net::SchemeIsHttpOrHttps(aURI);
+
   aDoc->AddObserver(this);
   mIsDocumentObserver = true;
 
@@ -811,8 +815,13 @@ nsresult nsXMLContentSink::FlushText(bool aReleaseTextNode) {
         ++mInNotification;
       }
 
+      const bool isFromServer =
+          mIsTextFromServer && mLastTextNode->IsTextFromServer();
       rv = mLastTextNode->AppendText(mText.Elements(), mText.Length(), notify,
                                      mTaintOfText);
+      if (isFromServer) {
+        mLastTextNode->SetTextFromServer();
+      }
       if (notify) {
         --mInNotification;
       }
@@ -828,6 +837,9 @@ nsresult nsXMLContentSink::FlushText(bool aReleaseTextNode) {
       // Set the text in the text node
       textContent->SetText(mText.Elements(), mText.Length(), false,
                            mTaintOfText);
+      if (mIsTextFromServer) {
+        textContent->SetTextFromServer();
+      }
       mText.ClearAndRetainStorage();
       mTaintOfText.clear();
 
@@ -1177,6 +1189,9 @@ nsXMLContentSink::HandleComment(const char16_t* aName) {
   nsDependentString text(aName);
   text.AssignTaint(TaintOfText());
   comment->SetText(text, false);
+  if (mIsTextFromServer) {
+    comment->SetTextFromServer();
+  }
   nsresult rv = AddContentAsLeaf(comment);
   DidAddContent();
 
@@ -1196,6 +1211,9 @@ nsXMLContentSink::HandleCDataSection(const char16_t* aData, uint32_t aLength) {
   RefPtr<CDATASection> cdata =
     new (mNodeInfoManager) CDATASection(mNodeInfoManager);
   cdata->SetText(aData, aLength, false, TaintOfText());
+  if (mIsTextFromServer) {
+    cdata->SetTextFromServer();
+  }
   nsresult rv = AddContentAsLeaf(cdata);
   DidAddContent();
 

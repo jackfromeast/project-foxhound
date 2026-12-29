@@ -269,9 +269,9 @@ class nsGenericHTMLElement : public nsGenericHTMLElementBase {
   MOZ_CAN_RUN_SCRIPT
   void GetInnerText(mozilla::dom::DOMString& aValue, ErrorResult& aError);
   MOZ_CAN_RUN_SCRIPT
-  void GetOuterText(mozilla::dom::DOMString& aValue, ErrorResult& aError) {
-    return GetInnerText(aValue, aError);
-  }
+  void GetOuterText(mozilla::dom::DOMString& aValue, ErrorResult& aError);
+  MOZ_CAN_RUN_SCRIPT void GetRenderedText(mozilla::dom::DOMString& aValue,
+                                          ErrorResult& aError);
   MOZ_CAN_RUN_SCRIPT void SetInnerText(const nsAString& aValue) {
     SetInnerTextInternal(aValue, MutationEffectOnScript::DropTrustWorthiness);
   }

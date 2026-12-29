@@ -485,6 +485,22 @@ static bool IsScriptEventHandler(ScriptKind kind, nsIContent* aScriptElement) {
   return false;
 }
 
+// Foxhound: a part of ProcessScriptElement(), which others can ask too.
+// static
+bool ScriptLoader::IsIgnoredClassicScript(nsIContent* aScriptElement) {
+  // Step 13. Check that the script is not an eventhandler
+  if (IsScriptEventHandler(ScriptKind::eClassic, aScriptElement)) {
+    return true;
+  }
+
+  // "In modern user agents that support module scripts, the script element with
+  // the nomodule attribute will be ignored".
+  // "The nomodule attribute must not be specified on module scripts (and will
+  // be ignored if it is)."
+  return aScriptElement->IsHTMLElement() &&
+         aScriptElement->AsElement()->HasAttr(nsGkAtoms::nomodule);
+}
+
 nsContentPolicyType ScriptLoadRequestToContentPolicyType(
     ScriptLoadRequest* aRequest) {
   if (aRequest->GetScriptLoadContext()->IsPreload()) {
@@ -1434,17 +1450,8 @@ bool ScriptLoader::ProcessScriptElement(nsIScriptElement* aElement,
     scriptKind = ScriptKind::eClassic;
   }
 
-  // Step 13. Check that the script is not an eventhandler
-  if (IsScriptEventHandler(scriptKind, scriptContent)) {
-    return false;
-  }
-
-  // "In modern user agents that support module scripts, the script element with
-  // the nomodule attribute will be ignored".
-  // "The nomodule attribute must not be specified on module scripts (and will
-  // be ignored if it is)."
-  if (scriptKind == ScriptKind::eClassic && scriptContent->IsHTMLElement() &&
-      scriptContent->AsElement()->HasAttr(nsGkAtoms::nomodule)) {
+  if (scriptKind == ScriptKind::eClassic &&
+      IsIgnoredClassicScript(scriptContent)) {
     return false;
   }
 

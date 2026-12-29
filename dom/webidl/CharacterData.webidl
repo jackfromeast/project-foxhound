@@ -11,7 +11,7 @@
 
 [Exposed=Window]
 interface CharacterData : Node {
-  [Pure, SetterThrows]
+  [Pure, SetterThrows, BinaryName="dataFromJS"]
   attribute [LegacyNullToEmptyString] DOMString data;
   [Pure]
   readonly attribute unsigned long length;

@@ -57,10 +57,12 @@ interface Node : EventTarget {
   [Pure]
   readonly attribute Node? nextSibling;
 
-  [CEReactions, SetterThrows, Pure]
+  // Foxhound: what page script reads can be a source.
+  [CEReactions, SetterThrows, Pure, BinaryName="nodeValueFromJS"]
            attribute DOMString? nodeValue;
   [CEReactions, SetterThrows, GetterCanOOM,
-   SetterNeedsSubjectPrincipal=NonSystem, Pure]
+   SetterNeedsSubjectPrincipal=NonSystem, Pure,
+   BinaryName="textContentFromJS"]
            attribute DOMString? textContent;
   // These DOM methods cannot be accessed by UA Widget scripts
   // because the DOM element reflectors will be in the content scope,

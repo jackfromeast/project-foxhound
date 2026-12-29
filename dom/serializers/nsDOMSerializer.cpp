@@ -84,6 +84,7 @@ void nsDOMSerializer::SerializeToString(nsINode& aRoot, nsAString& aStr,
     return;
   }
   MarkTaintOperation(aStr, "XMLSerializer.serializeToString");
+  MarkTextOfNode(aStr, aRoot, "serializeToString", TextsOf::Markup);
 }
 
 void nsDOMSerializer::SerializeToStream(nsINode& aRoot,

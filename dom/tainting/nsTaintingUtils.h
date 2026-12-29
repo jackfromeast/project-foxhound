@@ -21,7 +21,10 @@
 #include "nsString.h"
 
 #include "jsapi.h"
+#include "mozilla/EnumSet.h"
+#include "mozilla/FunctionRef.h"
 #include "mozilla/Maybe.h"
+#include "mozilla/StaticPrefs_tainting.h"
 
 namespace JS {
 class CloneDataPolicy;
@@ -250,6 +253,39 @@ class MOZ_RAII PostMessageSink final {
   JS::Rooted<JSString*> mArgumentString;
   mozilla::Maybe<JS::TaintSinkTexts> mTexts;
 };
+
+// Foxhound: who wrote the texts of a node: the server, in the document as it
+// came, or the page, which is its scripts, innerHTML, document.write() and who
+// types into it.
+enum class TextWriter : uint8_t { Server, Page };
+using TextWriters = mozilla::EnumSet<TextWriter>;
+
+// The texts that a read gives: those in a node, in its markup also the comments
+// and what is in a template, or others too, whose writers are not looked for.
+enum class TextsOf : uint8_t { Node, Markup, Unknown };
+
+// Empty when there is no text or it is not known.
+TextWriters WritersOfText(const nsINode& aNode, TextsOf aTexts);
+
+// Foxhound: the source element.text of what a page reads out of its document,
+// for all characters that have no mark. Its arguments are the element, |aRead|
+// and the writers, if they are known. The text of a script that runs gets none.
+void MarkTextOfDocument(StringTaint& aTaint, uint32_t aLength,
+                        const nsINode& aNode, const char* aRead,
+                        const mozilla::FunctionRef<TextWriters()>& aWriters);
+void MarkTextOfDocument(StringTaint& aTaint, uint32_t aLength,
+                        const nsINode& aNode, const char* aRead,
+                        TextsOf aTexts);
+
+// Without the preference a read pays for the look at it alone: a writer here
+// would cost each caller a frame.
+template <typename Str>
+inline void MarkTextOfNode(Str& aText, const nsINode& aNode, const char* aRead,
+                           TextsOf aTexts = TextsOf::Node) {
+  if (nsINode::IsTextOfDocumentSource()) {
+    MarkTextOfDocument(aText.Taint(), aText.Length(), aNode, aRead, aTexts);
+  }
+}
 
 // Foxhound: Whether tainting and the source called aName are enabled for the
 // calling script. Privileged script is no source while

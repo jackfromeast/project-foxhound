@@ -81,9 +81,32 @@ Firefox also parses each answer of XML whose request has no `responseType` of it
 
 A text of a page or of a document takes only ranges that are places in it: each has characters, begins behind the one before and ends within the text. `JSString::setTaint()` and `nsTSubstring::AssignTaint()` cut off everything else. A range that does not fit comes from an operation that changed a text and not its ranges, so its other marks are on wrong characters as well. A build with assertions stops there, and the stack names the operation. A page can write any range to `text.taint`, so the setter cuts them before, and nothing stops there. Tests make a text with other ranges by the testing function `setTaintRanges()`, which no page has.
 
+## The text of the document
+
+`tainting.source.element.text`, which is off by default, makes a source of the text that a page takes out of its own document. Code of a page that runs such a text, a script gadget, can then be found also when the text is one of the server. The source is `element.text`, for these reads:
+
+- `textContent`, `innerText`, `outerText`, `nodeValue`, `data`, `wholeText`, `substringData()`, and `toString()` of a range or a selection
+- `innerHTML`, `outerHTML`, `getHTML()` and `serializeToString()`
+- `text`, `document.title`, `defaultValue` of a `<textarea>`, `value` and `defaultValue` of an `<output>`, and `value` and `label` of an `<option>` without that attribute, also as `value` of its `<select>` or in a `FormData`
+
+Its arguments are the element, as `element.attribute` describes it, the name of the read, and who wrote the text:
+
+| Third argument | Meaning |
+|---|---|
+| `server` | All of it is as the parser of the document got it over HTTP, also from a service worker of the site. Copies and parts of it stay so |
+| `page` | A script, `innerHTML`, `document.write()`, a `DOMParser` or a user who types into the page wrote it, or the document is one of `srcdoc`, `blob:` or `data:`, one that `XMLHttpRequest` got or the result of an XSLT |
+| `mixed` | Both |
+| None | There is no text in it, or the read does not know: `toString()` of a selection, `getHTML()` with shadow roots, a processing instruction, and `defaultValue` of an `<output>` behind a new `value` |
+
+This counts texts, and in markup also comments. Tags and attributes do not count. `innerText` counts the hidden texts that it leaves out too. A text without characters does not count. A text that the server and the page both wrote into is one of the page. The browser notes this while it parses, so a document that was loaded before the preference is set has `page` everywhere.
+
+Only characters without a mark get the source, and the others get no step from it. As with an attribute, the lookup that found the element comes first. The text of a `<script>` that is read by itself has no source when it ran or can still run. It has one when the browser never runs it: that of a template, of JSON or of an import map, of a script with `src`, with `nomodule` or for another event, of one that `innerHTML` made, of one of a `DOMParser` or an `XMLHttpRequest` as long as it stands in their document, of a copy of a script that has started, and of one without its end. What stops a script only when it starts, such as a policy of the page, does not count. All of the markup around a script has the source too, and its code counts for the third argument. It is no input of an attacker, so a comparison with it gives no record. The document itself never has it.
+
+Three reads are not told: `stringValue` of an XPath result, `oldValue` of a mutation record, and the rules of a style sheet.
+
 ## What a flow leaves out
 
-What the browser fetches for itself is no read of the page and gets no source. `window.name` of a frame has the source `window.name`, although the browser took the name from an attribute, and `input.value`, `textarea.value` and `select.value` have only their own. A mark that the text has already stays. `element.attribute` is the source of what the page reads from an attribute, by `getAttribute()` or a property such as `title`.
+What the browser fetches for itself is no read of the page and gets no source. `window.name` of a frame has the source `window.name`, although the browser took the name from an attribute, and `input.value`, `textarea.value` and `select.value` have only their own, the last one for an option with the attribute `value`. A mark that the text has already stays. `element.attribute` is the source of what the page reads from an attribute, by `getAttribute()` or a property such as `title`.
 
 Every operation on a text adds a node to the flow of each of its ranges, and the nodes of all earlier rounds stay alive. A loop that builds a text, such as `s += c`, would so keep the square of its rounds: 8 million nodes for a text of 4,000 pieces.
 

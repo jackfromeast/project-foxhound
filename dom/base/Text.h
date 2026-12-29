@@ -22,6 +22,14 @@ class Text : public CharacterData {
   // WebIDL API
   already_AddRefed<Text> SplitText(uint32_t aOffset, ErrorResult& rv);
   void GetWholeText(nsAString& aWholeText);
+  // Foxhound: a read of the page, which can be a source.
+  void GetWholeTextFromJS(nsAString& aWholeText) {
+    GetWholeText(aWholeText);
+    if (IsTextOfDocumentSource()) {
+      MarkWholeText(aWholeText);
+    }
+  }
+  void MarkWholeText(nsAString& aWholeText);
 
   static already_AddRefed<Text> Constructor(const GlobalObject& aGlobal,
                                             const nsAString& aData,

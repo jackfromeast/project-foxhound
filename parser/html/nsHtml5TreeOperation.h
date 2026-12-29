@@ -554,10 +554,13 @@ struct opEnableEncodingMenu {};
 
 struct opMicrotaskCheckpoint {};
 
-// Foxhound: says whether the ops after it came from the network parse.
+// Foxhound: says whether the ops after it came from the network parse, for the
+// scan of reflections and for the writer of texts.
 struct opSetReflectionScan {
-  explicit opSetReflectionScan(bool aNetwork) : mNetwork(aNetwork) {}
-  bool mNetwork;
+  opSetReflectionScan(bool aScan, bool aIsFromServer)
+      : mScan(aScan), mIsFromServer(aIsFromServer) {}
+  bool mScan;
+  bool mIsFromServer;
 };
 
 typedef mozilla::Variant<

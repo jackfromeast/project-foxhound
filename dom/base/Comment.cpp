@@ -28,6 +28,7 @@ already_AddRefed<CharacterData> Comment::CloneDataNode(
   RefPtr<Comment> it = new (nim) Comment(ni.forget());
   if (aCloneText) {
     it->mBuffer = mBuffer;
+    it->SetFlags(GetFlags() & NS_TEXT_FROM_SERVER);
   }
 
   return it.forget();

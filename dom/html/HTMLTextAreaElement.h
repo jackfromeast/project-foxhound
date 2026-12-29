@@ -237,6 +237,16 @@ class HTMLTextAreaElement final : public TextControlElement,
   void GetType(nsAString& aType);
   void GetDefaultValue(nsAString& aDefaultValue, ErrorResult& aError) const;
   void SetDefaultValue(const nsAString& aDefaultValue, ErrorResult& aError);
+  // Foxhound: a read of the page, which can be a source.
+  void GetDefaultValueFromJS(nsAString& aDefaultValue,
+                             ErrorResult& aError) const {
+    GetDefaultValue(aDefaultValue, aError);
+    MarkTextFromJS(aDefaultValue, "defaultValue");
+  }
+  void SetDefaultValueFromJS(const nsAString& aDefaultValue,
+                             ErrorResult& aError) {
+    SetDefaultValue(aDefaultValue, aError);
+  }
   void GetValue(nsAString& aValue);
   MOZ_CAN_RUN_SCRIPT void SetValue(const nsAString&, ErrorResult&);
 

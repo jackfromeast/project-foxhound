@@ -3573,6 +3573,16 @@ class Document : public nsINode,
 
   void GetTitle(nsAString& aTitle);
   void SetTitle(const nsAString& aTitle, ErrorResult& rv);
+  void GetTitleFromJS(nsAString& aTitle) {
+    GetTitle(aTitle);
+    if (IsTextOfDocumentSource()) {
+      MarkTitle(aTitle);
+    }
+  }
+  void MarkTitle(nsAString& aTitle);
+  void SetTitleFromJS(const nsAString& aTitle, ErrorResult& rv) {
+    SetTitle(aTitle, rv);
+  }
   void GetDir(nsAString& aDirection) const;
   void SetDir(const nsAString& aDirection);
   HTMLCollection* Images();

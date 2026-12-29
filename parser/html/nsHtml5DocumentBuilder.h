@@ -94,6 +94,10 @@ class nsHtml5DocumentBuilder : public nsContentSink {
   inline bool ScanReflections() const { return mScanReflections; }
   inline void SetScanReflections(bool aScan) { mScanReflections = aScan; }
 
+  // Foxhound: the same for the source element.text, which tells who wrote it.
+  inline bool IsTextFromServer() const { return mIsTextFromServer; }
+  inline void SetIsTextFromServer(bool aIs) { mIsTextFromServer = aIs; }
+
   inline bool IsInFlush() { return mFlushState == eInFlush; }
 
   /**
@@ -129,6 +133,7 @@ class nsHtml5DocumentBuilder : public nsContentSink {
   eHtml5FlushState mFlushState;
 
   bool mScanReflections = false;
+  bool mIsTextFromServer = false;
 };
 
 #endif  // nsHtml5DocumentBuilder_h

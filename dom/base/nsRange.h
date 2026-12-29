@@ -282,6 +282,8 @@ class nsRange final : public mozilla::dom::AbstractRange,
                       ErrorResult& aRv,
                       bool aAllowCrossShadowBoundary = false) const;
   void ToString(nsAString& aReturn, ErrorResult& aErr);
+  // Foxhound: a read of the page, which can be a source.
+  void ToStringFromJS(nsAString& aReturn, ErrorResult& aErr);
   void Detach();
 
   // *JS() methods are mapped to Range.*() of DOM.

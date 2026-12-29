@@ -826,6 +826,7 @@ void HTMLSelectElement::GetValueOf(HTMLOptionElement& aOption,
     MarkTaintSourceValue(aValue, "select.value", *this);
   } else {
     aOption.GetText(aValue);
+    MarkTextOfNode(aValue, aOption, "value");
   }
 }
 

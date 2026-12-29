@@ -5536,6 +5536,7 @@ void Element::GetInnerHTML(OwningTrustedHTMLOrNullIsEmptyString& aInnerHTML,
                            OOMReporter& aError) {
   nsString& aStr = aInnerHTML.SetAsNullIsEmptyString();
   GetInnerHTML(aStr, aError);
+  MarkTextOfNode(aStr, *this, "innerHTML", TextsOf::Markup);
 }
 
 void Element::SetInnerHTML(const TrustedHTMLOrNullIsEmptyString& aInnerHTML,
@@ -5577,6 +5578,7 @@ void Element::GetOuterHTML(OwningTrustedHTMLOrNullIsEmptyString& aOuterHTML) {
   nsString& aStr = aOuterHTML.SetAsNullIsEmptyString();
   GetMarkup(true, aStr);
   MarkTaintOperation(aStr, "element.outerHTML");
+  MarkTextOfNode(aStr, *this, "outerHTML", TextsOf::Markup);
 }
 
 void Element::SetOuterHTML(const TrustedHTMLOrNullIsEmptyString& aOuterHTML,
@@ -6645,7 +6647,9 @@ void Element::SetHTML(const nsAString& aHTML, const SetHTMLOptions& aOptions,
 }
 
 void Element::GetHTML(const GetHTMLOptions& aOptions, nsAString& aResult) {
-  if (aOptions.mSerializableShadowRoots || !aOptions.mShadowRoots.IsEmpty()) {
+  const bool hasShadowRoots =
+      aOptions.mSerializableShadowRoots || !aOptions.mShadowRoots.IsEmpty();
+  if (hasShadowRoots) {
     nsContentUtils::SerializeNodeToMarkup<SerializeShadowRoots::Yes>(
         this, true, aResult, aOptions.mSerializableShadowRoots,
         aOptions.mShadowRoots);
@@ -6655,6 +6659,8 @@ void Element::GetHTML(const GetHTMLOptions& aOptions, nsAString& aResult) {
         aOptions.mShadowRoots);
   }
   MarkTaintOperation(aResult, "element.getHTML");
+  MarkTextOfNode(aResult, *this, "getHTML",
+                 hasShadowRoots ? TextsOf::Unknown : TextsOf::Markup);
 }
 
 StylePropertyMapReadOnly* Element::ComputedStyleMap() {

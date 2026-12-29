@@ -67,6 +67,7 @@
 #include "nsLiteralString.h"
 #include "nsNetUtil.h"
 #include "nsString.h"
+#include "nsTaintingUtils.h"
 #include "nsTPromiseFlatString.h"
 #include "nsThreadUtils.h"
 #include "nsXULAppAPI.h"
@@ -1095,15 +1096,21 @@ nsresult nsHtml5StreamParser::OnStartRequest(nsIRequest* aRequest) {
       mMode == LOAD_AS_DATA ? false : mExecutor->IsScriptEnabled();
   mOwner->StartTokenizer(scriptingEnabled);
 
-  if (MOZ_UNLIKELY(mozilla::dom::InputReflectionsEnabled()) &&
-      (mMode == NORMAL || mMode == PLAIN_TEXT)) {
+  const bool isPage = mMode == NORMAL || mMode == PLAIN_TEXT;
+  bool scan = false;
+  if (MOZ_UNLIKELY(mozilla::dom::InputReflectionsEnabled()) && isPage) {
     mozilla::dom::Document* doc = mExecutor->GetDocument();
     mozilla::dom::DocumentReflectionState* state =
         doc ? doc->GetReflectionState() : nullptr;
-    if (state && state->HasCandidates()) {
-      mTreeBuilder->SetReflectionMarker(true);
-      mOwner->EnableReflectionMarkers();
-    }
+    scan = state && state->HasCandidates();
+  }
+  const bool isFromServer =
+      nsINode::IsTextOfDocumentSource() && isPage && mExecutor->GetDocument() &&
+      mozilla::net::SchemeIsHttpOrHttps(
+          mExecutor->GetDocument()->GetDocumentURI());
+  if (scan || isFromServer) {
+    mTreeBuilder->SetReflectionMarker(scan, isFromServer);
+    mOwner->EnableReflectionMarkers();
   }
 
   MOZ_ASSERT(!mDecodingLocalFileWithoutTokenizing);

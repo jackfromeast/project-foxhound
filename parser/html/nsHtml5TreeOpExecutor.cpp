@@ -837,6 +837,7 @@ nsresult nsHtml5TreeOpExecutor::FlushDocumentWrite() {
   // Foxhound: the batch this document.write() interrupts continues with the
   // source it had.
   mozilla::AutoRestore<bool> restoreScanReflections(mScanReflections);
+  mozilla::AutoRestore<bool> restoreIsTextFromServer(mIsTextFromServer);
 
 #ifdef DEBUG
   mStage.AssertEmpty();

@@ -72,6 +72,11 @@ class nsIScriptElement : public nsIScriptLoaderObserver {
    */
   virtual bool GetScriptType(nsAString& type) = 0;
 
+  // Foxhound: whether the text is code that ran or can still run, as far as the
+  // element knows. What stops a script when it starts, such as a policy, is not
+  // known here.
+  virtual bool CanRunText() = 0;
+
   /**
    * Location of script source text. Can return null, in which case
    * this is assumed to be an inline script element.

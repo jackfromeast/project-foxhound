@@ -93,7 +93,10 @@
       // Many frames can send the same. What one of them says beside it has its record.
       add_task(async function test_a_new_text_behind_many_senders() {
         const fxKind = ({fxkind}) => fxkind === "fxconstant";
-        const send = (origin, fxkind) => dispatchEvent(new MessageEvent("message", {origin, data: {fxkind}}));
+        // A text that stands in the code of the page gets no marks in an event that
+        // the page made.
+        const send = (origin, fxkind) =>
+          dispatchEvent(new MessageEvent("message", {origin, data: {fxkind: `${fxkind} of ${SENDERS.length}`}}));
         const listener = ({data}) => { if (data.fxkind) fxKind(data); };
         addEventListener("message", listener);
         const origins = Array.from({length: 9}, (_, i) => `https://fx${i}.example`);
@@ -105,9 +108,9 @@
         await settle(100);
         for (const kind of ["property", "compare"]) {
           const records = recordsAt("fxKind").filter(record => record.kind === kind);
-          is(records.filter(({excerpt}) => excerpt === "fxspecial").map(({message_origins}) => message_origins.join()).join(),
+          is(records.filter(({excerpt}) => excerpt === "fxspecial of 2").map(({message_origins}) => message_origins.join()).join(),
              origins[3], `${kind}: the new text and its sender`);
-          is(records.filter(({excerpt}) => excerpt === "fxping").length >= 6, true, `${kind}: and more than five senders of the same`);
+          is(records.filter(({excerpt}) => excerpt === "fxping of 2").length >= 6, true, `${kind}: and more than five senders of the same`);
         }
       });
 

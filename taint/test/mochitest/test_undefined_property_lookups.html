@@ -37,12 +37,12 @@
           let records = found(state, {key: "fxname"});
           is(records.length, 1, "one record");
           let [record] = records;
-          is(Object.keys(record).join(), "kind,operation,key,table,through,site,tier,callers,seq", "with these fields");
+          is(Object.keys(record).join(), "kind,operation,key,table,through,site,tier,stack,seq", "with these fields");
           is(record.kind, "undefined_property_lookup", "of this kind");
           is(told(records), "GetProp fxname on Object", "tells what was asked");
           is(JSON.stringify(record.through), ONLY_PROTOTYPE, "and who could have answered");
           is(record.site.function, "ask", "the place");
-          is(record.callers.map(place => place.function).slice(0, 2).join(), "asker,", "and who called it");
+          is(callersOf(state, record.stack).map(place => place.function).slice(0, 2).join(), "asker,", "and who called it");
           is(Object.getPrototypeOf(record), null, "nothing of the page shows through");
           is(recordsOf(state).filter(r => r.kind === record.kind).length, 0, "no reader of the other records finds it");
         });
@@ -256,7 +256,7 @@
             await settle();
             let records = found(state, {operation: "GetElem"});
             is(records.length, 128, `${name}: twice as many as a place has`);
-            is(records.at(-1).callers.length, 0, "without a caller");
+            is(callersOf(state, records.at(-1).stack).length, 0, "without a caller");
             is(last(state, "undefined_names_cap"), 22, "and the others are counted");
           });
         }
@@ -286,7 +286,7 @@
           is(last(state, "undefined_property_lookups"), 232, "each of the others is counted once");
           is(told(found(state, {key: "fxlast"})), "GetProp fxlast on Window; GetProp fxlast on HTMLDocument",
              "names that an element can supply have room of their own");
-          is(found(state).every(r => "callers" in r), true, "each has its callers");
+          is(found(state).every(r => "stack" in r), true, "each has its callers");
         });
       });
 
@@ -301,13 +301,13 @@
               for (let round = 0; round < ${rounds}; round++) { for (const ask of askers) { ask(); } }`);
             await settle();
             let records = found(state).filter(r => r.key.startsWith("fxname"));
-            is(records.filter(r => r.callers[0].function === `ask${r.key.slice(6)}`).length, 60,
+            is(records.filter(r => callersOf(state, r.stack)[0].function === `ask${r.key.slice(6)}`).length, 60,
                `${rounds} rounds: each name has its own caller`);
             runInFrame(state, "function late() { return setting('fxname7'); } late(); late();");
             await settle();
             let {seq} = records.find(r => r.key === "fxname7");
             is(state.events.flatMap(d => d.other_callers ?? []).filter(([of]) => of === seq)
-                 .map(([, places]) => places[0].function).join(), "late,late", "and later ones are told too");
+                 .map(([, stack]) => callersOf(state, stack)[0].function).join(), "late,late", "and later ones are told too");
           });
         }
       });

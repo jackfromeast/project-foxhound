@@ -875,23 +875,27 @@ uint32_t JS::HashOfPageStack(JSContext* cx, size_t frames, JS::Realm** reader) {
   return hash;
 }
 
-void JS::GetInputReadCallers(JSContext* cx, size_t max, bool withOutermost,
-                             std::vector<TaintLocation>* callers) {
+void JS::ForEachInputReadCaller(
+    JSContext* cx, size_t max, bool withOutermost,
+    mozilla::FunctionRef<void(const InputReadCaller&)> tell) {
   JS::AutoSuppressGCAnalysis nogc(cx);
   struct Frame {
     InputReadSite site;
     JSScript* script;
     jsbytecode* pc;
     JSAtom* function;
+    uint32_t functionHash;
     // Of a frame without a script.
     ScriptPlace place;
   };
   const JSSubsumesOp subsumes = cx->runtime()->securityCallbacks->subsumes;
-  auto tell = [&](const Frame& frame) {
-    const ScriptPlace place =
-        frame.script ? ScriptPlace(cx, frame.script, frame.pc) : frame.place;
-    callers->push_back(
-        place.toLocation(cx, frame.site.filename, frame.function));
+  auto tellFrame = [&](const Frame& frame) {
+    tell({frame.site, frame.functionHash, [&] {
+            const ScriptPlace place =
+                frame.script ? ScriptPlace(cx, frame.script, frame.pc)
+                             : frame.place;
+            return place.toLocation(cx, frame.site.filename, frame.function);
+          }});
   };
 
   mozilla::Maybe<JSPrincipals*> reader;
@@ -913,12 +917,19 @@ void JS::GetInputReadCallers(JSContext* cx, size_t max, bool withOutermost,
       continue;
     }
     const bool hasScript = i.hasScript();
-    const Frame frame{site, hasScript ? i.script() : nullptr,
+    JSAtom* name = hasScript ? NameOfScriptedFunction(i) : nullptr;
+    const uint32_t functionHash =
+        hasScript && i.isFunctionFrame()
+            ? mozilla::HashGeneric(1, name ? name->hash() : 0)
+            : 0;
+    const Frame frame{site,
+                      hasScript ? i.script() : nullptr,
                       hasScript ? i.pc() : nullptr,
-                      hasScript ? NameOfScriptedFunction(i) : nullptr,
+                      name,
+                      functionHash,
                       hasScript ? ScriptPlace() : ScriptPlace(i)};
     if (nearest != 0) {
-      tell(frame);
+      tellFrame(frame);
       nearest--;
     } else {
       outermost.reset();
@@ -926,7 +937,7 @@ void JS::GetInputReadCallers(JSContext* cx, size_t max, bool withOutermost,
     }
   }
   if (outermost) {
-    tell(*outermost);
+    tellFrame(*outermost);
   }
 }
 

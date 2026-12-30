@@ -10076,17 +10076,17 @@ static void KeepInputRecord(JSContext* cx, ShellContext* sc,
   r.tier = uint8_t(site.tier);
   r.introducedByDebugger = site.introducedByDebugger;
   if (sc->inputCallers != 0) {
-    std::vector<TaintLocation> callers;
-    JS::GetInputReadCallers(cx, sc->inputCallers, sc->withOutermostCaller,
-                            &callers);
-    for (const TaintLocation& caller : callers) {
+    auto tell = [&r](const JS::InputReadCaller& frame) {
+      const TaintLocation caller = frame.location();
       std::string text;
       for (char16_t unit : caller.function() + u"@" + caller.filename()) {
         text += char(unit);
       }
       r.callers.push_back(text + ":" + std::to_string(caller.line()) + ":" +
                           std::to_string(caller.pos()));
-    }
+    };
+    JS::ForEachInputReadCaller(cx, sc->inputCallers, sc->withOutermostCaller,
+                               tell);
     r.stackHash = JS::HashOfPageStack(
         cx, sc->withOutermostCaller ? SIZE_MAX : sc->inputCallers + 1);
   }

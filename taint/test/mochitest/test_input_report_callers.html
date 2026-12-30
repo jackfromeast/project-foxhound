@@ -44,9 +44,9 @@
       function listsOf(state, key) {
         let records = reads(state, key);
         let seqs = new Set(records.map(r => r.seq));
-        return [...records.map(r => r.callers),
+        return [...records.map(r => r.stack),
                 ...state.events.flatMap(d => d.other_callers ?? [])
-                  .filter(([seq]) => seqs.has(seq)).map(([, callers]) => callers)];
+                  .filter(([seq]) => seqs.has(seq)).map(([, stack]) => stack)].map(stack => callersOf(state, stack));
       }
       const droppedOf = state => state.events.at(-1).dropped.callers ?? 0;
 
@@ -59,8 +59,9 @@
             start();`);
           let [record] = reads(state, "fxdecoy");
           is(record.site.function, "getParam", "the read is in the one function");
-          is(names(record.callers), "theme,start,", "and these called it, the nearest first");
-          let [theme] = record.callers;
+          let callers = callersOf(state, record.stack);
+          is(names(callers), "theme,start,", "and these called it, the nearest first");
+          let [theme] = callers;
           is(Object.keys(theme).join(), Object.keys(record.site).join(), "a caller has the form of a site");
           is(theme.filename, record.site.filename, "in the same document");
           is(theme.scripthash.length, 32, "with the hash of its script");
@@ -69,6 +70,76 @@
           ok(theme.line === 2 && theme.pos > 1, `at ${theme.line}:${theme.pos}`);
           is(Object.getPrototypeOf(theme), null, "nothing of the page shows through");
           ok(state.events.every(d => !("other_callers" in d)), "there are no others");
+        });
+      });
+
+      // Each stack and each place comes once, with the first event that needs it.
+      add_task(async function test_told_once() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const params = new URLSearchParams(location.search);
+            function isGood(text) { return text === "fxgood" || text === "fxbetter"; }
+            function show(name) { isGood(params.get(name)); params.get(name) + location.hash; }
+            function start() { for (let i = 0; i < 3; i++) { show("fxdecoy"); show("other"); } }`);
+          await runAlone(state, "start();");
+          await runAlone(state, "start(); isGood(location.search);");
+          let stacks = state.events.flatMap(d => d.stacks ?? []);
+          let places = state.events.flatMap(d => d.places ?? []);
+          for (let [what, list] of Object.entries({stacks, places})) {
+            is(new Set(list.map(([number]) => number)).size, list.length, `${what}: each number once`);
+            is(new Set(list.map(([, told]) => JSON.stringify(told))).size, list.length, `${what}: each told once`);
+          }
+          let numbers = [...stacks, ...places].map(([number]) => number);
+          ok(numbers.every(number => Number.isInteger(number) && number > 0) && new Set(numbers).size === numbers.length,
+             "no stack has the number of a place");
+          let known = new Set();
+          let isKnown = true;
+          for (let {stacks: newStacks = [], records, times = [], other_callers: others = []} of state.events) {
+            newStacks.forEach(([number]) => known.add(number));
+            isKnown &&= [...records.map(r => r.stack), ...times.map(([,,, stack]) => stack), ...others.map(([, stack]) => stack)]
+              .every(stack => known.has(stack));
+          }
+          ok(isKnown, "none is used before it is told");
+          let tests = findRecords(state, {kind: "compare", key: "fxgood"});
+          is(tests.map(r => names(callersOf(state, r.stack))).join("; "), "show,start,; show,start,; ", "a test tells who called it");
+          let read = findRecords(state, {kind: "read", key: "fxdecoy"})[0];
+          is(names(callersOf(state, read.stack)), "start,", "a read in the function above it has one place less");
+          is(findRecords(state, {kind: "compare", key: "fxbetter"})[0].stack, tests[0].stack,
+             "two tests in one call have the same number");
+        });
+      });
+
+      add_task(async function test_the_callers_of_repeats() {
+        await withFrame(async state => {
+          runInFrame(state, `
+            const text = new URLSearchParams(location.search).get("fxdecoy");
+            function isGood(value) { return value === "fxgood"; }
+            function one(value) { return isGood(value); }
+            function two(value) { return isGood(value); }`);
+          await runAlone(state, "for (let i = 0; i < 20000; i++) { one(text); }");
+          let [record] = findRecords(state, {kind: "compare", key: "fxgood"});
+          is(names(callersOf(state, record.stack)), "one,", "the first one");
+          const timesOf = () => state.events.flatMap(d => d.times ?? []).filter(([seq]) => seq === record.seq);
+          is(timesOf().length, 8, "eight repeats are told");
+          ok(timesOf().every(([,,, stack]) => stack === record.stack), "of the same callers");
+          // Room comes back with time.
+          await settle(2500);
+          await runAlone(state, "one(text);");
+          await runAlone(state, "for (let i = 0; i < 20000; i++) { two(text); }");
+          let later = timesOf().slice(8).map(([,,, stack]) => names(callersOf(state, stack)));
+          is([...new Set(later)].join("; "), "one,; two,", "and later those of another function");
+          is(findRecords(state, {kind: "compare", key: "fxgood"}).length, 1, "without another record");
+        });
+      });
+
+      // Functions that stand at one place of the code can have names of their own.
+      add_task(async function test_names_that_are_computed() {
+        await withFrame(async state => {
+          runInFrame(state, READER);
+          await runAlone(state, `
+            const make = name => ({[name]: () => getParam("fxdecoy")})[name];
+            make("fxone")(); make("fxtwo")();`);
+          is(listsOf(state, "fxdecoy").map(list => list[0].function).join(), "fxone,fxtwo", "each has its own");
         });
       });
 
@@ -128,7 +199,7 @@
             params.set("fxdecoy", location.search);
             for (let i = 0; i < 3; i++) two();`);
           let records = reads(state, "fxdecoy").filter(r => r.operation === "get");
-          is(records.map(r => names(r.callers)).join("; "), "one,; two,", "each value has its callers");
+          is(records.map(r => names(callersOf(state, r.stack))).join("; "), "one,; two,", "each value has its callers");
           ok(state.events.every(d => !("other_callers" in d)), "and none stands in the event");
         });
       });
@@ -142,8 +213,8 @@
             for (let i = 0; i < 5; i++) { params.set("fxdecoy", location.search + i); one(); }
             ${Array.from({length: 7}, (_, i) => `(function caller${i}() { getParam("fxdecoy"); })();`).join("\n")}`);
           let records = reads(state, "fxdecoy").filter(r => r.operation === "get");
-          is(records.map(r => names(r.callers)).join("; "), "one,; one,; one,; one,; one,", "a record for each value");
-          let others = state.events.flatMap(d => d.other_callers ?? []).map(([, callers]) => callers[0].function);
+          is(records.map(r => names(callersOf(state, r.stack))).join("; "), "one,; one,; one,; one,; one,", "a record for each value");
+          let others = state.events.flatMap(d => d.other_callers ?? []).map(([, stack]) => callersOf(state, stack)[0].function);
           is(others.join(), Array.from({length: 7}, (_, i) => `caller${i}`).join(), "and each other caller");
           is(droppedOf(state), 0, "none is left out");
         });
@@ -190,21 +261,22 @@
         await withFrame(async state => {
           runInFrame(state, READER);
           await runAlone(state, `getParam("fxdecoy");`);
-          is(names(reads(state, "fxdecoy")[0].callers), "", "code of a timer has no caller but itself");
+          const callersOfRead = name => callersOf(state, reads(state, name)[0].stack);
+          is(names(callersOfRead("fxdecoy")), "", "code of a timer has no caller but itself");
           await runAlone(state, `setTimeout(getParam, 0, "timer"); new Promise(r => setTimeout(r)).then(() => {});`);
           await settle(20);
-          is(JSON.stringify(reads(state, "timer")[0].callers), "[]", "a read without one has an empty list");
+          is(JSON.stringify(callersOfRead("timer")), "[]", "a read without one has an empty list");
           await runAlone(state, `
             async function later() { await null; getParam("async"); }
             (function start() { later(); })();`);
-          is(names(reads(state, "async")[0].callers), "later", "it ends where a promise was awaited");
+          is(names(callersOfRead("async")), "later", "it ends where a promise was awaited");
           await runAlone(state, `["map"].map(function each(name) { getParam(name); });`);
-          is(names(reads(state, "map")[0].callers), "each,", "code of the engine is left out");
+          is(names(callersOfRead("map")), "each,", "code of the engine is left out");
           await SpecialPowers.spawn(state.frame, [], () => {
             content.wrappedJSObject.getParam("chrome");
           });
           await settle();
-          is(reads(state, "chrome")[0].callers.length, 0, "and so is code of the browser");
+          is(callersOfRead("chrome").length, 0, "and so is code of the browser");
         });
       });
 
@@ -215,7 +287,9 @@
           await runAlone(state, `
             window.seen = 0;
             Error.prepareStackTrace = () => { seen++; };
-            Object.defineProperty(Object.prototype, "callers", {set() { seen++; }, get() { seen++; }, configurable: true});
+            for (const name of ["stack", "stacks", "places", "0"]) {
+              Object.defineProperty(Object.prototype, name, {set() { seen++; }, get() { seen++; }, configurable: true});
+            }
             function asker() { return getParam("fxdecoy"); }
             Object.defineProperty(asker, "name", {get() { seen++; return "seen"; }});
             asker();
@@ -239,11 +313,9 @@
             function table() { return new Map([["1", 1]]).get(getParam("fxdecoy")); }
             function compare() { return getParam("fxdecoy") === "no"; }
             (function start() { whole(); list(); table(); compare(); })();`);
-          is(names(findRecords(state, {kind: "enumerate"})[0].callers), "start,", "a list of names tells them");
-          is(names(findRecords(state, {kind: "lookup"})[0].callers), "start,", "and a lookup");
-          for (let filter of [{source: "location.search"}, {kind: "compare", key: "no"}]) {
-            let [record] = findRecords(state, filter);
-            ok(record && !("callers" in record), `${record?.kind} of ${record?.source} does not`);
+          for (let filter of [{kind: "enumerate"}, {kind: "lookup"}, {source: "location.search"}, {kind: "compare", key: "no"}]) {
+            let record = findRecords(state, filter).at(-1);
+            is(names(callersOf(state, record.stack)), "start,", `${record.kind} of ${record.source}`);
           }
         });
       });
@@ -276,7 +348,8 @@
             // The function of a find() stands between.
             const first = callers => names(callers.filter(place => !/getParam/.test(place.function)).slice(0, 1));
             const askersOf = name => searches.filter(r => new RegExp(name + "\\b").test(r.key)).flatMap(r =>
-              [first(r.callers), ...others.filter(([seq]) => seq === r.seq).map(([, callers]) => first(callers))]);
+              [r.stack, ...others.filter(([seq]) => seq === r.seq).map(([, stack]) => stack)]
+                .map(stack => first(callersOf(state, stack))));
             is([...new Set(askersOf("fxdecoy"))].sort().join(), "late,theme", `${what}: both callers of one name`);
             let wrong = Array.from({length: 30}, (_, i) => i)
               .filter(i => [...new Set(askersOf(`name${i}`))].join() !== `ask${i}`);
@@ -290,9 +363,9 @@
               location.search.includes("fxdecoy");
               location.search.slice(1).split("&").map(part => part.split("=")).find(([name]) => name === "fxdecoy");
             }
-            start();`);
-          is(findRecords(state, {kind: "compare"}).filter(r => "callers" in r).map(r => r.key).join(), "",
-             "a = alone and a name without it tell none");
+            start();
+            (function later() { start(); })();`);
+          is(state.events.flatMap(d => d.other_callers ?? []).length, 0, "a = alone and a name without it tell no others");
           ok(findRecords(state, {kind: "compare"}).length > 2, "though they have records");
         });
       });
@@ -315,9 +388,10 @@
       const askedBy = state => {
         let checks = checksOf(state);
         let seqs = new Set(checks.map(r => r.seq));
-        return [...checks.map(r => [r.callers, r.origin_site]),
+        return [...checks.map(r => [r.stack, r.origin_site]),
                 ...state.events.flatMap(d => d.other_callers ?? [])
-                  .filter(([seq]) => seqs.has(seq)).map(([, ...list]) => list)];
+                  .filter(([seq]) => seqs.has(seq)).map(([, ...list]) => list)]
+          .map(([stack, origin]) => [callersOf(state, stack), placeOf(state, origin)]);
       };
 
       async function send(state, times = 1) {
@@ -372,9 +446,9 @@
             is(askedBy(state).map(([callers]) => callers.at(-1).function).join(), "first,second",
                `${what}: and each listener`);
             is(droppedOf(state), 0, `${what}: none is left out`);
-            let seqs = new Set(recordsOf(state).filter(r => r.callers).map(r => r.seq));
+            let seqs = new Set(recordsOf(state).map(r => r.seq));
             ok(state.events.flatMap(d => d.other_callers ?? []).every(([seq]) => seqs.has(seq)),
-               `${what}: each list is of a record with callers`);
+               `${what}: each list is of a record`);
           });
         }
       });
@@ -431,8 +505,8 @@
           await send(state, 40);
           let checks = state.events.flatMap(d => d.sender_checks ?? []);
           is(checks.length, 1, "one record at the place");
-          let lists = [checks[0].callers, ...state.events.flatMap(d => d.other_callers ?? [])
-            .filter(([seq]) => seq === checks[0].seq).map(([, callers]) => callers)];
+          let lists = [checks[0].stack, ...state.events.flatMap(d => d.other_callers ?? [])
+            .filter(([seq]) => seq === checks[0].seq).map(([, stack]) => stack)].map(stack => callersOf(state, stack));
           is(lists.map(names).join("; "), "first; second; third", "with each listener");
           ok(!("origin_site" in checks[0]), "a window has no such place");
         });
@@ -446,8 +520,25 @@
           await runAlone(state, `handlers.push(function two(source) { isFrom(source, parent); });`);
           await send(state, 3);
           let checks = state.events.flatMap(d => d.sender_checks ?? []);
-          let lists = [checks[0].callers, ...state.events.flatMap(d => d.other_callers ?? []).map(([, callers]) => callers)];
+          let lists = [checks[0].stack, ...state.events.flatMap(d => d.other_callers ?? []).map(([, stack]) => stack)]
+            .map(stack => callersOf(state, stack));
           is(lists.map(names).join("; "), "one,dispatch; two,dispatch", "each handler is told");
+        });
+      });
+
+      // A worker does not tell its repeats, and wakes nobody for their callers.
+      add_task(async function test_repeats_in_a_worker() {
+        await withFrame(async state => {
+          await runAlone(state, `
+            window.worker = new Worker("input_report_worker_repeats.js?fxname=1");
+            window.answered = new Promise(resolve => { worker.onmessage = resolve; });`);
+          await state.win.answered;
+          await settle(50);
+          state.win.worker.terminate();
+          let tests = findRecords(state, {kind: "compare", key: "fxgood"});
+          is(tests.map(r => callersOf(state, r.stack)[0].function).join(), "ask0", "the test has its callers");
+          let places = state.events.flatMap(d => d.places ?? []).map(([, place]) => place.function);
+          is(places.filter(name => name.startsWith("ask")).join(), "ask0", "and nobody hears of the others");
         });
       });
 
@@ -465,7 +556,7 @@
           await state.win.answered;
           await settle(50);
           let records = recordsOf(state).filter(r => r.key === "fxname");
-          is(records.map(r => names(r.callers)).join(), "one,", "a record of a worker has its callers");
+          is(records.map(r => names(callersOf(state, r.stack))).join(), "one,", "a record of a worker has its callers");
           is(droppedOf(state), 1, "others stay there and are counted");
           state.win.worker.terminate();
         });

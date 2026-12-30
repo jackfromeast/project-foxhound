@@ -10,6 +10,8 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <utility>
 
 #include "builtin/MapObject.h"
 #include "gc/Zone.h"
@@ -119,6 +121,11 @@ InputNameText InputNameText::of(PropertyKey id) {
 static uint32_t SourcesOf(const TaintFlow& flow) {
   const TaintNode* head = flow.head();
   return head ? head->attackerSourceMask() : 0u;
+}
+
+static uint8_t SenderOf(const TaintFlow& flow) {
+  const TaintNode* head = flow.head();
+  return head ? head->sender() : 0;
 }
 
 mozilla::Maybe<uint32_t> InputNames::noteInput(const TaintFlow& flow) {
@@ -304,6 +311,14 @@ void InputObjectMetadata::preferSecret(const TaintFlow& flow) {
 void InputObjectMetadata::addFlow(const TaintFlow& flow, bool ofKey,
                                   bool ofEveryKey) {
   taintSourceMask |= SourcesOf(flow);
+  if (ofKey && !hasInputKey) {
+    wholeStep = ofEveryKey ? flow.numberOfLastStep() : 0;
+    sender = wholeStep != 0 ? SenderOf(flow) : 0;
+  } else if (ofKey && wholeStep != 0 && flow != representativeFlow &&
+             flow.numberOfLastStep() != wholeStep) {
+    wholeStep = 0;
+    sender = 0;
+  }
   // That of the keys counts most, and among these that of each key. Of equal
   // ones the first counts.
   const auto rank = [](bool ofKey, bool ofEveryKey) {
@@ -328,6 +343,8 @@ bool InputObjectMetadata::needsNames(uint32_t sources) const {
 void InputObjectMetadata::forgetKeys() {
   isEveryKeyInput = false;
   areNamesFull = false;
+  wholeStep = 0;
+  sender = 0;
   names = nullptr;
 }
 
@@ -367,7 +384,13 @@ void InputObjectMetadata::addValue(const StringTaint& taint) {
 }
 
 void InputObjectMetadata::add(JS::Zone* zone, const InputObjectMetadata& more) {
+  auto whole = std::make_pair(wholeStep, sender);
+  if (more.hasInputKey && wholeStep != more.wholeStep) {
+    whole = hasInputKey ? std::make_pair(uint32_t(0), uint8_t(0))
+                        : std::make_pair(more.wholeStep, more.sender);
+  }
   addFlow(more.representativeFlow, more.hasInputKey, more.isEveryKeyInput);
+  std::tie(wholeStep, sender) = whole;
   taintSourceMask |= more.taintSourceMask;
   if (!more.names || names == more.names) {
     return;
@@ -481,6 +504,11 @@ bool js::MarkInputObject(JSContext* cx, HandleObject obj,
   const bool wasMarked = obj->hasFlag(ObjectFlag::IsInputObject);
   if (InputObjectMetadata* entry = wasMarked ? table.lookup(obj) : nullptr) {
     entry->add(zone, mark);
+    if (mark.via == InputMarkVia::MessageEvent) {
+      // All of it came with this message, also what the sender had marked.
+      entry->wholeStep = mark.wholeStep;
+      entry->sender = mark.sender;
+    }
     return true;
   }
   if (!HasRoomForMark(zone, mark.taintSourceMask, mark.hasInputKey)) {
@@ -508,6 +536,8 @@ bool js::MaybeMarkInputObject(JSContext* cx, HandleObject obj,
   mark.taintSourceMask = attackerSourceMask;
   mark.via = via;
   mark.hasInputKey = mark.isEveryKeyInput = IsOfInputKey(via);
+  mark.wholeStep = mark.isEveryKeyInput ? flow.numberOfLastStep() : 0;
+  mark.sender = mark.wholeStep != 0 ? SenderOf(flow) : 0;
   mark.representativeFlow = flow;
   return MarkInputObject(cx, obj, std::move(mark));
 }

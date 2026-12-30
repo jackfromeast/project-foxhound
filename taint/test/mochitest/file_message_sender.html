@@ -1,0 +1,8 @@
+<!DOCTYPE HTML>
+<meta charset="utf-8">
+<script>
+  // Sends the same each time that it is asked, and sends on what it gets.
+  addEventListener("message", ({data}) => {
+    parent.postMessage(data === "send" ? {fxtype: "fxhello", fxtext: "fxtext"} : data, "*");
+  });
+</script>

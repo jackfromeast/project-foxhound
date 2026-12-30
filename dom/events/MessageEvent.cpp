@@ -74,9 +74,11 @@ const char* ValueTagOf(const JS::Value& aValue) {
   return nullptr;
 }
 
-// |aIsMarked| says whether the data was marked as a MessageEvent source.
+// |aIsMarked| says whether the data was marked as a MessageEvent source, by the
+// step with the number |aStep|.
 void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
-                    JS::Handle<JS::Value> aData, bool aIsMarked) {
+                    JS::Handle<JS::Value> aData, bool aIsMarked,
+                    uint32_t aStep) {
   nsTArray<nsCString> sources;
   bool present = !aData.isNullOrUndefined();
   nsAutoJSString data;
@@ -90,20 +92,22 @@ void ReportDataRead(const MessageEvent& aEvent, JSContext* aCx,
     sources.AppendElement("MessageEvent"_ns);
   }
   aEvent.ReportRead("data", present, aData.isString() ? &data : nullptr,
-                    ValueTagOf(aData), sources);
+                    ValueTagOf(aData), sources, aData.isString() ? 0 : aStep);
 }
 
 }  // namespace
 
 void MessageEvent::ReportRead(const char* aOperation, bool aPresent,
                               const nsAString* aValue, const char* aValueTag,
-                              const nsTArray<nsCString>& aSources) const {
+                              const nsTArray<nsCString>& aSources,
+                              uint32_t aLastStep) const {
   InputRead read;
   read.mSource = "MessageEvent";
   read.mOperation = aOperation;
   read.mPresent = aPresent;
   read.mValue = aValue;
   read.mValueTag = aValueTag;
+  read.mLastStep = aLastStep;
   read.mTaintSources = &aSources;
   read.mChannel = MessageChannelOf(GetTarget());
   read.mOrigin = &mOrigin;
@@ -164,9 +168,10 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
     if (!IsTrusted()) {
       // An event that a script made is still in its hands. Its bytes cannot get
       // a copy, and those of a message have its taint already.
-      MarkTaintSourceWithoutBytes(aCx, &data, "MessageEvent", mOrigin);
+      mDataStep =
+          MarkTaintSourceWithoutBytes(aCx, &data, "MessageEvent", mOrigin);
     } else if (!HasSourceOfSocket(*this)) {
-      MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
+      mDataStep = MarkTaintSource(aCx, &data, "MessageEvent", mOrigin);
     }
     mData = data;
   }
@@ -179,7 +184,7 @@ void MessageEvent::GetData(JSContext* aCx, JS::MutableHandle<JS::Value> aData,
   }
 
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
-    ReportDataRead(*this, aCx, aData, mDataTaintMarked);
+    ReportDataRead(*this, aCx, aData, mDataTaintMarked, mDataStep);
   }
 }
 
@@ -194,7 +199,7 @@ void MessageEvent::GetOrigin(nsAString& aOrigin) const {
   // Foxhound: the origin check that gates a handler.
   if (MOZ_UNLIKELY(InputReportsEnabled())) {
     nsTArray<nsCString> sources;
-    ReportRead("origin", !mOrigin.IsEmpty(), &mOrigin, nullptr, sources);
+    ReportRead("origin", !mOrigin.IsEmpty(), &aOrigin, nullptr, sources);
   }
 }
 
@@ -275,6 +280,7 @@ void MessageEvent::InitMessageEvent(
   Event::InitEvent(aType, aCanBubble, aCancelable);
   mData = aData;
   mDataTaintMarked = false;
+  mDataStep = 0;
   mozilla::HoldJSObjects(this);
   mOrigin = aOrigin;
   mLastEventId = aLastEventId;

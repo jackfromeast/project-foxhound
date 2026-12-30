@@ -113,9 +113,15 @@ uint32_t SourceMask(const JSString* str) {
   return str->isTainted() ? CollectSourceMask(str->taint()) : 0u;
 }
 
+constexpr uint32_t kMessageEventMask = AttackerSourceBit("MessageEvent");
+
+// CollectSenders of a text whose sources are |mask|.
+uint32_t SendersOf(const JSString* str, uint32_t mask) {
+  return (mask & kMessageEventMask) != 0u ? CollectSenders(str->taint()) : 0u;
+}
+
 constexpr uint32_t kMessageSourceMask =
-    AttackerSourceBit("MessageEvent") |
-    AttackerSourceBit("WebSocket.MessageEvent.data");
+    kMessageEventMask | AttackerSourceBit("WebSocket.MessageEvent.data");
 
 // Of two strings with sources the higher one is the input of the record, and the
 // other one its needle: a message, which can come at any time, before what the
@@ -362,6 +368,13 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
     record.originSite = OriginSiteOf(needle);
   }
   SetValue(record, haystack, excerpt);
+  record.taint = &haystack->taint();
+  record.senders = SendersOf(haystack, haystackMask);
+  if (record.otherSourceMask != 0u) {
+    record.otherTaint = &needle->taint();
+    record.senders = mozilla::AddToHash(
+        record.senders, SendersOf(needle, record.otherSourceMask));
+  }
   record.site = site;
   JS::ReportInputRecord(cx, record);
 }
@@ -1001,6 +1014,8 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
     record.originSite = OriginSiteOf(text);
   }
   SetValue(record, text, excerpt);
+  record.taint = &text->taint();
+  record.senders = SendersOf(text, mask);
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;
   JS::ReportInputRecord(cx, record);

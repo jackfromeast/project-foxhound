@@ -120,10 +120,12 @@ nsresult MarkTaintSourceAttribute(mozilla::dom::DOMString &str, const char* name
 
 nsresult MarkTaintSource(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name);
 
-nsresult MarkTaintSource(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
+// Returns the number of the step that all texts of the value share, or 0 when
+// the source is off.
+uint32_t MarkTaintSource(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
 
 // For a value that a script made and still has: its bytes get no taint.
-nsresult MarkTaintSourceWithoutBytes(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
+uint32_t MarkTaintSourceWithoutBytes(JSContext* aCx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg);
 
 nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsAString &arg);
 

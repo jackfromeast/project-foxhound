@@ -178,6 +178,12 @@ struct InputObjectMetadata {
   bool isEveryKeyInput = false;
   // Whether |names| had no room any more.
   bool areNamesFull = false;
+  // The number of the step of the text or the message that gave the object all
+  // its keys, or 0 when nobody knows it or code put them together. The flows of
+  // |names| do not tell it, since two inputs of one source share one there.
+  uint32_t wholeStep = 0;
+  // TaintNode::sender of that text or message, or 0.
+  uint8_t sender = 0;
   TaintFlow representativeFlow;
   // The keys whose flow is known, or null.
   RefPtr<InputNames> names;

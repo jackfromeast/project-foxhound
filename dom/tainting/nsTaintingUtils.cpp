@@ -664,24 +664,26 @@ nsresult MarkTaintSource(JSContext* cx, JS::MutableHandle<JS::Value> aValue, con
   return NS_OK;
 }
 
-nsresult MarkTaintSource(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg)
+uint32_t MarkTaintSource(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg)
 {
-  if (isSourceActive(name)) {
-    TaintOperation op = GetTaintOperation(cx, name, arg);
-    op.setSource();
-    JS_MarkTaintSource(cx, aValue, op);
+  if (!isSourceActive(name)) {
+    return 0;
   }
-  return NS_OK;
+  TaintOperation op = GetTaintOperation(cx, name, arg);
+  op.setSource();
+  JS_MarkTaintSource(cx, aValue, op);
+  return op.number();
 }
 
-nsresult MarkTaintSourceWithoutBytes(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg)
+uint32_t MarkTaintSourceWithoutBytes(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const char* name, const nsAString &arg)
 {
-  if (isSourceActive(name)) {
-    TaintOperation op = GetTaintOperation(cx, name, arg);
-    op.setSource();
-    JS::MarkTaintSourceWithoutBytes(cx, aValue, op);
+  if (!isSourceActive(name)) {
+    return 0;
   }
-  return NS_OK;
+  TaintOperation op = GetTaintOperation(cx, name, arg);
+  op.setSource();
+  JS::MarkTaintSourceWithoutBytes(cx, aValue, op);
+  return op.number();
 }
 
 nsresult MarkTaintSource(nsAString &str, const char* name)

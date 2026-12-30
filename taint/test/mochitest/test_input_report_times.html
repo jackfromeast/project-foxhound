@@ -1,0 +1,236 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a record names the text that it is of, and that a repeat tells when it was</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("the room for repeats comes back with time");
+
+      const GET = `const get = name => new URLSearchParams(location.search).get(name);`;
+      const timesOf = (state, {seq}) => state.events.flatMap(({times = []}) => times).filter(([record]) => record === seq);
+      const countOf = (state, {seq}) => state.events.flatMap(({counts}) => counts).findLast(([record]) => record === seq)?.[1] ?? 1;
+
+      async function inFrame(query, code, check) {
+        await setInputPrefs();
+        const state = await openInputFrame(query);
+        const sinks = [];
+        state.win.addEventListener("__taintreport", ({detail}) => sinks.push(detail), true);
+        runInFrame(state, GET + code);
+        await settle();
+        await check(state, sinks);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      }
+
+      add_task(async function test_two_inputs_with_one_text() {
+        await inFrame("?fxfirst=same&fxsecond=same", `
+          const first = get("fxfirst"), second = get("fxsecond");
+          if (second === "fxword") {}
+          if (first === "fxother") {}`, state => {
+          const [first] = findRecords(state, {kind: "read", key: "fxfirst"});
+          const [second] = findRecords(state, {kind: "read", key: "fxsecond"});
+          ok(first.of > 0 && second.of > first.of, "each read has the number of its own step");
+          is(findRecords(state, {kind: "compare", key: "fxword"})[0].of, second.of, "the test of the second one");
+          is(findRecords(state, {kind: "compare", key: "fxother"})[0].of, first.of, "the test of the first one");
+        });
+      });
+
+      add_task(async function test_a_changed_text() {
+        await inFrame("?fxname=cdn-12", `
+          const part = get("fxname").slice(0, 3);
+          if (part === "cdn") {
+            document.body.innerHTML = part;
+          }`, (state, [{str}]) => {
+          const slice = str.taint[0].flow.find(({operation}) => operation === "slice");
+          is(findRecords(state, {kind: "compare", key: "cdn"})[0].of, slice.seq, "the text that was tested came out of the slice");
+        });
+      });
+
+      add_task(async function test_a_call_leaves_the_text_as_it_was() {
+        await inFrame("?fxname=1", `
+          function isOn(text) { return text === "on"; }
+          isOn(get("fxname"));`, state => {
+          is(findRecords(state, {kind: "compare", key: "on"})[0].of, findRecords(state, {kind: "read", key: "fxname"})[0].of,
+             "a call that got the text is not the step that it came out of");
+        });
+      });
+
+      add_task(async function test_a_comparison_of_two_inputs() {
+        await inFrame("?fxfirst=1&fxsecond=2", `if (get("fxfirst") === get("fxsecond")) {}`, state => {
+          const [compare] = state.events.flatMap(detail => detail.compared_inputs ?? []);
+          const numbers = ["fxfirst", "fxsecond"].map(key => findRecords(state, {kind: "read", key})[0].of);
+          isDeeply([compare.of, compare.other_of].sort((a, b) => a - b), numbers, "it names both");
+        });
+      });
+
+      add_task(async function test_fields_and_lookups_and_errors() {
+        await inFrame("?fxjson=" + encodeURIComponent('{"fxfield":"x"}'), `
+          const {fxfield} = JSON.parse(get("fxjson"));
+          if (fxfield === "fxword") {}
+          fxfield in {fxown: 1};
+          try { JSON.parse(fxfield); } catch {}`, state => {
+          const [field] = findRecords(state, {kind: "property", key: "fxfield"});
+          ok(field.of > findRecords(state, {kind: "read", key: "fxjson"})[0].of, "a field came out of JSON.parse");
+          is(findRecords(state, {kind: "compare", key: "fxword"})[0].of, field.of, "and so did its test");
+          is(findRecords(state, {kind: "lookup"})[0].of, field.of, "and its lookup");
+          is(state.events.flatMap(({throws}) => throws)[0].of, field.of, "and the text of the error");
+        });
+      });
+
+      add_task(async function test_values_without_taint() {
+        await inFrame("?fxjson=" + encodeURIComponent('{"fxtext":"x","fxnumber":1,"fxlist":[1]}') + "&fxfirst=fxone&fxsecond=fxtwo", `
+          const parsed = JSON.parse(get("fxjson"));
+          [parsed.fxnumber, parsed.fxmissing, parsed.fxlist];
+          const own = {};
+          own[get("fxfirst")] = 1;
+          own[get("fxsecond")] = 2;
+          [own.fxone, own.fxtwo];
+          parsed[get("fxfirst")] = 3;
+          parsed.fxone;`, state => {
+          const ofField = key => findRecords(state, {kind: "property", key}).map(({of}) => of);
+          const text = findRecords(state, {kind: "read", key: "fxjson"})[0].of;
+          for (const key of ["fxnumber", "fxmissing", "fxlist"]) {
+            is(ofField(key).join(), String(text), `${key} came out of the parsed text`);
+          }
+          is(ofField("fxone").join(), ",", "a name that code put into an object has none");
+          is(ofField("fxtwo").join(), "", "nor has another one");
+        });
+      });
+
+      add_task(async function test_a_text_of_a_worker() {
+        await inFrame("?fxjson=" + encodeURIComponent('{"fxname":"x"}') + "&fxother=fxtext", `
+          const worker = new Worker(URL.createObjectURL(new Blob(["onmessage = ({data}) => postMessage(data)"])));
+          const parsed = JSON.parse(get("fxjson"));
+          window.answered = new Promise(resolve => {
+            worker.onmessage = ({data}) => {
+              parsed.fxname = data;
+              parsed.fxname === "fxword";
+              worker.terminate();
+              resolve();
+            };
+          });
+          worker.postMessage(get("fxother"));`, async state => {
+          await state.win.answered;
+          await settle();
+          const [field] = findRecords(state, {kind: "property", key: "fxname"});
+          is(field.excerpt, "fxtext", "the field has the text of the worker");
+          ok(!("of" in field), "whose steps have no number, and not that of the parsed text");
+          ok(!("of" in findRecords(state, {kind: "compare", key: "fxword"})[0]), "nor has its test one");
+        });
+      });
+
+      add_task(async function test_a_text_of_many_parts() {
+        const names = Array.from({length: 40}, (_, i) => `fx${i}`);
+        await inFrame("?" + names.map(name => `${name}=${name}`).join("&"), `
+          let text = "";
+          for (let i = 0; i < 40; i++) {
+            text += get("fx" + i);
+          }
+          if (text === "fxword") {}
+          document.body.innerHTML = text;`, (state, [{str}]) => {
+          const joins = str.taint.map(({flow}) => flow.find(({operation}) => operation === "concat")?.seq ?? 0);
+          is(findRecords(state, {kind: "compare", key: "fxword"})[0].of, Math.max(...joins), "it came out of the last join");
+        });
+      });
+
+      add_task(async function test_the_origin_of_a_message() {
+        await inFrame("", `
+          onmessage = ({origin, data}) => { if (origin === "fxorigin") {} if (data === "fxdata") {} };
+          postMessage("fxtext", "*");`, async state => {
+          await untilRecords(state, {kind: "compare", key: "fxdata"});
+          for (const [operation, key] of [["origin", "fxorigin"], ["data", "fxdata"]]) {
+            const [read] = findRecords(state, {kind: "read", source: "MessageEvent", operation});
+            ok(read.of > 0, `the read of ${operation} has a number`);
+            is(findRecords(state, {kind: "compare", key})[0].of, read.of, `and the test of ${operation} the same`);
+          }
+        });
+      });
+
+      add_task(async function test_a_message_with_an_object() {
+        await inFrame("", `
+          onmessage = ({data}) => { if (data?.fxtype === "fxword") {} data?.fxcount; };
+          for (const message of [{fxtype: "fxtext", fxcount: 1}, 5, {fxtype: "fxtext", fxcount: 2}]) {
+            postMessage(message, "*");
+          }`, async state => {
+          await untilRecords(state, {kind: "property", key: "fxcount"});
+          const [read, number] = findRecords(state, {kind: "read", source: "MessageEvent", operation: "data"});
+          ok(read.of > 0 && read.origin === location.origin, "the read of the object has a step and tells who sent it");
+          ok(number.of > read.of, "and so does that of a number, of another message");
+          for (const key of ["fxtype", "fxcount"]) {
+            is(findRecords(state, {kind: "property", key})[0].of, read.of, `${key} came with the first message`);
+          }
+          const [test] = findRecords(state, {kind: "compare", key: "fxword"});
+          is(test.of, read.of, "and so did the text that was tested");
+          const [[, , second]] = timesOf(state, test);
+          ok(second > number.of, "the same text of another message has the step of that one");
+          is(timesOf(state, read)[0][2], second, "as the read of it");
+        });
+      });
+
+      // An object that was sent on has what its sender knew of it, whose steps have
+      // no number.
+      add_task(async function test_a_message_that_was_sent_on() {
+        await inFrame("", `
+          onmessage = ({data}) => {
+            if (data.fxagain) {
+              data.fxflag;
+            } else {
+              postMessage({...data, fxagain: true}, "*");
+            }
+          };
+          postMessage({fxflag: true}, "*");`, async state => {
+          await untilRecords(state, {kind: "property", key: "fxflag"});
+          const reads = findRecords(state, {kind: "read", source: "MessageEvent", operation: "data"});
+          const steps = [reads[0].of, ...timesOf(state, reads[0]).map(([, , of]) => of)];
+          is(findRecords(state, {kind: "property", key: "fxflag"}).at(-1).of, steps[1], "the field came with the second message");
+        });
+      });
+
+      add_task(async function test_when_a_test_came_again() {
+        await inFrame("?fxfirst=same&fxsecond=same&fxthird=3", `
+          const isGood = text => text === "fxgood";
+          const [first, second, third] = ["fxfirst", "fxsecond", "fxthird"].map(get);
+          isGood(first);
+          isGood(third);
+          isGood(second);
+          document.body.innerHTML = third;`, (state, [sink]) => {
+          const [one, other] = findRecords(state, {kind: "compare", key: "fxgood"});
+          const reads = ["fxfirst", "fxsecond"].map(key => findRecords(state, {kind: "read", key})[0].of);
+          is(countOf(state, one), 2, "equal texts count at one record");
+          is(one.of, reads[0], "which is of the first input");
+          const times = timesOf(state, one);
+          is(times.length, 1, "one repeat");
+          is(times[0][2], reads[1], "of the second input");
+          ok(other.seq < times[0][1] && times[0][1] < sink.seq, "behind the test of the third one and before the sink");
+          is(timesOf(state, other).length, 0, "the other record has no repeat");
+        });
+      });
+
+      add_task(async function test_the_room_for_repeats() {
+        await inFrame("?fxname=1", `
+          const text = get("fxname");
+          window.again = times => { for (let i = 0; i < times; i++) { if (text === "fxgood") {} } };
+          again(1000);`, async state => {
+          const [record] = findRecords(state, {kind: "compare", key: "fxgood"});
+          is(countOf(state, record), 1000, "all are counted");
+          is(timesOf(state, record).length, 8, "and eight are told");
+          await settle(2500);
+          runInFrame(state, "again(1)");
+          await settle();
+          is(timesOf(state, record).length, 9, "later there is room again, also for the first one");
+          runInFrame(state, "again(1000)");
+          await settle();
+          const more = timesOf(state, record).length - 8;
+          ok(more >= 1 && more <= 8, `and no more than before, for ${more}`);
+          const numbers = timesOf(state, record).map(([, when]) => when);
+          ok(numbers.every((number, i) => number > (numbers[i - 1] ?? record.seq)), "each behind the one before");
+        });
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

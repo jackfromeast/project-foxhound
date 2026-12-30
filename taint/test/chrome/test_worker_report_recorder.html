@@ -24,15 +24,22 @@
           return dispatchEvent.call(this, event);
         };
         Date.now = () => { calls.push("now"); return 5; };
-        onmessage = () => {
+        async function look() {
+          await null;
+          return new Error().stack;
+        }
+        onmessage = async function hears() {
+          const stack = await look();
           for (let i = 0; i < 3; i++) {
             eval(String.tainted("1 + " + i, "location.search"));
           }
           new Function(String.tainted("return 1", "window.name"));
-          postMessage(calls.join());
+          postMessage([calls.join(), stack.replace(/@.*/g, "")]);
         };`;
 
       add_task(async function test_reports_of_a_worker() {
+        // The page tests turn it off, and then every page has these callers.
+        await SpecialPowers.pushPrefEnv({set: [["javascript.options.asyncstack_capture_debuggee_only", true]]});
         const messages = [];
         const ready = new Promise(resolve => {
           wdm.addListener({
@@ -66,7 +73,9 @@
 
         const win = frame.contentWindow.wrappedJSObject;
         win.fxWorker.postMessage("go");
-        is(await win.fxCalls, "", "the reports call nothing of the worker's code");
+        const [calls, stack] = await win.fxCalls;
+        is(calls, "", "the reports call nothing of the worker's code");
+        is(stack, "look\n", "and the worker does not see by a stack that it has a debugger");
         await new Promise(resolve => setTimeout(resolve, 300));
         is(messages.join("\n"), [
           "eval,1 + 0,location.search,blob:",

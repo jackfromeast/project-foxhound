@@ -1,0 +1,105 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a page does not see by a stack that it has a debugger</title>
+    <script src="chrome://mochikit/content/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="chrome://mochikit/content/tests/SimpleTest/test.css"/>
+    <script>
+      // With a debugger Firefox keeps who set a timer, and Error().stack of a page
+      // shows it. A page of Foxhound gets what it gets without one, while a taint
+      // report and privileged code have all of it. For the other strings of the
+      // engine see js/src/jit-test/tests/debug/async-stack-of-a-page.js, and for a
+      // worker test_worker_report_recorder.html.
+
+      const PAGE = `
+        const namesOf = stack => {
+          const names = [];
+          for (let frame = stack; frame; frame = frame.parent ?? frame.asyncParent) {
+            names.push(frame.functionDisplayName);
+          }
+          return names;
+        };
+        window.look = () => new Promise(resolve => {
+          (function sets() {
+            setTimeout(function later() {
+              const seen = {error: new Error().stack};
+              addEventListener("__taintreport", ({detail}) => { seen.report = namesOf(detail.stack); }, {once: true});
+              document.createElement("p").innerHTML = String.tainted("fxstack", "location.hash");
+              try {
+                document.createElement("");
+              } catch (exception) {
+                Object.assign(seen, {exception, first: exception.stack});
+              }
+              resolve(seen);
+            });
+          })();
+        });
+        // No function of the page is in the task, only one of the engine.
+        const signal = AbortSignal.abort("a text");
+        window.placesOf = async () => {
+          const places = [];
+          for (const fails of [
+            [].forEach.bind([""], document.createElement, document),
+            [].forEach.bind([1], signal.throwIfAborted, signal),
+          ]) {
+            places.push(await new Promise(resolve => {
+              addEventListener("error", event => {
+                event.preventDefault();
+                const {filename, lineno, colno, error} = event;
+                resolve([filename, lineno, colno, error.filename, error.lineNumber, error.columnNumber].join());
+              }, {once: true});
+              (function sets() { setTimeout(fails); })();
+            }));
+          }
+          return places.join(" and ");
+        };`;
+
+      add_task(async function test_stacks_of_a_page() {
+        // The page tests turn the first one off, and then every page has these callers.
+        await SpecialPowers.pushPrefEnv({set: [
+          ["javascript.options.asyncstack_capture_debuggee_only", true],
+          ["tainting.input_report.enabled", true],
+        ]});
+        const frame = document.createElement("iframe");
+        const loaded = new Promise(resolve => { frame.onload = resolve; });
+        frame.src = "data:text/html,<body>content</body>";
+        document.body.appendChild(frame);
+        await loaded;
+        const script = frame.contentDocument.createElement("script");
+        script.textContent = PAGE;
+        frame.contentDocument.body.appendChild(script);
+        const page = frame.contentWindow.wrappedJSObject;
+
+        const alone = await page.look();
+        ok(/^later@/.test(alone.error), alone.error);
+        ok(/^later@/.test(alone.first), alone.first);
+        ok(!Array.from(alone.report).includes("sets"), "without a debugger nobody keeps who set the timer");
+
+        const places = await page.placesOf();
+
+        const {addDebuggerToGlobal} = ChromeUtils.importESModule("resource://gre/modules/jsdebugger.sys.mjs");
+        const sandbox = new Cu.Sandbox(document.nodePrincipal, {freshCompartment: true});
+        addDebuggerToGlobal(sandbox);
+        const dbg = new sandbox.Debugger(frame.contentWindow);
+
+        const watched = await page.look();
+        is(watched.error, alone.error, "an Error has the stack that it has without a debugger");
+        is(watched.first, alone.first, "and so has a DOMException");
+        ok(Array.from(watched.report).includes("sets"), `the report tells who set the timer: ${watched.report}`);
+
+        is(await page.placesOf(), places, "and the place of an exception does not name who set the timer");
+
+        // The string of an exception is kept, and that of the one is not for the other.
+        const {stack} = Cu.unwaiveXrays(watched.exception);
+        ok(stack.includes("setTimeout handler*sets@"), `privileged code sees it too: ${stack}`);
+        is(Cu.waiveXrays(watched.exception).stack, alone.first, "and the page still does not");
+
+        dbg.removeAllDebuggees();
+        frame.remove();
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

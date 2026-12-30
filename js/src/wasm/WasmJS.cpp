@@ -4483,7 +4483,9 @@ bool WasmExceptionObject::getStack_impl(JSContext* cx, const CallArgs& args) {
   }
   JSPrincipals* principals = exnObj->realm()->principals();
   RootedString stackString(cx);
-  if (!BuildStackString(cx, principals, savedFrameObj, &stackString)) {
+  if (!BuildStackString(cx, principals, savedFrameObj, &stackString, 0,
+                        js::StackFormat::Default,
+                        JS::AsyncCallersForCurrentRealm(cx))) {
     return false;
   }
   args.rval().setString(stackString);

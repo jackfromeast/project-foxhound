@@ -97,6 +97,26 @@ before the sink. The loop goes on in compiled code, and that has an activation o
 own. A report has the part all the same (`SavedStacks::saveStackOfReport`). The stacks
 that a page asks for, as `Error().stack`, stay as Firefox gives them.
 
+With a debugger Firefox shows the part to the page itself too, which could tell from it
+that it is watched. In Foxhound the strings of a page end in front of the part, as they do
+without a debugger: `stack` of an `Error`, a `DOMException` and a `WebAssembly.Exception`,
+and what `Error.captureStackTrace` writes (`JS::AsyncCallersForCurrentRealm`). The place of an
+exception does not tell either: when the first function of the page in its stack is in the
+part, as for `setTimeout([].forEach.bind([""], document.createElement, document))`,
+`filename`, `lineNumber` and `columnNumber` of a `DOMException` and those of the `error`
+event are empty.
+
+Privileged code gets the part when it reads by a getter of its own, as with Xrays, but not
+in a worker. What counts is the realm of the getter and not the script that asks, since
+privileged code also calls listeners of the page. So the `stack` of a
+`WebAssembly.Exception` never has the part, and neither has an `Error` that a page logs to
+the console of DevTools, which calls the getter of the page. The stacks of uncaught errors,
+of warnings and of taint reports come from saved frames, which have it.
+
+A page gets the part itself when a debugger called `enableAsyncStack` for it, or when
+`javascript.options.asyncstack_capture_debuggee_only` is off, as in the page tests of
+Firefox.
+
 A report behind such a loop looks for the part behind at most 500 frames, so that a deep
 recursion with a sink at each level stays fast. It also gives up when a debugger evaluates
 the sink in a function that it stopped. Then `stack_cut` is `true`: the part may be

@@ -1042,10 +1042,25 @@ static bool FormatV8StackFrame(JSContext* cx, js::StringBuilder& sb,
          (lastFrame || sb.append('\n'));
 }
 
+// |skippedAsync| is what the search for |frame| gave.
+static bool IsAsyncCaller(js::SavedFrame* frame, bool skippedAsync) {
+  return skippedAsync || frame->getAsyncCause();
+}
+
+JS_PUBLIC_API bool BeginsWithAsyncCaller(JSContext* cx,
+                                         JSPrincipals* principals,
+                                         HandleObject stack) {
+  bool skippedAsync;
+  js::SavedFrame* frame = UnwrapSavedFrame(
+      cx, principals, stack, SavedFrameSelfHosted::Exclude, skippedAsync);
+  return frame && IsAsyncCaller(frame, skippedAsync);
+}
+
 JS_PUBLIC_API bool BuildStackString(JSContext* cx, JSPrincipals* principals,
                                     HandleObject stack,
                                     MutableHandleString stringp, size_t indent,
-                                    js::StackFormat format) {
+                                    js::StackFormat format,
+                                    AsyncCallers asyncCallers) {
   js::AssertHeapIsIdle();
   CHECK_THREAD(cx);
   MOZ_RELEASE_ASSERT(cx->realm());
@@ -1057,6 +1072,11 @@ JS_PUBLIC_API bool BuildStackString(JSContext* cx, JSPrincipals* principals,
   }
   MOZ_ASSERT(format != js::StackFormat::Default);
 
+  auto isLeftOut = [asyncCallers](js::SavedFrame* frame, bool skippedAsync) {
+    return asyncCallers == AsyncCallers::LeaveOut &&
+           IsAsyncCaller(frame, skippedAsync);
+  };
+
   // Enter a new block to constrain the scope of possibly entering the stack's
   // realm. This ensures that when we finish the StringBuilder, we are back in
   // the cx's original compartment, and fulfill our contract with callers to
@@ -1067,7 +1087,7 @@ JS_PUBLIC_API bool BuildStackString(JSContext* cx, JSPrincipals* principals,
     RootedField<js::SavedFrame*, 0> frame(
         roots, UnwrapSavedFrame(cx, principals, stack,
                                 SavedFrameSelfHosted::Exclude, skippedAsync));
-    if (!frame) {
+    if (!frame || isLeftOut(frame, skippedAsync)) {
       stringp.set(cx->runtime()->emptyString);
       return true;
     }
@@ -1083,6 +1103,9 @@ JS_PUBLIC_API bool BuildStackString(JSContext* cx, JSPrincipals* principals,
       nextFrame = js::GetFirstSubsumedFrame(cx, principals, parent,
                                             SavedFrameSelfHosted::Exclude,
                                             skippedNextAsync);
+      if (nextFrame && isLeftOut(nextFrame, skippedNextAsync)) {
+        nextFrame = nullptr;
+      }
 
       switch (format) {
         case js::StackFormat::SpiderMonkey:

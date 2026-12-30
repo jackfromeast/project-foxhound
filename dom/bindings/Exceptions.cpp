@@ -219,6 +219,10 @@ class JSStackFrame final : public nsIStackFrame, public xpc::JSStackFrameBase {
   // and clear out the stack pointer.
   void UnregisterAndClear();
 
+  // Foxhound: whether the reader gets the position of an empty stack: there is
+  // none, or only asynchronous callers that it is not told of.
+  bool HasNoPlace(JSContext* aCx);
+
   JS::Heap<JSObject*> mStack;
   nsString mFormattedStack;
 
@@ -240,6 +244,8 @@ class JSStackFrame final : public nsIStackFrame, public xpc::JSStackFrameBase {
   bool mAsyncCallerInitialized;
   bool mCallerInitialized;
   bool mFormattedStackInitialized;
+  // Foxhound: whom mFormattedStack is for. A page can get a shorter one.
+  JS::AsyncCallers mFormattedAsyncCallers = JS::AsyncCallers::Include;
 };
 
 JSStackFrame::JSStackFrame(JS::Handle<JSObject*> aStack)
@@ -386,8 +392,21 @@ NS_IMETHODIMP JSStackFrame::GetFilenameXPCOM(JSContext* aCx,
   return NS_OK;
 }
 
-void JSStackFrame::GetFilename(JSContext* aCx, nsACString& aFilename) {
+bool JSStackFrame::HasNoPlace(JSContext* aCx) {
   if (!mStack) {
+    return true;
+  }
+  if (JS::AsyncCallersForCurrentRealm(aCx) == JS::AsyncCallers::Include) {
+    return false;
+  }
+  JS::Rooted<JSObject*> stack(aCx, mStack);
+  bool canCache;
+  JSPrincipals* principals = GetPrincipalsForStackGetter(aCx, stack, &canCache);
+  return JS::BeginsWithAsyncCaller(aCx, principals, stack);
+}
+
+void JSStackFrame::GetFilename(JSContext* aCx, nsACString& aFilename) {
+  if (HasNoPlace(aCx)) {
     aFilename.Truncate();
     return;
   }
@@ -485,7 +504,7 @@ JSStackFrame::GetSourceIdXPCOM(JSContext* aCx, int32_t* aSourceId) {
 }
 
 int32_t JSStackFrame::GetLineNumber(JSContext* aCx) {
-  if (!mStack) {
+  if (HasNoPlace(aCx)) {
     return 0;
   }
 
@@ -515,6 +534,10 @@ JSStackFrame::GetLineNumberXPCOM(JSContext* aCx, int32_t* aLineNumber) {
 int32_t JSStackFrame::GetColumnNumber(JSContext* aCx) {
   if (!mStack) {
     return 0;
+  }
+  if (HasNoPlace(aCx)) {
+    // As that of a stack without a frame.
+    return JS::TaggedColumnNumberOneOrigin().oneOriginValue();
   }
 
   JS::TaggedColumnNumberOneOrigin col;
@@ -668,13 +691,16 @@ void JSStackFrame::GetFormattedStack(JSContext* aCx, nsAString& aStack) {
 
   bool canCache;
   JSPrincipals* principals = GetPrincipalsForStackGetter(aCx, stack, &canCache);
-  if (canCache && mFormattedStackInitialized) {
+  JS::AsyncCallers asyncCallers = JS::AsyncCallersForCurrentRealm(aCx);
+  if (canCache && mFormattedStackInitialized &&
+      mFormattedAsyncCallers == asyncCallers) {
     aStack = mFormattedStack;
     return;
   }
 
   JS::Rooted<JSString*> formattedStack(aCx);
-  if (!JS::BuildStackString(aCx, principals, stack, &formattedStack)) {
+  if (!JS::BuildStackString(aCx, principals, stack, &formattedStack, 0,
+                            js::StackFormat::Default, asyncCallers)) {
     JS_ClearPendingException(aCx);
     aStack.Truncate();
     return;
@@ -691,6 +717,7 @@ void JSStackFrame::GetFormattedStack(JSContext* aCx, nsAString& aStack) {
 
   if (canCache) {
     mFormattedStack = str;
+    mFormattedAsyncCallers = asyncCallers;
     mFormattedStackInitialized = true;
   }
 }

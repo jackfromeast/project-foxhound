@@ -6089,6 +6089,14 @@ JS_PUBLIC_API bool JS::IsAsyncStackCaptureEnabledForRealm(JSContext* cx) {
   return cx->realm()->isAsyncStackCapturingEnabled;
 }
 
+JS_PUBLIC_API JS::AsyncCallers JS::AsyncCallersForCurrentRealm(JSContext* cx) {
+  Realm* realm = cx->realm();
+  bool onlyForDebugger = cx->options().asyncStackCaptureDebuggeeOnly() &&
+                         !realm->isAsyncStackCapturingEnabled;
+  return onlyForDebugger && !realm->isSystem() ? AsyncCallers::LeaveOut
+                                               : AsyncCallers::Include;
+}
+
 JS_PUBLIC_API bool JS::CopyAsyncStack(JSContext* cx,
                                       JS::HandleObject asyncStack,
                                       JS::HandleString asyncCause,

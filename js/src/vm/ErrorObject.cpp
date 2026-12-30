@@ -812,7 +812,9 @@ bool js::ErrorObject::getStack_impl(JSContext* cx, const CallArgs& args) {
 
   RootedObject savedFrameObj(cx, obj->as<ErrorObject>().stack());
   RootedString stackString(cx);
-  if (!BuildStackString(cx, principals, savedFrameObj, &stackString)) {
+  if (!BuildStackString(cx, principals, savedFrameObj, &stackString, 0,
+                        js::StackFormat::Default,
+                        JS::AsyncCallersForCurrentRealm(cx))) {
     return false;
   }
 
@@ -1131,7 +1133,9 @@ static bool exn_captureStackTrace(JSContext* cx, unsigned argc, Value* vp) {
     // Do frame filtering based on the current realm, to filter out any
     // chrome frames which could exist on the stack.
     JSPrincipals* principals = cx->realm()->principals();
-    if (!BuildStackString(cx, principals, stack, &stackString)) {
+    if (!BuildStackString(cx, principals, stack, &stackString, 0,
+                          js::StackFormat::Default,
+                          JS::AsyncCallersForCurrentRealm(cx))) {
       return false;
     }
     stackVal.setString(stackString);
@@ -1825,6 +1829,11 @@ bool JS::ErrorReportBuilder::populateUncaughtExceptionReportUTF8VA(
   Rooted<SavedFrame*> frame(
       cx, UnwrapSavedFrame(cx, cx->realm()->principals(), stack,
                            JS::SavedFrameSelfHosted::Exclude, skippedAsync));
+  // Foxhound: the page gets this place in an ErrorEvent.
+  if (frame && (skippedAsync || frame->getAsyncCause()) &&
+      JS::AsyncCallersForCurrentRealm(cx) == JS::AsyncCallers::LeaveOut) {
+    frame = nullptr;
+  }
   if (frame) {
     filename = StringToNewUTF8CharsZ(cx, *frame->getSource());
     if (!filename) {

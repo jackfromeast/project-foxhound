@@ -171,6 +171,10 @@ extern JS_PUBLIC_API bool CopyAsyncStack(
     JSContext* cx, HandleObject asyncStack, HandleString asyncCause,
     MutableHandleObject stackp, const mozilla::Maybe<size_t>& maxFrameCount);
 
+// Foxhound: whether a stack string tells the asynchronous callers, as who set
+// the timer that is running, or ends in front of them.
+enum class AsyncCallers { Include, LeaveOut };
+
 /**
  * Given a SavedFrame JSObject stack, stringify it in the same format as
  * Error.prototype.stack. The stringified stack out parameter is placed in the
@@ -187,7 +191,25 @@ extern JS_PUBLIC_API bool CopyAsyncStack(
 extern JS_PUBLIC_API bool BuildStackString(
     JSContext* cx, JSPrincipals* principals, HandleObject stack,
     MutableHandleString stringp, size_t indent = 0,
-    js::StackFormat stackFormat = js::StackFormat::Default);
+    js::StackFormat stackFormat = js::StackFormat::Default,
+    AsyncCallers asyncCallers = AsyncCallers::Include);
+
+/**
+ * Foxhound: what is told of the asynchronous callers to code of the current
+ * realm. Where Firefox captures them only since a debugger is attached, a page
+ * would see by them that it is watched, so it is not told. Privileged code is.
+ * The script that asks does not count: privileged code calls listeners of the
+ * page, and one that is a function of the engine would pass for its own.
+ */
+extern JS_PUBLIC_API AsyncCallers AsyncCallersForCurrentRealm(JSContext* cx);
+
+/**
+ * Foxhound: whether nothing in |stack| that |principals| may see is of the task
+ * in which it was captured, so that its first frame is an asynchronous caller.
+ */
+extern JS_PUBLIC_API bool BeginsWithAsyncCaller(JSContext* cx,
+                                                JSPrincipals* principals,
+                                                HandleObject stack);
 
 }  // namespace JS
 

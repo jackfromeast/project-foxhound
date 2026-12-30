@@ -461,7 +461,9 @@ TaintOperation JS::TaintOperationConcatWithSide(const TaintOperation& op,
   if (!args.empty()) {
     args.back().append(u":").append(side);
   }
-  return TaintOperation(op.name(), op.location(), std::move(args));
+  TaintOperation ofSide(op.name(), op.location(), std::move(args));
+  ofSide.takeNumberOf(op);
+  return ofSide;
 }
 
 TaintOperation JS::TaintOperationFromContext(JSContext* cx, const char* name) {

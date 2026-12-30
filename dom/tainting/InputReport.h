@@ -222,7 +222,9 @@ struct TaintReportIds {
   nsString mDoc;
   double mSeq;
 };
-TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal);
+// |aSeq| is the number of a flow in a dedicated worker, which took it there, or
+// 0.
+TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal, double aSeq);
 
 // The window that also gets the reports of an about:, data: or javascript:
 // document (srcdoc is about:srcdoc): its parent, when that covers the

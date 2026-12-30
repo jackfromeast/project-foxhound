@@ -104,6 +104,8 @@ struct FlowOfWorker {
   JS::Handle<JS::Value> mAddress;
   JS::Handle<JS::Value> mStack;
   uint32_t mDropped;
+  // The number of the report, or 0 when the worker can be in another process.
+  double mSeq;
 };
 
 JSObject* NewDetail(JSContext* aCx, const JS::TaintReport& aReport,
@@ -173,7 +175,8 @@ bool SendFromWindow(JSContext* aCx, nsGlobalWindowInner* aWindow, bool aHasIds,
   bool toParent = false;
   RefPtr<nsGlobalWindowInner> copyTarget;
   if (aHasIds) {
-    place.mIds.emplace(NextTaintReportIds(aWindow));
+    place.mIds.emplace(
+        NextTaintReportIds(aWindow, aWorker ? aWorker->mSeq : 0));
     copyTarget = ParentCopyTarget(doc);
   } else if (IsTextDocument(location, *subject)) {
     // Without ids such a document reports to its parent alone.
@@ -207,6 +210,7 @@ enum PartOfReport : uint32_t {
   kStack,
   kIsStackCut,
   kTime,
+  kSeq,
   kAddress,
   kParts
 };
@@ -243,6 +247,7 @@ void SendToWindows(JSContext* aCx, WorkerPrivate* aWorker,
   parts[kStack].setString(stack);
   parts[kIsStackCut].setBoolean(aReport.isStackCut);
   parts[kTime].setNumber(aReport.timestamp);
+  parts[kSeq].setNumber(HasWindow(*aWorker) ? double(NextTaintNumber()) : 0);
   JS::Rooted<JSObject*> list(aCx, JS::NewArrayObject(aCx, parts));
   if (!list) {
     JS_ClearPendingException(aCx);
@@ -333,14 +338,15 @@ void SendTaintReportOfWorker(nsGlobalWindowInner* aWindow,
   }
   nsAutoCString sink;
   if (!parts[kText].isString() || !parts[kSink].isString() ||
-      !parts[kTime].isNumber() ||
+      !parts[kTime].isNumber() || !parts[kSeq].isNumber() ||
       !AssignJSString(cx, sink, parts[kSink].toString())) {
     JS_ClearPendingException(cx);
     return;
   }
 
   JS::Rooted<JSString*> text(cx, parts[kText].toString());
-  const FlowOfWorker worker{parts[kAddress], parts[kStack], aDropped};
+  const FlowOfWorker worker{parts[kAddress], parts[kStack], aDropped,
+                            parts[kSeq].toNumber()};
   JS::Rooted<JS::Value> detail(cx);
   JS::AutoTaintReportDispatch dispatching(cx);
   if (!SendFromWindow(cx, aWindow, InputReportsEnabled(),

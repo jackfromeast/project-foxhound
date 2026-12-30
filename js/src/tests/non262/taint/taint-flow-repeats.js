@@ -187,17 +187,18 @@ function stepsAfterALoop() {
 function othersKeepTheirFlow() {
   for (const rounds of [1, ROUNDS - 1, ROUNDS, ROUNDS + 1, 50]) {
     let text = input("a");
-    let kept, taint, buffer;
+    let kept, taint, cloned, buffer;
     for (let i = 1; i <= 100; i++) {
       text += "b";
       if (i === rounds) {
         kept = [text];
         taint = JSON.stringify(text.taint);
+        cloned = JSON.stringify(text.taint, withoutNumbers);
         buffer = serialize(text);
       }
     }
     assertEq(JSON.stringify(kept[0].taint), taint, `after ${rounds} rounds`);
-    assertEq(JSON.stringify(deserialize(buffer).taint), taint,
+    assertEq(JSON.stringify(deserialize(buffer).taint), cloned,
              `a clone after ${rounds} rounds`);
   }
 }

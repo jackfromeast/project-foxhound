@@ -1,0 +1,93 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that records, sinks and the steps of flows are in one order</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("a worker needs time to start and to relay");
+
+      function isRising(numbers, message) {
+        ok(numbers.every((number, i) => number > (numbers[i - 1] ?? 0)), `${message}: ${numbers.join()}`);
+      }
+
+      function sinksOf(state) {
+        const sinks = [];
+        state.win.addEventListener("__taintreport", ({detail}) => sinks.push(detail), true);
+        return sinks;
+      }
+
+      add_task(async function test_a_test_between_two_steps() {
+        await setInputPrefs();
+        const state = await openInputFrame("?fxname=cdn-12");
+        const sinks = sinksOf(state);
+        runInFrame(state, `
+          const name = new URLSearchParams(location.search).get("fxname");
+          if (/^cdn-/.test(name)) {
+            document.body.innerHTML = "<b>" + name;
+          }`);
+        await settle();
+        is(sinks.length, 1, "one flow");
+        const [{str, seq: sink}] = sinks;
+        const stepOf = name => str.taint[0].flow.find(({operation}) => operation === name)?.seq;
+        const read = findRecords(state, {kind: "read", key: "fxname"})[0].seq;
+        const test = findRecords(state, {kind: "compare", operation: "test"})[0].seq;
+        isRising([stepOf("location.search"), stepOf("URLSearchParams.get"), test, stepOf("concat"), stepOf("innerHTML"), sink],
+                 "the test ran behind the read of the text and before the join");
+        isRising([read, test, sink], "and so do the records say");
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_a_record_of_a_worker() {
+        await setInputPrefs();
+        const state = await openInputFrame("?fxbefore=1&fxworker=2&fxbehind=3");
+        runInFrame(state, `
+          const read = name => new URLSearchParams(location.search).get(name);
+          window.fxworker = new Worker(URL.createObjectURL(new Blob([\`onmessage = ({data}) => {
+            new URLSearchParams(data).get("fxworker");
+            postMessage("read");
+          }\`])));
+          fxworker.onmessage = () => { read("fxbehind"); };
+          read("fxbefore");
+          fxworker.postMessage(location.search);`);
+        for (const key of ["fxworker", "fxbehind"]) {
+          await untilRecords(state, {key});
+        }
+        isRising(["fxbefore", "fxworker", "fxbehind"].map(key => findRecords(state, {key})[0].seq),
+                 "a record of a worker has the number of when it was made, not of when it came");
+        for (const {records} of state.events) {
+          isRising(records.map(({seq}) => seq), "the records of an event");
+        }
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      });
+
+      add_task(async function test_a_sink_of_a_worker() {
+        const TEST = 'if (name === "fxother") postMessage("other");';
+        for (const [what, code] of Object.entries({"behind": `eval(name); ${TEST}`, "in front of": `${TEST} eval(name);`})) {
+          await setInputPrefs();
+          const state = await openInputFrame("?fxname=1%2B1");
+          const sinks = sinksOf(state);
+          runInFrame(state, `
+            window.fxworker = new Worker(URL.createObjectURL(new Blob([\`onmessage = ({data}) => {
+              const name = new URLSearchParams(data).get("fxname");
+              ${code}
+            }\`])));
+            fxworker.postMessage(location.search);`);
+          await untilRecords(state, {kind: "compare"});
+          await SimpleTest.promiseWaitForCondition(() => sinks.length, "the report of the sink");
+          const test = findRecords(state, {kind: "compare"})[0].seq;
+          const [{seq: sink}] = sinks;
+          ok(what === "behind" ? sink < test : test < sink, `the test ran ${what} the sink: test ${test}, sink ${sink}`);
+          closeInputFrame(state);
+          await SpecialPowers.popPrefEnv();
+        }
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

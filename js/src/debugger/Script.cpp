@@ -2527,12 +2527,16 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
     uint32_t endColumn = 0;
     uint64_t count = 0;
     size_t firstThrowZeroOffset = 0;
+    size_t firstBreakable = 0;
+    size_t lastOffset = 0;
     JSOp lastOp = JSOp::Nop;
     bool hasThrowZero = false;
     bool hasNonJumpTargetPos = false;
     bool afterNonFallthrough = false;
     bool hasBreakable = false;
     bool hasNonEpilogueOp = false;
+    bool settlesAsyncFunction = false;
+    bool hasOpOfPage = false;
     bool isJumpTargetOnly = true;
   };
 
@@ -2552,6 +2556,12 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
       default:
         return false;
     }
+  };
+
+  // With those of an epilogue, all that settles the promise of an async function.
+  auto isSettlingOp = [](JSOp op) -> bool {
+    return op == JSOp::GetRval || op == JSOp::GetAliasedVar ||
+           op == JSOp::ExceptionAndStack || op == JSOp::AsyncReject;
   };
 
   auto isEpilogueTerminator = [](JSOp op) -> bool {
@@ -2584,10 +2594,21 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
     // code after an explicit terminator, and pure JumpTarget trampolines.
     // Always preserve the entry block at mainOffset (e.g. empty functions).
     bool isEntry = current.startOffset == mainOffset;
-    bool isSyntheticEpilogue = !isEntry && !current.hasNonEpilogueOp &&
-                               isEpilogueTerminator(current.lastOp);
+    // A `return;` of the page can have the operations of an epilogue, but the
+    // debugger can stop at it, and in an epilogue only at the last operation.
+    bool isSyntheticEpilogue =
+        !isEntry && !current.hasNonEpilogueOp &&
+        isEpilogueTerminator(current.lastOp) &&
+        (!current.hasBreakable ||
+         (nextOffset == scriptLen &&
+          current.firstBreakable == current.lastOffset));
+    // Neither is it code of the page that settles the promise of an async
+    // function. The block that rejects runs only after a throw. The one that
+    // resolves can begin with the end of the last statement, and then it stays.
+    bool isAsyncEpilogue = !isEntry && current.settlesAsyncFunction &&
+                           !current.hasOpOfPage && !current.hasBreakable;
     bool keep = true;
-    if (isSyntheticEpilogue) {
+    if (isSyntheticEpilogue || isAsyncEpilogue) {
       keep = false;
     } else if (current.afterNonFallthrough && !current.hasBreakable) {
       keep = false;
@@ -2639,6 +2660,12 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
     current.lastOp = op;
     if (!isSyntheticEpilogueOp(op)) {
       current.hasNonEpilogueOp = true;
+      if (!isSettlingOp(op)) {
+        current.hasOpOfPage = true;
+      }
+    }
+    if (op == JSOp::AsyncResolve || op == JSOp::AsyncReject) {
+      current.settlesAsyncFunction = true;
     }
     if (op != JSOp::JumpTarget) {
       current.isJumpTargetOnly = false;
@@ -2651,8 +2678,12 @@ bool DebuggerScript::CallData::getBlocksCoverage() {
       current.endColumn = colno;
     }
     if (r.frontIsBreakablePoint()) {
+      if (!current.hasBreakable) {
+        current.firstBreakable = offset;
+      }
       current.hasBreakable = true;
     }
+    current.lastOffset = offset;
 
     if (sc) {
       if (const PCCounts* throwCounts = sc->maybeGetThrowCounts(offset)) {

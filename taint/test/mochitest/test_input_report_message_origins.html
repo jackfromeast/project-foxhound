@@ -1,0 +1,174 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that a record of message data leads to who sent the message</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("messages are asynchronous");
+
+      const SENDERS = ["http://example.org", "https://example.com"];
+      const TABLE = {fxone: 1, fxtwo: 2};
+      const frames = new Map();
+      let state;
+
+      add_setup(async function () {
+        await setInputPrefs();
+        state = listenForInputReports(window);
+        for (const sender of SENDERS) {
+          const frame = document.createElement("iframe");
+          const loaded = new Promise(resolve => { frame.onload = resolve; });
+          frame.src = `${sender}/tests/taint/test/mochitest/file_message_sender.html`;
+          document.body.appendChild(frame);
+          await loaded;
+          frames.set(sender, frame);
+        }
+      });
+
+      function messageOf(sender, data = "send") {
+        const source = frames.get(sender).contentWindow;
+        const received = new Promise(resolve => {
+          addEventListener("message", function onMessage(event) {
+            if (event.source === source) {
+              removeEventListener("message", onMessage);
+              resolve(event.data);
+            }
+          });
+        });
+        source.postMessage(data, "*");
+        return received;
+      }
+
+      const LISTS = ["records", "compared_inputs", "throws"];
+      const recordsAt = name => state.events.flatMap(detail => LISTS.flatMap(list => detail[list] ?? []))
+        .filter(({site}) => site?.function === name);
+      const timesOf = ({seq}) => state.events.flatMap(({times = []}) => times).filter(([record]) => record === seq);
+
+      const originsAt = name => recordsAt(name).map(({message_origins}) => message_origins?.join("+") ?? null);
+
+      function fxProperty(text, data) { return data.fxwanted; }
+      function fxCompare(text) { return text === "fxconstant"; }
+      function fxSearch(text) { return /^fxother/.test(text); }
+      function fxLookup(text) { return text in TABLE; }
+      function fxThrow(text) {
+        try {
+          JSON.parse(text);
+        } catch {}
+      }
+
+      add_task(async function test_the_same_message_of_two_senders() {
+        const readers = [fxProperty, fxCompare, fxSearch, fxLookup, fxThrow];
+        for (let round = 0; round < 3; round++) {
+          for (const sender of SENDERS) {
+            const data = await messageOf(sender);
+            const {fxtext} = data;
+            readers.forEach(reader => reader(fxtext, data));
+          }
+        }
+        await settle(100);
+        for (const {name} of readers) {
+          is(originsAt(name).join(), SENDERS.join(), `${name}: one record for each sender`);
+        }
+        is(readers.map(({name}) => recordsAt(name)[0]?.kind).join(), "property,compare,compare,lookup,throw", "of each kind");
+      });
+
+      // A frame of the site can send the same many times a second, until no repeat
+      // of it is told any more.
+      add_task(async function test_one_message_behind_many() {
+        const fxFlooded = text => text === "fxconstant";
+        for (let i = 0; i < 30; i++) {
+          fxFlooded((await messageOf(SENDERS[0])).fxtext);
+        }
+        await settle(100);
+        is(originsAt("fxFlooded").join(), SENDERS[0], "one record for all messages of the first sender");
+        const [first] = recordsAt("fxFlooded");
+        ok(timesOf(first).length < 29, "and not each of them is told");
+        fxFlooded((await messageOf(SENDERS[1])).fxtext);
+        await settle(100);
+        is(originsAt("fxFlooded").join(), SENDERS.join(), "a single one of another sender has a record");
+      });
+
+      // Many frames can send the same. What one of them says beside it has its record.
+      add_task(async function test_a_new_text_behind_many_senders() {
+        const fxKind = ({fxkind}) => fxkind === "fxconstant";
+        const send = (origin, fxkind) => dispatchEvent(new MessageEvent("message", {origin, data: {fxkind}}));
+        const listener = ({data}) => { if (data.fxkind) fxKind(data); };
+        addEventListener("message", listener);
+        const origins = Array.from({length: 9}, (_, i) => `https://fx${i}.example`);
+        for (const origin of origins) {
+          send(origin, "fxping");
+        }
+        send(origins[3], "fxspecial");
+        removeEventListener("message", listener);
+        await settle(100);
+        for (const kind of ["property", "compare"]) {
+          const records = recordsAt("fxKind").filter(record => record.kind === kind);
+          is(records.filter(({excerpt}) => excerpt === "fxspecial").map(({message_origins}) => message_origins.join()).join(),
+             origins[3], `${kind}: the new text and its sender`);
+          is(records.filter(({excerpt}) => excerpt === "fxping").length >= 6, true, `${kind}: and more than five senders of the same`);
+        }
+      });
+
+      // Code can add to the object of a message.
+      add_task(async function test_an_object_with_more_than_a_message() {
+        history.replaceState(null, "", "?" + encodeURIComponent('{"fxofaddress":1}'));
+        const data = await messageOf(SENDERS[0]);
+        const other = await messageOf(SENDERS[1]);
+        const ofAddress = JSON.parse(decodeURIComponent(location.search.slice(1)));
+        (function fxMixed(object) { object.fxofaddress; })(Object.assign({...data}, ofAddress));
+        data.fxadded = other.fxtext;
+        (function fxAdded(object) { object.fxmissing; object.fxadded; })(data);
+        await settle(100);
+        is(originsAt("fxMixed").join(), "", "a number out of the address has no sender");
+        ok(!("of" in recordsAt("fxMixed")[0]), "and no step");
+        is(originsAt("fxAdded").join(), SENDERS.join(), "a text of another sender leaves the object as it was");
+      });
+
+      add_task(async function test_a_text_that_was_sent_on() {
+        const [first, second] = SENDERS;
+        const {fxtext} = await messageOf(second, await messageOf(first));
+        (function fxSentOn(text) { return text === "fxconstant"; })(fxtext);
+        await settle(100);
+        is(originsAt("fxSentOn").join(), second, "who sent it to this page is told");
+      });
+
+      add_task(async function test_a_text_of_two_messages() {
+        const [first, second] = [await messageOf(SENDERS[0]), await messageOf(SENDERS[1])];
+        (function fxJoined(text) { return text === "fxconstant"; })(first.fxtype + second.fxtext);
+        (function fxTwo(one, other) { return one === other; })(first.fxtype, second.fxtext);
+        await settle(100);
+        is(originsAt("fxJoined").join(), SENDERS.join("+"), "both senders are told");
+        is(originsAt("fxTwo").join(), SENDERS.join("+"), "and of two messages that are compared");
+      });
+
+      // The read of a message leads to the same sender, as long as it is told.
+      add_task(async function test_the_step_of_a_message() {
+        const [record] = recordsAt("fxCompare");
+        const read = findRecords(state, {source: "MessageEvent", operation: "data"}).find(({of}) => of === record.of);
+        is(read?.origin, SENDERS[0], "by the number of its step");
+      });
+
+      add_task(async function test_what_is_no_message() {
+        history.replaceState(null, "", "?fxaddress");
+        (function fxAddress(text) { return text === "fxconstant"; })(location.search);
+        await settle(100);
+        is(originsAt("fxAddress").join(), "", "an input of the address has no sender");
+      });
+
+      add_task(async function test_a_port() {
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = function fxPort({data}) { data.fxtext === "fxconstant"; data.fxnumber; };
+        port2.postMessage({fxtext: "fxtext", fxnumber: 1});
+        await settle(100);
+        const [read, ...others] = recordsAt("fxPort");
+        is(`${read.kind} ${read.channel} ${read.origin}`, "read MessagePort ", "a message of a port has no origin, but its channel");
+        ok(read.of > 0 && others.length === 3 && others.every(({of}) => of === read.of), "and all that is made of it leads to its read");
+        is(originsAt("fxPort").join(), ",,,", "which tells no origin");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

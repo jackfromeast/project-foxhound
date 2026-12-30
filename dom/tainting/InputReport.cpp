@@ -508,6 +508,9 @@ struct InputReportRecord {
   nsString mExcerpt;
   uint32_t mExcerptBegin = 0;
   uint32_t mLastStep = 0;
+  // Who sent the messages that the input came with. It never pushes a record
+  // out, so Bytes() leaves it out.
+  nsTArray<nsString> mMessageOrigins;
   // Of a comparison of two inputs, about the other one.
   nsTArray<nsCString> mOtherSources;
   bool mHasOtherExcerpt = false;
@@ -576,7 +579,8 @@ struct InputReportRecord {
 
   size_t Bytes() const {
     size_t bytes =
-        sizeof(*this) - sizeof(mCallers) - sizeof(mNameLookup) + mSite.Bytes() +
+        sizeof(*this) - sizeof(mCallers) - sizeof(mNameLookup) -
+        sizeof(mMessageOrigins) + mSite.Bytes() +
         2 * (mKey.Length() + mExcerpt.Length() + mOrigin.Length() +
              mInputUrl.Length() + mWorkerUrl.Length() + mCanary.Length() +
              mError.Length() + mTable.Length() + mOtherExcerpt.Length() +
@@ -601,6 +605,8 @@ struct ReadPlace {
     double mSeq = 0;
     uint32_t mReads = 1;
     bool mGrew = false;
+    // |mHash| without who sent it.
+    HashNumber mUnsent = 0;
   };
   // The values with a record.
   nsTArray<Value> mValues;
@@ -612,22 +618,32 @@ struct ReadPlace {
   // Of a read of a name.
   UniquePtr<KnownCallers> mCallers;
   // For how many more values there is room, as of a time.
-  uint32_t mRoom = kValuesAtOnce;
-  TimeStamp mRoomTime = TimeStamp::Now();
+  struct Room {
+    uint32_t mLeft = kValuesAtOnce;
+    TimeStamp mTime = TimeStamp::Now();
+
+    bool IsLeft() {
+      const auto seconds = uint32_t((TimeStamp::Now() - mTime).ToSeconds());
+      mTime += TimeDuration::FromSeconds(seconds);
+      mLeft = std::min(kValuesAtOnce, mLeft + seconds);
+      return mLeft > 0;
+    }
+    void Take() {
+      if (IsLeft()) {
+        mLeft--;
+      }
+    }
+  };
+  Room mRoomForValues;
+  // The same from further senders takes no room from what none has sent yet.
+  Room mRoomForSenders;
   RoomInTime mTimes{kTimesAtOnce};
 
-  bool HasRoom() {
-    const auto seconds = uint32_t((TimeStamp::Now() - mRoomTime).ToSeconds());
-    mRoomTime += TimeDuration::FromSeconds(seconds);
-    mRoom = std::min(kValuesAtOnce, mRoom + seconds);
-    return mRoom > 0;
-  }
-
-  // Takes room for one value, if there is any.
-  void TakeRoom() {
-    if (HasRoom()) {
-      mRoom--;
-    }
+  Room& RoomFor(HashNumber aUnsent) {
+    const bool isKnown = std::any_of(
+        mValues.begin(), mValues.end(),
+        [aUnsent](const Value& aValue) { return aValue.mUnsent == aUnsent; });
+    return isKnown ? mRoomForSenders : mRoomForValues;
   }
 };
 
@@ -1291,6 +1307,10 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
       !DefineAsciiStrings(aCx, obj, "other_sources", aRecord.mOtherSources)) {
     return false;
   }
+  if (!aRecord.mMessageOrigins.IsEmpty() &&
+      !DefineStrings(aCx, obj, "message_origins", aRecord.mMessageOrigins)) {
+    return false;
+  }
   if (aRecord.IsOfTwoInputs() &&
       ((aRecord.mHasOtherExcerpt
             ? !DefineString(aCx, obj, "other_excerpt", aRecord.mOtherExcerpt)
@@ -1467,7 +1487,7 @@ HashNumber HashOfNeedle(const JS::InputRecord& aCompare) {
 // Tells the values that one place reads apart: a text, of which a record has
 // the start, a tag, the names of an enumeration, or none, and of a message
 // also who sent it.
-HashNumber HashOfValue(const InputRead& aRead) {
+HashNumber HashOfValue(const InputRead& aRead, bool aWithSenders = true) {
   HashNumber hash =
       HashGeneric(aRead.mPresent, aRead.mCount.valueOr(0),
                   aRead.mValueHash.valueOr(0), aRead.mTrusted.valueOr(false));
@@ -1495,6 +1515,9 @@ HashNumber HashOfValue(const InputRead& aRead) {
   if (aRead.mOrigin) {
     addText(*aRead.mOrigin);
   }
+  if (aWithSenders && aRead.mSenders != 0) {
+    hash = AddToHash(hash, aRead.mSenders);
+  }
   // Two inputs can have the same text, and the record names the sources of one.
   if (aRead.mCompare) {
     hash = AddToHash(hash, SourcesOfInput(*aRead.mCompare));
@@ -1515,6 +1538,54 @@ uint32_t LastStepOf(const InputRead& aRead) {
                              : aRead.mValueUTF8 ? &aRead.mValueUTF8->Taint()
                                                 : nullptr;
   return taint ? taint->numberOfLastStep() : 0;
+}
+
+// Adds the origin of the last message in |aFlow|, unless it is there.
+void AddMessageOrigin(const TaintFlow& aFlow, nsTArray<nsString>& aOrigins) {
+  constexpr size_t kMostOrigins = 4;
+  for (const TaintNode& node : aFlow) {
+    const TaintOperation& operation = node.operation();
+    if (!operation.isSource() ||
+        strcmp(operation.name(), "MessageEvent") != 0) {
+      continue;
+    }
+    // One of a port has none.
+    if (!operation.arguments().empty()) {
+      const std::u16string& argument = operation.arguments()[0];
+      nsString origin(argument.data(), argument.length());
+      CutTo(origin, kFilenameCut);
+      if (!origin.IsEmpty() && aOrigins.Length() < kMostOrigins &&
+          !aOrigins.Contains(origin)) {
+        aOrigins.AppendElement(std::move(origin));
+      }
+    }
+    return;
+  }
+}
+
+nsTArray<nsString> MessageOriginsOf(const InputRead& aRead) {
+  nsTArray<nsString> origins;
+  if (aRead.mSenders == 0) {
+    return origins;
+  }
+  if (aRead.mMessageFlow) {
+    AddMessageOrigin(*aRead.mMessageFlow, origins);
+  }
+  for (const StringTaint* taint : {aRead.mTaint, aRead.mOtherTaint}) {
+    if (!taint) {
+      continue;
+    }
+    uint8_t before = 0;
+    for (const TaintRange& range : *taint) {
+      const TaintNode* head = range.flow().head();
+      const uint8_t sender = head ? head->sender() : 0;
+      if (sender != 0 && sender != before) {
+        AddMessageOrigin(range.flow(), origins);
+        before = sender;
+      }
+    }
+  }
+  return origins;
 }
 
 HashNumber HashOfSources(const JS::InputRecord& aCompare) {
@@ -1669,6 +1740,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     dedupKey.AppendPrintf("|%s", TierName(aSite.tier));
   }
   const HashNumber value = HashOfValue(aRead);
+  const HashNumber unsent =
+      aRead.mSenders != 0 ? HashOfValue(aRead, false) : value;
   ReadPlace* known = mPlaces.Get(dedupKey);
   if (known && aRead.mRepeats) {
     NoteRecent(*aRead.mRepeats, aSite, known);
@@ -1720,7 +1793,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   OwnBudget* own = BudgetFor(record, isLaterValue, needle);
   const bool isNewNeedle = isCompare && IsNewNeedle(needle);
   if (known && (mBytes > kByteCap / 2 || !own->HasRoom() ||
-                (!isNewNeedle && !known->HasRoom()))) {
+                (!isNewNeedle && !known->RoomFor(unsent).IsLeft()))) {
     const InputEntry input = isCompare ? EntryOf(needle) : InputEntry();
     if (input && ComparePlace::IsShared(input.mIndex)) {
       LeaveOut(input);
@@ -1749,6 +1822,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (aRead.mOtherTaint) {
     record.mOtherLastStep = aRead.mOtherTaint->numberOfLastStep();
   }
+  record.mMessageOrigins = MessageOriginsOf(aRead);
   if (aRead.mNames || aRead.mNamesUTF8) {
     record.mHasNames = true;
     uint32_t count = aRead.mNames ? aRead.mNames->Length()
@@ -1872,8 +1946,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     }
     record.mCallers = AdmitCallers(std::move(callers));
   }
-  place->TakeRoom();
-  place->mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq)});
+  place->RoomFor(unsent).Take();
+  place->mValues.AppendElement(
+      ReadPlace::Value{value, double(record.mSeq), 1, false, unsent});
   if (!own && !mDistinct.Contains(distinctKey)) {
     mDistinct.Insert(distinctKey);
     mDistinctPerKind[uint8_t(record.mKind)]++;
@@ -2389,8 +2464,8 @@ bool InputReportBuffer::CountRecent(JSContext* aCx,
   }
   // A new text that is compared can need a record without room (IsNewNeedle).
   const OwnBudget& own = aRead.mLookup ? mLookups : mLaterValues;
-  if (aRead.mCompare ||
-      (mBytes <= kByteCap / 2 && own.HasRoom() && reads->HasRoom())) {
+  if (aRead.mCompare || (mBytes <= kByteCap / 2 && own.HasRoom() &&
+                         reads->RoomFor(HashOfValue(aRead, false)).IsLeft())) {
     return false;
   }
   CountOtherValue(*reads, 1);
@@ -2442,7 +2517,7 @@ bool InputReportBuffer::CountRepeatedCheck(JSContext* aCx,
     return true;
   }
   if (mBytes <= kByteCap / 2 && mLaterValues.HasRoom() &&
-      known.mReads->HasRoom()) {
+      known.mReads->RoomFor(known.mValue).IsLeft()) {
     // It gets a record.
     return false;
   }
@@ -3589,6 +3664,8 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mTaint = aRecord.taint;
   read.mOtherTaint = aRecord.otherTaint;
   read.mLastStep = aRecord.lastStep;
+  read.mSenders = aRecord.senders;
+  read.mMessageFlow = aRecord.messageFlow;
   // The excerpt of a compare or lookup record is the input, found or not.
   if ((aRecord.present || isOfInput) &&
       (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {

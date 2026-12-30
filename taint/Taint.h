@@ -299,6 +299,11 @@ class TaintNode {
   // The number of nodes from the root to this one, at most kMostSteps.
   uint16_t steps() const { return steps_; }
 
+  // Tells the origin of the last message that the text came with from others, or
+  // is 0 when it came with none. A node has room for one byte, so in one case of
+  // 255 two origins have the same.
+  uint8_t sender() const { return sender_; }
+
  private:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
   // through release().
@@ -323,6 +328,7 @@ class TaintNode {
   // Flows are shared by threads.
   std::atomic_uint16_t nextCut_;
   const uint8_t stepOfRound_;
+  const uint8_t sender_;
   friend class TaintFlow;
 
   // The operation that led to the creation of this node.
@@ -1100,6 +1106,10 @@ uint32_t CollectCompareOnlySourceMask(const StringTaint& taint);
 // Foxhound: the attacker bits and the compare-only bit of every range of
 // |taint|, in one pass.
 uint32_t CollectSourceMask(const StringTaint& taint);
+
+// Tells the senders of the messages that a text came with (TaintNode::sender)
+// from those of an equal text, and 0 when there are none.
+uint32_t CollectSenders(const StringTaint& taint);
 
 // Foxhound: whether all that |range| tells is the flow of the names of an
 // object, on a brace that JSON.stringify wrote.

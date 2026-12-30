@@ -113,6 +113,13 @@ uint32_t SourceMask(const JSString* str) {
   return str->isTainted() ? CollectSourceMask(str->taint()) : 0u;
 }
 
+// CollectSenders of a text whose sources are |mask|.
+uint32_t SendersOf(const JSString* str, uint32_t mask) {
+  return (mask & AttackerSourceBit("MessageEvent")) != 0u
+             ? CollectSenders(str->taint())
+             : 0u;
+}
+
 constexpr uint32_t kMessageSourceMask =
     AttackerSourceBit("MessageEvent") |
     AttackerSourceBit("WebSocket.MessageEvent.data");
@@ -363,8 +370,11 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   }
   SetValue(record, haystack, excerpt);
   record.taint = &haystack->taint();
+  record.senders = SendersOf(haystack, haystackMask);
   if (record.otherSourceMask != 0u) {
     record.otherTaint = &needle->taint();
+    record.senders = mozilla::AddToHash(
+        record.senders, SendersOf(needle, record.otherSourceMask));
   }
   record.site = site;
   JS::ReportInputRecord(cx, record);
@@ -1006,6 +1016,7 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
   }
   SetValue(record, text, excerpt);
   record.taint = &text->taint();
+  record.senders = SendersOf(text, mask);
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;
   JS::ReportInputRecord(cx, record);

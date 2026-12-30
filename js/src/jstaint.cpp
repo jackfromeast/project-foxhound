@@ -1033,7 +1033,18 @@ JS::InputRecord RecordOfMark(const InputObjectMetadata& meta) {
   record.via = InputMarkViaName(meta.via);
   record.inputNames = meta.hasInputKey;
   record.lastStep = meta.wholeStep;
+  record.senders = meta.sender;
   return record;
+}
+
+// The flow of an object that came with a message, and else none. One that was
+// sent on can have a flow of an earlier message. The mark can go with its
+// object before the record is reported, so this is a copy.
+TaintFlow FlowOfMessage(const InputObjectMetadata& meta) {
+  const TaintNode* head = meta.representativeFlow.head();
+  return meta.sender != 0 && head && head->sender() == meta.sender
+             ? meta.representativeFlow
+             : TaintFlow();
 }
 
 void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
@@ -1084,6 +1095,8 @@ void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
   if (hasValue && value.isString() && value.toString()->isTainted()) {
     record.taint = &value.toString()->taint();
     record.lastStep = 0;
+    record.senders = CollectSenders(value.toString()->taint());
+    record.messageFlow = nullptr;
   }
   JS::ReportInputRecord(cx, record);
 }
@@ -1129,6 +1142,7 @@ void EmitTextErrorRecord(JSContext* cx, HandleString text,
   record.valueLength = length;
   record.valueHash = js::HashInputString(linear);
   record.taint = &linear->taint();
+  record.senders = CollectSenders(linear->taint());
   record.error = error.c_str();
   JS::ReportInputRecord(cx, record);
 }
@@ -1151,6 +1165,8 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
     return;
   }
   JS::InputRecord record = RecordOfMark(*meta);
+  const TaintFlow messageFlow = FlowOfMessage(*meta);
+  record.messageFlow = &messageFlow;
   const char* actualOperation = operation ? operation : InputGetOperation(cx);
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
@@ -1190,6 +1206,8 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
     return;
   }
   JS::InputRecord record = RecordOfMark(*meta);
+  const TaintFlow messageFlow = FlowOfMessage(*meta);
+  record.messageFlow = &messageFlow;
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
 

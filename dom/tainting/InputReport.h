@@ -108,6 +108,9 @@ struct InputRead {
   uint32_t mLastStep = 0;
   const StringTaint* mTaint = nullptr;
   const StringTaint* mOtherTaint = nullptr;
+  // Of a record of the engine, its |senders| and |messageFlow|.
+  uint32_t mSenders = 0;
+  const TaintFlow* mMessageFlow = nullptr;
   // The attacker sources of the value, or of the object a miss was made on.
   const nsTArray<nsCString>* mTaintSources = nullptr;
   // Of a comparison of two inputs: the sources of the other one. When it is no

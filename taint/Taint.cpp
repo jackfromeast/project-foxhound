@@ -19,6 +19,7 @@
 
 #include "js/AllocationLogging.h"
 #include "mozilla/Assertions.h"
+#include "mozilla/HashFunctions.h"
 
 #include "json.hpp"
 
@@ -204,6 +205,20 @@ uint32_t ComputeSourceMask(uint32_t mask,
   return mask;
 }
 
+// TaintNode::sender of a step, when that of the step before is |sender|.
+uint8_t ComputeSender(uint8_t sender, const TaintOperation& operation) {
+  if (!operation.isSource() || strcmp(operation.name(), "MessageEvent") != 0) {
+    return sender;
+  }
+  // One of a port or of a script can have no origin.
+  const auto& arguments = operation.arguments();
+  const uint32_t origin =
+      arguments.empty()
+          ? 0
+          : mozilla::HashString(arguments[0].data(), arguments[0].length());
+  return uint8_t(1 + origin % 255);
+}
+
 }  // namespace
 
 // A flow with fewer steps is left as it is.
@@ -225,6 +240,7 @@ TaintNode::TaintNode(TaintNode* parent, SharedTaintOperation operation,
       steps_(parent ? std::min<int>(parent->steps_ + 1, kMostSteps) : 1),
       nextCut_(parent ? parent->nextCut_.load() : kFirstCut),
       stepOfRound_(round || !round_ ? 0 : parent->stepOfRound_ + 1),
+      sender_(ComputeSender(parent ? parent->sender_ : 0, *operation)),
       operation_(std::move(operation)) {
   COUNT_CTOR(TaintNode);
   if (parent_) {
@@ -256,6 +272,20 @@ uint32_t CollectSourceMask(const StringTaint& taint) {
     }
   }
   return mask;
+}
+
+uint32_t CollectSenders(const StringTaint& taint) {
+  uint32_t senders = 0;
+  uint8_t before = 0;
+  for (const TaintRange& range : taint) {
+    const TaintNode* head = range.flow().head();
+    const uint8_t sender = head ? head->sender() : 0;
+    if (sender != 0 && sender != before) {
+      senders = mozilla::AddToHash(senders, sender);
+      before = sender;
+    }
+  }
+  return senders;
 }
 
 bool IsRangeOfNames(const TaintRange& range) {

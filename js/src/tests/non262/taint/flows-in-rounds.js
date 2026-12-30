@@ -73,7 +73,7 @@ function theGapIsMarked() {
   assertEq(gaps.at(-1) <= steps.length - 16, true, 'none among the newest');
   if (typeof serialize === 'function') {
     const buffer = serialize(text);
-    assertEq(JSON.stringify(deserialize(buffer).taint), JSON.stringify(text.taint), 'a clone');
+    assertEq(JSON.stringify(deserialize(buffer).taint), JSON.stringify(text.taint, withoutNumbers), 'a clone');
   }
 }
 

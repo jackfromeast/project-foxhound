@@ -15,7 +15,7 @@ function roundTrip(value, scope) {
 // function adds an operation with its argument position to its flow.
 function assertSameTaint({actual, expected}, what) {
     assertEq(actual, expected, what + ": string");
-    assertEq(JSON.stringify(actual.taint), JSON.stringify(expected.taint), what + ": taint");
+    assertEq(JSON.stringify(actual.taint, withoutNumbers), JSON.stringify(expected.taint, withoutNumbers), what + ": taint");
 }
 
 function taintedStrings() {

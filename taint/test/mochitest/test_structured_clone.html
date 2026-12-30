@@ -7,12 +7,14 @@
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
       const SOURCE = "manual taint source";
+      // A clone has no numbers of its steps.
+      const withoutNumbers = (key, value) => key === "seq" ? undefined : value;
 
       // Passing a tainted string to a function adds an operation to its flow,
       // so the helpers take the strings inside objects and never pass them on.
       function checkSameTaint({copy, original}, what) {
         ok(copy === original, `${what}: string`);
-        is(JSON.stringify(copy.taint), JSON.stringify(original.taint), `${what}: taint`);
+        is(JSON.stringify(copy.taint), JSON.stringify(original.taint, withoutNumbers), `${what}: taint`);
       }
 
       function newValue() {
@@ -36,7 +38,7 @@
         let added = flow.slice(0, hops);
         ok(added.length === hops && added.every(op => op.operation === "MessageEvent" && op.source),
            `${what}: ${hops} MessageEvent source on top, got ${JSON.stringify(flow.map(op => op.operation))}`);
-        is(JSON.stringify(flow.slice(hops)), JSON.stringify(original.taint[0].flow),
+        is(JSON.stringify(flow.slice(hops)), JSON.stringify(original.taint[0].flow, withoutNumbers),
            `${what}: the original flow follows`);
       }
 

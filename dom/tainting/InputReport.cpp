@@ -722,7 +722,6 @@ class InputReportBuffer final {
     id.AppendInt(uint64_t(mDoc));
     return id;
   }
-  double NextSeq() { return double(mNextSeq++); }
 
   // aLocation is the site's location and aCallers its callers when they were
   // taken earlier, else they are computed from aCx.
@@ -831,7 +830,6 @@ class InputReportBuffer final {
 
   nsIGlobalObject* mGlobal;
   double mDoc;
-  uint64_t mNextSeq = 1;
 
   nsTArray<InputReportRecord> mPending;
   nsClassHashtable<nsCStringHashKey, ReadPlace> mPlaces;
@@ -1758,7 +1756,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       *admission == Admission::Repeat && record.mMarkId != 0) {
     mRepeatsPerObject.LookupOrInsert(record.mMarkId, 0)++;
   }
-  record.mSeq = mNextSeq++;
+  record.mSeq = NextTaintNumber();
   if (isCompare) {
     NoteNeedle(needle, record.mSeq);
   }
@@ -2220,13 +2218,13 @@ void InputReportBuffer::AddNameLookup(JSContext* aCx,
     }
     return;
   }
-  if (!AdmitToGroup(aCx, aLookup, place, name, mNextSeq)) {
+  record.mSeq = NextTaintNumber();
+  if (!AdmitToGroup(aCx, aLookup, place, name, record.mSeq)) {
     return;
   }
   record.mSite = CodePlace(JS_GetTaintLocation(aCx));
   record.mTier = aLookup.site.tier;
   record.mHasOwnBudget = true;
-  record.mSeq = mNextSeq++;
   budget->Take(record.Bytes());
 
   ReadPlace* asked = mNameLookups.GetOrInsertNew(key);
@@ -2476,7 +2474,6 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
       (*dropped)++;
       continue;
     }
-    record.mSeq = mNextSeq++;
     if (record.mCallers) {
       record.mCallers =
           AdmitCallers(std::move(*record.mCallers), record.IsNameLookup());
@@ -2487,6 +2484,12 @@ void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
     }
     pending += bytes;
   }
+  // They have the numbers of when they were made, and the window can have made
+  // records since.
+  std::stable_sort(mPending.begin(), mPending.end(),
+                   [](const auto& aFirst, const auto& aSecond) {
+                     return aFirst.mSeq < aSecond.mSeq;
+                   });
   QueueFlush();
 }
 
@@ -2543,7 +2546,7 @@ void InputReportBuffer::AddReflection(const ReflectionRecord& aReflection,
   }
   mBytes += bytes;
   Count(*admission, record.mSource);
-  record.mSeq = mNextSeq++;
+  record.mSeq = NextTaintNumber();
   ReadPlace* place = mPlaces.GetOrInsertNew(key);
   place->mValues.AppendElement(ReadPlace::Value{0, double(record.mSeq)});
   if (aCount > 1) {
@@ -3279,9 +3282,9 @@ bool GetRecordedDictionaryMember(JSContext* cx, JS::Handle<JSObject*> object,
   return JS_GetPropertyById(cx, object, id, value);
 }
 
-TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal) {
-  InputReportBuffer& buffer = aGlobal->EnsureInputReports();
-  return {buffer.DocId(), buffer.NextSeq()};
+TaintReportIds NextTaintReportIds(nsIGlobalObject* aGlobal, double aSeq) {
+  return {aGlobal->EnsureInputReports().DocId(),
+          aSeq != 0 ? aSeq : double(NextTaintNumber())};
 }
 
 void AddReflectionRecord(nsIGlobalObject* aGlobal,

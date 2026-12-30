@@ -122,6 +122,11 @@ class TaintLocation {
 // told of the sources before this step.
 inline constexpr std::string_view kNamesOperation = "JSON.stringify.names";
 
+// Foxhound: one clock of the process for the steps of all flows and for the
+// records of all documents (dom/tainting/InputReport.h). What ran later has a
+// larger number, also in another thread that was told of it. Never 0.
+uint64_t NextTaintNumber();
+
 /*
  * An operation performed on tainted data.
  *
@@ -161,6 +166,13 @@ class TaintOperation {
   bool isSource() const { return source_; }
   void setSource() { source_ = true; }
 
+  // When it ran (NextTaintNumber), or 0 when nobody here knows: another process
+  // ran it, it came out of a store, or it only stands for a flow that is lost.
+  uint32_t number() const { return number_; }
+  void forgetNumber() { number_ = 0; }
+  // For one that says more of |other|, which ran once.
+  void takeNumberOf(const TaintOperation& other) { number_ = other.number_; }
+
   // Whether the operation only moves text, such as a join or a slice. Every
   // other one changes the characters or tests them.
   bool movesText() const;
@@ -185,6 +197,7 @@ class TaintOperation {
 
  private:
   static int8_t KindOf(std::string_view name);
+  static uint32_t NumberOfStep();
 
   // The operation name is owned by this instance. It will be copied from the
   // argument string during construction.
@@ -200,6 +213,9 @@ class TaintOperation {
   int8_t kind_ = KindOf(name_);
 
   bool isOfNames_ = name_ == kNamesOperation;
+
+  // It stands in room that the fields around it leave.
+  uint32_t number_ = NumberOfStep();
 
   TaintLocation location_;
 };

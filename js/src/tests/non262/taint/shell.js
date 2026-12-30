@@ -45,6 +45,9 @@ if (typeof taint === 'undefined') {
     }
 }
 
+// For JSON.stringify: a clone has no numbers of its steps.
+var withoutNumbers = (key, value) => key === 'seq' ? undefined : value;
+
 if (typeof stringifyTaint === 'undefined') {
     // Produce a string representation of the provided taint information.
     var stringifyTaint = function(taint) {

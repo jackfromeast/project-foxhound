@@ -58,6 +58,18 @@ TaintLocation::TaintLocation()
       scriptHash_({0}),
       function_() {}
 
+uint64_t NextTaintNumber() {
+  static std::atomic<uint64_t> next{1};
+  return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+// A process that lives long enough to need more says no number rather than one
+// that was there before.
+uint32_t TaintOperation::NumberOfStep() {
+  const uint64_t number = NextTaintNumber();
+  return number <= UINT32_MAX ? uint32_t(number) : 0;
+}
+
 TaintOperation::TaintOperation(const char* name, TaintLocation location,
                                std::initializer_list<std::u16string> args)
     : name_(name), arguments_(args), location_(std::move(location)) {}

@@ -124,6 +124,14 @@ class MOZ_RAII WarpCacheIRTranspiler : public WarpBuilderShared {
     return recordsInputComparisons() &&
            !builder_->info().script()->selfHosted();
   }
+  // The number of its step tells what ran first, a test of a text or a change
+  // of it. Moved out of a loop it would run in front of the tests there. The
+  // methods that make HTML, such as String.prototype.big, are self-hosted joins.
+  void keepInOrder(MInstruction* ins) {
+    if (recordsInputComparisons()) {
+      ins->setNotMovableUnchecked();
+    }
+  }
   [[nodiscard]] bool markInputRecord(MInstruction* ins) {
     ins->setGuard();
     ins->setNotMovableUnchecked();
@@ -3053,6 +3061,7 @@ bool WarpCacheIRTranspiler::emitStringToLowerCaseResult(StringOperandId strId) {
 
   auto* convert = MStringConvertCase::New(alloc(), str, StringCase::Lower,
                                           newPlace());
+  keepInOrder(convert);
   add(convert);
 
   pushResult(convert);
@@ -3064,6 +3073,7 @@ bool WarpCacheIRTranspiler::emitStringToUpperCaseResult(StringOperandId strId) {
 
   auto* convert = MStringConvertCase::New(alloc(), str, StringCase::Upper,
                                           newPlace());
+  keepInOrder(convert);
   add(convert);
 
   pushResult(convert);
@@ -3941,6 +3951,7 @@ bool WarpCacheIRTranspiler::emitConcatStringsResult(StringOperandId lhsId,
   MDefinition* rhs = getOperand(rhsId);
 
   auto* ins = MConcat::New(alloc(), lhs, rhs, newPlace());
+  keepInOrder(ins);
   add(ins);
 
   pushResult(ins);

@@ -196,6 +196,10 @@ static JSObject* StepsOfFlow(JSContext* cx, const TaintFlow& from) {
     if (!JS_DefineProperty(cx, node, "source", isSource, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
       return nullptr;
 
+    if (taint_node.operation().number() != 0 &&
+        !JS_DefineProperty(cx, node, "seq", taint_node.operation().number(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+      return nullptr;
+
     if (taint_node.repeats() &&
         !JS_DefineProperty(cx, node, "repeats", JS::TrueHandleValue, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
       return nullptr;
@@ -385,8 +389,10 @@ construct_taint_flow(JSContext* cx, HandleValue nodes, TaintNode** flow)
       return false;
     }
 
-    *flow = new TaintNode(
-        *flow, std::make_shared<const TaintOperation>(op_str.get()));
+    // Nobody knows when it ran.
+    auto step = std::make_shared<TaintOperation>(op_str.get());
+    step->forgetNumber();
+    *flow = new TaintNode(*flow, std::move(step));
     if ((*flow)->parent())
       (*flow)->parent()->release();
   }

@@ -878,6 +878,7 @@ TaintFlow js::SyntheticFlowForAttackerMask(uint32_t mask) {
       std::string name(kAttackerSources[i]);
       TaintOperation op(name.c_str());
       op.setSource();
+      op.forgetNumber();
       return TaintFlow(op);
     }
   }

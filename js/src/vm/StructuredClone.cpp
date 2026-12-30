@@ -3260,6 +3260,8 @@ bool JSStructuredCloneReader::readTaintNode(TaintFlow& flow) {
       uint32_t(scriptStartLine), scriptHash, std::move(function));
   TaintOperation operation(taintName.begin(), std::move(location),
                            std::move(arguments));
+  // It ran before, maybe in another process or for another run of the browser.
+  operation.forgetNumber();
   if (flags & 1) {
     operation.setSource();
   }

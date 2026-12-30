@@ -57,6 +57,25 @@ step.arguments_cut;  // [0]
 ```
 
 
+## When a step ran
+
+Each step has a number, `seq`. One counter of the process gives it to all steps and to the records and reports of all documents ([InputReports.md](InputReports.md)), so one can tell whether a page tested a text before or behind a change of it:
+
+```js
+const name = params.get("name");            // step 12, record of the read 13
+if (/^cdn-/.test(name)) {                   // record of the test 14
+  script.src = "https://" + name + "/x.js"; // steps 15 and 16, sink 17, report 18
+}
+```
+
+A larger number ran later, also in another thread when it was told of the first, as a worker by a message. The numbers have gaps. Both sides of a join of two texts with taint have the same one. The steps of one flow mostly rise from the source on, but not always: a text out of an element has the lookup that found the element behind its own steps, though that can have run before.
+
+Compiled code can move a read of the document, such as `innerHTML` or `getAttribute()`, in front of a comparison that stands before it, or take two such reads for one. What the page does with the text comes behind both all the same. All other steps keep their order while comparisons are recorded. Without that it also moves a join or a change of case out of a loop.
+
+A step has no `seq` when nobody here knows when it ran: when it came with a structured clone, a message or a record of IndexedDB, or when it only names the source of an object whose flow was lost. The source `MessageEvent` is a step of the page that reads the message and has one. Neither has a step that code wrote to `text.taint`, nor one behind the first 4,294,967,295 numbers of a process.
+
+A step can stand for later rounds of a loop too: one with `repeats`, one with `gap` and those before it ([below](#what-a-flow-leaves-out)). Then its number is that of a round that was kept, so it says when the step ran at the earliest. The newest step of a text that a loop changed can be such a one.
+
 ## Lookups of elements
 
 **Only the inputs that an attacker controls are followed through a list of classes** (`classList` and the other lists of an attribute). The text of each answer of a server has marks, and so have the classes of nearly every element that a page builds from it. The attribute itself keeps all its marks until its list is changed.

@@ -113,16 +113,15 @@ uint32_t SourceMask(const JSString* str) {
   return str->isTainted() ? CollectSourceMask(str->taint()) : 0u;
 }
 
+constexpr uint32_t kMessageEventMask = AttackerSourceBit("MessageEvent");
+
 // CollectSenders of a text whose sources are |mask|.
 uint32_t SendersOf(const JSString* str, uint32_t mask) {
-  return (mask & AttackerSourceBit("MessageEvent")) != 0u
-             ? CollectSenders(str->taint())
-             : 0u;
+  return (mask & kMessageEventMask) != 0u ? CollectSenders(str->taint()) : 0u;
 }
 
 constexpr uint32_t kMessageSourceMask =
-    AttackerSourceBit("MessageEvent") |
-    AttackerSourceBit("WebSocket.MessageEvent.data");
+    kMessageEventMask | AttackerSourceBit("WebSocket.MessageEvent.data");
 
 // Of two strings with sources the higher one is the input of the record, and the
 // other one its needle: a message, which can come at any time, before what the

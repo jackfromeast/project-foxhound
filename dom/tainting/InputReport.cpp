@@ -639,10 +639,13 @@ struct ReadPlace {
   Room mRoomForSenders;
   RoomInTime mTimes{kTimesAtOnce};
 
-  Room& RoomFor(HashNumber aUnsent) {
-    const bool isKnown = std::any_of(
-        mValues.begin(), mValues.end(),
-        [aUnsent](const Value& aValue) { return aValue.mUnsent == aUnsent; });
+  // |aUnsent| is there for a value that came with a message.
+  Room& RoomFor(const Maybe<HashNumber>& aUnsent) {
+    const bool isKnown =
+        aUnsent &&
+        std::any_of(mValues.begin(), mValues.end(), [&](const Value& aValue) {
+          return aValue.mUnsent == *aUnsent;
+        });
     return isKnown ? mRoomForSenders : mRoomForValues;
   }
 };
@@ -1529,6 +1532,11 @@ HashNumber HashOfValue(const InputRead& aRead, bool aWithSenders = true) {
   return hash;
 }
 
+// HashOfValue as if nobody had sent it, for a value that came with a message.
+Maybe<HashNumber> HashWithoutSenders(const InputRead& aRead) {
+  return aRead.mSenders != 0 ? Some(HashOfValue(aRead, false)) : Nothing();
+}
+
 uint32_t LastStepOf(const InputRead& aRead) {
   if (aRead.mLastStep != 0) {
     return aRead.mLastStep;
@@ -1740,8 +1748,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     dedupKey.AppendPrintf("|%s", TierName(aSite.tier));
   }
   const HashNumber value = HashOfValue(aRead);
-  const HashNumber unsent =
-      aRead.mSenders != 0 ? HashOfValue(aRead, false) : value;
+  const Maybe<HashNumber> unsent = HashWithoutSenders(aRead);
   ReadPlace* known = mPlaces.Get(dedupKey);
   if (known && aRead.mRepeats) {
     NoteRecent(*aRead.mRepeats, aSite, known);
@@ -1947,8 +1954,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     record.mCallers = AdmitCallers(std::move(callers));
   }
   place->RoomFor(unsent).Take();
-  place->mValues.AppendElement(
-      ReadPlace::Value{value, double(record.mSeq), 1, false, unsent});
+  place->mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq), 1,
+                                                false, unsent.valueOr(value)});
   if (!own && !mDistinct.Contains(distinctKey)) {
     mDistinct.Insert(distinctKey);
     mDistinctPerKind[uint8_t(record.mKind)]++;
@@ -2465,7 +2472,7 @@ bool InputReportBuffer::CountRecent(JSContext* aCx,
   // A new text that is compared can need a record without room (IsNewNeedle).
   const OwnBudget& own = aRead.mLookup ? mLookups : mLaterValues;
   if (aRead.mCompare || (mBytes <= kByteCap / 2 && own.HasRoom() &&
-                         reads->RoomFor(HashOfValue(aRead, false)).IsLeft())) {
+                         reads->RoomFor(HashWithoutSenders(aRead)).IsLeft())) {
     return false;
   }
   CountOtherValue(*reads, 1);
@@ -2517,7 +2524,7 @@ bool InputReportBuffer::CountRepeatedCheck(JSContext* aCx,
     return true;
   }
   if (mBytes <= kByteCap / 2 && mLaterValues.HasRoom() &&
-      known.mReads->RoomFor(known.mValue).IsLeft()) {
+      known.mReads->RoomFor(Nothing()).IsLeft()) {
     // It gets a record.
     return false;
   }

@@ -144,6 +144,15 @@ struct InputRecord {
   // kCompareOnlySourceMask when the input carries a compare-only source, such
   // as MessageEvent.origin.
   uint32_t compareOnlySourceMask = 0;
+  // The taint of the input, and of a needle that is an input too. It tells the
+  // step that the text came out of, which costs a walk through the flow, so
+  // only what is told asks for it. A part of the text, and valid until the next
+  // GC.
+  const StringTaint* taint = nullptr;
+  const StringTaint* otherTaint = nullptr;
+  // Of a property whose value has no taint: the number of the step of the text
+  // or the message that its object came out of, or 0.
+  uint32_t lastStep = 0;
   const char16_t* value = nullptr;
   size_t valueLength = 0;
   // Where |value| begins in its text.

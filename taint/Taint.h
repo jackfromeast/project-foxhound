@@ -169,9 +169,23 @@ class TaintOperation {
   // When it ran (NextTaintNumber), or 0 when nobody here knows: another process
   // ran it, it came out of a store, or it only stands for a flow that is lost.
   uint32_t number() const { return number_; }
-  void forgetNumber() { number_ = 0; }
+  void forgetNumber() { number_ = numberOfText_ = 0; }
   // For one that says more of |other|, which ran once.
-  void takeNumberOf(const TaintOperation& other) { number_ = other.number_; }
+  void takeNumberOf(const TaintOperation& other) {
+    number_ = other.number_;
+    numberOfText_ = other.numberOfText_;
+  }
+
+  // The number of the step that the text came out of: this one, or an earlier
+  // one when this step left the text as it was.
+  uint32_t numberOfText() const { return numberOfText_; }
+  void leaveText(uint32_t numberBefore) { numberOfText_ = numberBefore; }
+
+  // Whether it stands for the names of a text that JSON.parse read. No text has
+  // it.
+  bool isOfParsedNames() const {
+    return arguments_.empty() && name_ == "JSON.parse";
+  }
 
   // Whether the operation only moves text, such as a join or a slice. Every
   // other one changes the characters or tests them.
@@ -214,8 +228,8 @@ class TaintOperation {
 
   bool isOfNames_ = name_ == kNamesOperation;
 
-  // It stands in room that the fields around it leave.
   uint32_t number_ = NumberOfStep();
+  uint32_t numberOfText_ = number_;
 
   TaintLocation location_;
 };
@@ -539,6 +553,10 @@ class TaintFlow {
                      uint8_t round = 0);
 
   uint32_t steps() const { return head_ ? head_->steps() : 0; }
+
+  // The number of the last step that made or changed the text, or 0 when nobody
+  // knows it.
+  uint32_t numberOfLastStep() const;
 
   // Keeps the first step, each source that the flow did not have before, and the
   // newest step, which tells of the gap. For a text that there is no room for
@@ -875,6 +893,9 @@ class StringTaint {
   }
   const TaintFlow* operator[](uint32_t index) const { return at(index); }
   const TaintFlow& atRef(uint32_t index) const;
+
+  // That of the flows, the newest one when its parts came out of several steps.
+  uint32_t numberOfLastStep() const;
 
   // Sets the taint flow for the character at the given index.
   // This will override any previous taint information for that character.

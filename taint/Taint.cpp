@@ -766,6 +766,15 @@ TaintFlow::Iterator TaintFlow::begin() const { return Iterator(head_); }
 
 TaintFlow::Iterator TaintFlow::end() const { return Iterator(); }
 
+uint32_t TaintFlow::numberOfLastStep() const {
+  for (const TaintNode& node : *this) {
+    if (!node.operation().isOfParsedNames()) {
+      return node.operation().numberOfText();
+    }
+  }
+  return 0;
+}
+
 TaintFlow TaintFlow::extend(const TaintFlow& flow, TaintOperation operation) {
   TaintFlow extended(flow);
   extended.extend(std::move(operation));
@@ -1201,6 +1210,23 @@ StringTaint& StringTaint::subtaint(uint32_t begin, uint32_t end) {
 
 StringTaint& StringTaint::subtaint(uint32_t index) {
   return subtaint(index, index + 1);
+}
+
+uint32_t StringTaint::numberOfLastStep() const {
+  if (!ranges_) {
+    return 0;
+  }
+  uint32_t last = 0;
+  const TaintOperation* before = nullptr;
+  for (const TaintRange& range : *ranges_) {
+    // The ranges of one text mostly share their last step.
+    const TaintNode* head = range.flow().head();
+    if (head && &head->operation() != before) {
+      last = std::max(last, range.flow().numberOfLastStep());
+      before = &head->operation();
+    }
+  }
+  return last;
 }
 
 StringTaint& StringTaint::extend(TaintOperation operation) {

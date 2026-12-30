@@ -50,9 +50,11 @@ class MessageEvent final : public Event {
   void GetOrigin(nsAString&) const;
   void GetLastEventId(nsAString&) const;
   // Foxhound: records a read of the message (dom/tainting/InputReport.h).
+  // |aLastStep| is the step that a value came out of which cannot tell it.
   void ReportRead(const char* aOperation, bool aPresent,
                   const nsAString* aValue, const char* aValueTag,
-                  const nsTArray<nsCString>& aSources) const;
+                  const nsTArray<nsCString>& aSources,
+                  uint32_t aLastStep = 0) const;
   void GetSource(
       Nullable<OwningWindowProxyOrMessagePortOrServiceWorker>& aValue) const;
 
@@ -91,6 +93,8 @@ class MessageEvent final : public Event {
   JS::Heap<JS::Value> mData;
   // Foxhound: whether GetData has marked mData as a MessageEvent source.
   bool mDataTaintMarked = false;
+  // The number of that step.
+  uint32_t mDataStep = 0;
   nsString mOrigin;
   nsString mLastEventId;
   RefPtr<BrowsingContext> mWindowSource;

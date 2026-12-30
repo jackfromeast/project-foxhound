@@ -511,6 +511,7 @@ void JS::MarkTaintedFunctionArguments(JSContext* cx, JSFunction* function,
         TaintOperation op("function", location,
                           {taintarg(cx, name), sourceinfo, taintarg(cx, i),
                            taintarg(cx, args.length())});
+        op.leaveText(arg->taint().numberOfLastStep());
         arg->taint().extend(std::move(op));
       }
     }
@@ -1031,6 +1032,7 @@ JS::InputRecord RecordOfMark(const InputObjectMetadata& meta) {
   record.markId = meta.markId;
   record.via = InputMarkViaName(meta.via);
   record.inputNames = meta.hasInputKey;
+  record.lastStep = meta.wholeStep;
   return record;
 }
 
@@ -1077,6 +1079,12 @@ void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
   record.valueLength = valueLength;
   record.valueHash = valueHash;
   record.valueTag = valueTag;
+  // A value with taint is of its own steps, also when none of them has a
+  // number.
+  if (hasValue && value.isString() && value.toString()->isTainted()) {
+    record.taint = &value.toString()->taint();
+    record.lastStep = 0;
+  }
   JS::ReportInputRecord(cx, record);
 }
 
@@ -1120,6 +1128,7 @@ void EmitTextErrorRecord(JSContext* cx, HandleString text,
   record.value = chars.get();
   record.valueLength = length;
   record.valueHash = js::HashInputString(linear);
+  record.taint = &linear->taint();
   record.error = error.c_str();
   JS::ReportInputRecord(cx, record);
 }

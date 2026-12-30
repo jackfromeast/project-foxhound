@@ -362,6 +362,10 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
     record.originSite = OriginSiteOf(needle);
   }
   SetValue(record, haystack, excerpt);
+  record.taint = &haystack->taint();
+  if (record.otherSourceMask != 0u) {
+    record.otherTaint = &needle->taint();
+  }
   record.site = site;
   JS::ReportInputRecord(cx, record);
 }
@@ -1001,6 +1005,7 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
     record.originSite = OriginSiteOf(text);
   }
   SetValue(record, text, excerpt);
+  record.taint = &text->taint();
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;
   JS::ReportInputRecord(cx, record);

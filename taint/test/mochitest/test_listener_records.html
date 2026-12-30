@@ -58,6 +58,66 @@
         const told = ["", "<non-function>", false];
         SimpleTest.isDeeply(await recordsOf(type), [["handler_register", ...told], ["handler_trigger", ...told]], type);
       });
+
+      const registered = async (type) => {
+        const find = () => records.find(({kind, eventType}) => kind === "handler_register" && eventType === type);
+        await SimpleTest.promiseWaitForCondition(find, type);
+        return find();
+      };
+
+      // Once before the engine has compiled the function, and once when it has run.
+      add_task(async function test_the_place_of_code() {
+        const line = "  (function first() {}, function second(event) {})";
+        const second = (0, eval)("\n" + line);
+        const places = [];
+        for (const type of ["fxplace", "fxplacecompiled"]) {
+          addEventListener(type, second);
+          dispatchEvent(new Event(type));
+          await recordsOf(type);
+          places.push(...records.filter(({eventType}) => eventType === type).map(({handlerUrl, handlerLine, handlerCol, handlerName}) =>
+            [handlerUrl, handlerLine, handlerCol, handlerName]));
+        }
+        const [[handlerUrl]] = places;
+        ok(handlerUrl.startsWith(location.href), handlerUrl);
+        SimpleTest.isDeeply(places, Array(4).fill([handlerUrl, 2, line.indexOf("(event)") + 1, "second"]), "all tell the same place");
+      });
+
+      add_task(async function test_functions_of_the_browser() {
+        for (const [type, listener] of Object.entries({fxnative: alert, fxselfhosted: [].map, fxselfhostedbound: [].filter.bind([])})) {
+          addEventListener(type, listener);
+          const {handlerUrl, handlerLine, handlerCol} = await registered(type);
+          SimpleTest.isDeeply([handlerUrl, handlerLine, handlerCol], ["<native>", 0, 0], type);
+        }
+      });
+
+      // To tell the place of a function must not need the stack that is left.
+      add_task(async function test_listeners_at_the_end_of_the_stack() {
+        const type = "fxdeep";
+        // It takes much more stack to compile one of these than to add it as a listener.
+        const nested = "[".repeat(200) + "]".repeat(200);
+        const functions = (0, eval)("[" + Array.from({length: 500}, (_, i) => `function deep${i}() { return ${nested}; }`).join() + "]");
+        let next = 0;
+        const down = () => {
+          try {
+            down();
+          } catch (error) {
+            if (next < functions.length) {
+              try {
+                addEventListener(type, functions[next++]);
+              } catch {}
+            }
+            throw error;
+          }
+        };
+        try {
+          down();
+          ok(false, "the stack has an end");
+        } catch (error) {
+          is(error.name, "InternalError", "the stack is full");
+        }
+        ok(next > 100, `${next} functions were tried on the way back`);
+        ok((await registered(type)).handlerName.startsWith("deep"), "and those that found room are told");
+      });
     </script>
   </head>
   <body></body>

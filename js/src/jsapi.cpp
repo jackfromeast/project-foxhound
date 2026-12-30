@@ -2772,9 +2772,17 @@ JS_PUBLIC_API unsigned JS_GetScriptBaseLineNumber(JSContext* cx,
   return script->lineno();
 }
 
-JS_PUBLIC_API JS::ColumnNumberOneOrigin JS_GetScriptBaseColumnNumber(
-    JSContext* cx, HandleScript script) {
-  return JS::ColumnNumberOneOrigin(script->column());
+JS_PUBLIC_API bool JS_GetFunctionPlace(JSFunction* fun, const char** filename,
+                                       uint32_t* lineno,
+                                       JS::ColumnNumberOneOrigin* column) {
+  if (!fun->hasBaseScript() || fun->isSelfHostedBuiltin()) {
+    return false;
+  }
+  BaseScript* script = fun->baseScript();
+  *filename = script->filename();
+  *lineno = script->lineno();
+  *column = JS::ColumnNumberOneOrigin(script->column());
+  return true;
 }
 
 JS_PUBLIC_API JSScript* JS_GetFunctionScript(JSContext* cx,

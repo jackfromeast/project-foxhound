@@ -468,15 +468,14 @@ static void ExtractJsCallbackMeta(JS::Handle<JSObject*> aCallback,
     }
   }
 
-  JS::Rooted<JSScript*> script(cx, JS_GetFunctionScript(cx, fun));
-  if (script) {
-    if (const char* filename = JS_GetScriptFilename(script)) {
+  const char* filename = nullptr;
+  JS::ColumnNumberOneOrigin column;
+  if (JS_GetFunctionPlace(fun, &filename, &aOutLine, &column)) {
+    if (filename) {
       aOutUrl.assign(filename);
     }
-    aOutLine = JS_GetScriptBaseLineNumber(cx, script);
-    aOutCol = JS_GetScriptBaseColumnNumber(cx, script).oneOriginValue();
+    aOutCol = column.oneOriginValue();
   } else {
-    JS_ClearPendingException(cx);
     aOutUrl = "<native>";
   }
 }

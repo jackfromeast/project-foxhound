@@ -1,0 +1,325 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check that the events tell how a text that code tested was made</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <script src="input_report_utils.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      SimpleTest.requestFlakyTimeout("a worker needs time");
+
+      const GET = `const get = name => new URLSearchParams(location.search).get(name);`;
+
+      async function inFrame(query, code, check) {
+        await setInputPrefs();
+        const state = await openInputFrame(query);
+        runInFrame(state, GET + code);
+        await settle();
+        await check(state);
+        closeInputFrame(state);
+        await SpecialPowers.popPrefEnv();
+      }
+
+      // All that is told of each step. One can come again with more behind it.
+      function stepsOf(state) {
+        const steps = new Map();
+        for (const [number, step] of state.events.flatMap(({steps: told = []}) => told)) {
+          const known = steps.get(number);
+          steps.set(number, {...step, after: [...known?.after ?? [], ...step.after]});
+        }
+        return steps;
+      }
+
+      // The operations from a text back to its sources, as "slice < get < location.search".
+      function wayOf(state, number) {
+        const step = stepsOf(state).get(number);
+        if (!step) {
+          return "?";
+        }
+        const before = step.after.map(one => wayOf(state, one));
+        const own = step.operation;
+        return before.length > 1 ? `${own} < (${before.sort().join(" and ")})` : [own, ...before].join(" < ");
+      }
+      const testOf = (state, key) => findRecords(state, {key}).find(({kind}) => kind === "compare" || kind === "lookup");
+
+      const INPUT = "URLSearchParams.get < location.search";
+      // By what is tested: the code, and the way of the text.
+      const TEXTS = {
+        "a slice": [`get("fxa").slice(0, 3)`, `slice < ${INPUT}`],
+        "a part of a split": [`get("fxa").split(":")[0]`, `split < ${INPUT}`],
+        "a decoded text": [`decodeURIComponent(get("fxencoded"))`, `decodeURIComponent < ${INPUT}`],
+        "a replaced text": [`get("fxa").replace("1", "2")`, `replace < ${INPUT}`],
+        "small letters": [`get("fxbig").toLowerCase()`, `toLowerCase < ${INPUT}`],
+        "a trimmed text in small letters": [`get("fxspace").trim().toLowerCase()`, `toLowerCase < trim < ${INPUT}`],
+        "a join": [`"own-" + get("fxa")`, `concat < ${INPUT}`],
+        "a field of JSON": [`JSON.parse(get("fxjson")).fxfield`, `JSON.parse < ${INPUT}`],
+        "a part of an address": [`new URL(get("fxurl")).hostname`, `URL < ${INPUT}`],
+      };
+
+      add_task(async function test_the_ways_of_texts() {
+        const query = "?" + new URLSearchParams({fxa: "abc:1", fxencoded: "%61%62", fxbig: "ABC", fxspace: " AB ", fxjson: '{"fxfield":"x"}',
+          fxurl: "https://good.test/x"});
+        await inFrame(query, Object.values(TEXTS).map(([code], i) => `if (${code} === "fxword${i}") {}`).join("\n"), state => {
+          Object.entries(TEXTS).forEach(([what, [, way]], i) => {
+            is(wayOf(state, testOf(state, `fxword${i}`)?.of), way, what);
+          });
+        });
+      });
+
+      add_task(async function test_what_a_step_tells() {
+        await inFrame("?fxname=cdn-12", `
+          const part = get("fxname").slice(0, 3);
+          if (part === "fxword") {}`, state => {
+          const {of} = testOf(state, "fxword");
+          const step = stepsOf(state).get(of);
+          is(Object.keys(step).join(), "operation,arguments,place,after", "its fields");
+          is(step.arguments.join(), "0,3", "the arguments as in a flow");
+          const place = placeOf(state, step.place);
+          ok(place.line === 2 && place.pos > 1, `the place of the call, ${place.line}:${place.pos}`);
+          is(Object.getPrototypeOf(state.events.flatMap(({steps = []}) => steps)[0][1]), null, "nothing of the page shows through");
+          const told = state.events.flatMap(({steps = []}) => steps).map(([number]) => number);
+          is(new Set(told).size, told.length, "each step is told once");
+        });
+      });
+
+      add_task(async function test_two_inputs() {
+        await inFrame("?fxa=one&fxb=two", `
+          const both = get("fxa") + get("fxb");
+          if (both.slice(0, 2) === "fxpart") {}
+          if (both === "fxwhole") {}`, state => {
+          const {of} = testOf(state, "fxwhole");
+          is(wayOf(state, of), `concat < (${INPUT} and ${INPUT})`, "both inputs, though the first test showed one");
+          const names = stepsOf(state).get(of).after.map(one => stepsOf(state).get(one).arguments[0]);
+          is(names.sort().join(), "fxa,fxb", "and which ones");
+          is(wayOf(state, testOf(state, "fxpart").of).startsWith("slice < concat"), true, "and of a part of it");
+        });
+      });
+
+      // The first read of a place has the record, and a later one leads to it.
+      add_task(async function test_a_read_that_came_again() {
+        await inFrame("?fxname=1", `
+          const query = () => location.search;
+          for (let i = 0; i < 40; i++) query();
+          if (query() === "fxword") {}`, state => {
+          const {of} = testOf(state, "fxword");
+          const read = findRecords(state, {kind: "read", source: "location.search"}).at(-1);
+          isnot(read.of, of, "the read that was tested has no record of its own");
+          const {operation, place, after} = stepsOf(state).get(of);
+          is(`${operation} ${after.length}`, "location.search 0", "its step is a source");
+          const {line, pos} = placeOf(state, place);
+          is(`${line}:${pos}`, `${read.site.line}:${read.site.pos}`, "at the place of the record");
+        });
+      });
+
+      // Each with a text of a cookie among the operands, though the text that is tested has no character of it, or few.
+      const WITH_COOKIES = {
+        "a join": `get("fxa") + document.cookie`,
+        "a join that was cut": `(get("fxa") + document.cookie).slice(0, 2)`,
+        "a template": "`${get('fxa')}-${document.cookie}`",
+        "concat()": `get("fxa").concat("-", document.cookie)`,
+        "a split by it": `get("fxa").split(document.cookie)[0]`,
+        "a split by a RegExp of it": `get("fxa").split(new RegExp(document.cookie))[0]`,
+        "a text that it replaces": `get("fxa").replace("b", document.cookie)`,
+        "a replaced one": `get("fxa").replace(document.cookie, "x")`,
+        "a join of a list": `[get("fxa"), "z"].join(document.cookie)`,
+        "a filled text": `get("fxa").padStart(40, document.cookie)`,
+        "an encoded text": `encodeURIComponent(get("fxa") + document.cookie)`,
+        "a cut at it": `get("fxa").slice(document.cookie)`,
+        "a name of JSON in code": `Object.values(eval('({"' + document.cookie + '":"' + get("fxa") + '"})'))[0]`,
+        "a name of a list in code": `Object.values(eval('[{"' + document.cookie + '":"' + get("fxa") + '"}]')[0])[0]`,
+        "a name of JSON": `Object.values(JSON.parse('{"' + document.cookie + '":"' + get("fxa") + '"}'))[0]`,
+        "the name of a parameter": `new URLSearchParams([[document.cookie, get("fxa")]]).get(document.cookie)`,
+        "all of a name": `new URLSearchParams([[document.cookie, get("fxa")]]).getAll(document.cookie)[0]`,
+        "a name that the address has too": `new URLSearchParams("fxsession=fxsecret77=" + get("fxa")).getAll(document.cookie.split("=")[0])[0]`,
+        "a key of the storage": `localStorage.getItem(document.cookie) + get("fxa")`,
+        "an attribute": `(element.id = document.cookie, element.title = get("fxa"), element.title)`,
+      };
+
+      add_task(async function test_the_text_of_a_cookie() {
+        for (const [what, code] of Object.entries(WITH_COOKIES)) {
+          await inFrame("?fxa=abc", `
+            document.cookie = "fxsession=fxsecret77";
+            localStorage.setItem(document.cookie, "stored");
+            const element = document.body.appendChild(document.createElement("p"));
+            if (${code} === "fxword") {}
+            localStorage.clear();
+            document.cookie = "fxsession=; max-age=0";`, state => {
+            const steps = [...stepsOf(state).values()];
+            ok(steps.length > 1, `${what}: the steps are told`);
+            const places = state.events.flatMap(({places: told = []}) => told);
+            is(JSON.stringify([steps, places]).includes("fxs"), false, `${what}: without the text of the cookie`);
+          });
+        }
+      });
+
+      add_task(async function test_arguments() {
+        const query = "?" + new URLSearchParams({fxa: "abcdef", fxjson: '{"fxlist":[{"fxfield":"x"}]}'});
+        const codes = {
+          "fxa": `get("fxa")`, "1,3": `get("fxa").slice(1, 3)`, "-2,undefined": `get("fxa").slice(-2)`, "2": `get("fxa").charAt(2)`,
+          "$.fxlist[0].fxfield": `JSON.parse(get("fxjson")).fxlist[0].fxfield`, "": `get("fxa").replace("a", "fxother")`,
+        };
+        await inFrame(query, Object.values(codes).map((code, i) => `if (${code} === "fxword${i}") {}`).join("\n"), state => {
+          Object.keys(codes).forEach((expected, i) => {
+            is(stepsOf(state).get(testOf(state, `fxword${i}`).of).arguments.join(), expected, `the arguments of ${codes[expected]}`);
+          });
+        });
+      });
+
+      // In bundled code the place of the call shows no more than a variable.
+      add_task(async function test_the_sign_of_a_cut_has_a_record_at_the_place_of_the_step() {
+        await inFrame("?" + new URLSearchParams({fxa: "k=v&b=c"}), `
+          const cut = (text, sign) => text.split(sign), swap = (text, sign) => text.replace(sign, ":");
+          const pair = cut(get("fxa"), "&")[1];
+          if (cut(pair, "=")[1] === "fxsplit") {}
+          if (cut(get("fxa"), /[&;]/)[0] === "fxsplitregexp") {}
+          if (swap(get("fxa"), "=") === "fxreplace") {}`, state => {
+          const steps = stepsOf(state);
+          const signsOf = number => {
+            const {place, after} = steps.get(number);
+            const {line, pos} = placeOf(state, place);
+            return findRecords(state, {kind: "compare"}).filter(({site, of}) => site.line === line && site.pos === pos && after.includes(of)).map(({key}) => key).join();
+          };
+          const {of} = testOf(state, "fxsplit");
+          is(signsOf(of), "=", "the sign of the last split");
+          is(signsOf(steps.get(of).after[0]), "&", "and of the one before it, at the same place");
+          is(signsOf(testOf(state, "fxsplitregexp").of), "[&;]", "a RegExp");
+          is(signsOf(testOf(state, "fxreplace").of), "=", "a replaced sign");
+        });
+      });
+
+      // Each round leaves the steps of the first range as they are, and takes another input.
+      add_task(async function test_a_loop_with_ever_new_inputs() {
+        const names = Array.from({length: 20}, (_, i) => `fxn${i}`);
+        const query = "?" + new URLSearchParams([["fxbase", "0123456789"], ...names.map(name => [name, "x"])]);
+        await inFrame(query, `
+          let text = get("fxbase");
+          for (const name of ${JSON.stringify(names)}) {
+            text = text.slice(0, 10) + get(name);
+            if (text === "fxword-" + name) {}
+          }`, state => {
+          const steps = stepsOf(state);
+          const tests = names.map(name => testOf(state, `fxword-${name}`));
+          is(tests.filter(({of}) => !steps.has(of)).length, 0, "each text is told");
+          tests.forEach(({of}, i) => {
+            const inputs = steps.get(of).after.map(one => steps.get(one)).filter(({operation}) => operation === "URLSearchParams.get");
+            ok(inputs.some(step => step.arguments[0] === names[i]), `with the input ${names[i]}`);
+          });
+          is(state.events.at(-1).dropped.steps ?? 0, 0, "and nothing is missing");
+        });
+      });
+
+      // An attribute has the flow of the lookup that found its element, on top of its own.
+      add_task(async function test_an_attribute_of_an_element_that_an_input_found() {
+        await inFrame("?fxid=fxelement&fxa=abc", `
+          const element = document.body.appendChild(document.createElement("p"));
+          element.id = "fxelement";
+          const id = get("fxid");
+          element.title = get("fxa");
+          document.getElementById(id);
+          if (element.title === "fxattribute") {}
+          if (id + "." === "fxown") {}`, state => {
+          const steps = stepsOf(state);
+          const own = `concat < URLSearchParams.get < location.search`;
+          is(wayOf(state, testOf(state, "fxown").of), own, "the text of the lookup has its own steps alone");
+          const read = steps.get(testOf(state, "fxattribute").of);
+          is(read.operation, "element.attribute", "the read of the attribute");
+          is(read.after.map(one => wayOf(state, one)).sort().join(" and "),
+            "URLSearchParams.get < location.search and document.getElementById < URLSearchParams.get < location.search", "is of both");
+          ok([...steps.values()].every(({operation, after}) => operation !== "location.search" || !after.length), "nothing is before a source");
+        });
+      });
+
+      // The flow of such a text is cut, and with it that of the lookups.
+      add_task(async function test_long_loops_over_attributes() {
+        const changes = ["e.title = e.title.replace('b', 'c');", "e.title = e.title.toUpperCase().toLowerCase();", "f.title = e.title; e.title = f.title.replace('c', 'b');",
+          "e = document.getElementById(get('fxid')); e.title = escape(e.title);", "e.title = decodeURIComponent(e.title);"];
+        const texts = [2, 3, 4, 5].flatMap(kinds => [30, 60, 90].map(rounds => ({kinds, rounds})));
+        await inFrame("?fxid=fxelement&fxid2=fxother&fxa=abcabc", `
+          ${JSON.stringify(texts)}.forEach(({kinds, rounds}, text) => {
+            for (const id of ["fxelement", "fxother"]) document.body.appendChild(document.createElement("p")).id = id;
+            let e = document.getElementById(get("fxid")), f = document.getElementById(get("fxid2"));
+            e.title = get("fxa");
+            // Equal rounds would be left out as a whole.
+            let seed = text * 7919 + 13;
+            for (let i = 0; i < rounds; i++) switch ((seed = (seed * 1103515245 + 12345) & 0x7fffffff, seed >> 8) % kinds) { ${changes.map((code, i) => `case ${i}: ${code} break;`).join(" ")} }
+            const title = e.title;
+            if (title === "fxword" + text) {}
+            e.remove();
+            f.remove();
+          });`, state => {
+          const steps = stepsOf(state);
+          texts.forEach(({kinds, rounds}, text) => {
+            const seen = new Set(), todo = [testOf(state, `fxword${text}`).of];
+            while (todo.length) {
+              const number = todo.pop();
+              if (!seen.has(number)) {
+                seen.add(number);
+                todo.push(...steps.get(number).after);
+              }
+            }
+            ok([...seen].some(number => steps.get(number).arguments[0] === "fxa"), `${rounds} rounds of ${kinds} kinds lead to the input`);
+          });
+        });
+      });
+
+      // The server wrote the input back, and reading the answer is no step of its own.
+      add_task(async function test_a_text_with_no_step_on_top_of_two_flows() {
+        await inFrame("?fxa=fxreflected-abcdef", `
+          const request = new XMLHttpRequest();
+          request.open("GET", "canary_echo.sjs?v=" + get("fxa"), false);
+          request.send();
+          if (request.responseText === "fxword") {}`, state => {
+          const way = wayOf(state, testOf(state, "fxword").of);
+          ok(way.includes("server.reflection") && way.includes("XMLHttpRequest.response"), `of the input and of the answer: ${way}`);
+        });
+      });
+
+      // Neither a number nor a missing name is a text, so the flow of the object tells them.
+      add_task(async function test_what_a_parsed_text_has_beside_texts() {
+        const query = "?" + new URLSearchParams({fxjson: encodeURIComponent('{"fxnumber":1}')});
+        await inFrame(query, `
+          const parsed = JSON.parse(decodeURIComponent(get("fxjson")));
+          parsed.fxnumber; parsed.fxmissing;`, state => {
+          for (const key of ["fxnumber", "fxmissing"]) {
+            const {of} = findRecords(state, {kind: "property", key})[0];
+            is(wayOf(state, of), `decodeURIComponent < ${INPUT}`, key);
+          }
+        });
+      });
+
+      add_task(async function test_rounds_of_a_loop() {
+        await inFrame("?fxa=abc", `
+          let text = get("fxa");
+          for (let i = 0; i < 9; i++) text += "x";
+          if (text === "fxword") {}`, state => {
+          const {of} = testOf(state, "fxword");
+          is(stepsOf(state).get(of).repeats, true, "the last join stands for more than one");
+        });
+      });
+
+      add_task(async function test_a_worker() {
+        await inFrame("", `window.worker = new Worker("input_report_worker_repeats.js?fxname=1");
+          window.answered = new Promise(resolve => { worker.onmessage = resolve; });`, async state => {
+          await state.win.answered;
+          await settle(50);
+          state.win.worker.terminate();
+          is(wayOf(state, testOf(state, "fxgood").of), "URLSearchParams.get < WorkerLocation.search", "a worker tells its steps");
+        });
+      });
+
+      add_task(async function test_a_text_of_very_many_steps() {
+        await inFrame("?fxa=ab", `
+          let text = "";
+          for (let i = 0; i < 800; i++) text += get("fxa") + i;
+          if (text === "fxword") {}`, state => {
+          const {of} = testOf(state, "fxword");
+          is(stepsOf(state).get(of)?.operation, "concat", "the last step is told");
+          ok(state.events.at(-1).dropped.steps >= 1, "and that others are missing");
+        });
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

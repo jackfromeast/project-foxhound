@@ -594,6 +594,9 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString 
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, arg);
+    if (CollectAttackerSourceMask(arg.Taint()) & kSecretAttackerSourceMask) {
+      op.hideArguments();
+    }
     str.Taint().extend(op);
   }
   return NS_OK;

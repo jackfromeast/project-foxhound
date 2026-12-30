@@ -676,6 +676,24 @@ JSONFullParseHandlerAnyChar::~JSONFullParseHandlerAnyChar() {
   }
 }
 
+void JSONFullParseHandlerAnyChar::noteInputs(const StringTaint& taint) {
+  if (!taint.hasTaint()) {
+    return;
+  }
+  jsonAttackerMask = CollectAttackerSourceMask(taint, &jsonRepresentativeFlow);
+  marksObjects = jsonAttackerMask != 0u &&
+                 parseType == ParseType::JSONParse && InputObjectsEnabled();
+}
+
+TaintOperation JSONFullParseHandlerAnyChar::stepOfPath(JSString* path) {
+  TaintOperation step = TaintOperationFromContextJSString(cx, "JSON.parse", path);
+  // A name in the path has no taint of its own.
+  if ((jsonAttackerMask & kSecretAttackerSourceMask) != 0u) {
+    step.hideArguments();
+  }
+  return step;
+}
+
 bool JSONFullParseHandlerAnyChar::prepareInputNames(uint32_t sources) {
   if (sources == 0u || parseType != ParseType::JSONParse ||
       !InputObjectsEnabled()) {
@@ -970,7 +988,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
       return false;
     }
     RootedString jsonPath(cx, path);
-    op.emplace(TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath));
+    op.emplace(this->stepOfPath(jsonPath));
   }
 
   JSString* str;
@@ -1011,7 +1029,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
       return false;
     }
     RootedString jsonPath(cx, path);
-    op.emplace(TaintOperationFromContextJSString(cx, "JSON.parse", jsonPath));
+    op.emplace(this->stepOfPath(jsonPath));
   }
 
   JSString* str;

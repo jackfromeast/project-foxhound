@@ -45,12 +45,13 @@ Records still pending when a document is hidden, as when its frame is removed, a
 | `other_inputs` | `[seq, n]` for places that compared more inputs than they tell apart, when the number `n` of comparisons of the further inputs that have no record grew. `seq` is the first record of a further input, and `n` counts those that have its sources. Only in an event that has some |
 | `other_callers` | `[seq, stack]` for reads of a name, searches for one and checks of who sent a message that made no record and came from callers that no record tells. `seq` is the first record of the name at the place ([Callers](#callers)). Only in an event that has some |
 | `stacks` | `[stack, [place, …]]` for each new list of callers, the nearest first ([Callers](#callers)). Only in an event that has some |
-| `places` | `[place, {…}]` for each new place in these lists or of an `origin_site`, with the fields of a `site`. Only in an event that has some |
+| `steps` | `[of, {operation, arguments, place, after, gap, repeats}]` for each new step of a text that code tested ([How a text was made](#how-a-text-was-made)). Only in an event that has some |
+| `places` | `[place, {…}]` for each new place in these lists, of a step or of an `origin_site`, with the fields of a `site`. Only in an event that has some |
 | `undefined_property_lookups` | the new records of names that nothing has, in `seq` order ([Names that others can supply](#names-that-others-can-supply)). Only in an event that has some |
 | `dom_clobbering_properties` | the new records of names that something has and an element or a frame could take or did take, in `seq` order. Only in an event that has some |
 | `other_names` | `[seq, n]` for places that computed more names than have a record, when the number `n` of the others grew. `seq` is the first record of the place. Only in an event that has some |
 | `other_places` | `[seq, n]` for names of a document or a form, and fields of a property descriptor, that were asked at more places than have a record, when the number `n` of the others grew. `seq` is the first record of the name. Only in an event that has some |
-| `dropped` | cumulative counts per reason, of which `object_names_cap`, `reflection_values`, `compared_inputs_budget`, `senders`, `stored_inputs`, `callers` and those of [names that others can supply](#names-that-others-can-supply) are only there when they are not 0: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `object_names_cap` (objects with more names of inputs than they can tell, see [Names of an object](#names-of-an-object)), `compare_site_cap`, `lookup_site_cap`, `lookup_budget`, `reflection_values` (values of an address that the answer was not searched for, see [Reflections](#reflections)), `compared_inputs_budget` (comparisons of [two inputs](#two-inputs) behind their budget), `senders` (senders of messages that were forgotten, see [Senders of messages](#senders-of-messages)), `stored_inputs` (values of `localStorage` whose inputs were forgotten for a limit when this document wrote one, see [Taint flows](./TaintFlow.md)), `callers` (names at a place with more different callers than are told, and lists of callers without room, see [Callers](#callers)), `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
+| `dropped` | cumulative counts per reason, of which `object_names_cap`, `reflection_values`, `compared_inputs_budget`, `senders`, `stored_inputs`, `callers`, `steps` and those of [names that others can supply](#names-that-others-can-supply) are only there when they are not 0: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `object_names_cap` (objects with more names of inputs than they can tell, see [Names of an object](#names-of-an-object)), `compare_site_cap`, `lookup_site_cap`, `lookup_budget`, `reflection_values` (values of an address that the answer was not searched for, see [Reflections](#reflections)), `compared_inputs_budget` (comparisons of [two inputs](#two-inputs) behind their budget), `senders` (senders of messages that were forgotten, see [Senders of messages](#senders-of-messages)), `stored_inputs` (values of `localStorage` whose inputs were forgotten for a limit when this document wrote one, see [Taint flows](./TaintFlow.md)), `callers` (names at a place with more different callers than are told, and lists of callers without room, see [Callers](#callers)), `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
 | `frame_url` | the reading document's URL |
 | `page_url` | the top document's URL when its principal covers the reader's, else null |
@@ -343,6 +344,43 @@ A text that the page changed is of the last change. The flow of a sink has the s
 A call that gets a text as an argument leaves a step too, but the text stays the same, so it does not count here. When the parts of a text came out of several steps, `of` is the last one. There is no `of` when no step has a number, or when a `read` gives an object that is no message. A read of several values, as `getAll()`, has that of the first one. Two tests with the same `of` need not have had the same text: in a loop a step can stand for later rounds ([TaintFlow.md](TaintFlow.md#when-a-step-ran)).
 
 All that a message brought has the step of the message: its texts, the fields of its objects, and the read of its `data`, also when that is an object or a number. The `origin` that code reads is a text of its own, with a step for each read.
+
+### How a text was made
+
+Pages cut a text, decode it or write it in small letters before they test it, and most of these texts never reach a sink that has their flow. So the events tell the steps of each text that a `compare`, a `lookup`, a `throw` or a `property` record is of, back to its sources:
+
+```js
+const host = new URL(params.get("next")).hostname;   // steps 11 to 13
+if (host.toLowerCase() === "good.test") {}           // step 14, record with of 14
+```
+```text
+steps: [[14, {operation: "toLowerCase", arguments: [], place: 20, after: [13]}],
+        [13, {operation: "URL", …, after: [12]}],
+        [12, {operation: "URLSearchParams.get", arguments: ["next"], …, after: [11]}],
+        [11, {operation: "location.search", …, after: []}]]
+```
+
+`after` has the numbers of the steps before, one for each input when a text came out of several. It says what the operation worked on. A part of a text has all inputs of the whole one there, also those that the part has no character of:
+
+```js
+const [left] = (a + "|" + b).split("|");   // split, after concat, after the steps of a and those of b
+```
+
+`operation` is that of the step in a flow ([TaintFlow.md](TaintFlow.md)). `arguments` are told of the steps whose arguments say which part of an input the text is, and are empty for all others, whose arguments can be the texts of other operands:
+
+| Operation | `arguments` |
+|---|---|
+| `slice`, `substring`, `substr`, `charAt`, `at` | the positions, unless one was given as another text than a number. A cookie that is a number can be one |
+| `URLSearchParams.get`, `URLSearchParams.getAll` | the name, unless it has the text of a cookie |
+| `JSON.parse` | the path, unless the parsed text has the text of a cookie |
+
+What a text was split by, or what was replaced in it, is the `key` of the `compare` record of that call: it has the place of the step as its `site`, and its `of` is in `after`. When code splits one text there by several signs, it is the record or the entry in `times` with the next lower number. An `indexOf` before a `slice` has such a record too, at its own place.
+
+`gap` is true when steps before it are left out, and `repeats` when it stands for all further rounds of a loop too. Neither is there otherwise. An attribute of an element that code found by an input has the steps of the lookup in `after` beside its own.
+
+A step is told once for a document, like a stack. It comes again, with what is new in `after` alone, when a later text shows another input of it, and as a whole after very many others. A source is a step too. Its `place` is that of the read, so a read that came again leads to the record of the first one.
+
+A step that has no number, as of a message between a page and its worker, is not told, nor what was before it, and the step behind it has a `gap`. A document has room for 32,768 steps and 256 more each second, with at most 4 MiB between two events, and of one text 512 steps are looked at, those of the last change first. When a text needs more, some of its steps are missing and it counts as `steps` in `dropped`.
 
 ### The sender of a value
 

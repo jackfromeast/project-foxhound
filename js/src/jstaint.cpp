@@ -1048,14 +1048,11 @@ JS::InputRecord RecordOfMark(const InputObjectMetadata& meta) {
   return record;
 }
 
-// The flow of an object that came with a message, and else none. One that was
-// sent on can have a flow of an earlier message. The mark can go with its
-// object before the record is reported, so this is a copy.
-TaintFlow FlowOfMessage(const InputObjectMetadata& meta) {
-  const TaintNode* head = meta.representativeFlow.head();
-  return meta.sender != 0 && head && head->sender() == meta.sender
-             ? meta.representativeFlow
-             : TaintFlow();
+// The flow of an object that came out of one text or one message, and else none.
+// The mark can go with its object before the record is reported, so this is a
+// copy.
+TaintFlow FlowOfObject(const InputObjectMetadata& meta) {
+  return meta.wholeStep != 0 ? meta.representativeFlow : TaintFlow();
 }
 
 void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
@@ -1107,7 +1104,7 @@ void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
     record.taint = &value.toString()->taint();
     record.lastStep = 0;
     record.senders = CollectSenders(value.toString()->taint());
-    record.messageFlow = nullptr;
+    record.objectFlow = nullptr;
   }
   JS::ReportInputRecord(cx, record);
 }
@@ -1176,8 +1173,8 @@ void js::RecordInputObjectRead(JSContext* cx, JSObject* marked, jsid id,
     return;
   }
   JS::InputRecord record = RecordOfMark(*meta);
-  const TaintFlow messageFlow = FlowOfMessage(*meta);
-  record.messageFlow = &messageFlow;
+  const TaintFlow objectFlow = FlowOfObject(*meta);
+  record.objectFlow = &objectFlow;
   const char* actualOperation = operation ? operation : InputGetOperation(cx);
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
@@ -1217,8 +1214,8 @@ void js::RecordInputCollectionRead(JSContext* cx, JSObject* marked,
     return;
   }
   JS::InputRecord record = RecordOfMark(*meta);
-  const TaintFlow messageFlow = FlowOfMessage(*meta);
-  record.messageFlow = &messageFlow;
+  const TaintFlow objectFlow = FlowOfObject(*meta);
+  record.objectFlow = &objectFlow;
   const bool hasValue = present && value != nullptr;
   RootedValue valueRoot(cx, hasValue ? *value : UndefinedValue());
 

@@ -120,6 +120,11 @@ constexpr size_t kKnownStacks = 16;
 // two events.
 constexpr uint32_t kStacks = 16384;
 constexpr size_t kStackBytes = 4 * 1024 * 1024;
+// And so many steps of the texts that code tests. A text can have thousands of
+// flows, so no more than this many of its steps are looked at.
+constexpr uint32_t kStepsOfTexts = 32768;
+constexpr uint32_t kStepsOfTextsPerSecond = 256;
+constexpr size_t kMostStepsOfText = 512;
 // How many checks of a sender are looked at after each read of a source. A page
 // can read it once and hand it to several handlers.
 constexpr uint32_t kChecksPerSourceRead = 8;
@@ -199,6 +204,7 @@ struct Dropped {
   uint32_t mSenders = 0;
   uint32_t mStoredInputs = 0;
   uint32_t mCallers = 0;
+  uint32_t mSteps = 0;
   uint32_t mUndefinedLookups = 0;
   uint32_t mUndefinedNamesCap = 0;
   uint32_t mUndefinedPlacesCap = 0;
@@ -227,6 +233,7 @@ struct Dropped {
     mSenders += aOther.mSenders;
     mStoredInputs += aOther.mStoredInputs;
     mCallers += aOther.mCallers;
+    mSteps += aOther.mSteps;
     mUndefinedLookups += aOther.mUndefinedLookups;
     mUndefinedNamesCap += aOther.mUndefinedNamesCap;
     mUndefinedPlacesCap += aOther.mUndefinedPlacesCap;
@@ -362,6 +369,31 @@ struct OwnBudget {
   }
 };
 
+// How many more of something may be told. It is filled up with time, but only
+// once for each event, so that code that repeats itself asks no clock.
+class RoomInTime {
+ public:
+  explicit RoomInTime(uint32_t aMost) : mLeft(aMost) {}
+
+  // |aSeconds| is the time of the document when its event began.
+  bool Take(uint32_t aSeconds, uint32_t aMost, uint32_t aPerSecond) {
+    if (aSeconds != mSeconds) {
+      const uint64_t more = uint64_t(aSeconds - mSeconds) * aPerSecond;
+      mLeft = uint32_t(std::min<uint64_t>(aMost, mLeft + more));
+      mSeconds = aSeconds;
+    }
+    if (mLeft == 0) {
+      return false;
+    }
+    mLeft--;
+    return true;
+  }
+
+ private:
+  uint32_t mLeft;
+  uint32_t mSeconds = 0;
+};
+
 // Where the page read the origin that a record compares or looks up, or null.
 const TaintLocation* OriginSiteOf(const InputRead& aRead) {
   const JS::InputRecord* record =
@@ -389,10 +421,45 @@ struct CallersOfRead {
   bool operator==(const CallersOfRead&) const = default;
 };
 
-// The stacks and the places in them that a document told, each once and by a
-// number. The numbers are those of the clock of the process, so that a window
-// can tell those of its workers as they are.
-class ToldStacks {
+// A step that made a text.
+struct StepOfText {
+  nsCString mOperation;
+  // As a flow has them, but only positions, paths and names of parameters.
+  nsTArray<nsString> mArguments;
+  uint32_t mPlace = 0;
+  // The numbers of the steps before it, one for each input of the text.
+  nsTArray<uint32_t> mAfter;
+  // Whether steps between them are left out.
+  bool mIsAfterGap = false;
+  // Whether it stands for all further rounds of a loop too.
+  bool mRepeats = false;
+
+  size_t Bytes() const {
+    size_t bytes = sizeof(*this);
+    for (const nsString& argument : mArguments) {
+      bytes += sizeof(argument) + 2 * argument.Length();
+    }
+    return bytes;
+  }
+};
+
+// The room of a document for new steps of texts.
+struct RoomOfSteps {
+  RoomInTime mSteps{kStepsOfTexts};
+  // Of those that no event told yet.
+  size_t mBytes = 0;
+
+  bool Take(uint32_t aSeconds) {
+    return mBytes < kStackBytes &&
+           mSteps.Take(aSeconds, kStepsOfTexts, kStepsOfTextsPerSecond);
+  }
+};
+
+// What a document tells once and names by a number: the stacks of its records,
+// the steps of the texts that code tests, and the places in both. The numbers
+// are those of the clock of the process, so that a window can tell those of its
+// workers as they are.
+class ToldOnce {
  public:
   // The numbers of the places of a stack, the nearest first, and 0 behind the
   // last.
@@ -407,17 +474,25 @@ class ToldStacks {
   // What no event told yet.
   struct News {
     nsTArray<std::pair<uint32_t, Stack>> mStacks;
+    nsTArray<std::pair<uint32_t, StepOfText>> mSteps;
     nsTArray<std::pair<uint32_t, CodePlace>> mPlaces;
 
-    bool IsEmpty() const { return mStacks.IsEmpty() && mPlaces.IsEmpty(); }
+    bool IsEmpty() const {
+      return mStacks.IsEmpty() && mSteps.IsEmpty() && mPlaces.IsEmpty();
+    }
   };
 
   // The numbers of the callers of a read. New ones take room of |aBudget|.
   CallersOfRead Find(JSContext* aCx, const InputRead& aRead,
                      bool aWithOutermost, OwnBudget& aBudget);
-  News Take() { return std::exchange(mNews, News()); }
+  // Notes the steps that a text came out of, as far as no event told them.
+  // Returns false when some had no room.
+  bool AddSteps(const StringTaint& aTaint, uint32_t aSeconds,
+                RoomOfSteps& aSteps, OwnBudget& aPlaces);
+  News Take();
   void Add(News&& aNews) {
     mNews.mStacks.AppendElements(std::move(aNews.mStacks));
+    mNews.mSteps.AppendElements(std::move(aNews.mSteps));
     mNews.mPlaces.AppendElements(std::move(aNews.mPlaces));
   }
 
@@ -439,6 +514,38 @@ class ToldStacks {
   uint32_t NumberOfFrame(const JS::InputReadCaller& aFrame, OwnBudget& aBudget);
   uint32_t NumberOfPlace(const TaintLocation& aLocation, OwnBudget& aBudget);
 
+  struct Room {
+    uint32_t mSeconds;
+    RoomOfSteps& mSteps;
+    OwnBudget& mPlaces;
+    // The steps of the text that were looked at.
+    size_t mLooked = 0;
+  };
+  // Each returns false when there was no room.
+  bool AddStep(const TaintNode& aNode, Room& aRoom);
+  bool AddOrder(const TaintNode& aLater, uint32_t aBefore, bool aIsAfterGap,
+                Room& aRoom);
+  bool AddFlow(const TaintFlow& aFlow, Room& aRoom);
+  bool AddFlows(const StringTaint& aTaint, uint32_t aLastStep, Room& aRoom);
+  void NoteGapBehind(const TaintNode& aNode);
+
+  // Where a step stands in the news, or that it left with an event.
+  static constexpr uint32_t kLeft = UINT32_MAX;
+  nsTHashMap<uint32_t, uint32_t> mSteps;
+  // Which step came after which one, as two numbers. A join is first seen by a
+  // part of its text, and later by the text of another input.
+  nsTHashSet<uint64_t> mOrder;
+  // The last texts, which mostly come again: a hash of the flows of all ranges,
+  // the number of the last step and that of the ranges.
+  struct KnownText {
+    HashNumber mFlows = 0;
+    uint32_t mLastStep = 0;
+    uint32_t mRanges = 0;
+    bool operator==(const KnownText&) const = default;
+  };
+  static KnownText KnownTextOf(const StringTaint& aTaint);
+  std::array<KnownText, 8> mLastTexts = {};
+  size_t mNextText = 0;
   nsTHashMap<nsGenericHashKey<Site>, uint32_t> mSites;
   nsTHashMap<nsGenericHashKey<CodePlace>, uint32_t> mPlaces;
   nsTHashMap<nsGenericHashKey<Stack>, uint32_t> mStacks;
@@ -453,8 +560,8 @@ uint32_t NewNumber() {
 }
 
 // The number of a place, or 0 when it is new and there is no room.
-uint32_t ToldStacks::NumberOfPlace(const TaintLocation& aLocation,
-                                   OwnBudget& aBudget) {
+uint32_t ToldOnce::NumberOfPlace(const TaintLocation& aLocation,
+                                 OwnBudget& aBudget) {
   CodePlace place(aLocation);
   if (const Maybe<uint32_t> known = mPlaces.MaybeGet(place)) {
     return *known;
@@ -469,8 +576,206 @@ uint32_t ToldStacks::NumberOfPlace(const TaintLocation& aLocation,
   return number;
 }
 
-uint32_t ToldStacks::NumberOfFrame(const JS::InputReadCaller& aFrame,
-                                   OwnBudget& aBudget) {
+ToldOnce::News ToldOnce::Take() {
+  // Each read and each cut has a number of its own, so a page that goes on has
+  // ever more of them. A step that is told a second time does no harm.
+  if (mSteps.Count() > kStepsOfTexts || mOrder.Count() > 4 * kStepsOfTexts) {
+    mSteps.Clear();
+    mOrder.Clear();
+    mLastTexts = {};
+  } else {
+    for (const auto& [number, step] : mNews.mSteps) {
+      mSteps.InsertOrUpdate(number, kLeft);
+    }
+  }
+  return std::exchange(mNews, News());
+}
+
+// Whether an argument is a position as code writes one, or was left out. Any
+// text can stand in the place of a number.
+bool IsPosition(const std::u16string& aArgument) {
+  const size_t begin = aArgument.starts_with(u'-') ? 1 : 0;
+  return aArgument == u"undefined" ||
+         (aArgument.length() > begin &&
+          std::all_of(aArgument.begin() + begin, aArgument.end(),
+                      IsAsciiDigit<char16_t>));
+}
+
+// The arguments that say which part of an input a text is. Those of all other
+// steps are left out: they have the texts of the other operands, one of which
+// can be a cookie.
+nsTArray<nsString> ToldArguments(const TaintOperation& aOperation) {
+  constexpr std::string_view kWithPositions[] = {"at", "charAt", "slice",
+                                                 "substr", "substring"};
+  constexpr std::string_view kWithNames[] = {
+      "JSON.parse", "URLSearchParams.get", "URLSearchParams.getAll"};
+  const auto isOneOf = [name = std::string_view(aOperation.name())](
+                           const auto& aNames) {
+    return std::find(std::begin(aNames), std::end(aNames), name) !=
+           std::end(aNames);
+  };
+  const std::vector<std::u16string>& arguments = aOperation.arguments();
+  const bool isTold =
+      isOneOf(kWithPositions)
+          ? std::all_of(arguments.begin(), arguments.end(), IsPosition)
+          : isOneOf(kWithNames) && !aOperation.hidesArguments();
+  nsTArray<nsString> told;
+  if (isTold) {
+    for (const std::u16string& argument : arguments) {
+      // One that was cut has a null character behind it.
+      told.AppendElement(argument.c_str());
+    }
+  }
+  return told;
+}
+
+bool ToldOnce::AddStep(const TaintNode& aNode, Room& aRoom) {
+  const TaintOperation& operation = aNode.operation();
+  StepOfText step;
+  step.mPlace = aRoom.mSteps.Take(aRoom.mSeconds)
+                    ? NumberOfPlace(operation.location(), aRoom.mPlaces)
+                    : 0;
+  if (step.mPlace == 0) {
+    return false;
+  }
+  step.mOperation = operation.name();
+  step.mArguments = ToldArguments(operation);
+  step.mRepeats = aNode.repeats();
+  aRoom.mSteps.mBytes += step.Bytes();
+  mSteps.InsertOrUpdate(operation.number(), mNews.mSteps.Length());
+  mNews.mSteps.AppendElement(
+      std::make_pair(operation.number(), std::move(step)));
+  return true;
+}
+
+// Notes that the step |aBefore| ran before that of |aLater|, with others between
+// them if |aIsAfterGap|.
+bool ToldOnce::AddOrder(const TaintNode& aLater, uint32_t aBefore,
+                        bool aIsAfterGap, Room& aRoom) {
+  const uint32_t number = aLater.operation().number();
+  const uint64_t order = uint64_t(number) << 32 | aBefore;
+  if (mOrder.Contains(order)) {
+    return true;
+  }
+  // One that an event told comes again.
+  if (aRoom.mSteps.mBytes >= kStackBytes ||
+      (mSteps.Get(number) == kLeft && !AddStep(aLater, aRoom))) {
+    return false;
+  }
+  mOrder.Insert(order);
+  StepOfText& step = mNews.mSteps[mSteps.Get(number)].second;
+  step.mAfter.AppendElement(aBefore);
+  step.mIsAfterGap |= aIsAfterGap;
+  aRoom.mSteps.mBytes += sizeof(aBefore);
+  return true;
+}
+
+void ToldOnce::NoteGapBehind(const TaintNode& aNode) {
+  const uint32_t index = mSteps.Get(aNode.operation().number());
+  if (index != kLeft) {
+    mNews.mSteps[index].second.mIsAfterGap = true;
+  }
+}
+
+bool ToldOnce::AddFlow(const TaintFlow& aFlow, Room& aRoom) {
+  // The steps on top of the flows of other texts that are open.
+  AutoTArray<const TaintNode*, 4> tops;
+  const TaintNode* later = nullptr;
+  // The newest one, which is of both flows when no step stands on top of them.
+  const TaintNode* first = nullptr;
+  bool isAfterGap = false;
+  // Nobody knows the numbers of the steps that ran elsewhere.
+  bool isElsewhere = false;
+  for (const TaintNode& node : aFlow) {
+    const TaintOperation& operation = node.operation();
+    const uint32_t number = operation.number();
+    if (node.endsOther()) {
+      tops.AppendElement(later);
+    }
+    if (number == 0 && !isElsewhere) {
+      isElsewhere = true;
+      if (later) {
+        NoteGapBehind(*later);
+      }
+    }
+    // The others left the text as it was.
+    if (!isElsewhere && number == operation.numberOfText() &&
+        !operation.isOfParsedNames()) {
+      if (++aRoom.mLooked > kMostStepsOfText ||
+          (!mSteps.Contains(number) && !AddStep(node, aRoom)) ||
+          (later && !AddOrder(*later, number, isAfterGap, aRoom))) {
+        return false;
+      }
+      later = &node;
+      first = first ? first : later;
+      isAfterGap = false;
+    }
+    isAfterGap |= node.isAfterGap();
+    if (node.beginsOther()) {
+      later = tops.IsEmpty() ? nullptr : tops.PopLastElement();
+      later = later ? later : first;
+      isAfterGap = node.isAfterGap();
+      isElsewhere = false;
+    }
+  }
+  return true;
+}
+
+bool ToldOnce::AddFlows(const StringTaint& aTaint, uint32_t aLastStep,
+                        Room& aRoom) {
+  // The last step first, which the number of a record names.
+  const auto newest =
+      std::find_if(aTaint.begin(), aTaint.end(), [&](const auto& aRange) {
+        return aRange.flow().numberOfLastStep() == aLastStep;
+      });
+  if (newest != aTaint.end() && !AddFlow(newest->flow(), aRoom)) {
+    return false;
+  }
+  const TaintNode* before = nullptr;
+  for (const TaintRange& range : aTaint) {
+    const TaintNode* head = range.flow().head();
+    if (std::exchange(before, head) != head && !AddFlow(range.flow(), aRoom)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+ToldOnce::KnownText ToldOnce::KnownTextOf(const StringTaint& aTaint) {
+  KnownText text;
+  text.mLastStep = aTaint.numberOfLastStep();
+  for (const TaintRange& range : aTaint) {
+    // A node that is gone can leave its address to another one, but not to one
+    // of the same step.
+    const TaintNode* head = range.flow().head();
+    text.mFlows = AddToHash(text.mFlows, head,
+                            head ? head->operation().number() : 0);
+    text.mRanges++;
+  }
+  return text;
+}
+
+bool ToldOnce::AddSteps(const StringTaint& aTaint, uint32_t aSeconds,
+                        RoomOfSteps& aSteps, OwnBudget& aPlaces) {
+  if (!aTaint.hasTaint()) {
+    return true;
+  }
+  const KnownText text = KnownTextOf(aTaint);
+  if (std::find(mLastTexts.begin(), mLastTexts.end(), text) !=
+      mLastTexts.end()) {
+    return true;
+  }
+  Room room{aSeconds, aSteps, aPlaces};
+  const bool isWhole = AddFlows(aTaint, text.mLastStep, room);
+  // One with too many steps would need as many the next time.
+  if (isWhole || room.mLooked > kMostStepsOfText) {
+    mLastTexts[mNextText++ % mLastTexts.size()] = text;
+  }
+  return isWhole;
+}
+
+uint32_t ToldOnce::NumberOfFrame(const JS::InputReadCaller& aFrame,
+                                 OwnBudget& aBudget) {
   const Site site{aFrame.site.sourceId, aFrame.site.sourceStart,
                   aFrame.site.pcOffset, aFrame.functionHash};
   // One of wasm has no source of its own.
@@ -488,8 +793,8 @@ uint32_t ToldStacks::NumberOfFrame(const JS::InputReadCaller& aFrame,
   return number;
 }
 
-CallersOfRead ToldStacks::Find(JSContext* aCx, const InputRead& aRead,
-                               bool aWithOutermost, OwnBudget& aBudget) {
+CallersOfRead ToldOnce::Find(JSContext* aCx, const InputRead& aRead,
+                             bool aWithOutermost, OwnBudget& aBudget) {
   Stack stack;
   size_t length = 0;
   bool hasRoom = true;
@@ -521,31 +826,6 @@ CallersOfRead ToldStacks::Find(JSContext* aCx, const InputRead& aRead,
   }
   return callers;
 }
-
-// How many more of something may be told. It is filled up with time, but only
-// once for each event, so that code that repeats itself asks no clock.
-class RoomInTime {
- public:
-  explicit RoomInTime(uint32_t aMost) : mLeft(aMost) {}
-
-  // |aSeconds| is the time of the document when its event began.
-  bool Take(uint32_t aSeconds, uint32_t aMost, uint32_t aPerSecond) {
-    if (aSeconds != mSeconds) {
-      const uint64_t more = uint64_t(aSeconds - mSeconds) * aPerSecond;
-      mLeft = uint32_t(std::min<uint64_t>(aMost, mLeft + more));
-      mSeconds = aSeconds;
-    }
-    if (mLeft == 0) {
-      return false;
-    }
-    mLeft--;
-    return true;
-  }
-
- private:
-  uint32_t mLeft;
-  uint32_t mSeconds = 0;
-};
 
 // The callers that are told of one name at one place.
 struct KnownCallers {
@@ -885,7 +1165,7 @@ struct GrownCounts {
   ReadCounts mOtherPlaces;
   // By the first record of a name at a place, callers that no record tells.
   nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
-  ToldStacks::News mStacks;
+  ToldOnce::News mStacks;
 };
 
 class InputReportBuffer final {
@@ -933,7 +1213,7 @@ class InputReportBuffer final {
   void AddReflectionDrops(const ReflectionDrops& aDrops);
   void AddStoredInputDrops(uint32_t aValues);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
-                     ToldStacks::News&& aStacks, const nsAString& aWorkerUrl,
+                     ToldOnce::News&& aStacks, const nsAString& aWorkerUrl,
                      const Dropped& aDropped);
   void AddZoneDrops(uint32_t aMarks, uint32_t aFullNames);
   void NoteZoneMarkDrops(JS::Zone* aZone);
@@ -979,6 +1259,7 @@ class InputReportBuffer final {
                                           uint32_t aReads);
   void CountOtherValue(ReadPlace& aPlace, uint32_t aReads);
   void NoteGrown(ReadPlace& aPlace);
+  void NoteSteps(const InputRead& aRead);
   Maybe<CallersOfRead> NoteTime(JSContext* aCx, const InputRead& aRead,
                                 const CallersOfRead* aCallers,
                                 ReadPlace& aPlace,
@@ -1021,7 +1302,7 @@ class InputReportBuffer final {
   nsClassHashtable<nsCStringHashKey, ReadPlace> mPlaces;
   nsTArray<ReadPlace*> mGrownPlaces;
   nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
-  ToldStacks mStacks;
+  ToldOnce mStacks;
   // Repeats since the last event, and what is left of the room for them.
   nsTArray<RepeatTime> mTimes;
   RoomInTime mTimesLeft{kTimesOfDocument};
@@ -1075,6 +1356,7 @@ class InputReportBuffer final {
   // The needles of a place beyond those that one input can have.
   OwnBudget mFurtherNeedles;
   OwnBudget mCallerStacks{0, 0, kStacks, kStackBytes};
+  RoomOfSteps mStepsOfTexts;
   // The lookups of names that others can supply, by place and name. Each of the
   // three kinds has room of its own: those that only Object.prototype could
   // answer, those that an element could answer, and those with an answer.
@@ -1251,7 +1533,7 @@ JSObject* PlaceToJS(JSContext* aCx, const CodePlace& aPlace) {
   return isDone ? place.get() : nullptr;
 }
 
-JSObject* StackToJS(JSContext* aCx, const ToldStacks::Stack& aStack) {
+JSObject* StackToJS(JSContext* aCx, const ToldOnce::Stack& aStack) {
   JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
   uint32_t length = 0;
   for (const uint32_t place : aStack.mPlaces) {
@@ -1263,6 +1545,27 @@ JSObject* StackToJS(JSContext* aCx, const ToldStacks::Stack& aStack) {
     }
   }
   return array;
+}
+
+JSObject* StepToJS(JSContext* aCx, const StepOfText& aStep) {
+  JS::Rooted<JSObject*> step(aCx, NewNullProtoObject(aCx));
+  JS::Rooted<JSObject*> after(aCx, JS::NewArrayObject(aCx, 0));
+  if (!step || !after ||
+      !DefineAscii(aCx, step, "operation", aStep.mOperation.get()) ||
+      !DefineStrings(aCx, step, "arguments", aStep.mArguments) ||
+      !JS_DefineProperty(aCx, step, "place", aStep.mPlace, JSPROP_ENUMERATE)) {
+    return nullptr;
+  }
+  for (uint32_t i = 0; i < aStep.mAfter.Length(); i++) {
+    if (!JS_DefineElement(aCx, after, i, aStep.mAfter[i], JSPROP_ENUMERATE)) {
+      return nullptr;
+    }
+  }
+  const bool isDone =
+      JS_DefineProperty(aCx, step, "after", after, JSPROP_ENUMERATE) &&
+      (!aStep.mIsAfterGap || DefineBool(aCx, step, "gap", true)) &&
+      (!aStep.mRepeats || DefineBool(aCx, step, "repeats", true));
+  return isDone ? step.get() : nullptr;
 }
 
 // Defines a list of [number, what it stands for].
@@ -1558,6 +1861,9 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
       (aDropped.mCallers != 0 &&
        !JS_DefineProperty(aCx, obj, "callers", aDropped.mCallers,
                           JSPROP_ENUMERATE)) ||
+      (aDropped.mSteps != 0 &&
+       !JS_DefineProperty(aCx, obj, "steps", aDropped.mSteps,
+                          JSPROP_ENUMERATE)) ||
       (aDropped.mUndefinedLookups != 0 &&
        !JS_DefineProperty(aCx, obj, "undefined_property_lookups",
                           aDropped.mUndefinedLookups, JSPROP_ENUMERATE)) ||
@@ -1716,8 +2022,11 @@ nsTArray<nsString> MessageOriginsOf(const InputRead& aRead) {
   if (aRead.mSenders == 0) {
     return origins;
   }
-  if (aRead.mMessageFlow) {
-    AddMessageOrigin(*aRead.mMessageFlow, origins);
+  // An object that was sent on can have a flow of an earlier message.
+  const TaintNode* ofObject =
+      aRead.mObjectFlow ? aRead.mObjectFlow->head() : nullptr;
+  if (ofObject && ofObject->sender() == aRead.mSenders) {
+    AddMessageOrigin(*aRead.mObjectFlow, origins);
   }
   for (const StringTaint* taint : {aRead.mTaint, aRead.mOtherTaint}) {
     if (!taint) {
@@ -1967,6 +2276,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     return;
   }
 
+  NoteSteps(aRead);
   // Before CopyTable(), which can collect the garbage that the taint is then.
   record.mLastStep = LastStepOf(aRead);
   if (aRead.mOtherTaint) {
@@ -2347,6 +2657,24 @@ const ReadPlace::Value* InputReportBuffer::CountKnownValue(ReadPlace& aPlace,
   return nullptr;
 }
 
+// Notes how the texts of a record of the engine were made. A read of a source
+// makes its text itself.
+void InputReportBuffer::NoteSteps(const InputRead& aRead) {
+  auto addSteps = [&](const StringTaint& aTaint) {
+    if (!mStacks.AddSteps(aTaint, mSeconds, mStepsOfTexts, mCallerStacks)) {
+      Drop(mDropped.mSteps);
+    }
+  };
+  for (const StringTaint* taint : {aRead.mTaint, aRead.mOtherTaint}) {
+    if (taint) {
+      addSteps(*taint);
+    }
+  }
+  if (aRead.mObjectFlow && *aRead.mObjectFlow) {
+    addSteps(SafeStringTaint(*aRead.mObjectFlow, 1));
+  }
+}
+
 // Notes when a value came again, if there is room. Returns the callers if it
 // looked for them.
 Maybe<CallersOfRead> InputReportBuffer::NoteTime(
@@ -2361,6 +2689,7 @@ Maybe<CallersOfRead> InputReportBuffer::NoteTime(
   const bool withOutermost = aPlace.mCallers && aPlace.mCallers->mWithOutermost;
   const CallersOfRead callers =
       aCallers ? *aCallers : FindCallers(aCx, aRead, withOutermost);
+  NoteSteps(aRead);
   mTimes.AppendElement(
       RepeatTime{aValue.mSeq, when, LastStepOf(aRead), callers.mStack});
   return Some(callers);
@@ -2773,6 +3102,7 @@ void InputReportBuffer::ForgetPendingBytes() {
         &mNameLookupStacks}) {
     budget->mBytes = 0;
   }
+  mStepsOfTexts.mBytes = 0;
 }
 
 // The budget of a record that a worker made, or null, and what counts those
@@ -2792,7 +3122,7 @@ std::pair<OwnBudget*, uint32_t*> InputReportBuffer::BudgetOfWorkerRecord(
 }
 
 void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
-                                      ToldStacks::News&& aStacks,
+                                      ToldOnce::News&& aStacks,
                                       const nsAString& aWorkerUrl,
                                       const Dropped& aDropped) {
   // Records share one buffer of the URL, cut once.
@@ -3188,6 +3518,7 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
          !DefineOtherCallers(cx, detail, aGrown)) ||
         !DefineNumbered(cx, detail, "stacks", aGrown.mStacks.mStacks,
                         StackToJS) ||
+        !DefineNumbered(cx, detail, "steps", aGrown.mStacks.mSteps, StepToJS) ||
         !DefineNumbered(cx, detail, "places", aGrown.mStacks.mPlaces,
                         PlaceToJS) ||
         !DroppedToJS(cx, mDropped, &dropped) ||
@@ -3823,7 +4154,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mOtherTaint = aRecord.otherTaint;
   read.mLastStep = aRecord.lastStep;
   read.mSenders = aRecord.senders;
-  read.mMessageFlow = aRecord.messageFlow;
+  read.mObjectFlow = aRecord.objectFlow;
   // The excerpt of a compare or lookup record is the input, found or not.
   if ((aRecord.present || isOfInput) &&
       (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {

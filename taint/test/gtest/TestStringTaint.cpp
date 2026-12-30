@@ -717,6 +717,75 @@ TEST(TaintFlow, ExtendAndAppendBuildTheExpectedChain)
   EXPECT_STREQ("location.hash", joined.source().name());
 }
 
+// The flow of another text on top of one is marked at both ends, also when it has
+// a single step.
+TEST(StringTaint, OverlayMarksTheFlowOfAnotherText)
+{
+  const auto marksOf = [](const TaintFlow& other) {
+    SafeStringTaint taint(0, 4, Source("location.hash"));
+    taint.overlay(0, 4, other);
+    taint.extend(Source("element.attribute"));
+    std::string marks;
+    for (const TaintNode& node : taint.begin()->flow()) {
+      marks += node.endsOther() ? "(" : "";
+      marks += node.operation().name();
+      marks += node.beginsOther() ? ")" : "";
+      marks += " ";
+    }
+    return marks;
+  };
+  TaintFlow lookup(Source("window.name"));
+  EXPECT_EQ("element.attribute (window.name) location.hash ", marksOf(lookup));
+  lookup.extend(TaintOperation("slice"));
+  lookup.extend(Source("document.getElementById"));
+  EXPECT_EQ(
+      "element.attribute (document.getElementById slice window.name) "
+      "location.hash ",
+      marksOf(lookup));
+
+  // A step on the text itself is none.
+  SafeStringTaint sent(0, 4, Source("location.hash"));
+  sent.overlay(0, 4, Source("MessageEvent"));
+  EXPECT_FALSE(sent.begin()->flow().head()->endsOther());
+}
+
+// Code that reads an attribute, changes it and writes it again makes a flow that is
+// cut, and any step of the lookup of the element can go then. What stays has both
+// marks or none.
+TEST(StringTaint, ACutLeavesTheFlowOfAnotherTextWhole)
+{
+  TaintFlow lookup(Source("window.name"));
+  lookup.extend(TaintOperation("toLowerCase"));
+  lookup.extend(Source("document.getElementById"));
+  const char* const changes[] = {"escape", "toUpperCase", "unescape",
+                                 "toLowerCase", "normalize"};
+  for (size_t kinds = 1; kinds <= std::size(changes); kinds++) {
+    SafeStringTaint taint(0, 4, Source("location.hash"));
+    size_t cuts = 0;
+    size_t steps = 0;
+    for (size_t round = 0; round < 120; round++) {
+      taint.overlay(0, 4, lookup);
+      taint.extend(Source("element.attribute"));
+      taint.extend(TaintOperation(changes[round * 7 % kinds]));
+      const TaintFlow& flow = taint.begin()->flow();
+      size_t open = 0;
+      size_t now = 0;
+      for (const TaintNode& node : flow) {
+        now++;
+        open += node.endsOther();
+        ASSERT_TRUE(!node.beginsOther() || open > 0)
+            << "a begin without an end in round " << round;
+        open -= node.beginsOther();
+      }
+      ASSERT_EQ(0u, open) << "an end without a begin in round " << round;
+      EXPECT_STREQ("location.hash", flow.source().name());
+      cuts += now <= steps;
+      steps = now;
+    }
+    EXPECT_GT(cuts, 0u) << "nothing was cut";
+  }
+}
+
 TEST(TaintFlow, FreeingALongFlowDoesNotOverflowTheStack)
 {
   TaintFlow flow(Source("location.hash"));

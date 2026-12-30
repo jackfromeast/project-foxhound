@@ -176,6 +176,11 @@ class TaintOperation {
     numberOfText_ = other.numberOfText_;
   }
 
+  // Whether an argument can have the text of a cookie, which input reports
+  // never tell. Only said of steps whose arguments they tell.
+  bool hidesArguments() const { return hidesArguments_; }
+  void hideArguments() { hidesArguments_ = true; }
+
   // The number of the step that the text came out of: this one, or an earlier
   // one when this step left the text as it was.
   uint32_t numberOfText() const { return numberOfText_; }
@@ -227,6 +232,7 @@ class TaintOperation {
   int8_t kind_ = KindOf(name_);
 
   bool isOfNames_ = name_ == kNamesOperation;
+  bool hidesArguments_ = false;
 
   uint32_t number_ = NumberOfStep();
   uint32_t numberOfText_ = number_;
@@ -255,6 +261,11 @@ class TaintNode {
     kRepeats = 1,
     // Steps between it and its parent are left out (TaintFlow::extend).
     kAfterGap = 2,
+    // The last and the first step of a flow that StringTaint::overlay() put on
+    // top of that of a text. What is behind the first one is the flow of the
+    // text, and the step on top of the last one is of both.
+    kEndsOther = 4,
+    kBeginsOther = 8,
   };
 
   // Constructing a taint node sets the initial reference count to 1. The
@@ -295,6 +306,8 @@ class TaintNode {
   uint8_t marks() const { return marks_; }
   bool repeats() const { return marks_ & kRepeats; }
   bool isAfterGap() const { return marks_ & kAfterGap; }
+  bool endsOther() const { return marks_ & kEndsOther; }
+  bool beginsOther() const { return marks_ & kBeginsOther; }
 
   // The number of nodes from the root to this one, at most kMostSteps.
   uint16_t steps() const { return steps_; }
@@ -587,8 +600,10 @@ class TaintFlow {
   // returns a new taint flow starting at that node.
   static TaintFlow extend(const TaintFlow& flow, TaintOperation operation);
 
-  // Append two taint flows together
-  static TaintFlow append(const TaintFlow& first, const TaintFlow& second);
+  // Append two taint flows together. |isOfOther| is for a second one that is no
+  // part of how the text was made (TaintNode::kEndsOther).
+  static TaintFlow append(const TaintFlow& first, const TaintFlow& second,
+                          bool isOfOther = false);
 
   // Two TaintFlows are equal if they point to the same taint node.
   bool operator==(const TaintFlow& other) const { return head_ == other.head_; }
@@ -606,7 +621,7 @@ class TaintFlow {
   constexpr explicit TaintFlow(UntrackedEmptyTag) noexcept : head_(nullptr) {}
 
   // Adds the step of |node|, a node of another flow.
-  void addStepOf(const TaintNode& node);
+  void addStepOf(const TaintNode& node, uint8_t marks);
 
   // The nodes with the newest one first.
   std::vector<TaintNode*> nodesOfFlow() const;
@@ -651,8 +666,10 @@ class NewSources {
  */
 class SharedSteps {
  public:
+  // |marks| are the same for all.
   const TaintFlow& extend(const TaintFlow& flow,
-                          const SharedTaintOperation& operation);
+                          const SharedTaintOperation& operation,
+                          uint8_t marks = 0);
 
  private:
   struct Step {
@@ -982,7 +999,8 @@ class StringTaint {
   StringTaint& overlay(uint32_t begin, uint32_t end,
                        const TaintOperation& operation);
 
-  // Adds a taint operation to the taint flows of all ranges in this instance.
+  // Puts the flow of another text, such as the one that an element was found by,
+  // on top of the taint flows of all ranges in this instance.
   StringTaint& overlay(uint32_t begin, uint32_t end, const TaintFlow& flow);
 
   // Appends a taint range.
@@ -1033,6 +1051,8 @@ class StringTaint {
   inline SafeStringTaint safeSubTaint(uint32_t index) const;
 
  private:
+  StringTaint& overlay(uint32_t begin, uint32_t end, const TaintFlow& flow,
+                       bool isOfOther);
   static std::vector<TaintRange>* copyOf(const std::vector<TaintRange>& ranges);
 
   // The parts of the functions above for a string with taint.

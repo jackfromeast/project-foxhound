@@ -395,6 +395,18 @@ TaintOperation JS::TaintOperationFromContext(JSContext* cx, const char* name,
                         taintargs(cx, arg));
 }
 
+TaintOperation JS::TaintOperationOnText(JSContext* cx, const char* name,
+                                        JS::HandleString text,
+                                        const mozilla::Maybe<size_t>& length) {
+  TaintOperation op = TaintOperationFromContext(cx, name, text);
+  if (length) {
+    op.setLengths(text->length(), *length);
+  } else {
+    op.setCut(0, text->length(), text->length());
+  }
+  return op;
+}
+
 TaintOperation JS::TaintOperationFromContext(JSContext* cx, const char* name,
                                              JS::HandleString arg1,
                                              JS::HandleString arg2) {
@@ -1102,6 +1114,7 @@ void EmitInputPropertyRecord(JSContext* cx, JS::InputRecord& record,
   // number.
   if (hasValue && value.isString() && value.toString()->isTainted()) {
     record.taint = &value.toString()->taint();
+    record.textLength = value.toString()->length();
     record.lastStep = 0;
     record.senders = CollectSenders(value.toString()->taint());
     record.objectFlow = nullptr;
@@ -1150,6 +1163,7 @@ void EmitTextErrorRecord(JSContext* cx, HandleString text,
   record.valueLength = length;
   record.valueHash = js::HashInputString(linear);
   record.taint = &linear->taint();
+  record.textLength = linear->length();
   record.senders = CollectSenders(linear->taint());
   record.error = error.c_str();
   JS::ReportInputRecord(cx, record);

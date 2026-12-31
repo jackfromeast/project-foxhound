@@ -226,7 +226,7 @@ function String_replace(searchValue, replaceValue) {
       var ret = callFunction(RegExpReplace, searchValue, this, replaceValue);
       // Foxhound: ret could be a function, only taint strings.
       if (typeof (ret) === "string") {
-        return AddTaintOperationFull(ret, "replace", searchValue, replaceValue);
+        return AddTaintOperationOfReplace(ret, "replace", this, searchValue, replaceValue);
       }
       return ret;
     }
@@ -242,7 +242,7 @@ function String_replace(searchValue, replaceValue) {
       var ret = callContentFunction(replacer, searchValue, this, replaceValue);
       // Foxhound: ret could be a function, only taint strings.
       if (typeof (ret) === "string") {
-        return AddTaintOperationFull(ret, "replace", searchValue, replaceValue);
+        return AddTaintOperationOfReplace(ret, "replace", this, searchValue, replaceValue);
       }
       return ret;
     }
@@ -257,7 +257,7 @@ function String_replace(searchValue, replaceValue) {
   if (typeof replaceValue === "string") {
     // Steps 6-12: Optimized for string case.
     var ret = StringReplaceString(string, searchString, replaceValue);
-    return AddTaintOperationFull(ret, "replace", searchString, replaceValue);
+    return AddTaintOperationOfReplace(ret, "replace", string, searchString, replaceValue);
   }
 
   // Step 5.
@@ -265,13 +265,13 @@ function String_replace(searchValue, replaceValue) {
     // Steps 6-12.
     var replacement = ToString(replaceValue);
     var ret = StringReplaceString(string, searchString, replacement);
-    return AddTaintOperationFull(ret, "replace", searchString, replacement);
+    return AddTaintOperationOfReplace(ret, "replace", string, searchString, replacement);
   }
 
   // Step 7.
   var pos = callFunction(std_String_indexOf, string, searchString);
   if (pos === -1) {
-    return AddTaintOperationFull(string, "replace", searchString, replaceValue);
+    return AddTaintOperationOfReplace(string, "replace", string, searchString, replaceValue);
   }
 
   // Step 8.
@@ -297,7 +297,7 @@ function String_replace(searchValue, replaceValue) {
   }
 
   // Step 12.
-  return AddTaintOperationFull(newString, "replace", searchString, replaceValue);
+  return AddTaintOperationOfReplace(newString, "replace", string, searchString, replaceValue);
 }
 
 // String.prototype.replaceAll (Stage 3 proposal)
@@ -332,7 +332,7 @@ function String_replaceAll(searchValue, replaceValue) {
     // RegExp.prototype[@@replace] function.
     if (IsOptimizableRegExpObject(searchValue)) {
       var ret = callFunction(RegExpReplace, searchValue, this, replaceValue);
-      return AddTaintOperationFull(ret, "replaceAll", searchValue, replaceValue);
+      return AddTaintOperationOfReplace(ret, "replaceAll", this, searchValue, replaceValue);
     }
 
     // Step 2.c.
@@ -343,7 +343,7 @@ function String_replaceAll(searchValue, replaceValue) {
       var ret = callContentFunction(replacer, searchValue, this, replaceValue);
       // Foxhound: ret could be a function, only taint strings.
       if (typeof (ret) === "string") {
-        return AddTaintOperationFull(ret, "replaceAll", searchValue, replaceValue);
+        return AddTaintOperationOfReplace(ret, "replaceAll", this, searchValue, replaceValue);
       }
       return ret;
     }
@@ -360,9 +360,10 @@ function String_replaceAll(searchValue, replaceValue) {
     // Steps 7-16.
     var replacementText = ToString(replaceValue);
     var ret = StringReplaceAllString(string, searchString, replacementText);
-    return AddTaintOperationFull(
+    return AddTaintOperationOfReplace(
       ret,
       "replaceAll",
+      string,
       searchString,
       replacementText
     );
@@ -440,7 +441,7 @@ function String_replaceAll(searchValue, replaceValue) {
   }
 
   // Step 16.
-  return AddTaintOperationFull(result, "replaceAll", searchString, replaceValue);
+  return AddTaintOperationOfReplace(result, "replaceAll", string, searchString, replaceValue);
 }
 
 // ES 2016 draft Mar 25, 2016 21.1.3.15.
@@ -611,7 +612,7 @@ function String_substring(start, end) {
   // and thus definitely in the int32 range, they can still be typed as
   // double. Eagerly truncate since SubstringKernel only accepts int32.
   var ret = SubstringKernel(str, from | 0, (to - from) | 0);
-  return AddTaintOperation(ret, "substring", start, end);
+  return AddTaintOperationOfPart(ret, "substring", from | 0, len, start, end);
 }
 SetIsInlinableLargeFunction(String_substring);
 
@@ -662,7 +663,7 @@ function String_substr(start, length) {
   // and thus definitely in the int32 range, they can still be typed as
   // double. Eagerly truncate since SubstringKernel only accepts int32.
   var ret = SubstringKernel(str, intStart | 0, resultLength | 0);
-  return AddTaintOperation(ret, "substr", start, length);
+  return AddTaintOperationOfPart(ret, "substr", intStart | 0, size, start, length);
 }
 SetIsInlinableLargeFunction(String_substr);
 
@@ -748,7 +749,7 @@ function String_slice(start, end) {
   // and thus definitely in the int32 range, they can still be typed as
   // double. Eagerly truncate since SubstringKernel only accepts int32.
   var ret = SubstringKernel(str, from | 0, span | 0);
-  return AddTaintOperation(ret, "slice", start, end);
+  return AddTaintOperationOfPart(ret, "slice", from | 0, len, start, end);
 }
 SetIsInlinableLargeFunction(String_slice);
 

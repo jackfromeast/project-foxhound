@@ -94,6 +94,14 @@ TaintOperation::TaintOperation(const char* name) : name_(name) {}
 TaintOperation::TaintOperation(const char* name, TaintLocation location)
     : name_(name), location_(std::move(location)) {}
 
+TaintOperation TaintOperation::ofOneText(
+    std::initializer_list<std::u16string> arguments) const {
+  TaintOperation one(*this);
+  one.number_ = one.numberOfText_ = NumberOfStep();
+  one.arguments_.insert(one.arguments_.end(), arguments);
+  return one;
+}
+
 struct UnchangedText {
   std::string_view name;
   // How many of its first operands make it the same step as another one. A call
@@ -131,11 +139,15 @@ bool TaintOperation::movesText() const {
   return canComeBack() && kUnchangedTexts[kind_].moves;
 }
 
-bool TaintOperation::isAtSamePlaceAs(const TaintOperation& other) const {
+bool TaintOperation::isAtSameLocationAs(const TaintOperation& other) const {
   return location_.line() == other.location_.line() &&
-         location_.pos() == other.location_.pos() && name_ == other.name_ &&
+         location_.pos() == other.location_.pos() &&
          location_.scriptHash() == other.location_.scriptHash() &&
          location_.filename() == other.location_.filename();
+}
+
+bool TaintOperation::isAtSamePlaceAs(const TaintOperation& other) const {
+  return isAtSameLocationAs(other) && name_ == other.name_;
 }
 
 bool TaintOperation::isSameStepAs(const TaintOperation& other) const {
@@ -724,8 +736,7 @@ bool NewSources::hasToStay(TaintNode& node) {
 static std::vector<uint8_t> MarksOfTheRest(const std::vector<TaintNode*>& nodes,
                                            const std::vector<bool>& goes) {
   constexpr size_t kNone = SIZE_MAX;
-  constexpr uint8_t kOfOther =
-      TaintNode::kEndsOther | TaintNode::kBeginsOther;
+  constexpr uint8_t kOfNoOther = TaintNode::kRepeats | TaintNode::kAfterGap;
   struct Other {
     size_t newest = kNone;
     size_t oldest = kNone;
@@ -734,10 +745,8 @@ static std::vector<uint8_t> MarksOfTheRest(const std::vector<TaintNode*>& nodes,
   std::vector<Other> open;
   size_t last = kNone;
   for (size_t i = 0; i < nodes.size(); i++) {
-    marks[i] |= nodes[i]->marks() & ~kOfOther;
-    if (nodes[i]->endsOther()) {
-      open.emplace_back();
-    }
+    marks[i] |= nodes[i]->marks() & kOfNoOther;
+    open.resize(open.size() + nodes[i]->endsOthers());
     if (!goes[i]) {
       last = i;
       for (Other& other : open) {
@@ -745,20 +754,21 @@ static std::vector<uint8_t> MarksOfTheRest(const std::vector<TaintNode*>& nodes,
         other.oldest = i;
       }
     }
-    if (!nodes[i]->beginsOther()) {
-      continue;
-    }
-    // One that append() still puts on top has no end yet.
-    Other other{kNone, last};
-    if (!open.empty()) {
-      other = open.back();
-      open.pop_back();
-    }
-    if (other.newest != kNone) {
-      marks[other.newest] |= TaintNode::kEndsOther;
-    }
-    if (other.oldest != kNone) {
-      marks[other.oldest] |= TaintNode::kBeginsOther;
+    for (uint32_t begins = nodes[i]->beginsOthers(); begins > 0; begins--) {
+      // One that append() still puts on top has no end yet.
+      Other other{kNone, last};
+      if (!open.empty()) {
+        other = open.back();
+        open.pop_back();
+      }
+      if (other.newest != kNone) {
+        marks[other.newest] =
+            TaintNode::WithOther(marks[other.newest], TaintNode::kEndsOther);
+      }
+      if (other.oldest != kNone) {
+        marks[other.oldest] =
+            TaintNode::WithOther(marks[other.oldest], TaintNode::kBeginsOther);
+      }
     }
   }
   return marks;
@@ -905,9 +915,11 @@ TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second,
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
     uint8_t marks = (*it)->marks();
-    if (isOfOther) {
-      marks |= it == nodes.rbegin() ? TaintNode::kBeginsOther : 0;
-      marks |= *it == nodes.front() ? TaintNode::kEndsOther : 0;
+    if (isOfOther && it == nodes.rbegin()) {
+      marks = TaintNode::WithOther(marks, TaintNode::kBeginsOther);
+    }
+    if (isOfOther && *it == nodes.front()) {
+      marks = TaintNode::WithOther(marks, TaintNode::kEndsOther);
     }
     outFlow.addStepOf(**it, marks);
   }

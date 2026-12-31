@@ -108,6 +108,9 @@ struct InputRead {
   uint32_t mLastStep = 0;
   const StringTaint* mTaint = nullptr;
   const StringTaint* mOtherTaint = nullptr;
+  // How long the texts with these taints are, or 0 when nobody said.
+  uint32_t mTextLength = 0;
+  uint32_t mOtherTextLength = 0;
   // Of a record of the engine, its |senders| and |objectFlow|.
   uint32_t mSenders = 0;
   const TaintFlow* mObjectFlow = nullptr;

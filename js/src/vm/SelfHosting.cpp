@@ -82,6 +82,7 @@
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/Realm.h"
 #include "vm/RegExpObject.h"
+#include "vm/RegExpStatics.h"
 #include "vm/StringType.h"
 #include "vm/ToSource.h"  // js::ValueToSource
 #include "vm/TypedArrayObject.h"
@@ -1517,9 +1518,7 @@ static bool TaintArgumentText(JSContext* cx, HandleValue value,
 // for a short one: its parts can have become Latin-1 since, and a rope must not
 // fit inline.
 static JSString* CopyWithTaintOperation(JSContext* cx, HandleString str,
-                                        const char* name,
-                                        std::vector<std::u16string>&& args) {
-  TaintOperation operation(name, TaintLocationFromContext(cx), std::move(args));
+                                        TaintOperation&& operation) {
   JSString* copy;
   if (str->isRope() &&
       !JSInlineString::lengthFits<JS::Latin1Char>(str->length())) {
@@ -1549,14 +1548,39 @@ static UniqueChars TaintOperationName(JSContext* cx, HandleValue value,
   return JS_EncodeStringToUTF8(cx, name);
 }
 
+// Foxhound: What the step of a string method did.
+enum class MethodStep {
+  // The arguments behind the name of the operation are its operands.
+  Other,
+  // It cut the string out of another one. In front of the operands are the
+  // place
+  // where that began and the length of the other one.
+  Cut,
+  // It replaced parts of another one, which is in front of the operands. These
+  // are kept whole.
+  Replace,
+};
+
+// Foxhound: Whether a method left its text as it was. |input| is what the page
+// called it on, which can be no string.
+static bool IsUnchanged(JSContext* cx, HandleString str, const Value& input,
+                        bool* isUnchanged) {
+  *isUnchanged = false;
+  return !input.isString() || input.toString()->length() != str->length() ||
+         EqualStrings(cx, str, input.toString(), isUnchanged);
+}
+
 // Foxhound: Gives the result of a string method, a copy with the operation when
 // it has taint and the string itself when not. The operation has the text of
-// each argument that follows, with Full the whole text.
-template <bool Full>
+// each operand.
+template <MethodStep Step>
 static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
-  // String, operation, args...
+  // String, operation, ..., operands
+  constexpr size_t first = Step == MethodStep::Cut       ? 4
+                           : Step == MethodStep::Replace ? 3
+                                                         : 2;
   CallArgs args = CallArgsFromVp(argc, vp);
-  MOZ_ASSERT(args.length() >= 2 && args[0].isString());
+  MOZ_ASSERT(args.length() >= first && args[0].isString());
 
   RootedString str(cx, args[0].toString());
   if (!str->isTainted()) {
@@ -1570,15 +1594,32 @@ static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  std::vector<std::u16string> taint_args(args.length() - 2);
-  for (size_t i = 2; i < args.length(); i++) {
-    if (!TaintArgumentText<Full>(cx, args[i], &taint_args[i - 2])) {
+  std::vector<std::u16string> taint_args(args.length() - first);
+  for (size_t i = first; i < args.length(); i++) {
+    if (!TaintArgumentText<Step == MethodStep::Replace>(
+            cx, args[i], &taint_args[i - first])) {
       return false;
     }
   }
 
-  JSString* result =
-      CopyWithTaintOperation(cx, str, op_chars.get(), std::move(taint_args));
+  TaintOperation op(op_chars.get(), TaintLocationFromContext(cx),
+                    std::move(taint_args));
+  op.setLength(str->length());
+  if constexpr (Step == MethodStep::Cut) {
+    const uint32_t begin = args[2].toInt32();
+    op.setCut(begin, begin + str->length(), args[3].toInt32());
+  } else if constexpr (Step == MethodStep::Replace) {
+    bool isUnchanged;
+    if (!IsUnchanged(cx, str, args[2], &isUnchanged)) {
+      return false;
+    }
+    if (isUnchanged) {
+      op.setCut(0, str->length(), str->length());
+    } else if (args[2].isString()) {
+      op.setLengths(args[2].toString()->length(), str->length());
+    }
+  }
+  JSString* result = CopyWithTaintOperation(cx, str, std::move(op));
   if (!result) {
     return false;
   }
@@ -1623,6 +1664,39 @@ static bool IsMatchResult(JSContext* cx, ArrayObject* array) {
              realm.maybeMatchResultShape(RegExpRealm::ResultShapeKind::Normal) ||
          array->shape() == realm.maybeMatchResultShape(
                                RegExpRealm::ResultShapeKind::WithIndices);
+}
+
+// Foxhound: Tells |op| where |str|, the text at |i| of a match, stood in the
+// text that was searched. Of a group only the last run of a RegExp knows it.
+// Nothing is told when code of the page did something with the match in
+// between, such as an own |exec|.
+static bool SetPartOfMatch(JSContext* cx, Handle<ArrayObject*> array,
+                           uint32_t i, HandleString str, TaintOperation* op) {
+  RegExpStatics* statics = GlobalObject::getRegExpStatics(cx, cx->global());
+  if (!statics) {
+    return false;
+  }
+  const Value& index = array->getSlot(RegExpRealm::MatchResultObjectIndexSlot);
+  const Value& input = array->getSlot(RegExpRealm::MatchResultObjectInputSlot);
+  if (!index.isInt32() || !input.isString()) {
+    return true;
+  }
+  uint32_t begin = index.toInt32();
+  if (i > 0) {
+    const MatchPairs* pairs = statics->pairsOfLastMatch(input.toString());
+    if (!pairs || pairs->pairCount() != array->getDenseInitializedLength() ||
+        uint32_t((*pairs)[0].start) != begin) {
+      return true;
+    }
+    begin = (*pairs)[i].start;
+  }
+  // As the engine cut it out, it has the flow of the text there.
+  const TaintRange& first = *str->taint().begin();
+  const TaintFlow* flow = input.toString()->taint().at(begin + first.begin());
+  if (flow && *flow == first.flow()) {
+    op->setCut(begin, begin + str->length(), input.toString()->length());
+  }
+  return true;
 }
 
 // Foxhound: Adds an operation to the flows of the strings in the result of a
@@ -1679,9 +1753,12 @@ static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
   }
 
   AutoRealm ar(cx, array);
-  if (isForFunction && !IsMatchResult(cx, array)) {
+  const bool isMatch = IsMatchResult(cx, array);
+  if (isForFunction && !isMatch) {
     return true;
   }
+  const TaintOperation call(op_chars.get(), TaintLocationFromContext(cx),
+                            {argument});
   Rooted<PlainObject*> groups(cx, GroupsOfMatch(cx, array));
   RootedString str(cx);
   for (; i < array->getDenseInitializedLength(); i++) {
@@ -1689,9 +1766,12 @@ static bool taint_addTaintOperationToElements(JSContext* cx, unsigned argc,
       continue;
     }
     str = array->getDenseElement(i).toString();
-    JSString* copy = CopyWithTaintOperation(
-        cx, str, op_chars.get(),
-        {argument, taintarg_full(cx, str), taintarg(cx, int32_t(i))});
+    TaintOperation op =
+        call.ofOneText({taintarg_full(cx, str), taintarg(cx, int32_t(i))});
+    if (isMatch && !SetPartOfMatch(cx, array, i, str, &op)) {
+      return false;
+    }
+    JSString* copy = CopyWithTaintOperation(cx, str, std::move(op));
     if (!copy) {
       return false;
     }
@@ -1984,10 +2064,15 @@ static bool intrinsic_CanBeHeldWeakly(JSContext* cx, unsigned argc, Value* vp) {
 
 static const JSFunctionSpec intrinsic_functions[] = {
     // Intrinsic helper functions
-    JS_INLINABLE_FN("AddTaintOperation", taint_addTaintOperation<false>, 2, 0,
+    JS_INLINABLE_FN("AddTaintOperation",
+                    taint_addTaintOperation<MethodStep::Other>, 2, 0,
                     IntrinsicAddTaintOperation),
-    JS_INLINABLE_FN("AddTaintOperationFull", taint_addTaintOperation<true>, 2,
-                    0, IntrinsicAddTaintOperation),
+    JS_INLINABLE_FN("AddTaintOperationOfPart",
+                    taint_addTaintOperation<MethodStep::Cut>, 4, 0,
+                    IntrinsicAddTaintOperation),
+    JS_INLINABLE_FN("AddTaintOperationOfReplace",
+                    taint_addTaintOperation<MethodStep::Replace>, 3, 0,
+                    IntrinsicAddTaintOperation),
     JS_FN("AddTaintOperationToElements", taint_addTaintOperationToElements, 3,
           0),
     JS_INLINABLE_FN("ArrayIteratorPrototypeOptimizable",

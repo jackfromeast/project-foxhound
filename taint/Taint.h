@@ -127,6 +127,14 @@ inline constexpr std::string_view kNamesOperation = "JSON.stringify.names";
 // larger number, also in another thread that was told of it. Never 0.
 uint64_t NextTaintNumber();
 
+// Where a text stands in a longer one, from |begin| to before |end|, and how
+// long that one is.
+struct TaintPart {
+  uint32_t begin;
+  uint32_t end;
+  uint32_t whole;
+};
+
 /*
  * An operation performed on tainted data.
  *
@@ -175,6 +183,10 @@ class TaintOperation {
     number_ = other.number_;
     numberOfText_ = other.numberOfText_;
   }
+  // The step of one text when this call gives several, such as a split. It has
+  // a number of its own and can have more arguments.
+  TaintOperation ofOneText(
+      std::initializer_list<std::u16string> arguments = {}) const;
 
   // Whether an argument can have the text of a cookie, which input reports
   // never tell. Only said of steps whose arguments they tell.
@@ -185,6 +197,33 @@ class TaintOperation {
   // one when this step left the text as it was.
   uint32_t numberOfText() const { return numberOfText_; }
   void leaveText(uint32_t numberBefore) { numberOfText_ = numberBefore; }
+
+  // Whether this step cut the text out of the one before it. Then part() says
+  // where it stood there.
+  bool isCut() const { return move_ == Move::Cut; }
+  void setCut(uint32_t begin, uint32_t end, uint32_t whole) {
+    move_ = Move::Cut;
+    part_ = {begin, end, whole};
+  }
+  // Whether it joined the one before it with others. Then part() says where
+  // that one stands in the text.
+  bool isJoin() const { return move_ == Move::Join; }
+  void setJoin(uint32_t begin, uint32_t end, uint32_t whole) {
+    move_ = Move::Join;
+    part_ = {begin, end, whole};
+  }
+  const TaintPart& part() const { return part_; }
+  // Of any other step, how long the text is that it gave, and the one that it
+  // worked on, or 0 when nobody said.
+  uint32_t length() const { return move_ == Move::Other ? lengths_.after : 0; }
+  uint32_t lengthBefore() const {
+    return move_ == Move::Other ? lengths_.before : 0;
+  }
+  void setLength(uint32_t length) { setLengths(0, length); }
+  void setLengths(uint32_t before, uint32_t after) {
+    move_ = Move::Other;
+    lengths_ = {before, after};
+  }
 
   // Whether it stands for the names of a text that JSON.parse read. No text has
   // it.
@@ -209,6 +248,7 @@ class TaintOperation {
   // (kNamesOperation).
   bool isOfNames() const { return isOfNames_; }
 
+  bool isAtSameLocationAs(const TaintOperation& other) const;
   // Whether both have the same name and the same place in the code.
   bool isAtSamePlaceAs(const TaintOperation& other) const;
 
@@ -231,11 +271,23 @@ class TaintOperation {
   // Its place among the operations that do not change the characters, or -1.
   int8_t kind_ = KindOf(name_);
 
-  bool isOfNames_ = name_ == kNamesOperation;
-  bool hidesArguments_ = false;
+  bool isOfNames_ : 1 = name_ == kNamesOperation;
+  bool hidesArguments_ : 1 = false;
+
+  enum class Move : uint8_t { Other, Cut, Join };
+  Move move_ = Move::Other;
 
   uint32_t number_ = NumberOfStep();
   uint32_t numberOfText_ = number_;
+  struct Lengths {
+    uint32_t before;
+    uint32_t after;
+  };
+  // Of a step that cut or joined, and of any other one.
+  union {
+    TaintPart part_;
+    Lengths lengths_ = {0, 0};
+  };
 
   TaintLocation location_;
 };
@@ -261,12 +313,19 @@ class TaintNode {
     kRepeats = 1,
     // Steps between it and its parent are left out (TaintFlow::extend).
     kAfterGap = 2,
-    // The last and the first step of a flow that StringTaint::overlay() put on
-    // top of that of a text. What is behind the first one is the flow of the
-    // text, and the step on top of the last one is of both.
-    kEndsOther = 4,
-    kBeginsOther = 8,
+    // How many flows that StringTaint::overlay() put on top of that of a text
+    // have their last step here, and how many their first one, in three bits
+    // each. What is behind the first one is the flow of the text, and the step
+    // on top of the last one is of both.
+    kEndsOther = 1 << 2,
+    kBeginsOther = 1 << 5,
   };
+  static constexpr uint8_t kMostOthers = 7;
+  // |marks| with one more end or begin, as far as there is room.
+  static constexpr uint8_t WithOther(uint8_t marks, Mark mark) {
+    const uint8_t most = kMostOthers * mark;
+    return (marks & most) == most ? marks : marks + mark;
+  }
 
   // Constructing a taint node sets the initial reference count to 1. The
   // parent of a root node is null.
@@ -305,9 +364,12 @@ class TaintNode {
 
   uint8_t marks() const { return marks_; }
   bool repeats() const { return marks_ & kRepeats; }
+  // Whether it is in a round of a loop that the flow went back over, so that it
+  // can stand for a later one too.
+  bool isOfRound() const { return round_ != 0; }
   bool isAfterGap() const { return marks_ & kAfterGap; }
-  bool endsOther() const { return marks_ & kEndsOther; }
-  bool beginsOther() const { return marks_ & kBeginsOther; }
+  uint32_t endsOthers() const { return marks_ / kEndsOther & kMostOthers; }
+  uint32_t beginsOthers() const { return marks_ / kBeginsOther; }
 
   // The number of nodes from the root to this one, at most kMostSteps.
   uint16_t steps() const { return steps_; }

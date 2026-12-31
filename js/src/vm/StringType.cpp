@@ -1458,6 +1458,12 @@ JSString* js::ConcatStrings(
   TaintOperation op = JS::TaintOperationConcat(cx, "concat", left, right);
   const bool bothTainted = left->isTainted() && right->isTainted();
   const size_t leftLength = left->length();
+  const size_t length = leftLength + right->length();
+  if (left->isTainted()) {
+    op.setJoin(0, leftLength, length);
+  } else {
+    op.setJoin(leftLength, length, length);
+  }
 
   JSString* str = ConcatStringsQuiet<allowGC>(cx, left, right, heap);
 
@@ -1470,16 +1476,18 @@ JSString* js::ConcatStrings(
       // but not which one this range is, so record the side per range. Without it
       // a consumer replaying the flow cannot place the value back in its original
       // position when the operands' text does not identify them.
-      auto withSide = [&op](const char16_t* side) {
-        return std::make_shared<const TaintOperation>(
-            JS::TaintOperationConcatWithSide(op, side));
+      auto withSide = [&](const char16_t* side, size_t begin, size_t end) {
+        TaintOperation ofSide = JS::TaintOperationConcatWithSide(op, side);
+        ofSide.setJoin(begin, end, length);
+        return std::make_shared<const TaintOperation>(std::move(ofSide));
       };
-      const SharedTaintOperation ofLeft = withSide(u"L");
-      const SharedTaintOperation ofRight = withSide(u"R");
+      const SharedTaintOperation ofLeft = withSide(u"L", 0, leftLength);
+      const SharedTaintOperation ofRight = withSide(u"R", leftLength, length);
+      // Of a range of both nobody knows which one a part of it was in.
       str->taint().extendPerRange([&](const TaintRange& range) {
         return range.end() <= leftLength     ? ofLeft
                : range.begin() >= leftLength ? ofRight
-                                             : withSide(u"LR");
+                                             : withSide(u"LR", length, length);
       });
     } else {
       str->taint().extend(std::move(op));

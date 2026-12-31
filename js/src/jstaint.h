@@ -129,6 +129,12 @@ TaintOperation TaintOperationConcat(JSContext* cx, const char* name,
 TaintOperation TaintOperationConcatWithSide(const TaintOperation& op,
                                             const char16_t* side);
 
+// The step of a method that worked on |text|, which is its argument as well,
+// and made one of |length| of it, or left it as it was.
+TaintOperation TaintOperationOnText(JSContext* cx, const char* name,
+                                    JS::HandleString text,
+                                    const mozilla::Maybe<size_t>& length);
+
 TaintOperation TaintOperationFromContext(JSContext* cx, const char* name);
 
 // Mark all tainted arguments of a function call.

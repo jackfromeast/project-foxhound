@@ -103,6 +103,15 @@ class RegExpStatics {
     TraceEdge(trc, &pendingInput, "res->pendingInput");
   }
 
+  // Foxhound: the pairs of the last match, or null when it was one in another
+  // text, or when only a new run would tell them.
+  const MatchPairs* pairsOfLastMatch(const JSString* input) const {
+    return !pendingLazyEvaluation && !isInvalidated() && !matches.empty() &&
+                   matchesInput == input
+               ? &matches
+               : nullptr;
+  }
+
   size_t sizeOfIncludingThis(mozilla::MallocSizeOf mallocSizeOf) const {
     return mallocSizeOf(this) + matches.sizeOfExcludingThis(mallocSizeOf);
   }

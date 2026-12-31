@@ -386,6 +386,12 @@ function RegExpReplaceSlowPath(
       break;
     }
 
+    // Foxhound: the function may use its texts for something else than its result.
+    // Before the next run, which forgets where they stood.
+    if (functionalReplace) {
+      AddTaintOperationToElements(result, null, rx);
+    }
+
     // Step 12.c.i.
     DefineDataProperty(results, nResults++, result);
 
@@ -415,10 +421,6 @@ function RegExpReplaceSlowPath(
   // Step 15.
   for (var i = 0; i < nResults; i++) {
     result = results[i];
-    // Foxhound: the function may use its texts for something else than its result.
-    if (functionalReplace) {
-      AddTaintOperationToElements(result, null, rx);
-    }
 
     // Steps 15.a-b.
     var nCaptures = std_Math_max(ToLength(result.length) - 1, 0);

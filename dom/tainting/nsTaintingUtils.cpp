@@ -9,6 +9,8 @@
 
 #include "nsTaintingUtils.h"
 
+#include "TaintUTF8.h"
+
 #include <algorithm>
 #include <cstring>
 #include <iterator>
@@ -511,10 +513,22 @@ TaintLocation GetTaintLocation() {
   return JS_GetTaintLocation(nsContentUtils::GetCurrentJSContext());
 }
 
+// How long a text is for the page, which counts UTF-16 units.
+static uint32_t LengthInPage(const nsACString& str) {
+  return TaintUTF16Length(std::string_view(str.BeginReading(), str.Length()));
+}
+
+static uint32_t LengthInPage(const nsAString& str) { return str.Length(); }
+
+static uint32_t LengthInPage(const mozilla::dom::DOMString& str) {
+  return str.Length();
+}
+
 static nsresult MarkTaintOperation(JSContext *cx, nsACString &str, const char* name)
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name);
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -529,6 +543,7 @@ static nsresult MarkTaintOperation(JSContext *cx, nsAString &str, const char* na
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name);
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -538,6 +553,7 @@ nsresult MarkTaintOperation(nsAString &str, const char* name, const nsINode* nod
 {
   if (str.isTainted()) {
     TaintOperation op = GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, node);
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -552,6 +568,7 @@ static nsresult MarkTaintOperation(JSContext *cx, nsAString &str, const char* na
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name, args);
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -566,6 +583,7 @@ static nsresult MarkTaintOperation(JSContext *cx, nsACString &str, const char* n
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name, args);
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -580,6 +598,7 @@ static nsresult MarkTaintOperation(JSContext *cx, nsCString &str, const char* na
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name, args);
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -597,6 +616,7 @@ nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString 
     if (CollectAttackerSourceMask(arg.Taint()) & kSecretAttackerSourceMask) {
       op.hideArguments();
     }
+    op.setLength(LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -642,18 +662,21 @@ void MoveTaintOperationHere(nsACString &str, std::initializer_list<const char*> 
 
 static nsresult MarkTaintSource(nsAString &str, TaintOperation operation) {
   operation.setSource();
+  operation.setLength(LengthInPage(str));
   str.Taint().overlay(0, str.Length(), operation);
   return NS_OK;
 }
 
 static nsresult MarkTaintSource(nsACString &str, TaintOperation operation) {
   operation.setSource();
+  operation.setLength(LengthInPage(str));
   str.Taint().overlay(0, str.Length(), operation);
   return NS_OK;
 }
 
 static nsresult MarkTaintSource(mozilla::dom::DOMString &str, TaintOperation operation) {
   operation.setSource();
+  operation.setLength(LengthInPage(str));
   str.Taint().overlay(0, str.Length(), operation);
   return NS_OK;
 }
@@ -768,9 +791,11 @@ static nsresult MarkTaintSourceAddress(nsTSubstring<CharT>& str, const char* nam
   if (originLength > 0 && isSourceActive(kOrigin)) {
     TaintOperation origin(kOrigin, operation.location());
     origin.setSource();
+    origin.setLength(LengthInPage(str));
     str.Taint().overlay(0, originLength, origin);
   }
   operation.setSource();
+  operation.setLength(LengthInPage(str));
   str.Taint().overlay(originLength, str.Length(), operation);
   return NS_OK;
 }

@@ -1009,6 +1009,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
   // Foxhound: propagate taint.
   if (op) {
     str->setTaint(cx, taint);
+    op->setLength(str->length());
     str->taint().extend(std::move(*op));
   }
 
@@ -1050,6 +1051,7 @@ inline bool JSONFullParseHandler<CharT>::setStringValue(
 
   // Foxhound: Add taint operation.
   if (op) {
+    op->setLength(str->length());
     str->taint().extend(std::move(*op));
   }
 

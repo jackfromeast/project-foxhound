@@ -162,6 +162,9 @@ struct InputRecord {
   // GC.
   const StringTaint* taint = nullptr;
   const StringTaint* otherTaint = nullptr;
+  // How long the texts with these taints are.
+  uint32_t textLength = 0;
+  uint32_t otherTextLength = 0;
   // Of a property whose value has no taint: the number of the step of the text
   // or the message that its object came out of, or 0.
   uint32_t lastStep = 0;

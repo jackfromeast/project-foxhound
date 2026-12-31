@@ -727,9 +727,9 @@ TEST(StringTaint, OverlayMarksTheFlowOfAnotherText)
     taint.extend(Source("element.attribute"));
     std::string marks;
     for (const TaintNode& node : taint.begin()->flow()) {
-      marks += node.endsOther() ? "(" : "";
+      marks += std::string(node.endsOthers(), '(');
       marks += node.operation().name();
-      marks += node.beginsOther() ? ")" : "";
+      marks += std::string(node.beginsOthers(), ')');
       marks += " ";
     }
     return marks;
@@ -746,7 +746,7 @@ TEST(StringTaint, OverlayMarksTheFlowOfAnotherText)
   // A step on the text itself is none.
   SafeStringTaint sent(0, 4, Source("location.hash"));
   sent.overlay(0, 4, Source("MessageEvent"));
-  EXPECT_FALSE(sent.begin()->flow().head()->endsOther());
+  EXPECT_EQ(0u, sent.begin()->flow().head()->endsOthers());
 }
 
 // Code that reads an attribute, changes it and writes it again makes a flow that is
@@ -754,9 +754,15 @@ TEST(StringTaint, OverlayMarksTheFlowOfAnotherText)
 // marks or none.
 TEST(StringTaint, ACutLeavesTheFlowOfAnotherTextWhole)
 {
-  TaintFlow lookup(Source("window.name"));
-  lookup.extend(TaintOperation("toLowerCase"));
-  lookup.extend(Source("document.getElementById"));
+  // The lookup of an element whose name came out of an element itself.
+  TaintFlow inner(Source("window.name"));
+  inner.extend(TaintOperation("toLowerCase"));
+  inner.extend(Source("document.getElementById"));
+  SafeStringTaint name(0, 4, Source("location.search"));
+  name.overlay(0, 4, inner);
+  name.extend(Source("element.attribute"));
+  TaintFlow lookup(name.begin()->flow());
+  lookup.extend(Source("document.querySelector"));
   const char* const changes[] = {"escape", "toUpperCase", "unescape",
                                  "toLowerCase", "normalize"};
   for (size_t kinds = 1; kinds <= std::size(changes); kinds++) {
@@ -772,10 +778,10 @@ TEST(StringTaint, ACutLeavesTheFlowOfAnotherTextWhole)
       size_t now = 0;
       for (const TaintNode& node : flow) {
         now++;
-        open += node.endsOther();
-        ASSERT_TRUE(!node.beginsOther() || open > 0)
+        open += node.endsOthers();
+        ASSERT_GE(open, node.beginsOthers())
             << "a begin without an end in round " << round;
-        open -= node.beginsOther();
+        open -= node.beginsOthers();
       }
       ASSERT_EQ(0u, open) << "an end without a begin in round " << round;
       EXPECT_STREQ("location.hash", flow.source().name());

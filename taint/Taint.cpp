@@ -94,6 +94,14 @@ TaintOperation::TaintOperation(const char* name) : name_(name) {}
 TaintOperation::TaintOperation(const char* name, TaintLocation location)
     : name_(name), location_(std::move(location)) {}
 
+TaintOperation TaintOperation::ofOneText(
+    std::initializer_list<std::u16string> arguments) const {
+  TaintOperation one(*this);
+  one.number_ = one.numberOfText_ = NumberOfStep();
+  one.arguments_.insert(one.arguments_.end(), arguments);
+  return one;
+}
+
 struct UnchangedText {
   std::string_view name;
   // How many of its first operands make it the same step as another one. A call
@@ -131,11 +139,15 @@ bool TaintOperation::movesText() const {
   return canComeBack() && kUnchangedTexts[kind_].moves;
 }
 
-bool TaintOperation::isAtSamePlaceAs(const TaintOperation& other) const {
+bool TaintOperation::isAtSameLocationAs(const TaintOperation& other) const {
   return location_.line() == other.location_.line() &&
-         location_.pos() == other.location_.pos() && name_ == other.name_ &&
+         location_.pos() == other.location_.pos() &&
          location_.scriptHash() == other.location_.scriptHash() &&
          location_.filename() == other.location_.filename();
+}
+
+bool TaintOperation::isAtSamePlaceAs(const TaintOperation& other) const {
+  return isAtSameLocationAs(other) && name_ == other.name_;
 }
 
 bool TaintOperation::isSameStepAs(const TaintOperation& other) const {
@@ -718,24 +730,73 @@ bool NewSources::hasToStay(TaintNode& node) {
   return !node.parent();
 }
 
+// The marks of the nodes of a flow, the newest first, when those that go are left
+// out. The newest step that stays of the flow of another text ends it then, and
+// the oldest one begins it. When none stays, neither mark does.
+static std::vector<uint8_t> MarksOfTheRest(const std::vector<TaintNode*>& nodes,
+                                           const std::vector<bool>& goes) {
+  constexpr size_t kNone = SIZE_MAX;
+  constexpr uint8_t kOfNoOther = TaintNode::kRepeats | TaintNode::kAfterGap;
+  struct Other {
+    size_t newest = kNone;
+    size_t oldest = kNone;
+  };
+  std::vector<uint8_t> marks(nodes.size());
+  std::vector<Other> open;
+  size_t last = kNone;
+  for (size_t i = 0; i < nodes.size(); i++) {
+    marks[i] |= nodes[i]->marks() & kOfNoOther;
+    open.resize(open.size() + nodes[i]->endsOthers());
+    if (!goes[i]) {
+      last = i;
+      for (Other& other : open) {
+        other.newest = std::min(other.newest, i);
+        other.oldest = i;
+      }
+    }
+    for (uint32_t begins = nodes[i]->beginsOthers(); begins > 0; begins--) {
+      // One that append() still puts on top has no end yet.
+      Other other{kNone, last};
+      if (!open.empty()) {
+        other = open.back();
+        open.pop_back();
+      }
+      if (other.newest != kNone) {
+        marks[other.newest] =
+            TaintNode::WithOther(marks[other.newest], TaintNode::kEndsOther);
+      }
+      if (other.oldest != kNone) {
+        marks[other.oldest] =
+            TaintNode::WithOther(marks[other.oldest], TaintNode::kBeginsOther);
+      }
+    }
+  }
+  return marks;
+}
+
 void TaintFlow::leaveOut(const std::vector<TaintNode*>& nodes,
                          const std::vector<bool>& goes) {
-  // All up to the first one that goes are shared with the flow as it was.
-  size_t i = nodes.size() - 1;
-  while (!goes[i - 1]) {
+  const std::vector<uint8_t> marks = MarksOfTheRest(nodes, goes);
+  // All up to the first one that goes or gets another mark are shared with the
+  // flow as it was.
+  size_t i = nodes.size();
+  while (i > 0 && !goes[i - 1] && marks[i - 1] == nodes[i - 1]->marks()) {
     i--;
   }
-  nodes[i]->addref();
-  TaintFlow flow(nodes[i]);
+  TaintFlow flow;
+  if (i < nodes.size()) {
+    nodes[i]->addref();
+    flow = TaintFlow(nodes[i]);
+  }
   uint8_t gap = 0;
   while (i-- > 0) {
     if (goes[i]) {
       gap = TaintNode::kAfterGap;
     } else if (nodes[i]->operation().isOfNames()) {
       // The names leave this step out, so the next one tells of the gap.
-      flow.addNode(nodes[i]->sharedOperation(), nodes[i]->marks());
+      flow.addNode(nodes[i]->sharedOperation(), marks[i]);
     } else {
-      flow.addNode(nodes[i]->sharedOperation(), nodes[i]->marks() | gap);
+      flow.addNode(nodes[i]->sharedOperation(), marks[i] | gap);
       gap = 0;
     }
   }
@@ -744,7 +805,8 @@ void TaintFlow::leaveOut(const std::vector<TaintNode*>& nodes,
 }
 
 const TaintFlow& SharedSteps::extend(const TaintFlow& flow,
-                                     const SharedTaintOperation& operation) {
+                                     const SharedTaintOperation& operation,
+                                     uint8_t marks) {
   TaintNode* head = flow.head();
   for (Step& step : known_) {
     TaintNode* before = step.before.head();
@@ -767,7 +829,8 @@ const TaintFlow& SharedSteps::extend(const TaintFlow& flow,
   step.before = flow;
   step.operation = operation;
   step.after = flow;
-  return step.after.extend(operation);
+  return marks != 0 ? step.after.addNode(operation, marks)
+                    : step.after.extend(operation);
 }
 
 TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, uint8_t marks,
@@ -780,9 +843,9 @@ TaintFlow& TaintFlow::addNode(SharedTaintOperation operation, uint8_t marks,
   return *this;
 }
 
-void TaintFlow::addStepOf(const TaintNode& node) {
-  if (node.marks()) {
-    addNode(node.sharedOperation(), node.marks());
+void TaintFlow::addStepOf(const TaintNode& node, uint8_t marks) {
+  if (marks != 0) {
+    addNode(node.sharedOperation(), marks);
   } else {
     extend(node.sharedOperation());
   }
@@ -835,12 +898,13 @@ TaintFlow TaintFlow::flowOfNames() const {
   node->parent()->addref();
   TaintFlow flow(node->parent());
   for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
-    flow.addStepOf(**it);
+    flow.addStepOf(**it, (*it)->marks());
   }
   return flow;
 }
 
-TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
+TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second,
+                            bool isOfOther) {
   TaintFlow outFlow(first);
 
   // A vector rather than a std::stack: the latter is deque backed and
@@ -850,7 +914,14 @@ TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
     nodes.push_back(node);
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
-    outFlow.addStepOf(**it);
+    uint8_t marks = (*it)->marks();
+    if (isOfOther && it == nodes.rbegin()) {
+      marks = TaintNode::WithOther(marks, TaintNode::kBeginsOther);
+    }
+    if (isOfOther && *it == nodes.front()) {
+      marks = TaintNode::WithOther(marks, TaintNode::kEndsOther);
+    }
+    outFlow.addStepOf(**it, marks);
   }
   return outFlow;
 }
@@ -1269,11 +1340,16 @@ StringTaint& StringTaint::extend(TaintOperation operation) {
 
 StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
                                   const TaintOperation& operation) {
-  return overlay(begin, end, TaintFlow(operation));
+  return overlay(begin, end, TaintFlow(operation), false);
 }
 
 StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
                                   const TaintFlow& flow) {
+  return overlay(begin, end, flow, true);
+}
+
+StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
+                                  const TaintFlow& flow, bool isOfOther) {
   MOZ_ASSERT(begin <= end);
   CHECK_RANGES(ranges_);
 
@@ -1302,6 +1378,8 @@ StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
   SharedSteps steps;
   TaintNode* added = flow.head();
   const bool isOneStep = !added->parent() && !added->repeats();
+  const uint8_t marks =
+      isOfOther ? TaintNode::kEndsOther | TaintNode::kBeginsOther : 0;
 
   auto current = this->begin();
   auto next = this->begin();
@@ -1330,8 +1408,9 @@ StringTaint& StringTaint::overlay(uint32_t begin, uint32_t end,
       if ((current->begin() < end) && (current->end() > begin)) {
         ranges->emplace_back(
             std::max(current->begin(), begin), std::min(current->end(), end),
-            isOneStep ? steps.extend(current->flow(), added->sharedOperation())
-                      : TaintFlow::append(current->flow(), flow));
+            isOneStep
+                ? steps.extend(current->flow(), added->sharedOperation(), marks)
+                : TaintFlow::append(current->flow(), flow, isOfOther));
       }
       // Non-overlap at the end of the range
       if (end < current->end()) {

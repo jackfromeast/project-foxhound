@@ -369,9 +369,11 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   }
   SetValue(record, haystack, excerpt);
   record.taint = &haystack->taint();
+  record.textLength = haystack->length();
   record.senders = SendersOf(haystack, haystackMask);
   if (record.otherSourceMask != 0u) {
     record.otherTaint = &needle->taint();
+    record.otherTextLength = needle->length();
     record.senders = mozilla::AddToHash(
         record.senders, SendersOf(needle, record.otherSourceMask));
   }
@@ -1015,6 +1017,7 @@ void js::RecordInputLookup(JSContext* cx, HandleObject table, HandleValue key,
   }
   SetValue(record, text, excerpt);
   record.taint = &text->taint();
+  record.textLength = text->length();
   record.senders = SendersOf(text, mask);
   record.table = &reader;
   record.site = site.filename ? &site : nullptr;

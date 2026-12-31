@@ -68,7 +68,7 @@ if (/^cdn-/.test(name)) {                   // record of the test 14
 }
 ```
 
-A larger number ran later, also in another thread when it was told of the first, as a worker by a message. The numbers have gaps. Both sides of a join of two texts with taint have the same one. The steps of one flow mostly rise from the source on, but not always: a text out of an element has the lookup that found the element behind its own steps, though that can have run before.
+A larger number ran later, also in another thread when it was told of the first, as a worker by a message. The numbers have gaps. Both sides of a join of two texts with taint have the same one, and each text that a `split` or a match gives has one of its own. The steps of one flow mostly rise from the source on, but not always: a text out of an element has the lookup that found the element behind its own steps, though that can have run before.
 
 Compiled code can move a read of the document, such as `innerHTML` or `getAttribute()`, in front of a comparison that stands before it, or take two such reads for one. What the page does with the text comes behind both all the same. All other steps keep their order while comparisons are recorded. Without that it also moves a join or a change of case out of a loop.
 

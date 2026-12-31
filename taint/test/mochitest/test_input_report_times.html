@@ -132,7 +132,9 @@
           if (text === "fxword") {}
           document.body.innerHTML = text;`, (state, [{str}]) => {
           const joins = str.taint.map(({flow}) => flow.find(({operation}) => operation === "concat")?.seq ?? 0);
-          is(findRecords(state, {kind: "compare", key: "fxword"})[0].of, Math.max(...joins), "it came out of the last join");
+          const {of} = findRecords(state, {kind: "compare", key: "fxword"})[0];
+          const [, {runs}] = state.events.flatMap(({steps = []}) => steps).find(([number]) => number === of);
+          is(runs[1], Math.max(...joins), "it came out of the last join");
         });
       });
 

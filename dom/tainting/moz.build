@@ -32,6 +32,7 @@ UNIFIED_SOURCES += [
     "StyleTaint.cpp",
     "TaintedBytes.cpp",
     "TaintReport.cpp",
+    "WayOfText.cpp",
 ]
 
 SOURCES += [

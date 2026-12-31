@@ -1440,6 +1440,7 @@ bool js::array_join(JSContext* cx, unsigned argc, Value* vp) {
           }
           TaintOperation op =
               TaintOperationFromContext(cx, "Array.join", sepstr);
+          op.setLength(text->length());
           text->taint().extend(std::move(op));
           args.rval().setString(text);
           return true;
@@ -1516,7 +1517,9 @@ bool js::array_join(JSContext* cx, unsigned argc, Value* vp) {
 
   if(str->isTainted()) {
     // Foxhound: add taint operation.
-    str->taint().extend(TaintOperationFromContext(cx, "Array.join", sepstr));
+    TaintOperation op = TaintOperationFromContext(cx, "Array.join", sepstr);
+    op.setLength(str->length());
+    str->taint().extend(std::move(op));
   }
 
   args.rval().setString(str);

@@ -162,14 +162,17 @@ struct InputRecord {
   // GC.
   const StringTaint* taint = nullptr;
   const StringTaint* otherTaint = nullptr;
+  // How long the texts with these taints are.
+  uint32_t textLength = 0;
+  uint32_t otherTextLength = 0;
   // Of a property whose value has no taint: the number of the step of the text
   // or the message that its object came out of, or 0.
   uint32_t lastStep = 0;
   // CollectSenders of the input, and of a needle that is an input too.
   uint32_t senders = 0;
-  // Of a property whose value has no taint: a flow with the message that its
-  // object came with, or null.
-  const TaintFlow* messageFlow = nullptr;
+  // Of a property whose value has no taint: a flow of the text or the message
+  // that its object came out of, or null.
+  const TaintFlow* objectFlow = nullptr;
   const char16_t* value = nullptr;
   size_t valueLength = 0;
   // Where |value| begins in its text.

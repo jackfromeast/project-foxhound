@@ -5184,7 +5184,9 @@ static void MarkTaintSourceIn(JSContext* cx, MutableHandleValue value,
       cx->recoverFromOutOfMemory();
       return;
     }
-    copy->taint().overlay(0, copy->length(), op);
+    TaintOperation ofText(op);
+    ofText.setLength(copy->length());
+    copy->taint().overlay(0, copy->length(), ofText);
     value.setString(copy);
     return;
   }

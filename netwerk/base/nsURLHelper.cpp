@@ -1287,7 +1287,7 @@ void URLParams::GetAll(const nsACString& aName, nsTArray<nsCString>& aRetval) {
   for (uint32_t i = 0, len = mParams.Length(); i < len; ++i) {
     if (mParams[i].mKey.Equals(aName)) {
       aRetval.AppendElement(mParams[i].mValue);
-      MarkTaintOperation(aRetval.LastElement(), "URLSearchParams.getAll", mParams[i].mKey);
+      MarkTaintOperation(aRetval.LastElement(), "URLSearchParams.getAll", aName);
     }
   }
 }

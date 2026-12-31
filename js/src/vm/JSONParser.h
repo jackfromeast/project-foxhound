@@ -234,6 +234,8 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
 
   ParseType parseType = ParseType::JSONParse;
 
+  // The attacker sources of the text, and for the marks of its objects a flow
+  // with one of them.
   uint32_t jsonAttackerMask = 0;
   TaintFlow jsonRepresentativeFlow;
   // Foxhound: what a text with a brace or a name of an input tells.
@@ -292,6 +294,10 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
   void operator=(const JSONFullParseHandlerAnyChar& other) = delete;
 
   JSContext* context() { return cx; }
+
+  void noteInputs(const StringTaint& taint);
+  // The step of a text at |path|.
+  TaintOperation stepOfPath(JSString* path);
 
   JS::Value numberValue() const {
     MOZ_ASSERT(v.isNumber());
@@ -655,11 +661,7 @@ class MOZ_STACK_CLASS JSONParser
              const StringTaint& taint, ParseType parseType)
       : Base(cx, data, taint) {
     this->handler.parseType = parseType;
-    if (InputObjectsEnabled() && parseType == ParseType::JSONParse) {
-      this->handler.jsonAttackerMask = CollectAttackerSourceMask(
-          taint, &this->handler.jsonRepresentativeFlow);
-      this->handler.marksObjects = this->handler.jsonAttackerMask != 0u;
-    }
+    this->handler.noteInputs(taint);
   }
 
   /* Allow move construction for use with Rooted. */
@@ -713,11 +715,7 @@ class MOZ_STACK_CLASS JSONReviveParser
   JSONReviveParser(JSContext* cx, mozilla::Range<const CharT> data,
                    const StringTaint& taint)
       : Base(cx, data, taint) {
-    if (InputObjectsEnabled()) {
-      this->handler.jsonAttackerMask = CollectAttackerSourceMask(
-          taint, &this->handler.jsonRepresentativeFlow);
-      this->handler.marksObjects = this->handler.jsonAttackerMask != 0u;
-    }
+    this->handler.noteInputs(taint);
   }
 
   /* Allow move construction for use with Rooted. */

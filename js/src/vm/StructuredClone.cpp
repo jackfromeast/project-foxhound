@@ -1639,7 +1639,8 @@ bool JSStructuredCloneWriter::writeTaintRecord(const StringTaint& taint,
         const bool tellsOfGap = flow.isBeforeGap && !isOfNames;
         if (!records.append(Record{
                 node, flow.newest,
-                uint8_t(node->marks() |
+                uint8_t((node->marks() &
+                         (TaintNode::kRepeats | TaintNode::kAfterGap)) |
                         (tellsOfGap ? TaintNode::kAfterGap : 0))})) {
           ReportOutOfMemory(context());
           return false;

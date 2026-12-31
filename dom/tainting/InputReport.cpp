@@ -13,6 +13,7 @@
 
 #include "Taint.h"
 #include "TaintReport.h"
+#include "WayOfText.h"
 #include "js/Array.h"
 #include "js/HeapAPI.h"
 #include "js/PropertyAndElement.h"
@@ -120,6 +121,14 @@ constexpr size_t kKnownStacks = 16;
 // two events.
 constexpr uint32_t kStacks = 16384;
 constexpr size_t kStackBytes = 4 * 1024 * 1024;
+// And so many steps of the texts that code tests.
+constexpr uint32_t kStepsOfTexts = 32768;
+constexpr uint32_t kStepsOfTextsPerSecond = 256;
+// A text can have thousands of flows. So many nodes of them are looked at for
+// each text, and behind them so many for a document.
+constexpr size_t kLooksOfText = 512;
+constexpr uint32_t kMoreLooks = 65536;
+constexpr uint32_t kMoreLooksPerSecond = 4096;
 // How many checks of a sender are looked at after each read of a source. A page
 // can read it once and hand it to several handlers.
 constexpr uint32_t kChecksPerSourceRead = 8;
@@ -199,6 +208,7 @@ struct Dropped {
   uint32_t mSenders = 0;
   uint32_t mStoredInputs = 0;
   uint32_t mCallers = 0;
+  uint32_t mSteps = 0;
   uint32_t mUndefinedLookups = 0;
   uint32_t mUndefinedNamesCap = 0;
   uint32_t mUndefinedPlacesCap = 0;
@@ -227,6 +237,7 @@ struct Dropped {
     mSenders += aOther.mSenders;
     mStoredInputs += aOther.mStoredInputs;
     mCallers += aOther.mCallers;
+    mSteps += aOther.mSteps;
     mUndefinedLookups += aOther.mUndefinedLookups;
     mUndefinedNamesCap += aOther.mUndefinedNamesCap;
     mUndefinedPlacesCap += aOther.mUndefinedPlacesCap;
@@ -362,6 +373,31 @@ struct OwnBudget {
   }
 };
 
+// How many more of something may be told. It is filled up with time, but only
+// once for each event, so that code that repeats itself asks no clock.
+class RoomInTime {
+ public:
+  explicit RoomInTime(uint32_t aMost) : mLeft(aMost) {}
+
+  // |aSeconds| is the time of the document when its event began.
+  bool Take(uint32_t aSeconds, uint32_t aMost, uint32_t aPerSecond) {
+    if (aSeconds != mSeconds) {
+      const uint64_t more = uint64_t(aSeconds - mSeconds) * aPerSecond;
+      mLeft = uint32_t(std::min<uint64_t>(aMost, mLeft + more));
+      mSeconds = aSeconds;
+    }
+    if (mLeft == 0) {
+      return false;
+    }
+    mLeft--;
+    return true;
+  }
+
+ private:
+  uint32_t mLeft;
+  uint32_t mSeconds = 0;
+};
+
 // Where the page read the origin that a record compares or looks up, or null.
 const TaintLocation* OriginSiteOf(const InputRead& aRead) {
   const JS::InputRecord* record =
@@ -389,10 +425,68 @@ struct CallersOfRead {
   bool operator==(const CallersOfRead&) const = default;
 };
 
-// The stacks and the places in them that a document told, each once and by a
-// number. The numbers are those of the clock of the process, so that a window
-// can tell those of its workers as they are.
-class ToldStacks {
+// Where a text stood in the one that came out of a step, by the number of that
+// one.
+struct PlaceInText {
+  uint32_t mStep;
+  uint32_t mBegin;
+  uint32_t mEnd;
+};
+
+// The number of the step that made a text, or 0, and where it was cut out. When
+// the browser joined it without a step, also those of the other parts, with 0
+// for one whose steps nobody here knows.
+struct OriginOfText {
+  uint32_t mLastStep = 0;
+  Maybe<PlaceInText> mFrom;
+  CopyableTArray<uint32_t> mBeside;
+};
+
+// A step that made a text, as an event tells it.
+struct StepOfText {
+  nsCString mOperation;
+  // Names by which it read.
+  nsTArray<nsString> mArguments;
+  uint32_t mPlace = 0;
+  // The numbers of its oldest and its newest run when it stands for several.
+  uint32_t mFirstRun = 0;
+  uint32_t mLastRun = 0;
+  // The numbers of the steps before it, one for each input of the text.
+  nsTArray<uint32_t> mAfter;
+  // Whether steps between them are left out.
+  bool mIsAfterGap = false;
+  // Whether it stands for all further rounds of a loop too.
+  bool mRepeats = false;
+  // Of the text that it worked on.
+  Maybe<PlaceInText> mFrom;
+
+  size_t Bytes() const {
+    size_t bytes = sizeof(*this) + mAfter.Length() * sizeof(uint32_t);
+    for (const nsString& argument : mArguments) {
+      bytes += sizeof(argument) + 2 * argument.Length();
+    }
+    return bytes;
+  }
+};
+
+// The room of a document for new steps of texts.
+struct RoomOfSteps {
+  RoomInTime mSteps{kStepsOfTexts};
+  RoomInTime mMoreLooks{kMoreLooks};
+  // Of those that no event told yet.
+  size_t mBytes = 0;
+
+  bool Take(uint32_t aSeconds) {
+    return mBytes < kStackBytes &&
+           mSteps.Take(aSeconds, kStepsOfTexts, kStepsOfTextsPerSecond);
+  }
+};
+
+// What a document tells once and names by a number: the stacks of its records,
+// the steps of the texts that code tests, and the places in both. The numbers
+// are those of the clock of the process, so that a window can tell those of its
+// workers as they are.
+class ToldOnce {
  public:
   // The numbers of the places of a stack, the nearest first, and 0 behind the
   // last.
@@ -407,17 +501,27 @@ class ToldStacks {
   // What no event told yet.
   struct News {
     nsTArray<std::pair<uint32_t, Stack>> mStacks;
+    nsTArray<std::pair<uint32_t, StepOfText>> mSteps;
     nsTArray<std::pair<uint32_t, CodePlace>> mPlaces;
 
-    bool IsEmpty() const { return mStacks.IsEmpty() && mPlaces.IsEmpty(); }
+    bool IsEmpty() const {
+      return mStacks.IsEmpty() && mSteps.IsEmpty() && mPlaces.IsEmpty();
+    }
   };
 
   // The numbers of the callers of a read. New ones take room of |aBudget|.
   CallersOfRead Find(JSContext* aCx, const InputRead& aRead,
                      bool aWithOutermost, OwnBudget& aBudget);
-  News Take() { return std::exchange(mNews, News()); }
+  // Notes the steps that a text came out of, as far as no event told them.
+  // Returns false beside its origin when some had no room.
+  std::pair<OriginOfText, bool> AddSteps(const StringTaint& aTaint,
+                                         uint32_t aLength, uint32_t aSeconds,
+                                         RoomOfSteps& aSteps,
+                                         OwnBudget& aPlaces);
+  News Take();
   void Add(News&& aNews) {
     mNews.mStacks.AppendElements(std::move(aNews.mStacks));
+    mNews.mSteps.AppendElements(std::move(aNews.mSteps));
     mNews.mPlaces.AppendElements(std::move(aNews.mPlaces));
   }
 
@@ -439,6 +543,40 @@ class ToldStacks {
   uint32_t NumberOfFrame(const JS::InputReadCaller& aFrame, OwnBudget& aBudget);
   uint32_t NumberOfPlace(const TaintLocation& aLocation, OwnBudget& aBudget);
 
+  struct Room {
+    uint32_t mSeconds;
+    RoomOfSteps& mSteps;
+    OwnBudget& mPlaces;
+  };
+  // Each returns false when some had no room. |aNumbers| gets the number of
+  // each step.
+  bool AddWay(const WayOfText& aWay, nsTArray<uint32_t>& aNumbers, Room& aRoom);
+  // Tells a step, unless an event has told the same. All before it have their
+  // numbers.
+  bool AddStep(const WayOfText& aWay, uint32_t aIndex,
+               nsTArray<uint32_t>& aNumbers, Room& aRoom);
+  uint32_t NewNumberOf(const WayOfText::Step& aStep);
+
+  // The numbers of the steps, by a hash of the runs and of the steps before.
+  // One that another text shows with others before it has another number there,
+  // so that each text has a way of its own.
+  nsTHashMap<uint64_t, uint32_t> mSteps;
+  // The runs that gave their number to a step. Those up to |mLastForgotten| may
+  // have done so too.
+  nsTHashSet<uint32_t> mRunsOfSteps;
+  uint32_t mLastForgotten = 0;
+  // The last texts, which mostly come again: a hash of the flows of all ranges,
+  // the number of the last step, that of the ranges, and its length.
+  struct KnownText {
+    HashNumber mFlows = 0;
+    uint32_t mLastStep = 0;
+    uint32_t mRanges = 0;
+    uint32_t mLength = 0;
+    bool operator==(const KnownText&) const = default;
+  };
+  static KnownText KnownTextOf(const StringTaint& aTaint, uint32_t aLength);
+  std::array<std::pair<KnownText, OriginOfText>, 8> mLastTexts = {};
+  size_t mNextText = 0;
   nsTHashMap<nsGenericHashKey<Site>, uint32_t> mSites;
   nsTHashMap<nsGenericHashKey<CodePlace>, uint32_t> mPlaces;
   nsTHashMap<nsGenericHashKey<Stack>, uint32_t> mStacks;
@@ -453,8 +591,8 @@ uint32_t NewNumber() {
 }
 
 // The number of a place, or 0 when it is new and there is no room.
-uint32_t ToldStacks::NumberOfPlace(const TaintLocation& aLocation,
-                                   OwnBudget& aBudget) {
+uint32_t ToldOnce::NumberOfPlace(const TaintLocation& aLocation,
+                                 OwnBudget& aBudget) {
   CodePlace place(aLocation);
   if (const Maybe<uint32_t> known = mPlaces.MaybeGet(place)) {
     return *known;
@@ -469,8 +607,155 @@ uint32_t ToldStacks::NumberOfPlace(const TaintLocation& aLocation,
   return number;
 }
 
-uint32_t ToldStacks::NumberOfFrame(const JS::InputReadCaller& aFrame,
-                                   OwnBudget& aBudget) {
+ToldOnce::News ToldOnce::Take() {
+  // Each read and each cut has a number of its own, so a page that goes on has
+  // ever more of them. A step that is told a second time does no harm.
+  if (mSteps.Count() > kStepsOfTexts) {
+    mSteps.Clear();
+    mRunsOfSteps.Clear();
+    mLastForgotten = NewNumber();
+    mLastTexts = {};
+  }
+  return std::exchange(mNews, News());
+}
+
+// By the numbers of the steps.
+Maybe<PlaceInText> InNumbers(const Maybe<WayOfText::Place>& aPlace,
+                             const nsTArray<uint32_t>& aNumbers) {
+  return aPlace.map([&](const WayOfText::Place& aFrom) {
+    return PlaceInText{aNumbers[aFrom.mStep], aFrom.mBegin, aFrom.mEnd};
+  });
+}
+
+// That of its run, if it has only one and no other step has the number.
+uint32_t ToldOnce::NewNumberOf(const WayOfText::Step& aStep) {
+  const uint32_t run = aStep.LastRun();
+  return !aStep.HasSeveralRuns() && run > mLastForgotten &&
+                 mRunsOfSteps.EnsureInserted(run)
+             ? run
+             : NewNumber();
+}
+
+bool ToldOnce::AddWay(const WayOfText& aWay, nsTArray<uint32_t>& aNumbers,
+                      Room& aRoom) {
+  // The steps before one mostly stand behind it, so there is little to put off.
+  AutoTArray<uint32_t, 16> ahead;
+  for (uint32_t i = aNumbers.Length(); i-- > 0;) {
+    ahead.AppendElement(i);
+    while (!ahead.IsEmpty()) {
+      const uint32_t index = ahead.LastElement();
+      const nsTArray<uint32_t>& after = aWay.Steps()[index].After();
+      const auto missing = std::find_if(
+          after.begin(), after.end(),
+          [&](uint32_t aBefore) { return aNumbers[aBefore] == 0; });
+      if (missing != after.end()) {
+        ahead.AppendElement(*missing);
+        continue;
+      }
+      if (aNumbers[index] == 0 && !AddStep(aWay, index, aNumbers, aRoom)) {
+        return false;
+      }
+      ahead.RemoveLastElement();
+    }
+  }
+  return true;
+}
+
+bool ToldOnce::AddStep(const WayOfText& aWay, uint32_t aIndex,
+                       nsTArray<uint32_t>& aNumbers, Room& aRoom) {
+  const WayOfText::Step& told = aWay.Steps()[aIndex];
+  StepOfText step;
+  uint64_t hash = told.HashOfRuns() + told.IsAfterGap() + 2 * told.Repeats();
+  for (const uint32_t before : told.After()) {
+    step.mAfter.AppendElement(aNumbers[before]);
+    hash = MixBits(hash) + aNumbers[before];
+  }
+  if (const Maybe<uint32_t> known = mSteps.MaybeGet(hash)) {
+    aNumbers[aIndex] = *known;
+    return true;
+  }
+  step.mPlace = aRoom.mSteps.Take(aRoom.mSeconds)
+                    ? NumberOfPlace(told.Operation().location(), aRoom.mPlaces)
+                    : 0;
+  const uint32_t number = step.mPlace != 0 ? NewNumberOf(told) : 0;
+  if (number == 0) {
+    return false;
+  }
+  step.mOperation = told.Operation().name();
+  step.mArguments = told.Names();
+  step.mIsAfterGap = told.IsAfterGap();
+  step.mRepeats = told.Repeats();
+  step.mFrom = InNumbers(aWay.FromOf(aIndex), aNumbers);
+  if (number != told.LastRun()) {
+    step.mFirstRun = told.FirstRun();
+    step.mLastRun = told.LastRun();
+  }
+  aRoom.mSteps.mBytes += step.Bytes();
+  aNumbers[aIndex] = number;
+  mSteps.InsertOrUpdate(hash, number);
+  mNews.mSteps.AppendElement(std::make_pair(number, std::move(step)));
+  return true;
+}
+
+ToldOnce::KnownText ToldOnce::KnownTextOf(const StringTaint& aTaint,
+                                          uint32_t aLength) {
+  KnownText text;
+  text.mLength = aLength;
+  text.mLastStep = aTaint.numberOfLastStep();
+  for (const TaintRange& range : aTaint) {
+    // A node that is gone can leave its address to another one, but not to one
+    // of the same step.
+    const TaintNode* head = range.flow().head();
+    text.mFlows = AddToHash(text.mFlows, head,
+                            head ? head->operation().number() : 0);
+    text.mRanges++;
+  }
+  return text;
+}
+
+std::pair<OriginOfText, bool> ToldOnce::AddSteps(const StringTaint& aTaint,
+                                                 uint32_t aLength,
+                                                 uint32_t aSeconds,
+                                                 RoomOfSteps& aSteps,
+                                                 OwnBudget& aPlaces) {
+  if (!aTaint.hasTaint()) {
+    return {OriginOfText(), true};
+  }
+  const KnownText text = KnownTextOf(aTaint, aLength);
+  for (const auto& [known, origin] : mLastTexts) {
+    if (known == text) {
+      return {origin, true};
+    }
+  }
+  const WayOfText way(aTaint, aLength, text.mLastStep, [&](size_t aLooked) {
+    return aLooked < kLooksOfText ||
+           aSteps.mMoreLooks.Take(aSeconds, kMoreLooks, kMoreLooksPerSecond);
+  });
+  AutoTArray<uint32_t, 16> numbers;
+  numbers.SetLength(way.Steps().Length());
+  std::fill(numbers.begin(), numbers.end(), 0);
+  Room room{aSeconds, aSteps, aPlaces};
+  const bool isWhole = AddWay(way, numbers, room);
+  // The first step is the last one of the text, unless that ran elsewhere.
+  OriginOfText origin{text.mLastStep};
+  if (text.mLastStep != 0 && !numbers.IsEmpty() && numbers[0] != 0) {
+    origin.mLastStep = numbers[0];
+    origin.mFrom = InNumbers(way.From(), numbers);
+    for (const uint32_t top : way.Tops()) {
+      if (top != 0) {
+        origin.mBeside.AppendElement(top == WayOfText::kNone ? 0
+                                                             : numbers[top]);
+      }
+    }
+  }
+  if (isWhole) {
+    mLastTexts[mNextText++ % mLastTexts.size()] = {text, origin};
+  }
+  return {origin, isWhole && way.IsWhole()};
+}
+
+uint32_t ToldOnce::NumberOfFrame(const JS::InputReadCaller& aFrame,
+                                 OwnBudget& aBudget) {
   const Site site{aFrame.site.sourceId, aFrame.site.sourceStart,
                   aFrame.site.pcOffset, aFrame.functionHash};
   // One of wasm has no source of its own.
@@ -488,8 +773,8 @@ uint32_t ToldStacks::NumberOfFrame(const JS::InputReadCaller& aFrame,
   return number;
 }
 
-CallersOfRead ToldStacks::Find(JSContext* aCx, const InputRead& aRead,
-                               bool aWithOutermost, OwnBudget& aBudget) {
+CallersOfRead ToldOnce::Find(JSContext* aCx, const InputRead& aRead,
+                             bool aWithOutermost, OwnBudget& aBudget) {
   Stack stack;
   size_t length = 0;
   bool hasRoom = true;
@@ -521,31 +806,6 @@ CallersOfRead ToldStacks::Find(JSContext* aCx, const InputRead& aRead,
   }
   return callers;
 }
-
-// How many more of something may be told. It is filled up with time, but only
-// once for each event, so that code that repeats itself asks no clock.
-class RoomInTime {
- public:
-  explicit RoomInTime(uint32_t aMost) : mLeft(aMost) {}
-
-  // |aSeconds| is the time of the document when its event began.
-  bool Take(uint32_t aSeconds, uint32_t aMost, uint32_t aPerSecond) {
-    if (aSeconds != mSeconds) {
-      const uint64_t more = uint64_t(aSeconds - mSeconds) * aPerSecond;
-      mLeft = uint32_t(std::min<uint64_t>(aMost, mLeft + more));
-      mSeconds = aSeconds;
-    }
-    if (mLeft == 0) {
-      return false;
-    }
-    mLeft--;
-    return true;
-  }
-
- private:
-  uint32_t mLeft;
-  uint32_t mSeconds = 0;
-};
 
 // The callers that are told of one name at one place.
 struct KnownCallers {
@@ -642,7 +902,8 @@ struct InputReportRecord {
   bool mHasExcerpt = false;
   nsString mExcerpt;
   uint32_t mExcerptBegin = 0;
-  uint32_t mLastStep = 0;
+  // As with |mMessageOrigins|, Bytes() leaves both of these out.
+  OriginOfText mTextOrigin;
   // Who sent the messages that the input came with. It never pushes a record
   // out, so Bytes() leaves it out.
   nsTArray<nsString> mMessageOrigins;
@@ -651,7 +912,7 @@ struct InputReportRecord {
   bool mHasOtherExcerpt = false;
   nsString mOtherExcerpt;
   uint32_t mOtherExcerptBegin = 0;
-  uint32_t mOtherLastStep = 0;
+  OriginOfText mOtherTextOrigin;
   CodePlace mSite;
   JS::InputReadTier mTier = JS::InputReadTier::Interpreter;
   // They never push a record out, so Bytes() leaves them out.
@@ -708,7 +969,8 @@ struct InputReportRecord {
   size_t Bytes() const {
     size_t bytes =
         sizeof(*this) - sizeof(mCallers) - sizeof(mNameLookup) -
-        sizeof(mMessageOrigins) + mSite.Bytes() +
+        sizeof(mMessageOrigins) - sizeof(mTextOrigin) -
+        sizeof(mOtherTextOrigin) + mSite.Bytes() +
         2 * (mKey.Length() + mExcerpt.Length() + mOrigin.Length() +
              mInputUrl.Length() + mWorkerUrl.Length() + mCanary.Length() +
              mError.Length() + mTable.Length() + mOtherExcerpt.Length() +
@@ -768,13 +1030,14 @@ struct ReadPlace {
   RoomInTime mTimes{kTimesAtOnce};
 
   // |aUnsent| is there for a value that came with a message.
-  Room& RoomFor(const Maybe<HashNumber>& aUnsent) {
-    const bool isKnown =
-        aUnsent &&
-        std::any_of(mValues.begin(), mValues.end(), [&](const Value& aValue) {
-          return aValue.mUnsent == *aUnsent;
-        });
-    return isKnown ? mRoomForSenders : mRoomForValues;
+  bool IsOfFurtherSender(const Maybe<HashNumber>& aUnsent) const {
+    return aUnsent && std::any_of(mValues.begin(), mValues.end(),
+                                  [&](const Value& aValue) {
+                                    return aValue.mUnsent == *aUnsent;
+                                  });
+  }
+  Room& RoomFor(bool aIsOfFurtherSender) {
+    return aIsOfFurtherSender ? mRoomForSenders : mRoomForValues;
   }
 };
 
@@ -859,13 +1122,19 @@ struct InputEntry {
 // Pairs of a record's sequence number and a number of reads.
 using ReadCounts = nsTArray<std::pair<double, uint32_t>>;
 
+// Of the text of a read, and of the one that it was compared with.
+struct OriginsOfRead {
+  OriginOfText mText;
+  OriginOfText mOther;
+};
+
 // A repeat of the record |mSeq|: when it was, the step that its value came out
 // of, which can be another text that is equal, or 0, and the number of its
 // callers, or 0.
 struct RepeatTime {
   double mSeq;
   double mWhen;
-  uint32_t mLastStep;
+  OriginOfText mOrigin;
   uint32_t mStack;
 };
 
@@ -885,7 +1154,7 @@ struct GrownCounts {
   ReadCounts mOtherPlaces;
   // By the first record of a name at a place, callers that no record tells.
   nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
-  ToldStacks::News mStacks;
+  ToldOnce::News mStacks;
 };
 
 class InputReportBuffer final {
@@ -933,7 +1202,7 @@ class InputReportBuffer final {
   void AddReflectionDrops(const ReflectionDrops& aDrops);
   void AddStoredInputDrops(uint32_t aValues);
   void AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
-                     ToldStacks::News&& aStacks, const nsAString& aWorkerUrl,
+                     ToldOnce::News&& aStacks, const nsAString& aWorkerUrl,
                      const Dropped& aDropped);
   void AddZoneDrops(uint32_t aMarks, uint32_t aFullNames);
   void NoteZoneMarkDrops(JS::Zone* aZone);
@@ -979,10 +1248,15 @@ class InputReportBuffer final {
                                           uint32_t aReads);
   void CountOtherValue(ReadPlace& aPlace, uint32_t aReads);
   void NoteGrown(ReadPlace& aPlace);
+  OriginsOfRead NoteSteps(const InputRead& aRead);
   Maybe<CallersOfRead> NoteTime(JSContext* aCx, const InputRead& aRead,
                                 const CallersOfRead* aCallers,
                                 ReadPlace& aPlace,
                                 const ReadPlace::Value& aValue);
+  bool TakeTime(ReadPlace& aPlace);
+  CallersOfRead AddTime(JSContext* aCx, const InputRead& aRead,
+                        const CallersOfRead* aCallers, const ReadPlace& aPlace,
+                        const ReadPlace::Value& aValue);
   void NoteCallers(JSContext* aCx, const InputRead& aRead,
                    const CallersOfRead* aCallers, ReadPlace& aPlace,
                    bool aOfNameLookup = false);
@@ -994,7 +1268,11 @@ class InputReportBuffer final {
       const InputReportRecord& aRecord);
   std::pair<OwnBudget*, uint32_t*> BudgetOfWorkerRecord(
       const InputReportRecord& aRecord);
-  OwnBudget* BudgetFor(const InputReportRecord& aRecord, bool aIsLaterValue,
+  OwnBudget& BudgetOfValue(bool aIsOfFurtherSender) {
+    return aIsOfFurtherSender ? mFurtherSenders : mLaterValues;
+  }
+  // |aLaterValue| is the budget of a value at a place that has one, or null.
+  OwnBudget* BudgetFor(const InputReportRecord& aRecord, OwnBudget* aLaterValue,
                        const Needle& aNeedle);
   GrownCounts TakeGrownCounts();
   void NoteFullPlace(const JS::InputRecord& aCompare,
@@ -1021,7 +1299,7 @@ class InputReportBuffer final {
   nsClassHashtable<nsCStringHashKey, ReadPlace> mPlaces;
   nsTArray<ReadPlace*> mGrownPlaces;
   nsTArray<std::pair<double, CallersOfRead>> mOtherCallers;
-  ToldStacks mStacks;
+  ToldOnce mStacks;
   // Repeats since the last event, and what is left of the room for them.
   nsTArray<RepeatTime> mTimes;
   RoomInTime mTimesLeft{kTimesOfDocument};
@@ -1070,11 +1348,14 @@ class InputReportBuffer final {
   nsTHashMap<nsUint64HashKey, uint32_t> mRepeatsPerObject;
   size_t mBytes = 0;
   OwnBudget mLaterValues;
+  // The same values from further senders.
+  OwnBudget mFurtherSenders;
   OwnBudget mLookups;
   OwnBudget mComparedInputs;
   // The needles of a place beyond those that one input can have.
   OwnBudget mFurtherNeedles;
   OwnBudget mCallerStacks{0, 0, kStacks, kStackBytes};
+  RoomOfSteps mStepsOfTexts;
   // The lookups of names that others can supply, by place and name. Each of the
   // three kinds has room of its own: those that only Object.prototype could
   // answer, those that an element could answer, and those with an answer.
@@ -1217,6 +1498,82 @@ bool DefineNumberOrNull(JSContext* aCx, JS::Handle<JSObject*> aArray,
   return JS_DefineElement(aCx, aArray, aIndex, value, JSPROP_ENUMERATE);
 }
 
+JSObject* PlaceInTextToJS(JSContext* aCx, const PlaceInText& aPlace) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  const bool isDone =
+      array &&
+      JS_DefineElement(aCx, array, 0, aPlace.mStep, JSPROP_ENUMERATE) &&
+      JS_DefineElement(aCx, array, 1, aPlace.mBegin, JSPROP_ENUMERATE) &&
+      JS_DefineElement(aCx, array, 2, aPlace.mEnd, JSPROP_ENUMERATE);
+  return isDone ? array.get() : nullptr;
+}
+
+bool DefineFrom(JSContext* aCx, JS::Handle<JSObject*> aObj, const char* aName,
+                const Maybe<PlaceInText>& aFrom) {
+  if (!aFrom) {
+    return true;
+  }
+  JS::Rooted<JSObject*> from(aCx, PlaceInTextToJS(aCx, *aFrom));
+  return from && JS_DefineProperty(aCx, aObj, aName, from, JSPROP_ENUMERATE);
+}
+
+JSObject* NumbersToJS(JSContext* aCx, const nsTArray<uint32_t>& aNumbers) {
+  JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
+  for (uint32_t i = 0; array && i < aNumbers.Length(); i++) {
+    if (!DefineNumberOrNull(aCx, array, i, aNumbers[i])) {
+      return nullptr;
+    }
+  }
+  return array;
+}
+
+// The names of the fields that tell the origin of a text.
+struct OriginFields {
+  const char* mOf;
+  const char* mFrom;
+  const char* mBeside;
+};
+
+bool DefineOrigin(JSContext* aCx, JS::Handle<JSObject*> aObj,
+                  const OriginFields& aFields, const OriginOfText& aOrigin) {
+  if ((aOrigin.mLastStep != 0 &&
+       !JS_DefineProperty(aCx, aObj, aFields.mOf, aOrigin.mLastStep,
+                          JSPROP_ENUMERATE)) ||
+      !DefineFrom(aCx, aObj, aFields.mFrom, aOrigin.mFrom)) {
+    return false;
+  }
+  if (aOrigin.mBeside.IsEmpty()) {
+    return true;
+  }
+  JS::Rooted<JSObject*> beside(aCx, NumbersToJS(aCx, aOrigin.mBeside));
+  return beside && JS_DefineProperty(aCx, aObj, aFields.mBeside, beside,
+                                     JSPROP_ENUMERATE);
+}
+
+// Behind the first four elements of a repeat, as far as it has them.
+bool DefineOriginInArray(JSContext* aCx, JS::Handle<JSObject*> aTime,
+                         const OriginOfText& aOrigin) {
+  JS::Rooted<JSObject*> from(aCx);
+  if (aOrigin.mFrom) {
+    from = PlaceInTextToJS(aCx, *aOrigin.mFrom);
+    if (!from) {
+      return false;
+    }
+  }
+  const bool isBeside = !aOrigin.mBeside.IsEmpty();
+  if ((from || isBeside) &&
+      !(from ? JS_DefineElement(aCx, aTime, 4, from, JSPROP_ENUMERATE)
+             : JS_DefineElement(aCx, aTime, 4, JS::NullHandleValue,
+                                JSPROP_ENUMERATE))) {
+    return false;
+  }
+  if (!isBeside) {
+    return true;
+  }
+  JS::Rooted<JSObject*> beside(aCx, NumbersToJS(aCx, aOrigin.mBeside));
+  return beside && JS_DefineElement(aCx, aTime, 5, beside, JSPROP_ENUMERATE);
+}
+
 bool DefineTimes(JSContext* aCx, JS::Handle<JSObject*> aObj,
                  const nsTArray<RepeatTime>& aTimes) {
   JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
@@ -1224,13 +1581,16 @@ bool DefineTimes(JSContext* aCx, JS::Handle<JSObject*> aObj,
     return false;
   }
   for (uint32_t i = 0; i < aTimes.Length(); i++) {
-    const auto& [seq, when, lastStep, stack] = aTimes[i];
+    const auto& [seq, when, origin, stack] = aTimes[i];
     JS::Rooted<JSObject*> time(aCx, JS::NewArrayObject(aCx, 0));
     if (!time || !JS_DefineElement(aCx, time, 0, seq, JSPROP_ENUMERATE) ||
         !JS_DefineElement(aCx, time, 1, when, JSPROP_ENUMERATE) ||
-        !DefineNumberOrNull(aCx, time, 2, lastStep) ||
+        !DefineNumberOrNull(aCx, time, 2, origin.mLastStep) ||
         !DefineNumberOrNull(aCx, time, 3, stack) ||
         !JS_DefineElement(aCx, array, i, time, JSPROP_ENUMERATE)) {
+      return false;
+    }
+    if (!DefineOriginInArray(aCx, time, origin)) {
       return false;
     }
   }
@@ -1251,7 +1611,7 @@ JSObject* PlaceToJS(JSContext* aCx, const CodePlace& aPlace) {
   return isDone ? place.get() : nullptr;
 }
 
-JSObject* StackToJS(JSContext* aCx, const ToldStacks::Stack& aStack) {
+JSObject* StackToJS(JSContext* aCx, const ToldOnce::Stack& aStack) {
   JS::Rooted<JSObject*> array(aCx, JS::NewArrayObject(aCx, 0));
   uint32_t length = 0;
   for (const uint32_t place : aStack.mPlaces) {
@@ -1263,6 +1623,38 @@ JSObject* StackToJS(JSContext* aCx, const ToldStacks::Stack& aStack) {
     }
   }
   return array;
+}
+
+bool DefineRuns(JSContext* aCx, JS::Handle<JSObject*> aObj,
+                const StepOfText& aStep) {
+  JS::Rooted<JSObject*> runs(aCx, JS::NewArrayObject(aCx, 0));
+  return runs &&
+         JS_DefineElement(aCx, runs, 0, aStep.mFirstRun, JSPROP_ENUMERATE) &&
+         JS_DefineElement(aCx, runs, 1, aStep.mLastRun, JSPROP_ENUMERATE) &&
+         JS_DefineProperty(aCx, aObj, "runs", runs, JSPROP_ENUMERATE);
+}
+
+JSObject* StepToJS(JSContext* aCx, const StepOfText& aStep) {
+  JS::Rooted<JSObject*> step(aCx, NewNullProtoObject(aCx));
+  JS::Rooted<JSObject*> after(aCx, JS::NewArrayObject(aCx, 0));
+  if (!step || !after ||
+      !DefineAscii(aCx, step, "operation", aStep.mOperation.get()) ||
+      !DefineStrings(aCx, step, "arguments", aStep.mArguments) ||
+      !JS_DefineProperty(aCx, step, "place", aStep.mPlace, JSPROP_ENUMERATE)) {
+    return nullptr;
+  }
+  for (uint32_t i = 0; i < aStep.mAfter.Length(); i++) {
+    if (!JS_DefineElement(aCx, after, i, aStep.mAfter[i], JSPROP_ENUMERATE)) {
+      return nullptr;
+    }
+  }
+  const bool isDone =
+      JS_DefineProperty(aCx, step, "after", after, JSPROP_ENUMERATE) &&
+      (!aStep.mIsAfterGap || DefineBool(aCx, step, "gap", true)) &&
+      (!aStep.mRepeats || DefineBool(aCx, step, "repeats", true)) &&
+      (aStep.mLastRun == 0 || DefineRuns(aCx, step, aStep)) &&
+      DefineFrom(aCx, step, "from", aStep.mFrom);
+  return isDone ? step.get() : nullptr;
 }
 
 // Defines a list of [number, what it stands for].
@@ -1500,12 +1892,9 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
   }
   if (!JS_DefineProperty(aCx, obj, "seq", double(aRecord.mSeq),
                          JSPROP_ENUMERATE) ||
-      (aRecord.mLastStep != 0 &&
-       !JS_DefineProperty(aCx, obj, "of", aRecord.mLastStep,
-                          JSPROP_ENUMERATE)) ||
-      (aRecord.mOtherLastStep != 0 &&
-       !JS_DefineProperty(aCx, obj, "other_of", aRecord.mOtherLastStep,
-                          JSPROP_ENUMERATE))) {
+      !DefineOrigin(aCx, obj, {"of", "from", "beside"}, aRecord.mTextOrigin) ||
+      !DefineOrigin(aCx, obj, {"other_of", "other_from", "other_beside"},
+                    aRecord.mOtherTextOrigin)) {
     return false;
   }
   aOut.set(obj);
@@ -1557,6 +1946,9 @@ bool DroppedToJS(JSContext* aCx, const Dropped& aDropped,
                           JSPROP_ENUMERATE)) ||
       (aDropped.mCallers != 0 &&
        !JS_DefineProperty(aCx, obj, "callers", aDropped.mCallers,
+                          JSPROP_ENUMERATE)) ||
+      (aDropped.mSteps != 0 &&
+       !JS_DefineProperty(aCx, obj, "steps", aDropped.mSteps,
                           JSPROP_ENUMERATE)) ||
       (aDropped.mUndefinedLookups != 0 &&
        !JS_DefineProperty(aCx, obj, "undefined_property_lookups",
@@ -1716,8 +2108,11 @@ nsTArray<nsString> MessageOriginsOf(const InputRead& aRead) {
   if (aRead.mSenders == 0) {
     return origins;
   }
-  if (aRead.mMessageFlow) {
-    AddMessageOrigin(*aRead.mMessageFlow, origins);
+  // An object that was sent on can have a flow of an earlier message.
+  const TaintNode* ofObject =
+      aRead.mObjectFlow ? aRead.mObjectFlow->head() : nullptr;
+  if (ofObject && ofObject->sender() == aRead.mSenders) {
+    AddMessageOrigin(*aRead.mObjectFlow, origins);
   }
   for (const StringTaint* taint : {aRead.mTaint, aRead.mOtherTaint}) {
     if (!taint) {
@@ -1940,10 +2335,14 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   // A later value is of a place that was admitted with its first. It needs room
   // there, unless it is the first of an input with this needle.
   const bool isLaterValue = known != nullptr;
-  OwnBudget* own = BudgetFor(record, isLaterValue, needle);
+  const bool isOfFurtherSender = known && known->IsOfFurtherSender(unsent);
+  OwnBudget* own = BudgetFor(
+      record, isLaterValue ? &BudgetOfValue(isOfFurtherSender) : nullptr,
+      needle);
   const bool isNewNeedle = isCompare && IsNewNeedle(needle);
-  if (known && (mBytes > kByteCap / 2 || !own->HasRoom() ||
-                (!isNewNeedle && !known->RoomFor(unsent).IsLeft()))) {
+  if (known &&
+      (mBytes > kByteCap / 2 || !own->HasRoom() ||
+       (!isNewNeedle && !known->RoomFor(isOfFurtherSender).IsLeft()))) {
     const InputEntry input = isCompare ? EntryOf(needle) : InputEntry();
     if (input && ComparePlace::IsShared(input.mIndex)) {
       LeaveOut(input);
@@ -1968,10 +2367,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
 
   // Before CopyTable(), which can collect the garbage that the taint is then.
-  record.mLastStep = LastStepOf(aRead);
-  if (aRead.mOtherTaint) {
-    record.mOtherLastStep = aRead.mOtherTaint->numberOfLastStep();
-  }
+  OriginsOfRead origins = NoteSteps(aRead);
+  record.mTextOrigin = std::move(origins.mText);
+  record.mOtherTextOrigin = std::move(origins.mOther);
   record.mMessageOrigins = MessageOriginsOf(aRead);
   if (aRead.mNames || aRead.mNamesUTF8) {
     record.mHasNames = true;
@@ -2095,7 +2493,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       place->mCallers->mTold.AppendElement(record.mCallers);
     }
   }
-  place->RoomFor(unsent).Take();
+  place->RoomFor(place->IsOfFurtherSender(unsent)).Take();
   place->mValues.AppendElement(ReadPlace::Value{value, double(record.mSeq), 1,
                                                 false, unsent.valueOr(value)});
   if (!own && !mDistinct.Contains(distinctKey)) {
@@ -2107,7 +2505,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
 
 // The budget of its own of a record that dedup did not fold, or null.
 OwnBudget* InputReportBuffer::BudgetFor(const InputReportRecord& aRecord,
-                                        bool aIsLaterValue,
+                                        OwnBudget* aLaterValue,
                                         const Needle& aNeedle) {
   if (aRecord.mKind == InputReportKind::Lookup) {
     return &mLookups;
@@ -2115,8 +2513,8 @@ OwnBudget* InputReportBuffer::BudgetFor(const InputReportRecord& aRecord,
   if (aRecord.IsOfTwoInputs()) {
     return &mComparedInputs;
   }
-  if (aIsLaterValue) {
-    return &mLaterValues;
+  if (aLaterValue) {
+    return aLaterValue;
   }
   const ComparePlace* place = mComparePlaces.Get(aNeedle.mSite);
   return place && place->mNeedles >= aNeedle.mCap ? &mFurtherNeedles : nullptr;
@@ -2347,23 +2745,63 @@ const ReadPlace::Value* InputReportBuffer::CountKnownValue(ReadPlace& aPlace,
   return nullptr;
 }
 
+// Notes how the texts of a record of the engine were made, and returns the
+// origins of both. A read of a source makes its text itself.
+OriginsOfRead InputReportBuffer::NoteSteps(const InputRead& aRead) {
+  OriginsOfRead origins;
+  origins.mText.mLastStep = LastStepOf(aRead);
+  const auto addSteps = [&](const StringTaint& aTaint, uint32_t aLength,
+                            OriginOfText& aOrigin) {
+    const auto [origin, isWhole] = mStacks.AddSteps(
+        aTaint, aLength, mSeconds, mStepsOfTexts, mCallerStacks);
+    if (!isWhole) {
+      Drop(mDropped.mSteps);
+    }
+    if (aOrigin.mLastStep == aTaint.numberOfLastStep()) {
+      aOrigin = origin;
+    }
+  };
+  if (aRead.mTaint) {
+    addSteps(*aRead.mTaint, aRead.mTextLength, origins.mText);
+  }
+  if (aRead.mOtherTaint) {
+    origins.mOther.mLastStep = aRead.mOtherTaint->numberOfLastStep();
+    addSteps(*aRead.mOtherTaint, aRead.mOtherTextLength, origins.mOther);
+  }
+  if (aRead.mObjectFlow && *aRead.mObjectFlow) {
+    addSteps(SafeStringTaint(*aRead.mObjectFlow, 1), 0, origins.mText);
+    // It is no text of its own.
+    origins.mText.mFrom = Nothing();
+  }
+  return origins;
+}
+
 // Notes when a value came again, if there is room. Returns the callers if it
 // looked for them.
 Maybe<CallersOfRead> InputReportBuffer::NoteTime(
     JSContext* aCx, const InputRead& aRead, const CallersOfRead* aCallers,
     ReadPlace& aPlace, const ReadPlace::Value& aValue) {
-  // A worker does not tell its repeats.
-  if (!aPlace.mTimes.Take(mSeconds, kTimesAtOnce, 1) || !NS_IsMainThread() ||
-      !mTimesLeft.Take(mSeconds, kTimesOfDocument, kTimesOfDocumentPerSecond)) {
-    return Nothing();
-  }
+  return TakeTime(aPlace) ? Some(AddTime(aCx, aRead, aCallers, aPlace, aValue))
+                          : Nothing();
+}
+
+// A worker does not tell its repeats.
+bool InputReportBuffer::TakeTime(ReadPlace& aPlace) {
+  return aPlace.mTimes.Take(mSeconds, kTimesAtOnce, 1) && NS_IsMainThread() &&
+         mTimesLeft.Take(mSeconds, kTimesOfDocument, kTimesOfDocumentPerSecond);
+}
+
+CallersOfRead InputReportBuffer::AddTime(JSContext* aCx, const InputRead& aRead,
+                                         const CallersOfRead* aCallers,
+                                         const ReadPlace& aPlace,
+                                         const ReadPlace::Value& aValue) {
   const double when = double(NextTaintNumber());
   const bool withOutermost = aPlace.mCallers && aPlace.mCallers->mWithOutermost;
   const CallersOfRead callers =
       aCallers ? *aCallers : FindCallers(aCx, aRead, withOutermost);
   mTimes.AppendElement(
-      RepeatTime{aValue.mSeq, when, LastStepOf(aRead), callers.mStack});
-  return Some(callers);
+      RepeatTime{aValue.mSeq, when, NoteSteps(aRead).mText, callers.mStack});
+  return callers;
 }
 
 // Counts reads of a value that gets no record at a known place.
@@ -2614,9 +3052,15 @@ bool InputReportBuffer::CountRecent(JSContext* aCx,
     return true;
   }
   // A new text that is compared can need a record without room (IsNewNeedle).
-  const OwnBudget& own = aRead.mLookup ? mLookups : mLaterValues;
-  if (aRead.mCompare || (mBytes <= kByteCap / 2 && own.HasRoom() &&
-                         reads->RoomFor(HashWithoutSenders(aRead)).IsLeft())) {
+  if (aRead.mCompare) {
+    return false;
+  }
+  const bool isOfFurtherSender =
+      reads->IsOfFurtherSender(HashWithoutSenders(aRead));
+  const OwnBudget& own =
+      aRead.mLookup ? mLookups : BudgetOfValue(isOfFurtherSender);
+  if (mBytes <= kByteCap / 2 && own.HasRoom() &&
+      reads->RoomFor(isOfFurtherSender).IsLeft()) {
     return false;
   }
   CountOtherValue(*reads, 1);
@@ -2664,12 +3108,15 @@ bool InputReportBuffer::CountRepeatedCheck(JSContext* aCx,
   }
   if (const ReadPlace::Value* told =
           CountKnownValue(*known.mReads, known.mValue, 1)) {
-    NoteTime(aCx, InputRead(), nullptr, *known.mReads, *told);
+    // Mostly there is no room, and then no read has to be made.
+    if (TakeTime(*known.mReads)) {
+      AddTime(aCx, InputRead(), nullptr, *known.mReads, *told);
+    }
     NoteListener(aCx, *known.mReads);
     return true;
   }
   if (mBytes <= kByteCap / 2 && mLaterValues.HasRoom() &&
-      known.mReads->RoomFor(Nothing()).IsLeft()) {
+      known.mReads->RoomFor(false).IsLeft()) {
     // It gets a record.
     return false;
   }
@@ -2768,11 +3215,12 @@ nsTArray<InputReportRecord> InputReportBuffer::TakePending() {
 
 void InputReportBuffer::ForgetPendingBytes() {
   for (OwnBudget* budget :
-       {&mLaterValues, &mLookups, &mComparedInputs, &mFurtherNeedles,
-        &mCallerStacks, &mUndefinedLookups, &mSuppliedLookups, &mClobbering,
-        &mNameLookupStacks}) {
+       {&mLaterValues, &mFurtherSenders, &mLookups, &mComparedInputs,
+        &mFurtherNeedles, &mCallerStacks, &mUndefinedLookups, &mSuppliedLookups,
+        &mClobbering, &mNameLookupStacks}) {
     budget->mBytes = 0;
   }
+  mStepsOfTexts.mBytes = 0;
 }
 
 // The budget of a record that a worker made, or null, and what counts those
@@ -2792,7 +3240,7 @@ std::pair<OwnBudget*, uint32_t*> InputReportBuffer::BudgetOfWorkerRecord(
 }
 
 void InputReportBuffer::AddFromWorker(nsTArray<InputReportRecord>&& aRecords,
-                                      ToldStacks::News&& aStacks,
+                                      ToldOnce::News&& aStacks,
                                       const nsAString& aWorkerUrl,
                                       const Dropped& aDropped) {
   // Records share one buffer of the URL, cut once.
@@ -3188,6 +3636,7 @@ void InputReportBuffer::Dispatch(nsGlobalWindowInner* aTarget,
          !DefineOtherCallers(cx, detail, aGrown)) ||
         !DefineNumbered(cx, detail, "stacks", aGrown.mStacks.mStacks,
                         StackToJS) ||
+        !DefineNumbered(cx, detail, "steps", aGrown.mStacks.mSteps, StepToJS) ||
         !DefineNumbered(cx, detail, "places", aGrown.mStacks.mPlaces,
                         PlaceToJS) ||
         !DroppedToJS(cx, mDropped, &dropped) ||
@@ -3821,9 +4270,11 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   read.mPresent = aRecord.present;
   read.mTaint = aRecord.taint;
   read.mOtherTaint = aRecord.otherTaint;
+  read.mTextLength = aRecord.textLength;
+  read.mOtherTextLength = aRecord.otherTextLength;
   read.mLastStep = aRecord.lastStep;
   read.mSenders = aRecord.senders;
-  read.mMessageFlow = aRecord.messageFlow;
+  read.mObjectFlow = aRecord.objectFlow;
   // The excerpt of a compare or lookup record is the input, found or not.
   if ((aRecord.present || isOfInput) &&
       (aRecord.taintSourceMask & kSecretAttackerSourceMask) == 0u) {

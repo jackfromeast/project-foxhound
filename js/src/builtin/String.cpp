@@ -629,7 +629,8 @@ static bool str_escape(JSContext* cx, unsigned argc, Value* vp) {
         return false;
       }
       // Foxhound: build the operation first, as it allocates.
-      TaintOperation op = TaintOperationFromContext(cx, "escape", str);
+      TaintOperation op =
+          TaintOperationOnText(cx, "escape", str, mozilla::Nothing());
       res->taint().extend(std::move(op));
       args.rval().setString(res);
       return true;
@@ -647,7 +648,8 @@ static bool str_escape(JSContext* cx, unsigned argc, Value* vp) {
 
   // Foxhound: set new taint
   if(newtaint.hasTaint()) {
-    newtaint.extend(TaintOperationFromContext(cx, "escape", str));
+    newtaint.extend(
+        TaintOperationOnText(cx, "escape", str, mozilla::Some(res->length())));
     res->setTaint(cx, newtaint);
   }
 
@@ -769,6 +771,12 @@ static bool Unescape(StringBuilder& sb,
 #undef ENSURE_BUILDING
 }
 
+// Foxhound: How long the text is that a method made in |sb|, or nothing when it
+// left that of the page as it was and used none.
+static mozilla::Maybe<size_t> LengthOfChanged(const StringBuilder& sb) {
+  return sb.empty() ? mozilla::Nothing() : mozilla::Some(sb.length());
+}
+
 // ES2018 draft rev f83aa38282c2a60c6916ebc410bfdf105a0f6a54
 // B.2.1.2 unescape ( string )
 static bool str_unescape(JSContext* cx, unsigned argc, Value* vp) {
@@ -805,7 +813,8 @@ static bool str_unescape(JSContext* cx, unsigned argc, Value* vp) {
 
   // Foxhound: add taint operation.
   if(newtaint.hasTaint()) {
-    newtaint.extend(TaintOperationFromContext(cx, "unescape", str));
+    newtaint.extend(
+        TaintOperationOnText(cx, "unescape", str, LengthOfChanged(sb)));
   }
 
   // Step 6.
@@ -1563,7 +1572,10 @@ static JSLinearString* ToLowerCase(JSContext* cx, JSLinearString* str) {
   Rooted<JSLinearString*> rootedStr(cx, str);
   Rooted<JSLinearString*> res(cx, ToLowerCaseInternal<CharT>(cx, str));
   if (res && rootedStr->isTainted()) {
-    if (res.get() == rootedStr.get()) {
+    mozilla::Maybe<size_t> length;
+    if (res.get() != rootedStr.get()) {
+      length.emplace(res->length());
+    } else {
       res = NewDependentString(cx, rootedStr, 0, rootedStr->length());
       if (!res) {
         return nullptr;
@@ -1578,7 +1590,7 @@ static JSLinearString* ToLowerCase(JSContext* cx, JSLinearString* str) {
             return c == unicode::LATIN_CAPITAL_LETTER_I_WITH_DOT_ABOVE ? 2 : 1;
           });
     }
-    taint.extend(TaintOperationFromContext(cx, "toLowerCase", rootedStr));
+    taint.extend(TaintOperationOnText(cx, "toLowerCase", rootedStr, length));
     res->setTaint(std::move(taint));
   }
   return res.get();
@@ -1774,7 +1786,8 @@ static JSLinearString* TransformCase(JSContext* cx, Handle<JSString*> string,
     if (!TaintOfConvertedText(cx, linear, result->length(), convert, &taint)) {
       return nullptr;
     }
-    taint.extend(TaintOperationFromContext(cx, opName, string));
+    taint.extend(TaintOperationOnText(cx, opName, string,
+                                      mozilla::Some(result->length())));
     result->setTaint(cx, taint);
   }
   return result;
@@ -1817,7 +1830,10 @@ static bool str_toLocaleLowerCase(JSContext* cx, unsigned argc, Value* vp) {
     // Foxhound: propagate taint and add operation
     MOZ_ASSERT(result.isString());
     if(str->isTainted()) {
-      result.toString()->setTaint(cx, str->taint().safeCopy().extend(TaintOperationFromContext(cx, "toLocaleLowerCase", str)));
+      result.toString()->setTaint(
+          cx, str->taint().safeCopy().extend(TaintOperationOnText(
+                  cx, "toLocaleLowerCase", str,
+                  mozilla::Some(result.toString()->length()))));
     }
 
     args.rval().set(result);
@@ -1988,8 +2004,10 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
   // Foxhound: rooted because the taint operation allocates, which can move str.
   Rooted<JSLinearString*> rootedStr(cx, str);
   SafeStringTaint taint(str->taint());
+  mozilla::Maybe<TaintOperation> op;
   if (taint.hasTaint()) {
-    taint.extend(TaintOperationFromContext(cx, "toUpperCase", rootedStr));
+    op.emplace(
+        TaintOperationOnText(cx, "toUpperCase", rootedStr, mozilla::Nothing()));
   }
 
   const size_t length = rootedStr->length();
@@ -2060,6 +2078,9 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
     // Foxhound: return the copy allocated above instead, as setting the taint
     // on the input would record the operation on it.
     if (i == length) {
+      if (op) {
+        taint.extend(std::move(*op));
+      }
       unchangedResult->setTaint(cx, std::move(taint));
       return unchangedResult.get();
     }
@@ -2127,6 +2148,8 @@ static JSLinearString* ToUpperCase(JSContext* cx, JSLinearString* str) {
                        : 1;
           });
     }
+    op->setLengths(length, resultLength);
+    taint.extend(std::move(*op));
     res->setTaint(cx, std::move(taint));
   }
 
@@ -2198,7 +2221,10 @@ static bool str_toLocaleUpperCase(JSContext* cx, unsigned argc, Value* vp) {
     // Foxhound: propagate taint and add operation
     MOZ_ASSERT(result.isString());
     if(str->isTainted()) {
-      result.toString()->setTaint(cx, str->taint().safeCopy().extend(TaintOperationFromContext(cx, "toLocaleUpperCase", str)));
+      result.toString()->setTaint(
+          cx, str->taint().safeCopy().extend(TaintOperationOnText(
+                  cx, "toLocaleUpperCase", str,
+                  mozilla::Some(result.toString()->length()))));
     }
 
     args.rval().set(result);
@@ -2437,7 +2463,8 @@ static bool str_normalize(JSContext* cx, unsigned argc, Value* vp) {
         return false;
       }
     }
-    taint.extend(TaintOperationFromContext(cx, "normalize", str));
+    taint.extend(TaintOperationOnText(cx, "normalize", str,
+                                      mozilla::Some(ret->length())));
     ret->setTaint(cx, taint);
   }
 
@@ -2532,7 +2559,10 @@ static bool str_toWellFormed(JSContext* cx, unsigned argc, Value* vp) {
   // stay as they are.
   SafeStringTaint taint(str->taint());
   if (taint.hasTaint()) {
-    taint.extend(TaintOperationFromContext(cx, "toWellFormed", str));
+    taint.extend(TaintOperationOnText(cx, "toWellFormed", str,
+                                      isWellFormedUpTo == len
+                                          ? mozilla::Nothing()
+                                          : mozilla::Some(size_t(len))));
   }
   if (isWellFormedUpTo == len) {
     if (taint.hasTaint()) {
@@ -2691,12 +2721,14 @@ static bool str_charAt(JSContext* cx, unsigned argc, Value* vp) {
 
   // Foxhound: avoid atoms here if the base string is tainted. TODO(samuel)
   if (str->isTainted() && index.isSome()) {
+    const uint32_t whole = str->length();
     str = NewDependentString(cx, str, index.value(), 1);
     if (!str) {
       return false;
     }
     TaintOperation op("charAt", TaintLocationFromContext(cx),
                       { taintarg(cx, index.value()) });
+    op.setCut(index.value(), index.value() + 1, whole);
     str->taint().extend(std::move(op));
     args.rval().setString(str);
   } else { // Foxhound: only use static string if not tainted
@@ -2819,6 +2851,7 @@ static bool str_at(JSContext* cx, unsigned argc, Value* vp) {
   // Foxhound: avoid atoms here if the base string is tainted, as str_charAt
   // does, otherwise the static string carries no taint.
   if (str->isTainted()) {
+    const uint32_t whole = str->length();
     str = NewDependentString(cx, str, index.value(), 1);
     if (!str) {
       return false;
@@ -2827,6 +2860,7 @@ static bool str_at(JSContext* cx, unsigned argc, Value* vp) {
     // str->taint()'s result.
     TaintOperation op("at", TaintLocationFromContext(cx),
                       { taintarg(cx, index.value()) });
+    op.setCut(index.value(), index.value() + 1, whole);
     str->taint().extend(std::move(op));
     args.rval().setString(str);
     return true;
@@ -3840,16 +3874,12 @@ static JSLinearString* TrimString(JSContext* cx, JSString* str, bool trimStart,
   // the acutal trimming of taint ranges has been done in
   // NewDependentString (StringType-inl.h, JSDependentString::init)
   if (result && result->isTainted()) {
-    AutoCheckCannotGC nogc;
-    if (trimStart && trimEnd) {
-      result->taint().extend(TaintOperationFromContext(cx, "trim"));
-    } else if (trimStart) {
-      result->taint().extend(TaintOperationFromContext(cx, "trimStart"));
-    } else if (trimEnd) {
-      result->taint().extend(TaintOperationFromContext(cx, "trimEnd"));
-    } else {
-      result->taint().extend(TaintOperationFromContext(cx, "trim"));
-    }
+    TaintOperation op =
+        TaintOperationFromContext(cx, trimStart == trimEnd ? "trim"
+                                      : trimStart          ? "trimStart"
+                                                           : "trimEnd");
+    op.setCut(begin, end, length);
+    result->taint().extend(std::move(op));
   }
 
   return result;
@@ -4711,6 +4741,16 @@ static ArrayObject* SingleElementStringArray(JSContext* cx,
   return array;
 }
 
+// Foxhound: a split is one call, and each of its pieces has a step that tells
+// where it stood. Not inlined, for the splits without taint.
+MOZ_NEVER_INLINE static void ExtendPiece(
+    JSString* piece, const TaintOperation& split, uint32_t begin,
+    uint32_t whole, std::initializer_list<std::u16string> arguments = {}) {
+  TaintOperation op = split.ofOneText(arguments);
+  op.setCut(begin, begin + piece->length(), whole);
+  piece->taint().extend(std::move(op));
+}
+
 // ES 2016 draft Mar 25, 2016 21.1.3.17 steps 4, 8, 12-18.
 static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
                                 uint32_t limit, Handle<JSLinearString*> sep) {
@@ -4746,9 +4786,13 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
   // Step 13.
   size_t index = 0;
-  // Foxhound: tainting count
-  size_t count = 0;
- 
+
+  mozilla::Maybe<TaintOperation> op;
+  if (str->isTainted()) {
+    op.emplace("split", TaintLocationFromContext(cx),
+               std::vector<std::u16string>{taintarg(cx, sep)});
+  }
+
   // Step 14.
   while (index != strLength) {
     // Step 14.a.
@@ -4797,9 +4841,8 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
     if(sub->isTainted()) {
       // Foxhound: extend taint flow
-      TaintOperation op("split", TaintLocationFromContext(cx),
-                        { taintarg(cx, sep), taintarg(cx, count++) });
-      sub->taint().extend(std::move(op));
+      ExtendPiece(sub, *op, lastEndIndex, strLength,
+                  {taintarg(cx, int32_t(substrings->length() - 1))});
     }
 
     // Step 14.c.ii.5.
@@ -4825,9 +4868,8 @@ static ArrayObject* SplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
   // Foxhound: extend taint flow
   if(sub->isTainted()) {
-    TaintOperation op("split", TaintLocationFromContext(cx),
-                      { taintarg(cx, sep), taintarg(cx, count++) });
-    sub->taint().extend(std::move(op));
+    ExtendPiece(sub, *op, lastEndIndex, strLength,
+                {taintarg(cx, int32_t(substrings->length() - 1))});
   }
 
   // Step 18.
@@ -4844,8 +4886,6 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
 
   js::StaticStrings& staticStrings = cx->staticStrings();
   uint32_t resultlen = (limit < strLength ? limit : strLength);
-  size_t count = 0;
-      
   MOZ_ASSERT(limit > 0 && resultlen > 0,
              "Neither limit nor strLength is zero, so resultlen is greater "
              "than zero.");
@@ -4861,6 +4901,11 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
   // Foxhound: an atom can hold no taint, so a tainted text gives strings of its
   // own.
   const bool tainted = str->isTainted();
+  mozilla::Maybe<TaintOperation> op;
+  if (tainted) {
+    op.emplace("split", TaintLocationFromContext(cx),
+               std::vector<std::u16string>{std::u16string()});
+  }
   for (size_t i = 0; i < resultlen; ++i) {
     JS::Rooted<JSString*> sub(
         cx, tainted ? NewDependentString(cx, str, i, 1)
@@ -4870,9 +4915,7 @@ static ArrayObject* CharSplitHelper(JSContext* cx, Handle<JSLinearString*> str,
     }
     // Foxhound: extend taint flow
     if(sub->isTainted()) {
-      TaintOperation op("split", TaintLocationFromContext(cx),
-                        { taintarg(cx, u""), taintarg(cx, count++) });
-      sub->taint().extend(std::move(op));
+      ExtendPiece(sub, *op, i, strLength, {taintarg(cx, int32_t(i))});
     }
 
     splits->initDenseElement(i, StringValue(sub));
@@ -4892,6 +4935,7 @@ MOZ_NEVER_INLINE static ArrayObject* SplitTaintedWithoutMatch(
   }
   TaintOperation op("split", TaintLocationFromContext(cx),
                     {std::u16string(1, patCh)});
+  op.setCut(0, str->length(), str->length());
   copy->taint().extend(std::move(op));
   return SingleElementStringArray(cx, copy);
 }
@@ -4958,7 +5002,7 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
     }
     // Foxhound: extend taint flow
     if(sub->isTainted()) {
-      sub->taint().extend(*op);
+      ExtendPiece(sub, *op, lastEndIndex, textLen);
     }
     splits->initDenseElement(splitsIndex++, StringValue(sub));
     lastEndIndex = index + 1;
@@ -4973,7 +5017,7 @@ static ArrayObject* SplitSingleCharHelper(JSContext* cx,
   }
   // Foxhound: extend taint flow
   if(sub->isTainted()) {
-    sub->taint().extend(*op);
+    ExtendPiece(sub, *op, lastEndIndex, textLen);
   }
 
   splits->initDenseElement(splitsIndex++, StringValue(sub));
@@ -5777,9 +5821,11 @@ static MOZ_ALWAYS_INLINE bool Encode(JSContext* cx, Handle<JSLinearString*> str,
   SafeStringTaint taint(sb.empty() ? str->taint() : sb.taint());
   if(taint.hasTaint()) {
     if (unescapedSet == js_isUriReservedPlusPound) {
-      taint.extend(TaintOperationFromContext(cx, "encodeURI", str));
+      taint.extend(
+          TaintOperationOnText(cx, "encodeURI", str, LengthOfChanged(sb)));
     } else {
-      taint.extend(TaintOperationFromContext(cx, "encodeURIComponent", str));
+      taint.extend(TaintOperationOnText(cx, "encodeURIComponent", str,
+                                        LengthOfChanged(sb)));
     }
   }
 
@@ -5948,7 +5994,7 @@ static bool Decode(JSContext* cx, Handle<JSLinearString*> str,
   // Foxhound: Add decode operation to output taint.
   SafeStringTaint taint(sb.empty() ? str->taint() : sb.taint());
   if(taint.hasTaint()) {
-    taint.extend(TaintOperationFromContext(cx, operation, str));
+    taint.extend(TaintOperationOnText(cx, operation, str, LengthOfChanged(sb)));
   }
 
   MOZ_ASSERT(res == Decode_Success);

@@ -717,6 +717,81 @@ TEST(TaintFlow, ExtendAndAppendBuildTheExpectedChain)
   EXPECT_STREQ("location.hash", joined.source().name());
 }
 
+// The flow of another text on top of one is marked at both ends, also when it has
+// a single step.
+TEST(StringTaint, OverlayMarksTheFlowOfAnotherText)
+{
+  const auto marksOf = [](const TaintFlow& other) {
+    SafeStringTaint taint(0, 4, Source("location.hash"));
+    taint.overlay(0, 4, other);
+    taint.extend(Source("element.attribute"));
+    std::string marks;
+    for (const TaintNode& node : taint.begin()->flow()) {
+      marks += std::string(node.endsOthers(), '(');
+      marks += node.operation().name();
+      marks += std::string(node.beginsOthers(), ')');
+      marks += " ";
+    }
+    return marks;
+  };
+  TaintFlow lookup(Source("window.name"));
+  EXPECT_EQ("element.attribute (window.name) location.hash ", marksOf(lookup));
+  lookup.extend(TaintOperation("slice"));
+  lookup.extend(Source("document.getElementById"));
+  EXPECT_EQ(
+      "element.attribute (document.getElementById slice window.name) "
+      "location.hash ",
+      marksOf(lookup));
+
+  // A step on the text itself is none.
+  SafeStringTaint sent(0, 4, Source("location.hash"));
+  sent.overlay(0, 4, Source("MessageEvent"));
+  EXPECT_EQ(0u, sent.begin()->flow().head()->endsOthers());
+}
+
+// Code that reads an attribute, changes it and writes it again makes a flow that is
+// cut, and any step of the lookup of the element can go then. What stays has both
+// marks or none.
+TEST(StringTaint, ACutLeavesTheFlowOfAnotherTextWhole)
+{
+  // The lookup of an element whose name came out of an element itself.
+  TaintFlow inner(Source("window.name"));
+  inner.extend(TaintOperation("toLowerCase"));
+  inner.extend(Source("document.getElementById"));
+  SafeStringTaint name(0, 4, Source("location.search"));
+  name.overlay(0, 4, inner);
+  name.extend(Source("element.attribute"));
+  TaintFlow lookup(name.begin()->flow());
+  lookup.extend(Source("document.querySelector"));
+  const char* const changes[] = {"escape", "toUpperCase", "unescape",
+                                 "toLowerCase", "normalize"};
+  for (size_t kinds = 1; kinds <= std::size(changes); kinds++) {
+    SafeStringTaint taint(0, 4, Source("location.hash"));
+    size_t cuts = 0;
+    size_t steps = 0;
+    for (size_t round = 0; round < 120; round++) {
+      taint.overlay(0, 4, lookup);
+      taint.extend(Source("element.attribute"));
+      taint.extend(TaintOperation(changes[round * 7 % kinds]));
+      const TaintFlow& flow = taint.begin()->flow();
+      size_t open = 0;
+      size_t now = 0;
+      for (const TaintNode& node : flow) {
+        now++;
+        open += node.endsOthers();
+        ASSERT_GE(open, node.beginsOthers())
+            << "a begin without an end in round " << round;
+        open -= node.beginsOthers();
+      }
+      ASSERT_EQ(0u, open) << "an end without a begin in round " << round;
+      EXPECT_STREQ("location.hash", flow.source().name());
+      cuts += now <= steps;
+      steps = now;
+    }
+    EXPECT_GT(cuts, 0u) << "nothing was cut";
+  }
+}
+
 TEST(TaintFlow, FreeingALongFlowDoesNotOverflowTheStack)
 {
   TaintFlow flow(Source("location.hash"));

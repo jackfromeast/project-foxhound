@@ -80,7 +80,15 @@ function FUNC_NAME(
       var matched = Substring(S, position, lastIndex - position);
       matchLength = matched.length;
       // Foxhound: the step that RegExpMatcher notes below.
-      matched = AddTaintOperation(matched, null, originalSource, matched, 0);
+      matched = AddTaintOperationOfPart(
+        matched,
+        null,
+        position,
+        lengthS,
+        originalSource,
+        matched,
+        0
+      );
 
       // Steps 15.g-l.
       replacement = ToString(

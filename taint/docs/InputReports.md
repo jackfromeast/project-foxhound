@@ -39,18 +39,19 @@ Records still pending when a document is hidden, as when its frame is removed, a
 | `throws` | the new records of kind `throw`, in `seq` order ([Errors](#errors)) |
 | `compared_inputs` | the new `compare` records of two inputs, in `seq` order ([Two inputs](#two-inputs)). Only in an event that has some |
 | `counts` | `[seq, n]` for records whose repeat count grew since the last event. A record counts the reads of its own value ([Values](#values)) |
-| `times` | `[seq, when, of, stack]` for repeats of a record, in their order: the number of the moment at which the same value came again, the step that it came out of then, which is another one when another input had an equal text, and who called the code then ([Callers](#callers)). `of` is null when no number of a step is known, and `stack` when there was no room for the callers. Not all repeats are told ([Values](#values)). Only in an event that has some |
+| `times` | `[seq, when, of, stack, from, beside]` for repeats of a record, in their order: the number of the moment at which the same value came again, the step that it came out of then, which is another one when another input had an equal text, who called the code then ([Callers](#callers)), where the text was cut out then ([Where a text stood](#where-a-text-stood)), and the last steps of its other parts ([How a text was made](#how-a-text-was-made)). The last two are only there when they are known, and `from` is null when only `beside` is. `of` is null when no number of a step is known, and `stack` when there was no room for the callers. Not all repeats are told ([Values](#values)). Only in an event that has some |
 | `other_values` | `[seq, n]` for places with reads of values that have no record, when `n` grew. `seq` is the first record of the place. A build without this list has one record for all values of a place |
 | `other_keys` | `[seq, n]` for places that compared an input with needles that have no record, when the number `n` of these comparisons grew. `seq` is the first record of the input at the place ([Comparisons](#comparisons)). Only in an event that has some |
 | `other_inputs` | `[seq, n]` for places that compared more inputs than they tell apart, when the number `n` of comparisons of the further inputs that have no record grew. `seq` is the first record of a further input, and `n` counts those that have its sources. Only in an event that has some |
 | `other_callers` | `[seq, stack]` for reads of a name, searches for one and checks of who sent a message that made no record and came from callers that no record tells. `seq` is the first record of the name at the place ([Callers](#callers)). Only in an event that has some |
 | `stacks` | `[stack, [place, …]]` for each new list of callers, the nearest first ([Callers](#callers)). Only in an event that has some |
-| `places` | `[place, {…}]` for each new place in these lists or of an `origin_site`, with the fields of a `site`. Only in an event that has some |
+| `steps` | `[of, {operation, arguments, place, after, runs, gap, repeats, from}]` for each new step of a text that code tested ([How a text was made](#how-a-text-was-made)). Only in an event that has some |
+| `places` | `[place, {…}]` for each new place in these lists, of a step or of an `origin_site`, with the fields of a `site`. Only in an event that has some |
 | `undefined_property_lookups` | the new records of names that nothing has, in `seq` order ([Names that others can supply](#names-that-others-can-supply)). Only in an event that has some |
 | `dom_clobbering_properties` | the new records of names that something has and an element or a frame could take or did take, in `seq` order. Only in an event that has some |
 | `other_names` | `[seq, n]` for places that computed more names than have a record, when the number `n` of the others grew. `seq` is the first record of the place. Only in an event that has some |
 | `other_places` | `[seq, n]` for names of a document or a form, and fields of a property descriptor, that were asked at more places than have a record, when the number `n` of the others grew. `seq` is the first record of the name. Only in an event that has some |
-| `dropped` | cumulative counts per reason, of which `object_names_cap`, `reflection_values`, `compared_inputs_budget`, `senders`, `stored_inputs`, `callers` and those of [names that others can supply](#names-that-others-can-supply) are only there when they are not 0: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `object_names_cap` (objects with more names of inputs than they can tell, see [Names of an object](#names-of-an-object)), `compare_site_cap`, `lookup_site_cap`, `lookup_budget`, `reflection_values` (values of an address that the answer was not searched for, see [Reflections](#reflections)), `compared_inputs_budget` (comparisons of [two inputs](#two-inputs) behind their budget), `senders` (senders of messages that were forgotten, see [Senders of messages](#senders-of-messages)), `stored_inputs` (values of `localStorage` whose inputs were forgotten for a limit when this document wrote one, see [Taint flows](./TaintFlow.md)), `callers` (names at a place with more different callers than are told, and lists of callers without room, see [Callers](#callers)), `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
+| `dropped` | cumulative counts per reason, of which `object_names_cap`, `reflection_values`, `compared_inputs_budget`, `senders`, `stored_inputs`, `callers`, `steps` and those of [names that others can supply](#names-that-others-can-supply) are only there when they are not 0: `excerpt`, `repeat`, `object_repeat`, `keyless_site`, `kind_budget`, `distinct_key`, `bytes`, `dedup_table`, `zone_mark_cap`, `object_names_cap` (objects with more names of inputs than they can tell, see [Names of an object](#names-of-an-object)), `compare_site_cap`, `lookup_site_cap`, `lookup_budget`, `reflection_values` (values of an address that the answer was not searched for, see [Reflections](#reflections)), `compared_inputs_budget` (comparisons of [two inputs](#two-inputs) behind their budget), `senders` (senders of messages that were forgotten, see [Senders of messages](#senders-of-messages)), `stored_inputs` (values of `localStorage` whose inputs were forgotten for a limit when this document wrote one, see [Taint flows](./TaintFlow.md)), `callers` (names at a place with more different callers than are told, and lists of callers without room, see [Callers](#callers)), `oom` (a record that could not be stored, or a batch whose event could not be built), `no_window` (records of a document that is gone when they are flushed) |
 | `doc` | a random id of the reading document, as a decimal string |
 | `frame_url` | the reading document's URL |
 | `page_url` | the top document's URL when its principal covers the reader's, else null |
@@ -344,6 +345,83 @@ A call that gets a text as an argument leaves a step too, but the text stays the
 
 All that a message brought has the step of the message: its texts, the fields of its objects, and the read of its `data`, also when that is an object or a number. The `origin` that code reads is a text of its own, with a step for each read.
 
+### How a text was made
+
+Pages cut a text, decode it or write it in small letters before they test it, and most of these texts never reach a sink that has their flow. So the events tell the steps of each text that a `compare`, a `lookup`, a `throw` or a `property` record is of, back to its sources:
+
+```js
+const host = new URL(params.get("next")).hostname;   // steps 11 to 13
+if (host.toLowerCase() === "good.test") {}           // step 14, record with of 14
+```
+```text
+steps: [[14, {operation: "toLowerCase", arguments: [], place: 20, after: [13]}],
+        [13, {operation: "URL", …, after: [12]}],
+        [12, {operation: "URLSearchParams.get", arguments: ["next"], …, after: [11]}],
+        [11, {operation: "location.search", …, after: []}]]
+```
+
+**An expression of the code is one step of a text, however often it ran.** So a text never has more steps than the code that made it:
+
+```js
+text.split("+").join(" ")                              // two: Array.join and split
+text.split("+").map(part => part.trim()).join("")      // three
+for (const sign of signs) text = text.replace(sign, "") // one
+```
+
+When the browser joined a text without a step, as `textContent` of two nodes, `of` names the last step of the newest part, and `beside` lists those of the others, with null for a part whose steps nobody here knows, as one that came with a message of a worker. The second one of two inputs has them in `other_beside`.
+
+Each text has steps of its own: when code calls `text.toLowerCase()` for one input and then for another one, a test of the first text leads to the first input alone.
+
+| Field | What it says |
+|---|---|
+| `operation` | that of the step in a flow ([TaintFlow.md](TaintFlow.md)) |
+| `place` | a number of `places` |
+| `after` | the numbers of the steps before, one for each input when a text came out of several. It says what the operation worked on, so a part of a text has all inputs of the whole one there, also those that the part has no character of. It never leads in a circle: when two inputs of a text came through the same expressions in another order, one of these steps leaves the other out and has a `gap` |
+| `runs` | `[first, last]`, the numbers of the oldest and the newest run, when the step stands for several, or when another step has the number of its only one. Its own number then only names it. Of the step that `of` names, the last run made the text, or a round of the same loop that the flow left out, so a flow of a sink that has a step with this number has the text in it. The number of a step without `runs` is that of its only run |
+| `arguments` | the names by which `URLSearchParams.get()`, `getAll()` and `JSON.parse` read, each once, the oldest read first, up to 32. A name that has the text of a cookie is left out, and so are all paths in a parsed text with one. All other steps have none, since their arguments can be the texts of other operands |
+| `from` | where the text stood that it worked on, when that is known ([Where a text stood](#where-a-text-stood)) |
+| `gap` | true when steps before it are left out, and not there otherwise |
+| `repeats` | true when it stands for all further rounds of a loop too ([TaintFlow.md](TaintFlow.md#what-a-flow-leaves-out)), and not there otherwise |
+
+A read of the page's own address is one step, though the origin in it has a source of its own (`location.origin`). A text of the origin alone has that one.
+
+What a text was split by, or what was replaced in it, is the `key` of the `compare` record of that call: it has the place of the step as its `site`, and the next lower number, as a record or as an entry in `times`. A step with `runs` has one for each run. An `indexOf` before a `slice` has such a record too, at its own place. An attribute of an element that code found by an input has the steps of the lookup in `after` beside its own.
+
+A step is told once for a document, like a stack, and as a whole. When two texts show it with different steps before it, as a join of two inputs of which code also tested a part, it has a number for each of them, so the way of each text is its own. After very many others a step can be told again. A source is a step too. Its `place` is that of the read, so a read that came again leads to the record of the first one.
+
+A step that has no number, as of a message between a page and its worker, is not told, nor what was before it, and the step behind it has a `gap`. A document has room for 32,768 steps and 256 more each second, with at most 4 MiB between two events. Of one text 512 nodes of its flows are looked at, those of the last change first, and of all texts of a document together 65,536 more and 4,096 for each second. A text has at most 512 steps. When it needs more of either, some of its steps can be missing. Then the step in front of them has a `gap`, and the text counts as `steps` in `dropped`.
+
+### Where a text stood
+
+`from` is `[number, start, end]`: the tested text stood from `start` to before `end` in the text that came out of the step `number`, of its last run, when only cuts and joins lie between. So one can say which parameter a page tested:
+
+```js
+// The address ends with ?a=1&tab=dark, and its read is step 11.
+const pair = location.search.slice(1).split("&")[1];
+const value = pair.split("=")[1];
+if (value === "light") {}                      // from: [11, 9, 13], and "tab=" stands before it
+if (decodeURIComponent(value) === "light") {}  // no from, but the step of the decoder has [11, 9, 13]
+```
+
+These steps lie between, in any order and number:
+
+| Step | `from` goes on |
+|---|---|
+| `slice`, `substring`, `substr`, `charAt`, `at`, `trim`, `trimStart`, `trimEnd`, a `split` by a text, `match` without the flag `g`, `matchAll`, `RegExp.prototype.exec`, and what the function of a `replace` or `replaceAll` gets of a RegExp | in the text that was cut |
+| `concat`, also by `+` and in a template | in the one of the two texts that has all of it |
+| `replace` and `replaceAll` with an equal text as their result, as when nothing was found, and `toLowerCase`, `toUpperCase`, `toWellFormed`, `RegExp.escape` and the global functions that encode and decode, as `decodeURIComponent` and `escape`, when they had nothing to change | in the same text |
+
+A record has it for its text, with `other_from` for the other one of two inputs. A step has it for the text that it worked on when it ran once and is one of those in the last row that changed something, `normalize`, or a method for a language as `toLocaleLowerCase`.
+
+It is not there when
+
+- nothing was cut, or the text has parts of both texts of a join, or an `Array.join` lies between, which gives `from` its number instead
+- a `split` by a RegExp, a `match` with the flag `g` or a RegExp whose `exec` is the page's own lies between, since their arrays do not say it
+- a flow left rounds of a loop out, or the step `number` is in such a round
+- the page took a part of a text in a way that leaves no step: a character by its index or by a loop over the text, `RegExp.$1`, a direct call of `Symbol.split`, or a part of a node. The lengths of the texts tell this. A step that does not say how long its text is, as one that the browser ran for the page can be, gives no place either.
+
+A text of one character without `from` can be a part of the text of its step.
+
 ### The sender of a value
 
 A `property`, `compare`, `lookup` or `throw` record whose input came with a message has `message_origins`, a list of the origins of those who sent it, as `MessageEvent` gives them, also `null` of a sandboxed frame. When a text was sent on, only who sent it to this page is told, but for a flow that was cut down to its sources since memory was short, which keeps the first one. A text out of several messages, and a comparison of two messages, tell up to four origins. The sender counts as a part of the value ([Values](#values)), so the same text of another sender has a record of its own, and all that `counts` and `times` tell of a record is of its senders. Data of a `WebSocket`, a `MessagePort` or a worker have no origin, and neither has a message while `tainting.source.MessageEvent` is off. A field without a text, as `{open: true}`, has the origin only when it has an `of`, and none when its sender only sent on an object that another message had brought.
@@ -352,7 +430,7 @@ A `property`, `compare`, `lookup` or `throw` record whose input came with a mess
 
 A read, a lookup, an enumeration, a comparison or an error at one place has a record for each different value: a second message, a new fragment or a changed storage item that the same code reads is a new record with an `excerpt` and a count of its own. Values are told apart by a hash of the whole text, so two records of a place can show the same excerpt. Of a text of more than 4096 characters the hash takes the first and the last 2048 and the length. Values that are no text are told apart by their type tag, and those of an enumeration by the names. The same data of a message from another `origin` is another value, also where code tests or reads a text or a field out of it, so what a second sender causes is told when a first one has sent the same a thousand times. (In one case of 255 two origins count as one there.) So is the same text from other sources in a comparison. A text that no record shows, that of a cookie in a `property`, `compare`, `lookup` or `throw` record, is not told apart.
 
-A place, which is one key read by one operation at one site, records up to five new values at once and gets room for one more each second. There is as much room again for the same value from further senders, so that these push nothing new out. A document records 4096 values beside the first one of each place, with at most 1 MiB between two events and none while its other records hold more than 2 MiB. They take nothing from the budgets below. Reads of the values left out count in `other_values`. In a comparison the first value of each input that the site tells apart has its record without this room.
+A place, which is one key read by one operation at one site, records up to five new values at once and gets room for one more each second. There is as much room again for the same value from further senders, of the place and of the document, so that these push nothing new out. A document records 4096 values beside the first one of each place, with at most 1 MiB between two events and none while its other records hold more than 2 MiB. They take nothing from the budgets below. Reads of the values left out count in `other_values`. In a comparison the first value of each input that the site tells apart has its record without this room.
 
 `counts` tells how often a value came, and `times` when. A place tells eight repeats of its values and gets room for one more each second, a document 8192 and 64 more each second. The time counts once for each event. Of a comparison of two inputs `times` tells the step of the first one, and not that of the other. So `times` tells the first rounds of a loop and not the later ones, and `counts` has all.
 

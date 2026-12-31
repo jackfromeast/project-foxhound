@@ -140,6 +140,7 @@ bool js::CreateRegExpMatchResult(JSContext* cx, HandleRegExpShared re,
 
   // Foxhound: the step of the method that the page called.
   const char* step = input->isTainted() ? StepOfRegExpMatch(cx) : nullptr;
+  mozilla::Maybe<TaintOperation> call;
 
   // Steps 28-29 and 33 a-d: Initialize the elements of the match result.
   // Store a Value for each match pair.
@@ -161,9 +162,14 @@ bool js::CreateRegExpMatchResult(JSContext* cx, HandleRegExpShared re,
       // Foxhound: taint propagated by NewDependentString, just need to add the
       // operation here. Build it first, it can GC and move str.
       if (step && str->taint().hasTaint()) {
-        TaintOperation op(step, TaintLocationFromContext(cx),
-                          {taintarg_jsstring_full(cx, srcStr),
-                           taintarg_jsstring(cx, str), taintarg(cx, i)});
+        if (call.isNothing()) {
+          call.emplace(
+              step, TaintLocationFromContext(cx),
+              std::vector<std::u16string>{taintarg_jsstring_full(cx, srcStr)});
+        }
+        TaintOperation op =
+            call->ofOneText({taintarg_jsstring(cx, str), taintarg(cx, i)});
+        op.setCut(pair.start, pair.limit, input->length());
         str->taint().extend(std::move(op));
       }
       arr->setDenseInitializedLength(i + 1);
@@ -1422,7 +1428,8 @@ static bool regexp_escape(JSContext* cx, unsigned argc, Value* vp) {
 
   // Return the input string if no escape sequences were added.
   Rooted<JSLinearString*> result(cx, string);
-  if (!sb.empty()) {
+  const bool isUnchanged = sb.empty();
+  if (!isUnchanged) {
     result = sb.finishString();
   } else if (string->isTainted()) {
     // Foxhound: a copy has the step, since the text is the page's own.
@@ -1436,7 +1443,9 @@ static bool regexp_escape(JSContext* cx, unsigned argc, Value* vp) {
         string->taint(), string->length(), [&](uint32_t place) {
           return LengthOfRegExpEscape(result, place);
         });
-    taint.extend(TaintOperationFromContext(cx, "RegExp.escape", string));
+    taint.extend(TaintOperationOnText(
+        cx, "RegExp.escape", string,
+        isUnchanged ? mozilla::Nothing() : mozilla::Some(result->length())));
     result->setTaint(cx, taint);
   }
 

@@ -16,12 +16,12 @@
 #define js_friend_TaintInputReport_h
 
 #include "mozilla/Attributes.h"
+#include "mozilla/FunctionRef.h"
 #include "mozilla/HashFunctions.h"
 #include "mozilla/Span.h"
 
 #include <stddef.h>
 #include <stdint.h>
-#include <vector>
 
 #include "jstypes.h"
 
@@ -72,7 +72,7 @@ struct InputReadSite {
 extern JS_PUBLIC_API bool GetInputReadSite(JSContext* cx, InputReadSite* site);
 
 // A hash of the innermost |frames| frames of page code, which costs a small
-// part of what GetInputReadCallers does. One that is known tells that the
+// part of what ForEachInputReadCaller does. One that is known tells that the
 // places are known too. A new one tells nothing, since a function that is
 // compiled anew gives new ones. As it is a hash, two stacks can share one.
 // |reader| gets the realm of the innermost of these frames, or null when there
@@ -80,14 +80,25 @@ extern JS_PUBLIC_API bool GetInputReadSite(JSContext* cx, InputReadSite* site);
 extern JS_PUBLIC_API uint32_t HashOfPageStack(JSContext* cx, size_t frames,
                                               JS::Realm** reader = nullptr);
 
-// Appends to |callers| the places of up to |max| frames below the frame of
-// GetInputReadSite, the nearest first. With |withOutermost| the last one is
-// that of the outermost frame, whatever stands between. Left out are
-// self-hosted frames, those of the debugger, and those whose principals the
-// reading frame does not subsume. Runs no code of the page.
-extern JS_PUBLIC_API void GetInputReadCallers(
+// A frame below the one that reads.
+struct InputReadCaller {
+  const InputReadSite& site;
+  // Of the name of its function, or 0 when it is none. Two functions of one
+  // site can have names of their own, as in {[name]() {}}, and a script can
+  // begin where its first function does.
+  uint32_t functionHash;
+  // Gives its place, which costs many times what the site does.
+  mozilla::FunctionRef<TaintLocation()> location;
+};
+
+// Calls |tell| for up to |max| frames below the frame of GetInputReadSite, the
+// nearest first. With |withOutermost| the last one is the outermost frame,
+// whatever stands between. Left out are self-hosted frames, those of the
+// debugger, and those whose principals the reading frame does not subsume. Runs
+// no code of the page, and |tell| may not run any either.
+extern JS_PUBLIC_API void ForEachInputReadCaller(
     JSContext* cx, size_t max, bool withOutermost,
-    std::vector<TaintLocation>* callers);
+    mozilla::FunctionRef<void(const InputReadCaller&)> tell);
 
 // Tells the texts that one place reads apart. Page code can read a long text
 // again for each of its characters, so of a text past the limit only the two

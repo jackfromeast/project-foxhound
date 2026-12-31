@@ -28,9 +28,9 @@
         await settle();
         let names = callers => callers.map(place => place.function).join();
         let [record] = findRecords(state, {source: "cookieStore", key: "fxname"});
-        is(names(record.callers), "first,window.fxDone</<", "the callers are those of the call");
+        is(names(callersOf(state, record.stack)), "first,window.fxDone</<", "the callers are those of the call");
         let others = state.events.flatMap(d => d.other_callers ?? []);
-        is(others.map(([seq, callers]) => `${seq === record.seq} ${names(callers)}`).join(),
+        is(others.map(([seq, stack]) => `${seq === record.seq} ${names(callersOf(state, stack))}`).join(),
            "true second,window.fxDone</<", "and of the second call at the place");
         closeInputFrame(state);
         await SpecialPowers.popPrefEnv();

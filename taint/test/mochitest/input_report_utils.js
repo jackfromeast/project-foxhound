@@ -79,6 +79,18 @@ async function untilRecords(state, filter, count = 1) {
   await settle(100);
 }
 
+// The places that called the code of a record, the nearest first. Events tell
+// each stack and each place once, by a number.
+function callersOf(state, stack) {
+  const stacks = new Map(state.events.flatMap(detail => detail.stacks ?? []));
+  return stacks.get(stack)?.map(place => placeOf(state, place));
+}
+
+function placeOf(state, number) {
+  return new Map(state.events.flatMap(detail => detail.places ?? []))
+      .get(number);
+}
+
 function setInputPrefs(extra = []) {
   return SpecialPowers.pushPrefEnv({
     set: [["tainting.input_report.enabled", true], ...extra],

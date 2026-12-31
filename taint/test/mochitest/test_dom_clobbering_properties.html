@@ -42,7 +42,7 @@
           ].join("; "), "each place is told once, and names that no element can take are not");
           let [record] = answered(state);
           is(record.kind, "dom_clobbering_property", "of this kind");
-          is(Object.keys(record).join(), "kind,operation,key,table,through,answered_by,site,tier,callers,seq", "with these fields");
+          is(Object.keys(record).join(), "kind,operation,key,table,through,answered_by,site,tier,stack,seq", "with these fields");
           is(record.site.function, "ask", "at its place");
           is(missed(state).length, 0, "nothing was undefined");
         });

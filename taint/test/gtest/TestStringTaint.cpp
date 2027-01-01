@@ -191,7 +191,7 @@ TEST(TaintFlow, ACutKeepsTheStepsOfNamesAndTellsOfTheGap)
 {
   const auto step = [](const char* name, uint32_t line, uint32_t round) {
     return TaintOperation(
-        name, TaintLocation(u"a.js", line, 1, line, 2, 1, TaintMd5(), u""),
+        name, TaintLocation(u"a.js", line, 1, line, 2, 1, 1, TaintMd5(), u""),
         {std::u16string(1, char16_t(u'a' + round))});
   };
   // More than the newest steps, which stay anyway. The first cut comes at another

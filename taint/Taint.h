@@ -85,7 +85,8 @@ class TaintLocation {
  public:
   TaintLocation(std::u16string filename, uint32_t line, uint32_t pos,
                 uint32_t next_line, uint32_t next_pos, uint32_t scriptStartLine,
-                TaintMd5 scriptHash, std::u16string function);
+                uint32_t scriptStartColumn, TaintMd5 scriptHash,
+                std::u16string function);
 
   TaintLocation();
 
@@ -102,6 +103,9 @@ class TaintLocation {
   uint32_t next_line() const { return next_line_; }
   uint32_t next_pos() const { return next_pos_; }
   uint32_t scriptStartLine() const { return scriptStartLine_; }
+  // Where the script begins in that line, as pos() counts, or 0 when nobody
+  // knows it. In a page a script stands behind its tag.
+  uint32_t scriptStartColumn() const { return scriptStartColumn_; }
   const TaintMd5& scriptHash() const { return scriptHash_; }
   const std::u16string& function() const { return function_; }
 
@@ -112,6 +116,7 @@ class TaintLocation {
   uint32_t next_line_;
   uint32_t next_pos_;
   uint32_t scriptStartLine_;
+  uint32_t scriptStartColumn_;
   TaintMd5 scriptHash_;
   std::u16string function_;
 };

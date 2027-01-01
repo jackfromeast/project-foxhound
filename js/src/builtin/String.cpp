@@ -230,6 +230,8 @@ static JSObject* StepsOfFlow(JSContext* cx, const TaintFlow& from) {
         !JS_DefineProperty(cx, location, "next_line", taint_node.operation().location().next_line(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
         !JS_DefineProperty(cx, location, "next_pos", taint_node.operation().location().next_pos(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
         !JS_DefineProperty(cx, location, "scriptline", taint_node.operation().location().scriptStartLine(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
+        (taint_node.operation().location().scriptStartColumn() > 1 &&
+         !JS_DefineProperty(cx, location, "scriptcolumn", taint_node.operation().location().scriptStartColumn(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT)) ||
         !JS_DefineProperty(cx, location, "scripthash", hash, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
       return nullptr;
 

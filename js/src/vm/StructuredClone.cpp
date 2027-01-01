@@ -1716,9 +1716,11 @@ bool JSStructuredCloneWriter::writeTaintNode(const TaintNode& node,
   uint64_t position = uint64_t(location.pos()) << 32 | location.line();
   uint64_t nextPosition =
       uint64_t(location.next_pos()) << 32 | location.next_line();
+  uint64_t scriptStart =
+      uint64_t(location.scriptStartColumn()) << 32 | location.scriptStartLine();
   return writeTaintString(location.filename()) &&
          writeTaintString(location.function()) && out.write(position) &&
-         out.write(nextPosition) && out.write(location.scriptStartLine()) &&
+         out.write(nextPosition) && out.write(scriptStart) &&
          out.writeBytes(location.scriptHash().data(),
                         location.scriptHash().size());
 }
@@ -3248,21 +3250,19 @@ bool JSStructuredCloneReader::readTaintNode(TaintFlow& flow) {
     arguments.push_back(std::move(argument));
   }
   std::u16string filename, function;
-  uint64_t position, nextPosition, scriptStartLine;
+  uint64_t position, nextPosition, scriptStart;
   TaintMd5 scriptHash;
   if (!readTaintString(filename) || !readTaintString(function) ||
       !in.read(&position) || !in.read(&nextPosition) ||
-      !in.read(&scriptStartLine) ||
+      !in.read(&scriptStart) ||
       !in.readBytes(scriptHash.data(), scriptHash.size())) {
     return false;
-  }
-  if (scriptStartLine > UINT32_MAX) {
-    return reportBadTaint();
   }
   TaintLocation location(
       std::move(filename), uint32_t(position), uint32_t(position >> 32),
       uint32_t(nextPosition), uint32_t(nextPosition >> 32),
-      uint32_t(scriptStartLine), scriptHash, std::move(function));
+      uint32_t(scriptStart), uint32_t(scriptStart >> 32), scriptHash,
+      std::move(function));
   TaintOperation operation(taintName.begin(), std::move(location),
                            std::move(arguments));
   // It ran before, maybe in another process or for another run of the browser.

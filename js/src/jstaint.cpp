@@ -292,6 +292,7 @@ struct ScriptPlace {
   uint32_t nextLine = 0;
   uint32_t nextPos = 0;
   uint32_t scriptStartLine = 0;
+  uint32_t scriptStartColumn = 0;
   TaintMd5 hash{};
   std::u16string wasmFunction;
 
@@ -299,6 +300,7 @@ struct ScriptPlace {
   ScriptPlace(JSContext* cx, JSScript* script, jsbytecode* pc) {
     if (js::ScriptSource* ss = script->scriptSource()) {
       scriptStartLine = ss->startLine();
+      scriptStartColumn = ss->startColumn().oneOriginValue();
       hash = ss->md5Checksum(cx);
     }
     JS::LimitedColumnNumberOneOrigin column;
@@ -325,7 +327,8 @@ struct ScriptPlace {
       }
     }
     return TaintLocation(utf8ToUtf16(filename), line, pos, nextLine, nextPos,
-                         scriptStartLine, hash, std::move(functionName));
+                         scriptStartLine, scriptStartColumn, hash,
+                         std::move(functionName));
   }
 };
 
@@ -696,6 +699,9 @@ void JS::PrintJsonTaint(JSContext* cx, JSString* str, HandleValue location,
       json.property("next_line", loc.next_line());
       json.property("next_pos", loc.next_pos());
       json.property("scriptline", loc.scriptStartLine());
+      if (loc.scriptStartColumn() > 1) {
+        json.property("scriptcolumn", loc.scriptStartColumn());
+      }
       json.property("scripthash",
                     JS::convertDigestToHexString(loc.scriptHash()).c_str());
       json.endObject();  // Location

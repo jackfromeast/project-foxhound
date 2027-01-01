@@ -324,6 +324,7 @@ struct CodePlace {
   uint32_t mLine = 0;
   uint32_t mPos = 0;
   uint32_t mScriptLine = 0;
+  uint32_t mScriptColumn = 0;
   nsString mFunction;
   nsCString mScriptHash;
 
@@ -333,6 +334,7 @@ struct CodePlace {
         mLine(aLocation.line()),
         mPos(aLocation.pos()),
         mScriptLine(aLocation.scriptStartLine()),
+        mScriptColumn(aLocation.scriptStartColumn()),
         mFunction(aLocation.function().data(), aLocation.function().size()) {
     CutTo(mFilename, kFilenameCut);
     CutTo(mFunction, kFunctionCut);
@@ -343,11 +345,13 @@ struct CodePlace {
   // same.
   HashNumber Hash() const {
     return HashGeneric(HashString(mFilename), mLine, mPos, mScriptLine,
-                       HashString(mFunction), HashString(mScriptHash));
+                       mScriptColumn, HashString(mFunction),
+                       HashString(mScriptHash));
   }
   bool operator==(const CodePlace& aOther) const {
     return mLine == aOther.mLine && mPos == aOther.mPos &&
            mScriptLine == aOther.mScriptLine &&
+           mScriptColumn == aOther.mScriptColumn &&
            mScriptHash == aOther.mScriptHash && mFunction == aOther.mFunction &&
            mFilename == aOther.mFilename;
   }
@@ -1607,7 +1611,10 @@ JSObject* PlaceToJS(JSContext* aCx, const CodePlace& aPlace) {
       DefineString(aCx, place, "scripthash",
                    NS_ConvertASCIItoUTF16(aPlace.mScriptHash)) &&
       JS_DefineProperty(aCx, place, "scriptline", aPlace.mScriptLine,
-                        JSPROP_ENUMERATE);
+                        JSPROP_ENUMERATE) &&
+      (aPlace.mScriptColumn <= 1 ||
+       JS_DefineProperty(aCx, place, "scriptcolumn", aPlace.mScriptColumn,
+                         JSPROP_ENUMERATE));
   return isDone ? place.get() : nullptr;
 }
 

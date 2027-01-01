@@ -382,6 +382,8 @@ function String_replaceAll(searchValue, replaceValue) {
 
   // Step 13.
   var result = "";
+  var parts = null;
+  var joins = 0;
 
   // Steps 10-11, 14.
   var position = 0;
@@ -427,6 +429,12 @@ function String_replaceAll(searchValue, replaceValue) {
     // Step 14.d.
     result += stringSlice + replacement;
 
+    // Foxhound: see AddPart.
+    if ((++joins & 31) === 0 && HasManyTaintRanges(result)) {
+      parts = AddPart(parts, result);
+      result = "";
+    }
+
     // Step 14.e.
     endOfLastMatch = position + searchLength;
 
@@ -438,6 +446,9 @@ function String_replaceAll(searchValue, replaceValue) {
   if (endOfLastMatch < string.length) {
     // Step 15.a.
     result += Substring(string, endOfLastMatch, string.length - endOfLastMatch);
+  }
+  if (parts !== null) {
+    result = JoinParts(parts, result);
   }
 
   // Step 16.

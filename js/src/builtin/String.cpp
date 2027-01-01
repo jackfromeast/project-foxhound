@@ -256,7 +256,7 @@ static JSObject* StepsOfFlow(JSContext* cx, const TaintFlow& from) {
     }
 
     RootedObject arguments(cx, NewDenseCopiedArray(cx, taint_arguments.length(), taint_arguments.begin()));
-    if (!JS_DefineProperty(cx, node, "arguments", arguments, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
+    if (!arguments || !JS_DefineProperty(cx, node, "arguments", arguments, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
       return nullptr;
 
     if (!cut_arguments.empty()) {

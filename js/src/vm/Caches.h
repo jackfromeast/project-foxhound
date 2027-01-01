@@ -12,6 +12,7 @@
 #include "mozilla/UniquePtr.h"
 
 #include <bit>
+#include <utility>
 
 #include "frontend/ScopeBindingCache.h"
 #include "gc/Tracer.h"
@@ -609,6 +610,30 @@ class TracingCaches {
 
 #endif /* MOZ_EXECUTION_TRACING */
 
+// Foxhound: Where a place of code stands in its source, and the next place behind
+// it. Each step of a flow and each record of an input tells both, and to find
+// them the engine walks through all notes of the script.
+struct SourcePlace {
+  JSScript* script = nullptr;
+  jsbytecode* pc = nullptr;
+  uint32_t line = 0;
+  uint32_t column = 0;
+  uint32_t nextLine = 0;
+  uint32_t nextColumn = 0;
+};
+
+class SourcePlaceCache
+    : public mozilla::MruCache<std::pair<JSScript*, jsbytecode*>, SourcePlace,
+                               SourcePlaceCache, 251> {
+ public:
+  static HashNumber Hash(const KeyType& key) {
+    return mozilla::HashGeneric(key.first, key.second);
+  }
+  static bool Match(const KeyType& key, const SourcePlace& place) {
+    return place.script == key.first && place.pc == key.second;
+  }
+};
+
 class RuntimeCaches {
  public:
   MegamorphicCache megamorphicCache;
@@ -617,6 +642,7 @@ class RuntimeCaches {
   EvalCache evalCache;
   StringToAtomCache stringToAtomCache;
   LastInputTables lastInputTables;
+  SourcePlaceCache sourcePlaceCache;
 
 #ifdef MOZ_EXECUTION_TRACING
   TracingCaches tracingCaches;
@@ -636,6 +662,7 @@ class RuntimeCaches {
     evalCache.clear();
     stringToAtomCache.purge();
     lastInputTables = LastInputTables();
+    sourcePlaceCache.Clear();
     megamorphicCache.bumpGeneration();
     if (megamorphicSetPropCache) {
       // MegamorphicSetPropCache can be null if we failed out of

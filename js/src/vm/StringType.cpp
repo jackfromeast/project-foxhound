@@ -1437,21 +1437,6 @@ JSString* js::ConcatStrings(
     return ConcatStringsQuiet<allowGC>(cx, left, right, heap);
   }
   if (IsJoinOfStringMethod(cx)) {
-    // Else each join of a long replace holds the one before it, and each of them
-    // has a list of all ranges so far. Not at each join, since the collector
-    // follows the new texts from each part that has left one behind.
-    constexpr ptrdiff_t kMaxRangesOfRope = 64;
-    constexpr uint32_t kMaxJoins = 32;
-    if (left->taint().end() - left->taint().begin() > kMaxRangesOfRope) {
-      uint32_t joins = 0;
-      for (JSString* str = left; str->isRope() && joins < kMaxJoins;
-           str = str->asRope().leftChild()) {
-        joins++;
-      }
-      if (joins == kMaxJoins && !EnsureLinear<allowGC>(cx, left)) {
-        return nullptr;
-      }
-    }
     return ConcatStringsQuiet<allowGC>(cx, left, right, heap);
   }
 

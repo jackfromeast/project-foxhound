@@ -414,6 +414,8 @@ function RegExpReplaceSlowPath(
 
   // Step 13.
   var accumulatedResult = "";
+  var parts = null;
+  var joins = 0;
 
   // Step 14.
   var nextSourcePosition = 0;
@@ -481,21 +483,28 @@ function RegExpReplaceSlowPath(
         Substring(S, nextSourcePosition, position - nextSourcePosition) +
         replacement;
 
+      // Foxhound: see AddPart.
+      if ((++joins & 31) === 0 && HasManyTaintRanges(accumulatedResult)) {
+        parts = AddPart(parts, accumulatedResult);
+        accumulatedResult = "";
+      }
+
       // Step 15.m.iii.
       nextSourcePosition = position + matchLength;
     }
   }
 
-  // Step 16.
-  if (nextSourcePosition >= lengthS) {
-    return accumulatedResult;
+  // Steps 16-17.
+  if (nextSourcePosition < lengthS) {
+    accumulatedResult += Substring(
+      S,
+      nextSourcePosition,
+      lengthS - nextSourcePosition
+    );
   }
-
-  // Step 17.
-  return (
-    accumulatedResult +
-    Substring(S, nextSourcePosition, lengthS - nextSourcePosition)
-  );
+  return parts === null
+    ? accumulatedResult
+    : JoinParts(parts, accumulatedResult);
 }
 
 // ES2023 draft rev 2c78e6f6b5bc6bfbf79dd8a12a9593e5b57afcd2
@@ -745,6 +754,8 @@ function RegExpGlobalReplaceOptSimple(rx, S, lengthS, replaceValue, flags) {
 
   // Step 13 (reordered).
   var accumulatedResult = "";
+  var parts = null;
+  var joins = 0;
 
   // Step 14 (reordered).
   var nextSourcePosition = 0;
@@ -766,6 +777,12 @@ function RegExpGlobalReplaceOptSimple(rx, S, lengthS, replaceValue, flags) {
       Substring(S, nextSourcePosition, position - nextSourcePosition) +
       replaceValue;
 
+    // Foxhound: see AddPart.
+    if ((++joins & 31) === 0 && HasManyTaintRanges(accumulatedResult)) {
+      parts = AddPart(parts, accumulatedResult);
+      accumulatedResult = "";
+    }
+
     // Step 15.m.iii.
     nextSourcePosition = lastIndex;
 
@@ -780,16 +797,17 @@ function RegExpGlobalReplaceOptSimple(rx, S, lengthS, replaceValue, flags) {
     }
   }
 
-  // Step 16.
-  if (nextSourcePosition >= lengthS) {
-    return accumulatedResult;
+  // Steps 16-17.
+  if (nextSourcePosition < lengthS) {
+    accumulatedResult += Substring(
+      S,
+      nextSourcePosition,
+      lengthS - nextSourcePosition
+    );
   }
-
-  // Step 17.
-  return (
-    accumulatedResult +
-    Substring(S, nextSourcePosition, lengthS - nextSourcePosition)
-  );
+  return parts === null
+    ? accumulatedResult
+    : JoinParts(parts, accumulatedResult);
 }
 
 // ES2023 draft rev 2c78e6f6b5bc6bfbf79dd8a12a9593e5b57afcd2

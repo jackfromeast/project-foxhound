@@ -2961,13 +2961,14 @@ unsigned js::PCToLineNumber(JSScript* script, jsbytecode* pc,
       script->notes(), script->notesEnd(), script->code(), pc, columnp);
 }
 
-
-unsigned js::PCToNextLineNumber(unsigned startLine,
-                            JS::LimitedColumnNumberOneOrigin startCol,
-                            SrcNote* notes, SrcNote* notesEnd, jsbytecode* code,
-                            jsbytecode* pc,
-                            JS::LimitedColumnNumberOneOrigin* columnp) {
-
+unsigned js::PCToNextLineNumber(JSScript* script, jsbytecode* pc,
+                                unsigned targetLine,
+                                JS::LimitedColumnNumberOneOrigin targetColumn,
+                                JS::LimitedColumnNumberOneOrigin* columnp) {
+  /* Cope with InterpreterFrame.pc value prior to entering Interpret. */
+  if (!pc) {
+    return 0;
+  }
 
   /*
    * We want to get the position of the next-highest source note
@@ -2975,9 +2976,6 @@ unsigned js::PCToNextLineNumber(unsigned startLine,
    * *lower* than the current pc
    */
 
-  // First get the position and line of the current pc
-  JS::LimitedColumnNumberOneOrigin targetColumn;
-  unsigned targetLine = PCToLineNumber(startLine, startCol, notes, notesEnd, code, pc, &targetColumn);
   // The column and line corresponding to the closest match so far
   JS::LimitedColumnNumberOneOrigin closestColumn = targetColumn;
   unsigned closestLine = targetLine;
@@ -2985,12 +2983,13 @@ unsigned js::PCToNextLineNumber(unsigned startLine,
   int32_t columnBestDiff = INT32_MAX;
   unsigned lineBestDiff = UINT32_MAX;
   // Initialize
-  JS::LimitedColumnNumberOneOrigin column = startCol;
+  const unsigned startLine = script->lineno();
+  JS::LimitedColumnNumberOneOrigin column(script->column());
   unsigned lineno = startLine;
 
-  // Now perform a second iteration over the notes
   // These might not be in order, so need to iterate over all of them
-  for (SrcNoteIterator iter(notes, notesEnd); !iter.atEnd(); ++iter) {
+  for (SrcNoteIterator iter(script->notes(), script->notesEnd()); !iter.atEnd();
+       ++iter) {
     const auto* sn = *iter;
 
     SrcNoteType type = sn->type();
@@ -3051,18 +3050,6 @@ unsigned js::PCToNextLineNumber(unsigned startLine,
   }
 
   return closestLine;
-}
-
-unsigned js::PCToNextLineNumber(JSScript* script, jsbytecode* pc,
-                            JS::LimitedColumnNumberOneOrigin* columnp) {
-  /* Cope with InterpreterFrame.pc value prior to entering Interpret. */
-  if (!pc) {
-    return 0;
-  }
-
-  return PCToNextLineNumber(
-      script->lineno(), JS::LimitedColumnNumberOneOrigin(script->column()),
-      script->notes(), script->notesEnd(), script->code(), pc, columnp);
 }
 
 jsbytecode* js::LineNumberToPC(JSScript* script, unsigned target) {

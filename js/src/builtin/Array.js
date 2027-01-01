@@ -929,6 +929,7 @@ function ArrayToLocaleString(locales, options) {
   // Step 3 (reordered).
   // We don't (yet?) implement locale-dependent separators.
   var separator = ",";
+  var parts = null;
 
   // Steps 8-9.
   for (var k = 1; k < len; k++) {
@@ -953,6 +954,16 @@ function ArrayToLocaleString(locales, options) {
       );
       #endif
     }
+
+    // Foxhound: see AddPart.
+    if ((k & 31) === 0 && HasManyTaintRanges(R)) {
+      parts = AddPart(parts, R);
+      R = "";
+    }
+  }
+
+  if (parts !== null) {
+    R = JoinParts(parts, R);
   }
 
   // Step 10.

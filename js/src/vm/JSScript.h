@@ -2392,14 +2392,12 @@ extern unsigned PCToLineNumber(
     SrcNote* notes, SrcNote* notesEnd, jsbytecode* code, jsbytecode* pc,
     JS::LimitedColumnNumberOneOrigin* columnp = nullptr);
 
-extern unsigned PCToNextLineNumber(
-    JSScript* script, jsbytecode* pc,
-    JS::LimitedColumnNumberOneOrigin* columnp = nullptr);
-
-extern unsigned PCToNextLineNumber(
-    unsigned startLine, JS::LimitedColumnNumberOneOrigin startCol,
-    SrcNote* notes, SrcNote* notesEnd, jsbytecode* code, jsbytecode* pc,
-    JS::LimitedColumnNumberOneOrigin* columnp = nullptr);
+// Foxhound: The place in the source that follows the one of |pc|, which is at
+// |line| and |column|.
+extern unsigned PCToNextLineNumber(JSScript* script, jsbytecode* pc,
+                                   unsigned line,
+                                   JS::LimitedColumnNumberOneOrigin column,
+                                   JS::LimitedColumnNumberOneOrigin* columnp);
 
 // Iterator over SrcNote array that tracks bytecode offset and line/column.
 class SourceLocationIterator {

@@ -60,6 +60,7 @@
 #include "js/Transcoding.h"
 #include "js/Warnings.h"  // JS::{,Set}WarningReporter
 #include "js/Wrapper.h"
+#include "util/StringBuilder.h"
 #include "vm/ArgumentsObject.h"
 #include "vm/AsyncFunction.h"
 #include "vm/AsyncIteration.h"
@@ -1869,6 +1870,50 @@ taint_copyStringWithTaintOf(JSContext* cx, unsigned argc, Value* vp)
     return true;
 }
 
+// Foxhound: Whether joining |str| again and again takes long, see AddPart.
+static bool taint_hasManyTaintRanges(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  const StringTaint& taint = args[0].toString()->taint();
+  args.rval().setBoolean(taint.end() - taint.begin() > 64);
+  return true;
+}
+
+// Foxhound: A join of two texts copies the taint of both. So a loop that builds a
+// long text puts aside what has many ranges, and JoinParts makes one text of all
+// parts. A part is flat, since its joins take much more memory.
+static bool taint_addPart(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  RootedObject parts(cx, args[0].isNull() ? NewArrayWithNullProto(cx)
+                                          : &args[0].toObject());
+  if (!parts || !args[1].toString()->ensureLinear(cx) ||
+      !NewbornArrayPush(cx, parts, args[1])) {
+    return false;
+  }
+  args.rval().setObject(*parts);
+  return true;
+}
+
+// Foxhound: One text of the texts in a list and the one behind them.
+static bool taint_joinParts(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  Rooted<ArrayObject*> parts(cx, &args[0].toObject().as<ArrayObject>());
+  JSStringBuilder text(cx);
+  for (uint32_t i = 0; i < parts->getDenseInitializedLength(); i++) {
+    if (!text.append(parts->getDenseElement(i).toString())) {
+      return false;
+    }
+  }
+  if (!text.append(args[1].toString())) {
+    return false;
+  }
+  JSString* str = text.finishString();
+  if (!str) {
+    return false;
+  }
+  args.rval().setString(str);
+  return true;
+}
+
 static bool intrinsic_PromiseResolve(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() == 2);
@@ -2121,6 +2166,7 @@ static bool intrinsic_CanBeHeldWeakly(JSContext* cx, unsigned argc, Value* vp) {
 
 static const JSFunctionSpec intrinsic_functions[] = {
     // Intrinsic helper functions
+    JS_FN("AddPart", taint_addPart, 2, 0),
     JS_INLINABLE_FN("AddTaintOperation",
                     taint_addTaintOperation<MethodStep::Other>, 2, 0,
                     IntrinsicAddTaintOperation),
@@ -2271,6 +2317,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("GuardToWrapForValidIterator",
                     intrinsic_GuardToBuiltin<WrapForValidIteratorObject>, 1, 0,
                     IntrinsicGuardToWrapForValidIterator),
+    JS_FN("HasManyTaintRanges", taint_hasManyTaintRanges, 1, 0),
     JS_FN("HasOwnSuppressed", intrinsic_HasOwnSuppressed, 2, 0),
     JS_FN("IntrinsicAsyncGeneratorNext", AsyncGeneratorNext, 1, 0),
     JS_FN("IntrinsicAsyncGeneratorReturn", AsyncGeneratorReturn, 1, 0),
@@ -2317,6 +2364,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
     JS_INLINABLE_FN("IsTypedArrayConstructor",
                     intrinsic_IsTypedArrayConstructor, 1, 0,
                     IntrinsicIsTypedArrayConstructor),
+    JS_FN("JoinParts", taint_joinParts, 2, 0),
     JS_FN("MapGetSuppressed", intrinsic_MapGetSuppressed, 2, 0),
     JS_FN("MarkInputObjectOfOldKey", intrinsic_MarkInputObjectOfOldKey, 2, 0),
     JS_INLINABLE_FN("NewArrayIterator", intrinsic_NewArrayIterator, 0, 0,

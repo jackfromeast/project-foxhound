@@ -1072,6 +1072,50 @@ size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
          aSize;
 }
 
+// The last of these places, with what the document has for each. A busy page
+// reads at hundreds of places in turn. With room for one place in a set, two
+// that share it would put each other out at each read.
+class RecentPlaces {
+ public:
+  // What was noted for |aPlace|, or null.
+  ReadPlace* Find(const RecentPlace& aPlace) {
+    Set& set = SetOf(aPlace);
+    const auto entry = EntryOf(set, aPlace);
+    if (entry == set.end()) {
+      return nullptr;
+    }
+    std::rotate(set.begin(), entry, entry + 1);
+    return set.front().second;
+  }
+
+  // The place of its set that was read the longest ago goes for it.
+  void Note(const RecentPlace& aPlace, ReadPlace* aReads) {
+    Set& set = SetOf(aPlace);
+    auto entry = EntryOf(set, aPlace);
+    if (entry == set.end()) {
+      entry--;
+    }
+    *entry = {aPlace, aReads};
+    std::rotate(set.begin(), entry, entry + 1);
+  }
+
+ private:
+  using Entry = std::pair<RecentPlace, ReadPlace*>;
+  // The last read one is the first.
+  using Set = std::array<Entry, 4>;
+
+  static Set::iterator EntryOf(Set& aSet, const RecentPlace& aPlace) {
+    return std::find_if(
+        aSet.begin(), aSet.end(),
+        [&aPlace](const Entry& aEntry) { return aEntry.first == aPlace; });
+  }
+  Set& SetOf(const RecentPlace& aPlace) {
+    return mSets[RecentIndex(aPlace, mSets.size())];
+  }
+
+  std::array<Set, 64> mSets;
+};
+
 // What tells the needle of a comparison apart: its place, the input and itself.
 struct Needle {
   nsAutoCString mSite;
@@ -1329,7 +1373,7 @@ class InputReportBuffer final {
   // The places of the last lookups, comparisons and reads of a name. A decoder
   // looks each character of a text up in one table, and finds its place here
   // without the strings of its key.
-  std::array<std::pair<RecentPlace, ReadPlace*>, 256> mRecentPlaces;
+  RecentPlaces mRecentPlaces;
   // The last comparisons of windows, empty before the first one. A page that
   // looks for the sender among its frames makes one for each frame and message.
   struct RepeatedCheck {
@@ -3049,8 +3093,7 @@ void InputReportBuffer::NoteRecent(const JS::InputRecord& aRecord,
   // The key of a place of wasm has its file name and one of a test its tier.
   if (aSite.sourceId != 0 &&
       !StaticPrefs::tainting_input_report_tier_in_key()) {
-    const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
-    mRecentPlaces[RecentIndex(place, mRecentPlaces.size())] = {place, aReads};
+    mRecentPlaces.Note(PlaceOfRepeats(aRecord, aSite), aReads);
   }
 }
 
@@ -3060,10 +3103,8 @@ bool InputReportBuffer::CountRecent(JSContext* aCx,
                                     const JS::InputRecord& aRecord,
                                     const InputRead& aRead,
                                     const JS::InputReadSite& aSite) {
-  const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
-  const auto& [known, reads] =
-      mRecentPlaces[RecentIndex(place, mRecentPlaces.size())];
-  if (!reads || known != place) {
+  ReadPlace* reads = mRecentPlaces.Find(PlaceOfRepeats(aRecord, aSite));
+  if (!reads) {
     return false;
   }
   if (const ReadPlace::Value* told =

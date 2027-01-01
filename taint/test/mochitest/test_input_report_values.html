@@ -109,6 +109,26 @@
         });
       });
 
+      // The buffer finds the last places without their keys. Some of these share
+      // a part of its table and put each other out, which no count may show.
+      add_task(async function test_many_places_in_turn() {
+        await withFrame(async state => {
+          const names = Array.from({length: 200}, (_, i) => `name${i}`);
+          runInFrame(state, `
+            onmessage = ({data}) => {
+              for (let round = 0; round < 30; round++) {
+                ${names.map(name => `data.${name};`).join("\n")}
+              }
+            };
+          `);
+          await post(state, Object.fromEntries(names.map(name => [name, 1])));
+          const records = findRecords(state, {kind: "property"});
+          is(records.map(r => r.key).join(), names.join(), "one record for each place");
+          is(records.filter(r => readsOf(state, r) !== 30).map(r => `${r.key} ${readsOf(state, r)}`).join(), "",
+             "and it counts each read");
+        });
+      });
+
       add_task(async function test_names_of_an_enumeration() {
         await withFrame(async state => {
           runInFrame(state, `

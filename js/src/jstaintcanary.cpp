@@ -7,6 +7,7 @@
 #include "mozilla/Atomics.h"
 #include "mozilla/SIMD.h"
 
+#include <algorithm>
 #include <string.h>
 
 #include "jstaint.h"
@@ -23,6 +24,10 @@ namespace {
 
 mozilla::Atomic<bool, mozilla::Relaxed> gTaintCanaryFallback(false);
 mozilla::Atomic<JS::TaintSinkActiveCallback> gTaintSinkActive(nullptr);
+
+// Tokens of real pages had at most 17 other characters beside them, and scrambled
+// texts 60 or more. An id of 40 signs in front of a token is still no such text.
+constexpr size_t kMostOtherChars = 48;
 
 template <typename CharT>
 bool IsTokenChar(CharT c) {
@@ -42,38 +47,56 @@ const JS::Latin1Char* FindFx(const JS::Latin1Char* chars, size_t length) {
       FindFx(reinterpret_cast<const char*>(chars), length));
 }
 
-// A failed token at i whose [a-z0-9] run ends at j rules out every start in
-// (i, j], since each would need the character at j, so the search resumes at
-// j + 1 and stays linear.
+// Writes the begin offsets of the tokens in |run|, a run of [a-z0-9] that starts
+// at |begin|, and returns how many it wrote or would write, at most |max|. In a
+// scrambled text "fx" stands by chance, so a run that is much longer than its
+// tokens has none.
 template <typename CharT>
-size_t FindTokens(mozilla::Span<const CharT> span, uint32_t* begins,
-                  size_t max) {
-  const size_t length = span.Length();
-  const CharT* chars = span.Elements();
+size_t FindTokensOfRun(mozilla::Span<const CharT> run, size_t begin,
+                       uint32_t* begins, size_t max) {
   size_t found = 0;
   size_t from = 0;
-  while (found < max && length - from >= JS::kTaintCanaryLength) {
-    const CharT* hit = FindFx(chars + from, length - from);
+  while (run.Length() - from >= JS::kTaintCanaryLength) {
+    const CharT* hit = FindFx(run.Elements() + from, run.Length() - from);
     if (!hit) {
       break;
     }
-    size_t begin = hit - chars;
-    if (length - begin < JS::kTaintCanaryLength) {
+    const size_t at = hit - run.Elements();
+    if (run.Length() - at < JS::kTaintCanaryLength) {
       break;
     }
+    if (begins && found < max) {
+      begins[found] = uint32_t(begin + at);
+    }
+    found++;
+    from = at + JS::kTaintCanaryLength;
+  }
+  const size_t others = run.Length() - found * JS::kTaintCanaryLength;
+  return others <= kMostOtherChars ? std::min(found, max) : 0;
+}
+
+template <typename CharT>
+size_t FindTokens(mozilla::Span<const CharT> chars, uint32_t* begins,
+                  size_t max) {
+  const size_t length = chars.Length();
+  size_t found = 0;
+  size_t from = 0;
+  while (found < max && length - from >= JS::kTaintCanaryLength) {
+    const CharT* hit = FindFx(chars.Elements() + from, length - from);
+    if (!hit) {
+      break;
+    }
+    size_t begin = hit - chars.Elements();
     size_t end = begin + 2;
-    while (end < begin + JS::kTaintCanaryLength && IsTokenChar(chars[end])) {
+    while (begin > from && IsTokenChar(chars[begin - 1])) {
+      begin--;
+    }
+    while (end < length && IsTokenChar(chars[end])) {
       end++;
     }
-    if (end == begin + JS::kTaintCanaryLength) {
-      if (begins) {
-        begins[found] = uint32_t(begin);
-      }
-      found++;
-      from = end;
-    } else {
-      from = end + 1;
-    }
+    found += FindTokensOfRun(chars.FromTo(begin, end), begin,
+                             begins ? begins + found : nullptr, max - found);
+    from = end;
   }
   return found;
 }

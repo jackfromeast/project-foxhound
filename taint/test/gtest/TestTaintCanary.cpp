@@ -69,6 +69,22 @@ TEST(TaintCanary, AdjacentAndLongRuns)
             std::vector<uint32_t>({0}));
 }
 
+// Scripts of advertisers write addresses of random letters and digits, in which
+// "fx" stands by chance.
+TEST(TaintCanary, ScrambledText)
+{
+  const std::string other(25, 'q');
+  EXPECT_EQ(TokensOf("page" + kToken + "item"), std::vector<uint32_t>({4}));
+  EXPECT_EQ(TokensOf(other + kToken), std::vector<uint32_t>({25}));
+  EXPECT_EQ(TokensOf(std::string(40, 'a') + kToken), std::vector<uint32_t>({40}));
+  EXPECT_TRUE(TokensOf(other + kToken + other).empty());
+  EXPECT_TRUE(TokensOf(kToken + other + other).empty());
+  EXPECT_EQ(TokensOf(other + kToken + other + "-" + kToken),
+            std::vector<uint32_t>({83}));
+  EXPECT_EQ(TokensOf(other + "-" + kToken + "-" + other),
+            std::vector<uint32_t>({26}));
+}
+
 TEST(TaintCanary, PathologicalRunIsLinear)
 {
   std::string text;

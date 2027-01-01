@@ -434,7 +434,7 @@
     });
 
     add_task(async function test_rope_value() {
-      const half = "a".repeat(40);
+      const half = "a ".repeat(20);
       reports = [];
       window.postMessage(half + VALUE + half, "*");
       const found = reportsOf("window.postMessage");

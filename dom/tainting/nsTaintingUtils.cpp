@@ -524,26 +524,26 @@ static uint32_t LengthInPage(const mozilla::dom::DOMString& str) {
   return str.Length();
 }
 
-static nsresult MarkTaintOperation(JSContext *cx, nsACString &str, const char* name)
+static nsresult MarkTaintOperation(JSContext *cx, nsACString &str, const char* name, uint32_t lengthBefore)
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name);
-    op.setLength(LengthInPage(str));
+    op.setLengths(lengthBefore, LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
 }
 
-nsresult MarkTaintOperation(nsACString &str, const char* name)
+nsresult MarkTaintOperation(nsACString &str, const char* name, uint32_t lengthBefore)
 {
-  return MarkTaintOperation(nsContentUtils::GetCurrentJSContext(), str, name);
+  return MarkTaintOperation(nsContentUtils::GetCurrentJSContext(), str, name, lengthBefore);
 }
 
-static nsresult MarkTaintOperation(JSContext *cx, nsAString &str, const char* name)
+static nsresult MarkTaintOperation(JSContext *cx, nsAString &str, const char* name, uint32_t lengthBefore)
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(cx, name);
-    op.setLength(LengthInPage(str));
+    op.setLengths(lengthBefore, LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;
@@ -559,9 +559,9 @@ nsresult MarkTaintOperation(nsAString &str, const char* name, const nsINode* nod
   return NS_OK;
 }
 
-nsresult MarkTaintOperation(nsAString &str, const char* name)
+nsresult MarkTaintOperation(nsAString &str, const char* name, uint32_t lengthBefore)
 {
-  return MarkTaintOperation(nsContentUtils::GetCurrentJSContext(), str, name);
+  return MarkTaintOperation(nsContentUtils::GetCurrentJSContext(), str, name, lengthBefore);
 }
 
 static nsresult MarkTaintOperation(JSContext *cx, nsAString &str, const char* name, const nsTArray<nsString> &args)
@@ -609,14 +609,14 @@ nsresult MarkTaintOperation(nsCString &str, const char* name, const nsTArray<nsC
   return MarkTaintOperation(nsContentUtils::GetCurrentJSContext(), str, name, args);
 }
 
-nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString &arg)
+nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString &arg, uint32_t lengthBefore)
 {
   if (str.isTainted()) {
     auto op = GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, arg);
     if (CollectAttackerSourceMask(arg.Taint()) & kSecretAttackerSourceMask) {
       op.hideArguments();
     }
-    op.setLength(LengthInPage(str));
+    op.setLengths(lengthBefore, LengthInPage(str));
     str.Taint().extend(op);
   }
   return NS_OK;

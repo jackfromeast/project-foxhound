@@ -1553,21 +1553,84 @@ enum class MethodStep {
   // The arguments behind the name of the operation are its operands.
   Other,
   // It cut the string out of another one. In front of the operands are the
-  // place
-  // where that began and the length of the other one.
+  // place where that began and the length of the other one.
   Cut,
-  // It replaced parts of another one, which is in front of the operands. These
-  // are kept whole.
+  // It made the string of another one, which is in front of the operands.
+  Change,
+  // The same, and the operands are kept whole.
   Replace,
 };
 
-// Foxhound: Whether a method left its text as it was. |input| is what the page
-// called it on, which can be no string.
-static bool IsUnchanged(JSContext* cx, HandleString str, const Value& input,
-                        bool* isUnchanged) {
-  *isUnchanged = false;
-  return !input.isString() || input.toString()->length() != str->length() ||
-         EqualStrings(cx, str, input.toString(), isUnchanged);
+// Foxhound: Whether |str| has the characters of |text|. A rope stays one.
+static bool HasTextOf(JSContext* cx, HandleString str, HandleString text,
+                      bool* isEqual) {
+  *isEqual = str == text;
+  if (*isEqual || str->length() != text->length()) {
+    return true;
+  }
+  Rooted<JSLinearString*> whole(cx, text->ensureLinear(cx));
+  StringSegmentRange segments(cx);
+  if (!whole || !segments.init(str)) {
+    return false;
+  }
+  for (size_t begin = 0; !segments.empty();) {
+    JSLinearString* segment = segments.front();
+    if (!HasSubstringAt(whole, segment, begin)) {
+      return true;
+    }
+    begin += segment->length();
+    if (!segments.popFront()) {
+      return false;
+    }
+  }
+  *isEqual = true;
+  return true;
+}
+
+// Foxhound: Whether |result| has only flows of |text|. They mostly come in the
+// same order, so the search for one goes on behind the one before. In another
+// order it can take long, and then the answer is false.
+static bool HasFlowsOf(const StringTaint& result, const StringTaint& text) {
+  if (!text.hasTaint()) {
+    return false;
+  }
+  size_t steps = 2 * (std::distance(result.begin(), result.end()) +
+                      std::distance(text.begin(), text.end()));
+  auto at = text.begin();
+  return std::all_of(result.begin(), result.end(), [&](const auto& range) {
+    const auto first = at;
+    while (at->flow() != range.flow()) {
+      if (++at == text.end()) {
+        at = text.begin();
+      }
+      if (at == first || --steps == 0) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// Foxhound: Tells |op| how long the text was that a method made |str| of.
+// |input| is what the page called it on, which can be no string.
+static bool SetLengthsOfChange(JSContext* cx, HandleString str,
+                               const Value& input, TaintOperation* op) {
+  if (!input.isString()) {
+    return true;
+  }
+  RootedString text(cx, input.toString());
+  bool isEqual;
+  if (!HasTextOf(cx, str, text, &isEqual)) {
+    return false;
+  }
+  if (isEqual) {
+    op->setCut(0, str->length(), str->length());
+  } else if (HasFlowsOf(str->taint(), text->taint())) {
+    // Else a part of the string can be of another operand, and nobody could tell
+    // of which one a place is.
+    op->setLengths(text->length(), str->length());
+  }
+  return true;
 }
 
 // Foxhound: Gives the result of a string method, a copy with the operation when
@@ -1576,9 +1639,9 @@ static bool IsUnchanged(JSContext* cx, HandleString str, const Value& input,
 template <MethodStep Step>
 static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
   // String, operation, ..., operands
-  constexpr size_t first = Step == MethodStep::Cut       ? 4
-                           : Step == MethodStep::Replace ? 3
-                                                         : 2;
+  constexpr size_t first = Step == MethodStep::Cut     ? 4
+                           : Step == MethodStep::Other ? 2
+                                                       : 3;
   CallArgs args = CallArgsFromVp(argc, vp);
   MOZ_ASSERT(args.length() >= first && args[0].isString());
 
@@ -1608,15 +1671,9 @@ static bool taint_addTaintOperation(JSContext* cx, unsigned argc, Value* vp) {
   if constexpr (Step == MethodStep::Cut) {
     const uint32_t begin = args[2].toInt32();
     op.setCut(begin, begin + str->length(), args[3].toInt32());
-  } else if constexpr (Step == MethodStep::Replace) {
-    bool isUnchanged;
-    if (!IsUnchanged(cx, str, args[2], &isUnchanged)) {
+  } else if constexpr (Step != MethodStep::Other) {
+    if (!SetLengthsOfChange(cx, str, args[2], &op)) {
       return false;
-    }
-    if (isUnchanged) {
-      op.setCut(0, str->length(), str->length());
-    } else if (args[2].isString()) {
-      op.setLengths(args[2].toString()->length(), str->length());
     }
   }
   JSString* result = CopyWithTaintOperation(cx, str, std::move(op));
@@ -2066,6 +2123,9 @@ static const JSFunctionSpec intrinsic_functions[] = {
     // Intrinsic helper functions
     JS_INLINABLE_FN("AddTaintOperation",
                     taint_addTaintOperation<MethodStep::Other>, 2, 0,
+                    IntrinsicAddTaintOperation),
+    JS_INLINABLE_FN("AddTaintOperationOfChange",
+                    taint_addTaintOperation<MethodStep::Change>, 3, 0,
                     IntrinsicAddTaintOperation),
     JS_INLINABLE_FN("AddTaintOperationOfPart",
                     taint_addTaintOperation<MethodStep::Cut>, 4, 0,

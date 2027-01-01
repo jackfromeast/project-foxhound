@@ -66,7 +66,7 @@ void CSS::Escape(const GlobalObject&, const nsAString& aIdent,
     aReturn.AssignTaint(TaintOfEscapedText(
         aIdent.Taint(), aIdent.Length(),
         [&](uint32_t aPlace) { return LengthOfEscape(aReturn, aPlace); }));
-    MarkTaintOperation(aReturn, "CSS.escape");
+    MarkTaintOperation(aReturn, "CSS.escape", aIdent.Length());
   }
 }
 

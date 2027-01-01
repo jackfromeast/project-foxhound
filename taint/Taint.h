@@ -1097,6 +1097,12 @@ class StringTaint {
     }
   }
 
+  // Whether all |length| characters are of one flow.
+  bool isOfOneFlow(uint32_t length) const {
+    return ranges_ && ranges_->size() == 1 && ranges_->front().begin() == 0 &&
+           ranges_->front().end() == length;
+  }
+
   // Re-sizes all taint ranges to convert from ASCII to base64
   StringTaint& toBase64();
   // Re-sizes all taint ranges to convert from base64 to ASCII

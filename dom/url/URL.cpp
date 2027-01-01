@@ -8,6 +8,7 @@
 #include "URL.h"
 
 #include "MainThreadUtils.h"
+#include "TaintUTF8.h"
 #include "URLMainThread.h"
 #include "URLWorker.h"
 #include "mozilla/RefPtr.h"
@@ -38,6 +39,13 @@ JSObject* URL::WrapObject(JSContext* aCx, JS::Handle<JSObject*> aGivenProto) {
   return URL_Binding::Wrap(aCx, this, aGivenProto);
 }
 
+// Foxhound: how long the page takes a text to be that a parser is about to read.
+static uint32_t LengthOfInput(const nsACString& aText) {
+  return aText.isTainted() ? TaintUTF16Length(std::string_view(
+                                 aText.BeginReading(), aText.Length()))
+                           : 0;
+}
+
 // Foxhound: the taint of a base goes into the URLs on it, with the step that
 // makes them.
 static nsresult NewBaseURI(nsIURI** aResult, const nsACString& aBase,
@@ -46,7 +54,7 @@ static nsresult NewBaseURI(nsIURI** aResult, const nsACString& aBase,
     return NS_NewURI(aResult, aBase);
   }
   nsAutoCString base(aBase);
-  MarkTaintOperation(base, aOperation);
+  MarkTaintOperation(base, aOperation, LengthOfInput(aBase));
   return NS_NewURI(aResult, base);
 }
 
@@ -88,7 +96,7 @@ already_AddRefed<URL> URL::Constructor(nsISupports* aParent,
   // Foxhound: copy string to allow propagating taint information
   nsAutoCString urlStr(aURL);
   urlStr.AssignTaint(aURL.Taint());
-  MarkTaintOperation(urlStr, "URL");
+  MarkTaintOperation(urlStr, "URL", LengthOfInput(aURL));
 
   nsCOMPtr<nsIURI> uri;
   nsresult rv = NS_NewURI(getter_AddRefs(uri), urlStr, nullptr, aBase);
@@ -155,7 +163,7 @@ already_AddRefed<nsIURI> URL::ParseURI(const nsACString& aURL,
   }
 
   nsAutoCString urlStr(aURL);
-  MarkTaintOperation(urlStr, "URL.parse", aURL);
+  MarkTaintOperation(urlStr, "URL.parse", aURL, LengthOfInput(aURL));
   nsresult rv = NS_NewURI(getter_AddRefs(uri), urlStr, nullptr, baseUri);
   if (NS_FAILED(rv)) {
     return nullptr;

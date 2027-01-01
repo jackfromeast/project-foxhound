@@ -5393,12 +5393,15 @@ static SafeStringTaint TaintOfBase64Bytes(JSLinearString* text) {
 }
 
 // Foxhound: to be called when a decoder has written the first |written| bytes
-// of |tarray|. |taint| can go on behind them. |name| is the step.
+// of |tarray|. |taint| can go on behind them. |name| is the step, and |length|
+// that of the text.
 static void SetTaintOfDecoded(JSContext* cx, Handle<TypedArrayObject*> tarray,
                               size_t written, SafeStringTaint&& taint,
-                              const char* name) {
+                              const char* name, size_t length) {
   if (taint.hasTaint()) {
-    taint.extend(JS::TaintOperationFromContext(cx, name));
+    TaintOperation op = JS::TaintOperationFromContext(cx, name);
+    op.setLengths(length, written);
+    taint.extend(std::move(op));
   }
   JS::SetTaintOfBytes(tarray, written, taint);
 }
@@ -5485,7 +5488,7 @@ static bool uint8array_fromBase64(JSContext* cx, unsigned argc, Value* vp) {
   if (string->isTainted()) {
     SetTaintOfDecoded(cx, tarray, resultLength,
                       TaintOfBase64Bytes(&string->asLinear()),
-                      "Uint8Array.fromBase64");
+                      "Uint8Array.fromBase64", string->length());
   }
 
   // Step 14.
@@ -5534,7 +5537,8 @@ static bool uint8array_fromHex(JSContext* cx, unsigned argc, Value* vp) {
   }
   if (string->isTainted()) {
     SetTaintOfDecoded(cx, tarray, resultLength,
-                      TaintOfHexBytes(string->taint()), "Uint8Array.fromHex");
+                      TaintOfHexBytes(string->taint()), "Uint8Array.fromHex",
+                      string->length());
   }
 
   // Step 6.
@@ -5616,7 +5620,7 @@ static bool uint8array_setFromBase64(JSContext* cx, const CallArgs& args) {
     written = result.written;
     if (string->isTainted() || tarray->hasTaintEntry()) {
       SetTaintOfDecoded(cx, tarray, written, TaintOfBase64Bytes(linear),
-                        "Uint8Array.setFromBase64");
+                        "Uint8Array.setFromBase64", linear->length());
     }
   }
 
@@ -5708,7 +5712,7 @@ static bool uint8array_setFromHex(JSContext* cx, const CallArgs& args) {
   }
   if (string->isTainted() || tarray->hasTaintEntry()) {
     SetTaintOfDecoded(cx, tarray, maxLength, TaintOfHexBytes(string->taint()),
-                      "Uint8Array.setFromHex");
+                      "Uint8Array.setFromHex", stringLength);
   }
 
   // Steps 10-13. (Not applicable in our implementation.)
@@ -5763,10 +5767,21 @@ static JSLinearString* TextOfBytes(JSContext* cx,
                                    Handle<TypedArrayObject*> tarray,
                                    const char* name, TaintOfText taintOfText) {
   SafeStringTaint taint;
+  size_t lengthBefore = 0;
   if (MOZ_UNLIKELY(tarray->hasTaintEntry())) {
     JS::AutoCheckCannotGC nogc;
     bool changed;
-    taint = taintOfText(JS::GetTaintOfBytes(tarray, &changed, nogc));
+    const SafeStringTaint taintOfBytes =
+        JS::GetTaintOfBytes(tarray, &changed, nogc);
+    // The bytes are one text when all of them are of one input. Only of ASCII
+    // there are as many as the page counts characters.
+    const mozilla::Span bytes(
+        static_cast<const char*>(tarray->dataPointerEither().unwrap()),
+        tarray->length().valueOr(0));
+    if (taintOfBytes.isOfOneFlow(bytes.Length()) && mozilla::IsAscii(bytes)) {
+      lengthBefore = bytes.Length();
+    }
+    taint = taintOfText(taintOfBytes);
   }
   Rooted<JSLinearString*> text(cx,
                                chars.toStringDontDeflate<CanGC>(cx, length));
@@ -5785,7 +5800,9 @@ static JSLinearString* TextOfBytes(JSContext* cx,
       return nullptr;
     }
   }
-  taint.extend(JS::TaintOperationFromContext(cx, name));
+  TaintOperation op = JS::TaintOperationFromContext(cx, name);
+  op.setLengths(lengthBefore, length);
+  taint.extend(std::move(op));
   text->setTaint(cx, taint);
   return text;
 }

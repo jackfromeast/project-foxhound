@@ -409,9 +409,9 @@ These steps lie between, in any order and number:
 |---|---|
 | `slice`, `substring`, `substr`, `charAt`, `at`, `trim`, `trimStart`, `trimEnd`, a `split` by a text, `match` without the flag `g`, `matchAll`, `RegExp.prototype.exec`, and what the function of a `replace` or `replaceAll` gets of a RegExp | in the text that was cut |
 | `concat`, also by `+` and in a template | in the one of the two texts that has all of it |
-| `replace` and `replaceAll` with an equal text as their result, as when nothing was found, and `toLowerCase`, `toUpperCase`, `toWellFormed`, `RegExp.escape` and the global functions that encode and decode, as `decodeURIComponent` and `escape`, when they had nothing to change | in the same text |
+| `replace` and `replaceAll` with an equal text as their result, as when nothing was found, and `toLowerCase`, `toUpperCase`, `toWellFormed`, `RegExp.escape` and the global functions that encode and decode, as `decodeURIComponent` and `escape`, `padStart`, `padEnd` and `repeat`, when they had nothing to change, and a `split` without a separator | in the same text |
 
-A record has it for its text, with `other_from` for the other one of two inputs. A step has it for the text that it worked on when it ran once and is one of those in the last row that changed something, `normalize`, or a method for a language as `toLocaleLowerCase`.
+A record has it for its text, with `other_from` for the other one of two inputs. A step has it for the text that it worked on when it ran once, made one text out of one, and changed something. These are the ones in the last row, `normalize`, the methods for a language as `toLocaleLowerCase`, `padStart`, `padEnd`, `repeat`, the methods for markup as `link`, `atob`, `btoa`, `JSON.stringify` of a text, `URL` and `URL.parse`, `CSS.escape`, and the methods of `Uint8Array` for base64 and hex. `TextDecoder.decode`, `toBase64` and `toHex` have it when the bytes are ASCII and all of one input. A step that puts another input into its text, as `replace` or `padStart` can, has none, since a part of what it gave can be of either.
 
 It is not there when
 

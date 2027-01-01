@@ -2227,6 +2227,9 @@ bool json_stringify(JSContext* cx, unsigned argc, Value* vp) {
                         args.get(1).isObject() ? &args[1].toObject() : nullptr);
   RootedValue value(cx, args.get(0));
   RootedValue space(cx, args.get(2));
+  // Foxhound: the length of the text when it is only one, for its step.
+  const uint32_t lengthBefore =
+      value.isString() && !replacer ? value.toString()->length() : 0;
 
 #ifdef DEBUG
   StringifyBehavior behavior = StringifyBehavior::Compare;
@@ -2254,6 +2257,7 @@ bool json_stringify(JSContext* cx, unsigned argc, Value* vp) {
     if (str->isTainted()) {
       // Foxhound: build the operation first, it can GC and move str.
       TaintOperation op = TaintOperationFromContext(cx, "JSON.stringify");
+      op.setLengths(lengthBefore, str->length());
       str->taint().extend(std::move(op));
     }
     args.rval().setString(str);

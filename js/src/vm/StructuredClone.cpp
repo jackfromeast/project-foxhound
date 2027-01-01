@@ -200,8 +200,10 @@ static constexpr uint32_t SCTAG_BYTES_TAINT = 0xFFFF7F02;
 static constexpr uint32_t SCTAG_MESSAGE_TAINT = 0xFFFF7F03;
 static constexpr uint32_t kMarkHasInputKey = uint32_t{1} << 31;
 static constexpr uint32_t kMarkOfEveryKey = uint32_t{1} << 30;
-static_assert((kValidAttackerSourceMask &
-               (kMarkHasInputKey | kMarkOfEveryKey)) == 0u);
+static constexpr uint32_t kMarkHasNumberOfCookie = uint32_t{1} << 29;
+static constexpr uint32_t kMarkBits =
+    kMarkHasInputKey | kMarkOfEveryKey | kMarkHasNumberOfCookie;
+static_assert((kValidAttackerSourceMask & kMarkBits) == 0u);
 
 // Foxhound: limits on the taint records of one clone buffer, so that a hostile
 // buffer fails the read rather than making the reader allocate without bound.
@@ -2109,7 +2111,9 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
   const TaintFlow flow = meta->representativeFlow;
   if (!out.writePair(SCTAG_INPUT_OBJECT_MARK,
                      mask | (meta->hasInputKey ? kMarkHasInputKey : 0u) |
-                         (ofEveryKey ? kMarkOfEveryKey : 0u))) {
+                         (ofEveryKey ? kMarkOfEveryKey : 0u) |
+                         (meta->flowOfNumbers.head() ? kMarkHasNumberOfCookie
+                                                     : 0u))) {
     return false;
   }
   out.noteTaintSince(start);
@@ -3892,7 +3896,7 @@ bool JSStructuredCloneReader::startReadUnchecked(
       break;
 
     case SCTAG_INPUT_OBJECT_MARK: {
-      const uint32_t mask = data & ~(kMarkHasInputKey | kMarkOfEveryKey);
+      const uint32_t mask = data & ~kMarkBits;
       if (mask == 0u || (mask & ~kValidAttackerSourceMask) != 0u) {
         JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
                                   JSMSG_SC_BAD_SERIALIZED_DATA,
@@ -3906,6 +3910,10 @@ bool JSStructuredCloneReader::startReadUnchecked(
       mark.taintSourceMask = mask;
       mark.hasInputKey = (data & (kMarkHasInputKey | kMarkOfEveryKey)) != 0u;
       mark.isEveryKeyInput = (data & kMarkOfEveryKey) != 0u;
+      if ((data & kMarkHasNumberOfCookie) != 0u) {
+        mark.flowOfNumbers =
+            SyntheticFlowForAttackerMask(mask & kSecretAttackerSourceMask);
+      }
       mark.via = mark.hasInputKey ? InputMarkVia::Clone : InputMarkVia::Value;
       uint32_t nextTag = 0;
       uint32_t nextData = 0;

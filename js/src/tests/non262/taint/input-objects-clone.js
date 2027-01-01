@@ -123,7 +123,11 @@ function testNonStringAndCyclicClones() {
   assertTainted(k);
   const sourcesOf = text => text.taint.map(({flow}) => flow.at(-1).operation).join();
   assertEq(sourcesOf(k), "location.search");
-  assertEq(sourcesOf(JSON.stringify(clonedMixed)).endsWith("document.cookie"), true);
+  setInputRecording(true);
+  clonedMixed.c;
+  const [{taintSources, value}] = drainInputRecords();
+  setInputRecording(false);
+  assertEq(`${taintSources} ${value}`, "document.cookie,location.search undefined");
 }
 
 function testPrefOffSkip() {

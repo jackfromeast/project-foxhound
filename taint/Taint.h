@@ -119,7 +119,8 @@ class TaintLocation {
 // Foxhound: the step that JSON.stringify gives the flow of the names of an
 // object when it leaves this flow on the brace of the object. The names have no
 // taint, and the engine wrote the brace itself, so nothing but JSON.parse is
-// told of the sources before this step.
+// told of the sources before this step. The numbers of an object that got a
+// cookie have it too, so that no record shows them.
 inline constexpr std::string_view kNamesOperation = "JSON.stringify.names";
 
 // Foxhound: one clock of the process for the steps of all flows and for the

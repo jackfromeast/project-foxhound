@@ -14,6 +14,7 @@
 #include "mozilla/Sprintf.h"     // SprintfLiteral
 #include "mozilla/TextUtils.h"  // mozilla::AsciiAlphanumericToNumber, mozilla::IsAsciiDigit, mozilla::IsAsciiHexDigit
 
+#include <algorithm>
 #include <stddef.h>  // size_t
 #include <stdint.h>  // uint32_t
 #include <utility>   // std::move
@@ -128,6 +129,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
         return token(JSONToken::Error);
       }
       current += 4;
+      noteCookieOfValue();
       if (!parser->handler.setBooleanValue(true, getSource())) {
         return token(JSONToken::OOM);
       }
@@ -140,6 +142,7 @@ JSONToken JSONTokenizer<CharT, ParserT>::advance() {
         return token(JSONToken::Error);
       }
       current += 5;
+      noteCookieOfValue();
       if (!parser->handler.setBooleanValue(false, getSource())) {
         return token(JSONToken::OOM);
       }
@@ -348,7 +351,19 @@ JSONToken JSONTokenizer<CharT, ParserT>::stringToken(
 }
 
 template <typename CharT, typename ParserT>
+void JSONTokenizer<CharT, ParserT>::noteCookieOfValue() {
+  if constexpr (requires { parser->handler.inputNames; }) {
+    if (MOZ_UNLIKELY(parser->handler.marksNumbers)) {
+      parser->handler.noteNumber(
+          mTaint.safeSubTaint(sourceStart - begin, current - begin),
+          parser->stack);
+    }
+  }
+}
+
+template <typename CharT, typename ParserT>
 JSONToken JSONTokenizer<CharT, ParserT>::numberToken(double d) {
+  noteCookieOfValue();
   if (!parser->handler.setNumberValue(d, getSource())) {
     return JSONToken::OOM;
   }
@@ -661,6 +676,7 @@ JSONFullParseHandlerAnyChar::JSONFullParseHandlerAnyChar(
       jsonAttackerMask(other.jsonAttackerMask),
       jsonRepresentativeFlow(other.jsonRepresentativeFlow),
       marksObjects(other.marksObjects),
+      marksNumbers(other.marksNumbers),
       inputNames(std::move(other.inputNames)),
       gcHeap(cx, 1),
       freeElements(std::move(other.freeElements)),
@@ -683,6 +699,8 @@ void JSONFullParseHandlerAnyChar::noteInputs(const StringTaint& taint) {
   jsonAttackerMask = CollectAttackerSourceMask(taint, &jsonRepresentativeFlow);
   marksObjects = jsonAttackerMask != 0u &&
                  parseType == ParseType::JSONParse && InputObjectsEnabled();
+  marksNumbers =
+      marksObjects && (jsonAttackerMask & kSecretAttackerSourceMask) != 0u;
 }
 
 TaintOperation JSONFullParseHandlerAnyChar::stepOfPath(JSString* path) {
@@ -757,15 +775,44 @@ void JSONFullParseHandlerAnyChar::noteInputName(JSAtom* name,
   }
 }
 
+void JSONFullParseHandlerAnyChar::noteNumber(
+    const StringTaint& taint, const Vector<StackEntry, 10>& stack) {
+  // JSON.stringify hides those of an object that only got a cookie.
+  const auto read =
+      std::find_if(taint.begin(), taint.end(), [](const TaintRange& range) {
+        const TaintNode* head = range.flow().head();
+        return !head->hasNames() && (head->attackerSourceMask() &
+                                     kSecretAttackerSourceMask) != 0u;
+      });
+  if (read == taint.end()) {
+    return;
+  }
+  size_t depth = stack.length();
+  while (depth > 0 &&
+         stack[depth - 1].state != JSONParserState::FinishObjectMember) {
+    depth--;
+  }
+  // A list has no mark.
+  if (depth == 0 || !prepareInputNames(jsonAttackerMask)) {
+    return;
+  }
+  InputObjectMetadata* mark = inputObjectAt(depth);
+  if (mark && !mark->flowOfNumbers.head()) {
+    mark->flowOfNumbers = inputNames->withStep(read->flow());
+  }
+}
+
 bool JSONFullParseHandlerAnyChar::markInputObject(HandleObject obj,
                                                   size_t depth) {
   // Each object of a text with an input counts as one that can hold it.
   InputObjectMetadata mark;
-  mark.representativeFlow = jsonRepresentativeFlow;
   if (inputNames && !inputNames->open.empty() &&
       inputNames->open.back().depth == depth) {
     mark = std::move(inputNames->open.back().mark);
     inputNames->open.popBack();
+  }
+  if (!mark.representativeFlow.head()) {
+    mark.representativeFlow = jsonRepresentativeFlow;
   }
   mark.taintSourceMask |= jsonAttackerMask;
   mark.via = InputMarkVia::JsonParse;

@@ -46,11 +46,71 @@ function numbersInJSON() {
   }
   // Something else in its place counts as of the cookie, which hides too much
   // and not too little.
-  const overwritten = {c: cookie("text"), q: input("x")};
-  overwritten.c = Number(NUMBER);
-  overwritten.on = true;
-  assertMarked(JSON.stringify(overwritten), "a number in place of the cookie");
+  const overwritten = parsed();
+  overwritten.n = "own";
+  overwritten.other = Number(NUMBER);
+  assertMarked(JSON.stringify(overwritten), "a number in place of another");
+}
 
+// The numbers of an object that the page only gave a cookie are no text of it, so
+// no sink is told of them. The object still hides them.
+function numbersBesideACookie() {
+  const given = {c: cookie("text"), n: 5, on: true, more: [6], own: {n: 7}};
+  const inside = JSON.parse(`{"c":${cookie(NUMBER)},"own":[{"n":5,"on":true}]}`);
+  const sourcesOfRead = object => {
+    setInputRecording(true);
+    object.n;
+    const [record] = drainInputRecords().filter(({key}) => key === "n");
+    setInputRecording(false);
+    return `${record?.taintSources} ${record?.value}`;
+  };
+  for (const [what, object, marked] of [
+    ["beside a cookie", given, "text"], ["inside of an object", inside, NUMBER],
+  ]) {
+    for (const copy of [object, again(object), again(again(object)),
+                        deserialize(serialize(object)), {...object}, {n: 8, object}]) {
+      const text = JSON.stringify(copy);
+      assertEq(text.taint.filter(({flow}) => isOfCookie(flow))
+        .map(({begin, end}) => text.slice(begin, end)).join(), marked, `${what}: ${text}`);
+    }
+  }
+  // One that JSON.parse read stays of the cookie, whatever stands in front of it.
+  const read = JSON.parse(`{"n":${cookie(NUMBER)},"on":true}`);
+  for (const [what, object] of Object.entries({
+    "in an object of the page": {k: 5, c: cookie("text"), read},
+    "with nothing else of the cookie": {k: 5, read},
+    "in a list": {k: 5, c: cookie("text"), list: [read, read]},
+    "given to an object of the page": Object.assign(again({k: 5, c: cookie("text")}), read),
+  })) {
+    for (const copy of [object, again(object), again(again(object))]) {
+      const text = JSON.stringify(copy);
+      assertMarked(text, what);
+      const at = text.indexOf("5");
+      assertEq(what.startsWith("given") ||
+               !text.taint.some(({begin, flow}) => begin === at && isOfCookie(flow)), true, what);
+    }
+  }
+  const steps = flow => flow.map(({operation}) => operation).filter(o => o !== "function").join();
+  assertEq(steps(JSON.stringify({k: 5, c: cookie("text").slice(1), read}).taint.at(-1).flow),
+           "JSON.stringify,JSON.parse,concat,concat,document.cookie", "with steps of its own");
+
+  given.c = 0;
+  assertEq(sourcesOfRead(given), "document.cookie undefined", "with nothing of it left");
+  assertEq(sourcesOfRead(again(given)), "document.cookie undefined", "and a copy of that");
+  given.q = input("x");
+  const text = JSON.stringify(given);
+  setInputComparisonsEnabled(true);
+  setInputRecording(true);
+  text === "own";
+  const [compare] = drainInputRecords();
+  setInputRecording(false);
+  setInputComparisonsEnabled(false);
+  // Of a text with this source no event has an excerpt.
+  assertEq(`${compare.taintSources}`, "document.cookie,location.search", "and its text");
+}
+
+function numbersOfThePage() {
+  const value = {...JSON.parse(`{"n":${cookie(NUMBER)}}`), q: input("x")};
   // The names of the page stay its own, and so do its numbers.
   for (const key of Object.keys(again(value))) {
     assertEq(key.taint.length, 0, key);
@@ -59,7 +119,9 @@ function numbersInJSON() {
   assertEq(page.taint.map(({begin, end}) => page.slice(begin, end)).join(), "x");
   // A list has one range, which leaves out the texts and the names in it.
   const times = Array.from({length: 1000}, (_, i) => i);
-  const long = {c: cookie("text"), times, more: [1, input("x"), [2, 3], {a: 4}, 5]};
+  const long = JSON.parse(
+    `{"c":"${cookie("text")}","times":${cookie(JSON.stringify(times))},"more":` +
+    `[${cookie("1")},"${input("x")}",[${cookie("2,3")}],{"a":${cookie("4")}},5]}`);
   for (const indent of [0, 2]) {
     const text = JSON.stringify(long, null, indent);
     assertEq(text.taint.map(({begin, end}) => text.slice(begin, end)
@@ -178,6 +240,8 @@ function patternsOfACookie() {
 setInputObjectsEnabled(true);
 try {
   numbersInJSON();
+  numbersBesideACookie();
+  numbersOfThePage();
   keysOfACookie();
   namesOfACookie();
   valuesOfOthers();

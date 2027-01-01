@@ -54,6 +54,8 @@ function FUNC_NAME(
 
   // Step 13 (reordered).
   var accumulatedResult = "";
+  var parts = null;
+  var joins = 0;
 
   // Step 14 (reordered).
   var nextSourcePosition = 0;
@@ -179,6 +181,12 @@ function FUNC_NAME(
       Substring(S, nextSourcePosition, position - nextSourcePosition) +
       replacement;
 
+    // Foxhound: see AddPart.
+    if ((++joins & 31) === 0 && HasManyTaintRanges(accumulatedResult)) {
+      parts = AddPart(parts, accumulatedResult);
+      accumulatedResult = "";
+    }
+
     // Step 15.m.iii.
     nextSourcePosition = lastIndex;
 
@@ -208,14 +216,15 @@ function FUNC_NAME(
 #endif
   }
 
-  // Step 16.
-  if (nextSourcePosition >= lengthS) {
-    return accumulatedResult;
+  // Steps 16-17.
+  if (nextSourcePosition < lengthS) {
+    accumulatedResult += Substring(
+      S,
+      nextSourcePosition,
+      lengthS - nextSourcePosition
+    );
   }
-
-  // Step 17.
-  return (
-    accumulatedResult +
-    Substring(S, nextSourcePosition, lengthS - nextSourcePosition)
-  );
+  return parts === null
+    ? accumulatedResult
+    : JoinParts(parts, accumulatedResult);
 }

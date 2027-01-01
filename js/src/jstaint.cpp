@@ -303,11 +303,19 @@ struct ScriptPlace {
       scriptStartColumn = ss->startColumn().oneOriginValue();
       hash = ss->md5Checksum(cx);
     }
-    JS::LimitedColumnNumberOneOrigin column;
-    line = PCToLineNumber(script, pc, &column);
-    pos = column.oneOriginValue();
-    nextLine = PCToNextLineNumber(script, pc, &column);
-    nextPos = column.oneOriginValue();
+    auto known = cx->caches().sourcePlaceCache.Lookup({script, pc});
+    if (!known) {
+      JS::LimitedColumnNumberOneOrigin column, nextColumn;
+      const uint32_t line = PCToLineNumber(script, pc, &column);
+      const uint32_t nextLine =
+          PCToNextLineNumber(script, pc, line, column, &nextColumn);
+      known.Set(js::SourcePlace{script, pc, line, column.oneOriginValue(),
+                                nextLine, nextColumn.oneOriginValue()});
+    }
+    line = known.Data().line;
+    pos = known.Data().column;
+    nextLine = known.Data().nextLine;
+    nextPos = known.Data().nextColumn;
   }
   // Of a frame of wasm, which has no script.
   explicit ScriptPlace(const js::AllFramesIter& frame)

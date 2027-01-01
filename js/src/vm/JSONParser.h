@@ -131,6 +131,9 @@ class MOZ_STACK_CLASS JSONTokenizer {
   JSONToken stringToken(JSONStringBuilder& builder);
 
   JSONToken numberToken(double d);
+  // Foxhound: to be called behind a number or a boolean. It carries no taint, so
+  // its object remembers that it is out of a cookie.
+  void noteCookieOfValue();
 
   template <JSONStringType ST>
   JSONToken readString();
@@ -264,6 +267,8 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
   };
   // Whether an object of the text can get a mark.
   bool marksObjects = false;
+  // Whether a number of the text can be out of a cookie.
+  bool marksNumbers = false;
   UniquePtr<InputNamesOfText> inputNames;
 
   AutoSelectGCHeap gcHeap;
@@ -323,6 +328,9 @@ class MOZ_STACK_CLASS JSONFullParseHandlerAnyChar {
            prepareInputNames(CollectAttackerSourceMask(taint));
   }
   void noteInputName(JSAtom* name, const StringTaint& taint, size_t depth);
+  // Notes a number with |taint| for the innermost object of |stack|.
+  void noteNumber(const StringTaint& taint,
+                  const Vector<StackEntry, 10>& stack);
 
   inline bool objectOpen(Vector<StackEntry, 10>& stack,
                          PropertyVector** properties);

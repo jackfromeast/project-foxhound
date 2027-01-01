@@ -9,10 +9,11 @@ still reaches the sink as a report.
 ## The token
 
 A token is `fx` followed by exactly 30 characters of `[a-z0-9]`, as Foxtrot's
-`canary()` makes it. Matching gives the same result as the regular expression
-`/fx[a-z0-9]{30}/g`: left to right, without overlap, and without a word
-boundary, so a longer run starting with `fx` matches on its first 32
-characters. The scanner is `JS::FindTaintCanaries` and `JS::HasTaintCanary` in
+`canary()` makes it. Matching goes left to right and without overlap, as with the
+regular expression `/fx[a-z0-9]{30}/g`. A token needs no word boundary, so
+`page` before it or `item` behind it do not matter. But in a long scrambled text
+of small letters and digits `fx` stands by chance, so a run of these characters
+has no token when more than 48 of them belong to none. The scanner is `JS::FindTaintCanaries` and `JS::HasTaintCanary` in
 `js/public/friend/TaintCanary.h`. It searches for `fx` with the SIMD two-unit
 search and checks the 30 following characters only at a hit, skips past a
 failed run so that it stays linear, and stops after 64 tokens.

@@ -324,6 +324,7 @@ struct CodePlace {
   uint32_t mLine = 0;
   uint32_t mPos = 0;
   uint32_t mScriptLine = 0;
+  uint32_t mScriptColumn = 0;
   nsString mFunction;
   nsCString mScriptHash;
 
@@ -333,6 +334,7 @@ struct CodePlace {
         mLine(aLocation.line()),
         mPos(aLocation.pos()),
         mScriptLine(aLocation.scriptStartLine()),
+        mScriptColumn(aLocation.scriptStartColumn()),
         mFunction(aLocation.function().data(), aLocation.function().size()) {
     CutTo(mFilename, kFilenameCut);
     CutTo(mFunction, kFunctionCut);
@@ -343,11 +345,13 @@ struct CodePlace {
   // same.
   HashNumber Hash() const {
     return HashGeneric(HashString(mFilename), mLine, mPos, mScriptLine,
-                       HashString(mFunction), HashString(mScriptHash));
+                       mScriptColumn, HashString(mFunction),
+                       HashString(mScriptHash));
   }
   bool operator==(const CodePlace& aOther) const {
     return mLine == aOther.mLine && mPos == aOther.mPos &&
            mScriptLine == aOther.mScriptLine &&
+           mScriptColumn == aOther.mScriptColumn &&
            mScriptHash == aOther.mScriptHash && mFunction == aOther.mFunction &&
            mFilename == aOther.mFilename;
   }
@@ -887,6 +891,9 @@ struct InputReportRecord {
   nsString mFrameSrc;
   bool mIsOfLaterTask = false;
   bool mPresent = false;
+  // Whether a search looked only at a part of the text, from |mPosition| on.
+  bool mIsOfPart = false;
+  uint32_t mPosition = 0;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
   bool mInputNames = false;
@@ -1053,15 +1060,61 @@ struct RecentPlace {
   uint32_t mOtherMask = 0;
   HashNumber mKey = 0;
   bool mPresent = false;
+  bool mIsOfPart = false;
 
   bool operator==(const RecentPlace&) const = default;
 };
 
 size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
   return HashGeneric(aPlace.mSourceStart, aPlace.mPcOffset, aPlace.mKey,
-                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent) %
+                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent,
+                     aPlace.mIsOfPart) %
          aSize;
 }
+
+// The last of these places, with what the document has for each. A busy page
+// reads at hundreds of places in turn. With room for one place in a set, two
+// that share it would put each other out at each read.
+class RecentPlaces {
+ public:
+  // What was noted for |aPlace|, or null.
+  ReadPlace* Find(const RecentPlace& aPlace) {
+    Set& set = SetOf(aPlace);
+    const auto entry = EntryOf(set, aPlace);
+    if (entry == set.end()) {
+      return nullptr;
+    }
+    std::rotate(set.begin(), entry, entry + 1);
+    return set.front().second;
+  }
+
+  // The place of its set that was read the longest ago goes for it.
+  void Note(const RecentPlace& aPlace, ReadPlace* aReads) {
+    Set& set = SetOf(aPlace);
+    auto entry = EntryOf(set, aPlace);
+    if (entry == set.end()) {
+      entry--;
+    }
+    *entry = {aPlace, aReads};
+    std::rotate(set.begin(), entry, entry + 1);
+  }
+
+ private:
+  using Entry = std::pair<RecentPlace, ReadPlace*>;
+  // The last read one is the first.
+  using Set = std::array<Entry, 4>;
+
+  static Set::iterator EntryOf(Set& aSet, const RecentPlace& aPlace) {
+    return std::find_if(
+        aSet.begin(), aSet.end(),
+        [&aPlace](const Entry& aEntry) { return aEntry.first == aPlace; });
+  }
+  Set& SetOf(const RecentPlace& aPlace) {
+    return mSets[RecentIndex(aPlace, mSets.size())];
+  }
+
+  std::array<Set, 64> mSets;
+};
 
 // What tells the needle of a comparison apart: its place, the input and itself.
 struct Needle {
@@ -1320,7 +1373,7 @@ class InputReportBuffer final {
   // The places of the last lookups, comparisons and reads of a name. A decoder
   // looks each character of a text up in one table, and finds its place here
   // without the strings of its key.
-  std::array<std::pair<RecentPlace, ReadPlace*>, 256> mRecentPlaces;
+  RecentPlaces mRecentPlaces;
   // The last comparisons of windows, empty before the first one. A page that
   // looks for the sender among its frames makes one for each frame and message.
   struct RepeatedCheck {
@@ -1607,7 +1660,10 @@ JSObject* PlaceToJS(JSContext* aCx, const CodePlace& aPlace) {
       DefineString(aCx, place, "scripthash",
                    NS_ConvertASCIItoUTF16(aPlace.mScriptHash)) &&
       JS_DefineProperty(aCx, place, "scriptline", aPlace.mScriptLine,
-                        JSPROP_ENUMERATE);
+                        JSPROP_ENUMERATE) &&
+      (aPlace.mScriptColumn <= 1 ||
+       JS_DefineProperty(aCx, place, "scriptcolumn", aPlace.mScriptColumn,
+                         JSPROP_ENUMERATE));
   return isDone ? place.get() : nullptr;
 }
 
@@ -1799,7 +1855,10 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
       return false;
     }
   }
-  if (!DefineBool(aCx, obj, "present", aRecord.mPresent)) {
+  if (!DefineBool(aCx, obj, "present", aRecord.mPresent) ||
+      (aRecord.mIsOfPart &&
+       !JS_DefineProperty(aCx, obj, "position", aRecord.mPosition,
+                          JSPROP_ENUMERATE))) {
     return false;
   }
   if (aRecord.mKind == InputReportKind::Property &&
@@ -2024,8 +2083,9 @@ HashNumber HashOfNeedle(const JS::InputRecord& aCompare) {
 // also who sent it.
 HashNumber HashOfValue(const InputRead& aRead, bool aWithSenders = true) {
   HashNumber hash =
-      HashGeneric(aRead.mPresent, aRead.mCount.valueOr(0),
-                  aRead.mValueHash.valueOr(0), aRead.mTrusted.valueOr(false));
+      HashGeneric(aRead.mPresent, aRead.mPosition.isSome(),
+                  aRead.mCount.valueOr(0), aRead.mValueHash.valueOr(0),
+                  aRead.mTrusted.valueOr(false));
   auto addText = [&hash](const auto& aText) {
     hash = AddToHash(hash,
                      JS::HashInputText(aText.BeginReading(), aText.Length()));
@@ -2205,6 +2265,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mSource = aRead.mSource;
   record.mOperation = aRead.mOperation;
   record.mPresent = aRead.mPresent;
+  record.mIsOfPart = aRead.mPosition.isSome();
+  record.mPosition = aRead.mPosition.valueOr(0);
   record.mIsOfLaterTask = aRead.mIsOfLaterTask;
   record.mIsOfMessage =
       aRead.mKind == InputReportKind::Sender || OriginSiteOf(aRead);
@@ -2240,6 +2302,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       record.mKind == InputReportKind::Compare ||
       record.mKind == InputReportKind::Lookup) {
     distinctKey.AppendPrintf("|%d", record.mPresent);
+  }
+  if (record.mIsOfPart) {
+    distinctKey.AppendLiteral("|part");
   }
   // So that a read of an object of the page never hides one of an attacker's.
   if (record.mInputNames) {
@@ -3008,7 +3073,8 @@ RecentPlace PlaceOf(const JS::InputRecord& aRecord,
                     const JS::InputReadSite& aSite, HashNumber aKey) {
   return {aRecord.source,          aRecord.operation, aSite.sourceId,
           aSite.sourceStart,       aSite.pcOffset,    SourcesOfInput(aRecord),
-          aRecord.otherSourceMask, aKey,              aRecord.present};
+          aRecord.otherSourceMask, aKey,              aRecord.present,
+          aRecord.position.isSome()};
 }
 
 RecentPlace PlaceOfRepeats(const JS::InputRecord& aRecord,
@@ -3027,8 +3093,7 @@ void InputReportBuffer::NoteRecent(const JS::InputRecord& aRecord,
   // The key of a place of wasm has its file name and one of a test its tier.
   if (aSite.sourceId != 0 &&
       !StaticPrefs::tainting_input_report_tier_in_key()) {
-    const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
-    mRecentPlaces[RecentIndex(place, mRecentPlaces.size())] = {place, aReads};
+    mRecentPlaces.Note(PlaceOfRepeats(aRecord, aSite), aReads);
   }
 }
 
@@ -3038,10 +3103,8 @@ bool InputReportBuffer::CountRecent(JSContext* aCx,
                                     const JS::InputRecord& aRecord,
                                     const InputRead& aRead,
                                     const JS::InputReadSite& aSite) {
-  const RecentPlace place = PlaceOfRepeats(aRecord, aSite);
-  const auto& [known, reads] =
-      mRecentPlaces[RecentIndex(place, mRecentPlaces.size())];
-  if (!reads || known != place) {
+  ReadPlace* reads = mRecentPlaces.Find(PlaceOfRepeats(aRecord, aSite));
+  if (!reads) {
     return false;
   }
   if (const ReadPlace::Value* told =
@@ -4268,6 +4331,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   const bool isOfInput = read.mCompare || read.mLookup;
   const bool isProperty = read.mKind == InputReportKind::Property;
   read.mPresent = aRecord.present;
+  read.mPosition = aRecord.position;
   read.mTaint = aRecord.taint;
   read.mOtherTaint = aRecord.otherTaint;
   read.mTextLength = aRecord.textLength;

@@ -100,11 +100,12 @@ void RecordInputCompareWindows(JSContext* cx, JS::HandleObject lhs,
                                JS::HandleObject rhs, bool equal,
                                InputCompareOp op, uint64_t place);
 
-// A string search of |needle| in |haystack|. |fromPosition| says that an
-// indexOf started past the first character.
-void RecordInputCompareSearch(JSContext* cx, JS::HandleString haystack,
-                              JS::HandleString needle, bool present,
-                              InputSearch search, bool fromPosition = false);
+// A string search of |needle| in |haystack|. |position| is that of
+// JS::InputRecord.
+void RecordInputCompareSearch(
+    JSContext* cx, JS::HandleString haystack, JS::HandleString needle,
+    bool present, InputSearch search,
+    const mozilla::Maybe<uint32_t>& position = mozilla::Nothing());
 
 // Whether a search of |needle| in |haystack| can be recorded, for a caller
 // that would search only to record it.

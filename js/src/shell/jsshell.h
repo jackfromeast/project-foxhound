@@ -264,6 +264,7 @@ struct ShellContext {
     std::u16string key;
     bool hasKey;
     bool present;
+    mozilla::Maybe<uint32_t> position;
     bool hasFlags;
     std::string flags;
     std::string needleType;

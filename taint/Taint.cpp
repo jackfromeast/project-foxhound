@@ -39,13 +39,15 @@
 TaintLocation::TaintLocation(std::u16string filename, uint32_t line,
                              uint32_t pos, uint32_t next_line,
                              uint32_t next_pos, uint32_t scriptStartLine,
-                             TaintMd5 scriptHash, std::u16string function)
+                             uint32_t scriptStartColumn, TaintMd5 scriptHash,
+                             std::u16string function)
     : filename_(std::move(filename)),
       line_(line),
       pos_(pos),
       next_line_(next_line),
       next_pos_(next_pos),
       scriptStartLine_(scriptStartLine),
+      scriptStartColumn_(scriptStartColumn),
       scriptHash_(scriptHash),
       function_(std::move(function)) {}
 
@@ -56,6 +58,7 @@ TaintLocation::TaintLocation()
       next_line_(0),
       next_pos_(0),
       scriptStartLine_(0),
+      scriptStartColumn_(0),
       scriptHash_({0}),
       function_() {}
 

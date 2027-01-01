@@ -185,6 +185,9 @@ struct InputObjectMetadata {
   // TaintNode::sender of that text or message, or 0.
   uint8_t sender = 0;
   TaintFlow representativeFlow;
+  // That of a number or a boolean in it which JSON.parse read out of a cookie, or
+  // none. These carry no taint themselves.
+  TaintFlow flowOfNumbers;
   // The keys whose flow is known, or null.
   RefPtr<InputNames> names;
 
@@ -432,9 +435,10 @@ class InputNamesOfListing {
   size_t depth_ = SIZE_MAX;
 };
 
-// The flow of a cookie that |obj| got as a key or a value, if it got one. What
-// it holds now can be a number out of that cookie, which carries no taint.
-void LookupCookieFlow(JSObject* obj, TaintFlow* outFlow);
+// The flow of a cookie that |obj| got as a key or a value, if it got one. When
+// JSON.parse read a number in it out of a cookie, it gives true and the flow of
+// that number.
+bool LookupCookieFlow(JSObject* obj, TaintFlow* outFlow);
 
 // Whether |value| is a text that came out of a cookie, which no record shows.
 inline bool IsCookieText(const Value& value) {

@@ -76,6 +76,8 @@ struct InputRead {
   // place.
   const RecentPlace* mWindowCheck = nullptr;
   bool mPresent = false;
+  // Where in the text a search began that did not look at all of it.
+  Maybe<uint32_t> mPosition;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
   bool mInputNames = false;

@@ -46,7 +46,7 @@ static const std::u16string kFile =
 static const std::u16string kFunc = u"handleUserInput";
 
 static TaintLocation MakeLocation(uint32_t line) {
-  return TaintLocation(kFile, line, line * 7 % 80, line + 1, 3, 1,
+  return TaintLocation(kFile, line, line * 7 % 80, line + 1, 3, 1, 1,
                        TaintMd5{0x1a, 0x2b, 0x3c, 0x4d}, kFunc);
 }
 

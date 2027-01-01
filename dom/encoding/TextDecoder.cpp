@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "mozilla/Encoding.h"
+#include "mozilla/TextUtils.h"
 #include "mozilla/dom/BufferSourceBinding.h"
 #include "mozilla/dom/TaintedBytes.h"
 #include "mozilla/dom/UnionTypes.h"
@@ -109,7 +110,15 @@ void TextDecoderCommon::DecodeWithTaint(JSObject* aObject,
     aOutDecodedString.AssignTaint(TaintOfText(
         aInput, TaintOfPageBytes(aObject, aInput, aNoGC), *mDecoder->Encoding(),
         aStream, aOutDecodedString.Length()));
-    MarkTaintOperation(aOutDecodedString, aName);
+    if (aOutDecodedString.isTainted()) {
+      // The bytes are one text when all of them are of one input. Only of ASCII
+      // there are as many as the page counts characters.
+      const bool isOneText =
+          aOutDecodedString.Taint().isOfOneFlow(aInput.Length()) &&
+          IsAscii(AsChars(aInput));
+      MarkTaintOperation(aOutDecodedString, aName,
+                         isOneText ? aInput.Length() : 0);
+    }
   }
 }
 

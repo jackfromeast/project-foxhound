@@ -1379,6 +1379,7 @@ already_AddRefed<WebSocket> WebSocket::ConstructorCommon(
   }
 
   RefPtr<WebSocket> webSocket = new WebSocket(global);
+  webSocket->mTaintLocation = JS_GetTaintLocation(aGlobal.Context());
   RefPtr<WebSocketImpl> webSocketImpl = webSocket->mImpl;
 
   bool connectionFailed = true;
@@ -2051,6 +2052,8 @@ nsresult WebSocket::CreateAndDispatchMessageEvent(const nsACString& aData,
 
   // Create appropriate JS object for message
   JS::Rooted<JS::Value> jsData(cx);
+  Maybe<AutoPlaceOfRequest> place;
+  place.emplace(cx, mTaintLocation);
   if (aIsBinary) {
     if (mBinaryType == dom::BinaryType::Blob) {
       messageType = nsIWebSocketEventListener::TYPE_BLOB;
@@ -2104,6 +2107,7 @@ nsresult WebSocket::CreateAndDispatchMessageEvent(const nsACString& aData,
     GetUrl(url);
     MarkTaintSource(cx, &jsData, "WebSocket.MessageEvent.data", url);
   }
+  place.reset();
 
   mImpl->mService->WebSocketMessageAvailable(
       mImpl->mChannel->Serial(), mImpl->mInnerWindowID, aData, messageType);

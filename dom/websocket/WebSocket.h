@@ -16,6 +16,7 @@
 #include "nsISupportsUtils.h"
 #include "nsString.h"
 #include "nsWrapperCache.h"
+#include "Taint.h"
 
 #define DEFAULT_WS_SCHEME_PORT 80
 #define DEFAULT_WSS_SCHEME_PORT 443
@@ -169,6 +170,8 @@ class WebSocket final : public DOMEventTargetHelper {
 
   // related to the WebSocket constructor steps
   nsString mURI;
+  // Foxhound: where the page opened it.
+  TaintLocation mTaintLocation;
   nsString mEffectiveURL;  // after redirects
   nsCString mEstablishedExtensions;
   nsCString mEstablishedProtocol;

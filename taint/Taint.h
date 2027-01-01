@@ -85,7 +85,8 @@ class TaintLocation {
  public:
   TaintLocation(std::u16string filename, uint32_t line, uint32_t pos,
                 uint32_t next_line, uint32_t next_pos, uint32_t scriptStartLine,
-                TaintMd5 scriptHash, std::u16string function);
+                uint32_t scriptStartColumn, TaintMd5 scriptHash,
+                std::u16string function);
 
   TaintLocation();
 
@@ -102,6 +103,9 @@ class TaintLocation {
   uint32_t next_line() const { return next_line_; }
   uint32_t next_pos() const { return next_pos_; }
   uint32_t scriptStartLine() const { return scriptStartLine_; }
+  // Where the script begins in that line, as pos() counts, or 0 when nobody
+  // knows it. In a page a script stands behind its tag.
+  uint32_t scriptStartColumn() const { return scriptStartColumn_; }
   const TaintMd5& scriptHash() const { return scriptHash_; }
   const std::u16string& function() const { return function_; }
 
@@ -112,6 +116,7 @@ class TaintLocation {
   uint32_t next_line_;
   uint32_t next_pos_;
   uint32_t scriptStartLine_;
+  uint32_t scriptStartColumn_;
   TaintMd5 scriptHash_;
   std::u16string function_;
 };
@@ -119,7 +124,8 @@ class TaintLocation {
 // Foxhound: the step that JSON.stringify gives the flow of the names of an
 // object when it leaves this flow on the brace of the object. The names have no
 // taint, and the engine wrote the brace itself, so nothing but JSON.parse is
-// told of the sources before this step.
+// told of the sources before this step. The numbers of an object that got a
+// cookie have it too, so that no record shows them.
 inline constexpr std::string_view kNamesOperation = "JSON.stringify.names";
 
 // Foxhound: one clock of the process for the steps of all flows and for the
@@ -1095,6 +1101,12 @@ class StringTaint {
     if (!fits(length)) {
       cutTo(length);
     }
+  }
+
+  // Whether all |length| characters are of one flow.
+  bool isOfOneFlow(uint32_t length) const {
+    return ranges_ && ranges_->size() == 1 && ranges_->front().begin() == 0 &&
+           ranges_->front().end() == length;
   }
 
   // Re-sizes all taint ranges to convert from ASCII to base64

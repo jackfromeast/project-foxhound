@@ -67,6 +67,37 @@ function longNeedle(s) { return s.startsWith("a_needle_longer_than_the_input"); 
 function longLast(s) { return s.lastIndexOf("a_needle_longer_than_the_input"); }
 function longEnd(s) { return s.endsWith("a_needle_longer_than_the_input"); }
 
+// Of a search in a part of the text, whose answer the whole text can deny.
+function positionsTest() {
+  const input = attacker("?view=1&page=4");
+  for (const [search, position] of [
+    [s => s.includes("?view", 1), 1],
+    [s => s.indexOf("?view", 3), 3],
+    [s => s.lastIndexOf("page=", 2), 2],
+    [s => s.startsWith("view=", 1), 1],
+    [s => s.startsWith("none", 1), 1],
+    [s => s.endsWith("=1", 7), 7],
+    [s => s.indexOf("?view", 99), 14],
+    [s => { const all = /view/g; all.lastIndex = 5; all.test(s); }, 5],
+    // The whole text gives the same.
+    [s => s.indexOf("page=", 3)],
+    [s => s.lastIndexOf("?view", 3)],
+    [s => s.indexOf("none")],
+    [s => s.indexOf("none", 0)],
+    [s => s.lastIndexOf("none", 9), 9],
+    [s => s.lastIndexOf("none", 10)],
+    [s => s.lastIndexOf("none", 99)],
+    [s => s.startsWith("?view", 0)],
+    [s => s.endsWith("=4", 14)],
+    [s => /none/g.test(s)],
+  ]) {
+    const recs = records(search, input);
+    assertEq(recs.length, WARMUP, `${search}`);
+    assertEq(recs.every(r => r.position === position), true,
+             `${search}: ${recs[0].position}`);
+  }
+}
+
 function hitsAndMissesTest() {
   const input = attacker("?view=1&admin=2&debug=3&page=4&utm_x=5&tab=6");
   assertPerCall(records(includesAdmin, input), [["includes", "admin", true]],
@@ -154,6 +185,7 @@ if (typeof setInputComparisonsEnabled === "function") {
   setInputComparisonsEnabled(true);
   try {
     hitsAndMissesTest();
+    positionsTest();
     silentTest();
     selfHostedTest();
     prefTest();

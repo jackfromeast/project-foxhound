@@ -42,11 +42,23 @@ TaintOperation GetTaintOperation(const char* name);
 
 TaintLocation GetTaintLocation();
 
-// Extend the taintflow
-nsresult MarkTaintOperation(nsAString &str, const char* name);
+// The place of what the browser does by itself, as the read of an answer: that
+// of the code that asked for it.
+class MOZ_RAII AutoPlaceOfRequest final {
+ public:
+  AutoPlaceOfRequest(JSContext* cx, const TaintLocation& location);
+  ~AutoPlaceOfRequest();
+
+ private:
+  JSContext* const mCx;
+};
+
+// Extend the taintflow. |lengthBefore| is how long the text was that the
+// operation worked on, as the page counts, or 0 when it was not one text.
+nsresult MarkTaintOperation(nsAString &str, const char* name, uint32_t lengthBefore = 0);
 nsresult MarkTaintOperation(nsAString &str, const char* name, const nsINode* node);
-nsresult MarkTaintOperation(nsACString &str, const char* name);
-nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString &arg);
+nsresult MarkTaintOperation(nsACString &str, const char* name, uint32_t lengthBefore = 0);
+nsresult MarkTaintOperation(nsACString &str, const char* name, const nsACString &arg, uint32_t lengthBefore = 0);
 nsresult MarkTaintOperation(nsAString &str, const char* name, const nsTArray<nsString> &arg);
 nsresult MarkTaintOperation(nsACString &str, const char* name, const nsTArray<nsString> &arg);
 nsresult MarkTaintOperation(nsCString &str, const char* name, const nsTArray<nsCString> &arg);

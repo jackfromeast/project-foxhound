@@ -748,7 +748,7 @@ void BodyConsumer::ContinueConsumeBody(nsresult aStatus, uint32_t aResultLength,
   JSContext* cx = jsapi.cx();
   ErrorResult error;
 
-  JS_SetFallbackTaintLocation(cx, mTaintLocation);
+  AutoPlaceOfRequest place(cx, mTaintLocation);
 
   const SafeStringTaint ownTaint =
       TaintOfOwnBody(Span(resultPtr.get(), aResultLength));

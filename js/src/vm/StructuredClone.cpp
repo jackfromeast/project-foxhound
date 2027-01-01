@@ -200,8 +200,10 @@ static constexpr uint32_t SCTAG_BYTES_TAINT = 0xFFFF7F02;
 static constexpr uint32_t SCTAG_MESSAGE_TAINT = 0xFFFF7F03;
 static constexpr uint32_t kMarkHasInputKey = uint32_t{1} << 31;
 static constexpr uint32_t kMarkOfEveryKey = uint32_t{1} << 30;
-static_assert((kValidAttackerSourceMask &
-               (kMarkHasInputKey | kMarkOfEveryKey)) == 0u);
+static constexpr uint32_t kMarkHasNumberOfCookie = uint32_t{1} << 29;
+static constexpr uint32_t kMarkBits =
+    kMarkHasInputKey | kMarkOfEveryKey | kMarkHasNumberOfCookie;
+static_assert((kValidAttackerSourceMask & kMarkBits) == 0u);
 
 // Foxhound: limits on the taint records of one clone buffer, so that a hostile
 // buffer fails the read rather than making the reader allocate without bound.
@@ -1714,9 +1716,11 @@ bool JSStructuredCloneWriter::writeTaintNode(const TaintNode& node,
   uint64_t position = uint64_t(location.pos()) << 32 | location.line();
   uint64_t nextPosition =
       uint64_t(location.next_pos()) << 32 | location.next_line();
+  uint64_t scriptStart =
+      uint64_t(location.scriptStartColumn()) << 32 | location.scriptStartLine();
   return writeTaintString(location.filename()) &&
          writeTaintString(location.function()) && out.write(position) &&
-         out.write(nextPosition) && out.write(location.scriptStartLine()) &&
+         out.write(nextPosition) && out.write(scriptStart) &&
          out.writeBytes(location.scriptHash().data(),
                         location.scriptHash().size());
 }
@@ -2109,7 +2113,9 @@ bool JSStructuredCloneWriter::writeInputObjectMark(HandleObject obj) {
   const TaintFlow flow = meta->representativeFlow;
   if (!out.writePair(SCTAG_INPUT_OBJECT_MARK,
                      mask | (meta->hasInputKey ? kMarkHasInputKey : 0u) |
-                         (ofEveryKey ? kMarkOfEveryKey : 0u))) {
+                         (ofEveryKey ? kMarkOfEveryKey : 0u) |
+                         (meta->flowOfNumbers.head() ? kMarkHasNumberOfCookie
+                                                     : 0u))) {
     return false;
   }
   out.noteTaintSince(start);
@@ -3244,21 +3250,19 @@ bool JSStructuredCloneReader::readTaintNode(TaintFlow& flow) {
     arguments.push_back(std::move(argument));
   }
   std::u16string filename, function;
-  uint64_t position, nextPosition, scriptStartLine;
+  uint64_t position, nextPosition, scriptStart;
   TaintMd5 scriptHash;
   if (!readTaintString(filename) || !readTaintString(function) ||
       !in.read(&position) || !in.read(&nextPosition) ||
-      !in.read(&scriptStartLine) ||
+      !in.read(&scriptStart) ||
       !in.readBytes(scriptHash.data(), scriptHash.size())) {
     return false;
-  }
-  if (scriptStartLine > UINT32_MAX) {
-    return reportBadTaint();
   }
   TaintLocation location(
       std::move(filename), uint32_t(position), uint32_t(position >> 32),
       uint32_t(nextPosition), uint32_t(nextPosition >> 32),
-      uint32_t(scriptStartLine), scriptHash, std::move(function));
+      uint32_t(scriptStart), uint32_t(scriptStart >> 32), scriptHash,
+      std::move(function));
   TaintOperation operation(taintName.begin(), std::move(location),
                            std::move(arguments));
   // It ran before, maybe in another process or for another run of the browser.
@@ -3892,7 +3896,7 @@ bool JSStructuredCloneReader::startReadUnchecked(
       break;
 
     case SCTAG_INPUT_OBJECT_MARK: {
-      const uint32_t mask = data & ~(kMarkHasInputKey | kMarkOfEveryKey);
+      const uint32_t mask = data & ~kMarkBits;
       if (mask == 0u || (mask & ~kValidAttackerSourceMask) != 0u) {
         JS_ReportErrorNumberASCII(context(), GetErrorMessage, nullptr,
                                   JSMSG_SC_BAD_SERIALIZED_DATA,
@@ -3906,6 +3910,10 @@ bool JSStructuredCloneReader::startReadUnchecked(
       mark.taintSourceMask = mask;
       mark.hasInputKey = (data & (kMarkHasInputKey | kMarkOfEveryKey)) != 0u;
       mark.isEveryKeyInput = (data & kMarkOfEveryKey) != 0u;
+      if ((data & kMarkHasNumberOfCookie) != 0u) {
+        mark.flowOfNumbers =
+            SyntheticFlowForAttackerMask(mask & kSecretAttackerSourceMask);
+      }
       mark.via = mark.hasInputKey ? InputMarkVia::Clone : InputMarkVia::Value;
       uint32_t nextTag = 0;
       uint32_t nextData = 0;

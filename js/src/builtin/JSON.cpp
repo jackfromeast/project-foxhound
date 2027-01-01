@@ -275,27 +275,43 @@ class StringifyContext {
   const RootedIdVector& propertyList;
   uint32_t depth;
   bool maybeSafely;
-  // Foxhound: the flow of a cookie that the object being written, or one around
-  // it, got. Its numbers and booleans carry it into the text.
+  // Foxhound: the flow of a cookie that the numbers and booleans of the object
+  // being written carry into the text, also those in its lists.
   TaintFlow cookieFlow;
   // Where the last of these ended, as long as only separators of a list follow.
   // A list of numbers then has one range and not one for each of them.
   size_t cookieEnd = 0;
 
-  // Foxhound: |flow| of the keys of an object as its brace carries it. Objects
-  // of one input, such as the rows of a list, share it.
-  const TaintFlow& flowOfNames(const TaintFlow& flow) {
-    if (keyFlow != flow) {
-      keyFlow = flow;
-      braceFlow =
-          TaintFlow::extend(flow, TaintOperation(kNamesOperation.data()));
+  // Foxhound: a flow as JSON.parse is told of it and nobody else. Objects of one
+  // input, such as the rows of a list, share it.
+  class HiddenFlow {
+   public:
+    const TaintFlow& of(const TaintFlow& flow) {
+      if (flow_ != flow) {
+        flow_ = flow;
+        hidden_ =
+            TaintFlow::extend(flow, TaintOperation(kNamesOperation.data()));
+      }
+      return hidden_;
     }
-    return braceFlow;
-  }
 
- private:
-  TaintFlow keyFlow;
-  TaintFlow braceFlow;
+   private:
+    TaintFlow flow_;
+    TaintFlow hidden_;
+  };
+  HiddenFlow hiddenNames;
+  HiddenFlow hiddenNumbers;
+
+  // Foxhound: to be called before |obj| is written. The numbers of an object
+  // that code only gave a cookie are of the page, or it made them of the cookie.
+  // The same holds for those of an object in it.
+  void takeCookieOf(JSObject* obj) {
+    TaintFlow flow = cookieFlow;
+    const bool isRead = LookupCookieFlow(obj, &flow);
+    cookieFlow = isRead || !flow.head() || flow.head()->hasNames()
+                     ? flow
+                     : hiddenNumbers.of(flow);
+  }
 };
 
 } /* anonymous namespace */
@@ -530,7 +546,7 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
     scx->cookieFlow = outerCookieFlow;
     scx->cookieEnd = 0;
   });
-  LookupCookieFlow(obj, &scx->cookieFlow);
+  scx->takeCookieOf(obj);
   scx->cookieEnd = 0;
 
   /* Steps 5-7. */
@@ -565,7 +581,7 @@ static bool SerializeJSONObject(JSContext* cx, HandleObject obj,
   TaintFlow everyKeyFlow;
   if (MOZ_UNLIKELY(nameTaints.isSome()) &&
               LookupFlowOfEveryKey(obj, &everyKeyFlow)
-          ? !scx->sb.append(u'{', scx->flowOfNames(everyKeyFlow))
+          ? !scx->sb.append(u'{', scx->hiddenNames.of(everyKeyFlow))
           : !scx->sb.append('{')) {
     return false;
   }
@@ -2227,6 +2243,9 @@ bool json_stringify(JSContext* cx, unsigned argc, Value* vp) {
                         args.get(1).isObject() ? &args[1].toObject() : nullptr);
   RootedValue value(cx, args.get(0));
   RootedValue space(cx, args.get(2));
+  // Foxhound: the length of the text when it is only one, for its step.
+  const uint32_t lengthBefore =
+      value.isString() && !replacer ? value.toString()->length() : 0;
 
 #ifdef DEBUG
   StringifyBehavior behavior = StringifyBehavior::Compare;
@@ -2254,6 +2273,7 @@ bool json_stringify(JSContext* cx, unsigned argc, Value* vp) {
     if (str->isTainted()) {
       // Foxhound: build the operation first, it can GC and move str.
       TaintOperation op = TaintOperationFromContext(cx, "JSON.stringify");
+      op.setLengths(lengthBefore, str->length());
       str->taint().extend(std::move(op));
     }
     args.rval().setString(str);

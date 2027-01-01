@@ -183,12 +183,12 @@ function String_pad(maxLength, fillString, padEnd) {
 
 function String_pad_start(maxLength, fillString = " ") {
   var ret = callFunction(String_pad, this, maxLength, fillString, false);
-  return AddTaintOperation(ret, "padStart", maxLength, fillString);
+  return AddTaintOperationOfChange(ret, "padStart", this, maxLength, fillString);
 }
 
 function String_pad_end(maxLength, fillString = " ") {
   var ret = callFunction(String_pad, this, maxLength, fillString, true);
-  return AddTaintOperation(ret, "padEnd", maxLength, fillString);
+  return AddTaintOperationOfChange(ret, "padEnd", this, maxLength, fillString);
 }
 
 // A thin wrapper to call SubstringKernel with int32-typed arguments.
@@ -550,7 +550,7 @@ function String_split(separator, limit) {
 
     // Step 11.
     if (separator === undefined) {
-      return [AddTaintOperation(S, "split", separator)];
+      return [AddTaintOperationOfChange(S, "split", S, separator)];
     }
 
     // Steps 4, 8, 12-18.
@@ -562,7 +562,7 @@ function String_split(separator, limit) {
 
   // Step 11.
   if (separator === undefined) {
-    return [AddTaintOperation(S, "split", separator)];
+    return [AddTaintOperationOfChange(S, "split", S, separator)];
   }
 
   // Optimized path.
@@ -792,7 +792,7 @@ function String_repeat(count) {
   n = n & (MAX_STRING_LENGTH + 1);
 
   // Steps 6-7.
-  return AddTaintOperation(RepeatString(S, n), "repeat", count);
+  return AddTaintOperationOfChange(RepeatString(S, n), "repeat", S, count);
 }
 
 // Foxhound: steps 6-7 of String.prototype.repeat, also for padStart and padEnd.
@@ -927,7 +927,7 @@ function String_big() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("big", this);
   }
-  return AddTaintOperation("<big>" + ToString(this) + "</big>", "big");
+  return AddTaintOperationOfChange("<big>" + ToString(this) + "</big>", "big", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.4
@@ -935,7 +935,7 @@ function String_blink() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("blink", this);
   }
-  return AddTaintOperation("<blink>" + ToString(this) + "</blink>", "blink");
+  return AddTaintOperationOfChange("<blink>" + ToString(this) + "</blink>", "blink", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.5
@@ -943,7 +943,7 @@ function String_bold() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("bold", this);
   }
-  return AddTaintOperation("<b>" + ToString(this) + "</b>", "bold");
+  return AddTaintOperationOfChange("<b>" + ToString(this) + "</b>", "bold", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.6
@@ -951,7 +951,7 @@ function String_fixed() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("fixed", this);
   }
-  return AddTaintOperation("<tt>" + ToString(this) + "</tt>", "fixed");
+  return AddTaintOperationOfChange("<tt>" + ToString(this) + "</tt>", "fixed", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.9
@@ -959,7 +959,7 @@ function String_italics() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("italics", this);
   }
-  return AddTaintOperation("<i>" + ToString(this) + "</i>", "italics");
+  return AddTaintOperationOfChange("<i>" + ToString(this) + "</i>", "italics", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.11
@@ -967,7 +967,7 @@ function String_small() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("small", this);
   }
-  return AddTaintOperation("<small>" + ToString(this) + "</small>", "small");
+  return AddTaintOperationOfChange("<small>" + ToString(this) + "</small>", "small", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.12
@@ -975,7 +975,7 @@ function String_strike() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("strike", this);
   }
-  return AddTaintOperation("<strike>" + ToString(this) + "</strike>", "strike");
+  return AddTaintOperationOfChange("<strike>" + ToString(this) + "</strike>", "strike", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.13
@@ -983,7 +983,7 @@ function String_sub() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("sub", this);
   }
-  return AddTaintOperation("<sub>" + ToString(this) + "</sub>", "sub");
+  return AddTaintOperationOfChange("<sub>" + ToString(this) + "</sub>", "sub", this);
 }
 
 // ES6 draft 2014-04-27 B.2.3.14
@@ -991,7 +991,7 @@ function String_sup() {
   if (IsNullOrUndefined(this)) {
     ThrowIncompatibleMethod("sup", this);
   }
-  return AddTaintOperation("<sup>" + ToString(this) + "</sup>", "sup");
+  return AddTaintOperationOfChange("<sup>" + ToString(this) + "</sup>", "sup", this);
 }
 
 function EscapeAttributeValue(v) {
@@ -1006,7 +1006,7 @@ function String_anchor(name) {
   }
   var S = ToString(this);
   var ret = '<a name="' + EscapeAttributeValue(name) + '">' + S + "</a>";
-  return AddTaintOperation(ret, "anchor", name);
+  return AddTaintOperationOfChange(ret, "anchor", this, name);
 }
 
 // ES6 draft 2014-04-27 B.2.3.7
@@ -1016,7 +1016,7 @@ function String_fontcolor(color) {
   }
   var S = ToString(this);
   var ret = '<font color="' + EscapeAttributeValue(color) + '">' + S + "</font>";
-  return AddTaintOperation(ret, "fontcolor", color);
+  return AddTaintOperationOfChange(ret, "fontcolor", this, color);
 }
 
 // ES6 draft 2014-04-27 B.2.3.8
@@ -1026,7 +1026,7 @@ function String_fontsize(size) {
   }
   var S = ToString(this);
   var ret = '<font size="' + EscapeAttributeValue(size) + '">' + S + "</font>";
-  return AddTaintOperation(ret, "fontsize", size);
+  return AddTaintOperationOfChange(ret, "fontsize", this, size);
 }
 
 // ES6 draft 2014-04-27 B.2.3.10
@@ -1036,5 +1036,5 @@ function String_link(url) {
   }
   var S = ToString(this);
   var ret = '<a href="' + EscapeAttributeValue(url) + '">' + S + "</a>";
-  return AddTaintOperation(ret, "link", url);
+  return AddTaintOperationOfChange(ret, "link", this, url);
 }

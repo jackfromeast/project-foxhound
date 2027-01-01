@@ -202,7 +202,7 @@ function malformedRecordTest() {
     assertEq(good[argumentCount], 1, "one argument");
     assertEq(good[argumentLength], 3, "argument length");
     assertEq(good[scriptStartLine], s.taint[0].flow[0].location.scriptline, "start line");
-    assertEq(good[scriptStartLine + 1], 0, "start line under 2^32");
+    assertEq(good[scriptStartLine + 1], 1, "start column");
     assertEq(good[rangeBounds], 0, "range begin");
     assertEq(good[rangeBounds + 1], 3, "range end");
     assertEq(good[rangeNode], 0, "range node");
@@ -226,7 +226,6 @@ function malformedRecordTest() {
     assertReadFails(edit(nameLength + 1, 1), "taint", "name length over 32 bits");
     assertReadFails(edit(sourceFlag, 8), "taint", "a flag other than source and the marks of a node");
     assertReadFails(edit(argumentLength, 0x100001), "taint", "argument too long");
-    assertReadFails(edit(scriptStartLine + 1, 1), "taint", "start line over 32 bits");
     assertReadFails(edit(stringIndex, SCTAG_STRING_TAINT), "taint", "no string after the taint");
     // Huge counts fail on their own limits, before anything is read for them.
     assertReadFails(edit(rangeCount, 0xffffffff), "taint", "2^32 - 1 ranges");

@@ -1356,7 +1356,7 @@ nsresult nsContentUtils::Btoa(const nsAString& aBinaryData,
   nsresult rv = Base64Encode(aBinaryData, aAsciiBase64String);
 
   // Foxhound: Extend taint flow
-  MarkTaintOperation(aAsciiBase64String, "btoa");
+  MarkTaintOperation(aAsciiBase64String, "btoa", aBinaryData.Length());
 
   return rv;
 }
@@ -1414,7 +1414,7 @@ nsresult nsContentUtils::Atob(const nsAString& aAsciiBase64String,
   }
 
   // Foxhound: Extend taint flow
-  MarkTaintOperation(aBinaryData, "atob");
+  MarkTaintOperation(aBinaryData, "atob", aAsciiBase64String.Length());
   RememberTaintedBinaryString(aBinaryData);
 
   return rv;

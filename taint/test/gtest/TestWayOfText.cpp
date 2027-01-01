@@ -19,7 +19,7 @@ namespace {
 // Each expression stands on a line of its own.
 TaintOperation At(uint32_t aLine, const char* aName) {
   return TaintOperation(
-      aName, TaintLocation(u"a.js", aLine, 1, aLine, 1, 1, TaintMd5(), u""),
+      aName, TaintLocation(u"a.js", aLine, 1, aLine, 1, 1, 1, TaintMd5(), u""),
       std::initializer_list<std::u16string>());
 }
 

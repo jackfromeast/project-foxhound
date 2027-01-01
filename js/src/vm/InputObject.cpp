@@ -392,6 +392,9 @@ void InputObjectMetadata::add(JS::Zone* zone, const InputObjectMetadata& more) {
   addFlow(more.representativeFlow, more.hasInputKey, more.isEveryKeyInput);
   std::tie(wholeStep, sender) = whole;
   taintSourceMask |= more.taintSourceMask;
+  if (!flowOfNumbers.head()) {
+    flowOfNumbers = more.flowOfNumbers;
+  }
   if (!more.names || names == more.names) {
     return;
   }
@@ -988,24 +991,29 @@ SafeStringTaint InputNamesOfListing::taintOf(JSContext* cx, JSObject* obj,
   return SafeStringTaint();
 }
 
-void js::LookupCookieFlow(JSObject* obj, TaintFlow* outFlow) {
+bool js::LookupCookieFlow(JSObject* obj, TaintFlow* outFlow) {
   if (MOZ_LIKELY(!InputObjectsEnabled())) {
-    return;
+    return false;
   }
   JSObject* unwrapped = UnwrapInputObjectSource(obj);
   if (!unwrapped || !unwrapped->hasFlag(ObjectFlag::IsInputObject)) {
-    return;
+    return false;
   }
   const InputObjectMetadata* meta =
       unwrapped->zone()->inputObjectMetadata().lookup(unwrapped);
   if (!meta || (meta->taintSourceMask & kSecretAttackerSourceMask) == 0u) {
-    return;
+    return false;
+  }
+  if (meta->flowOfNumbers.head()) {
+    *outFlow = meta->flowOfNumbers;
+    return true;
   }
   // The flow of the mark can be that of a key out of another source.
   const TaintNode* head = meta->representativeFlow.head();
   *outFlow = head && (head->attackerSourceMask() & kSecretAttackerSourceMask)
                  ? meta->representativeFlow
                  : SyntheticFlowForAttackerMask(meta->taintSourceMask);
+  return false;
 }
 
 JSLinearString* js::NameWithTaint(JSContext* cx, Handle<JSLinearString*> name,

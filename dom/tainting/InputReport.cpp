@@ -2292,8 +2292,11 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   }
 
   nsAutoCString distinctKey;
-  distinctKey.AppendPrintf("%s|%s|%d|", KindName(record.mKind), record.mSource,
-                           record.mHasKey);
+  // Each read makes these keys, and a format takes longer than all else in them.
+  distinctKey.Append(KindName(record.mKind));
+  distinctKey.Append('|');
+  distinctKey.Append(record.mSource);
+  distinctKey.Append(record.mHasKey ? "|1|" : "|0|");
   AppendUTF16toUTF8(record.mKey, distinctKey);
   if (aRead.mLookup) {
     distinctKey.AppendInt(aRead.mLookup->table->hash());
@@ -2301,7 +2304,7 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   if (record.mKind == InputReportKind::Property ||
       record.mKind == InputReportKind::Compare ||
       record.mKind == InputReportKind::Lookup) {
-    distinctKey.AppendPrintf("|%d", record.mPresent);
+    distinctKey.Append(record.mPresent ? "|1" : "|0");
   }
   if (record.mIsOfPart) {
     distinctKey.AppendLiteral("|part");
@@ -2339,8 +2342,14 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
     }
   }
   nsAutoCString dedupKey(distinctKey);
-  dedupKey.AppendPrintf("|%s|%u:%u:%u", record.mOperation, aSite.sourceId,
-                        aSite.sourceStart, aSite.pcOffset);
+  dedupKey.Append('|');
+  dedupKey.Append(record.mOperation);
+  dedupKey.Append('|');
+  dedupKey.AppendInt(aSite.sourceId);
+  dedupKey.Append(':');
+  dedupKey.AppendInt(aSite.sourceStart);
+  dedupKey.Append(':');
+  dedupKey.AppendInt(aSite.pcOffset);
   if (aSite.sourceId == 0 && aSite.filename) {
     dedupKey.AppendPrintf(":%s", aSite.filename);
   }

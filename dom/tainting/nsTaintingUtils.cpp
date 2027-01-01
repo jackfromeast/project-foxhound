@@ -513,6 +513,16 @@ TaintLocation GetTaintLocation() {
   return JS_GetTaintLocation(nsContentUtils::GetCurrentJSContext());
 }
 
+AutoPlaceOfRequest::AutoPlaceOfRequest(JSContext* cx,
+                                       const TaintLocation& location)
+    : mCx(cx) {
+  JS_SetFallbackTaintLocation(mCx, location);
+}
+
+AutoPlaceOfRequest::~AutoPlaceOfRequest() {
+  JS_SetFallbackTaintLocation(mCx, TaintLocation());
+}
+
 // How long a text is for the page, which counts UTF-16 units.
 static uint32_t LengthInPage(const nsACString& str) {
   return TaintUTF16Length(std::string_view(str.BeginReading(), str.Length()));

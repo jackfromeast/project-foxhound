@@ -10,13 +10,13 @@
     <link rel="stylesheet" href="/tests/SimpleTest/test.css" />
 
     <script type="text/javascript">
-      function checkLocation(value, opName) {
+      function checkLocation(value, opName, filename = document.URL) {
         check_tainted(value);
         const op = value.taint[0].flow.slice(-1)[0];
         SimpleTest.is(op.operation, opName);
         SimpleTest.is(
           op.location.filename,
-          document.URL,
+          filename,
           `Unexpected value for location property of taint operation: ${opName}`
         );
       }
@@ -46,7 +46,61 @@
           ws.addEventListener("message", (e) => resolve(e));
         });
         const value = messageEvent.data;
-        checkLocation(value, "WebSocket.MessageEvent.data");
+        // The code that opened it.
+        checkLocation(value, "WebSocket.MessageEvent.data", new URL("/tests/SimpleTest/SimpleTest.js", document.URL).href);
+      });
+
+      // A script in a page can stand anywhere in a line, and what is before it can
+      // differ from load to load.
+      add_task(async function test_the_column_of_a_script_in_a_page() {
+        const places = [];
+        for (const before of ["<p>a</p>", "<p>another</p>"]) {
+          const frame = document.createElement("iframe");
+          frame.srcdoc = `<!DOCTYPE html>${before}<script>window.text = String.tainted("own", "location.hash").slice(1);<\/script>`;
+          await new Promise(resolve => {
+            frame.onload = resolve;
+            document.body.append(frame);
+          });
+          const {pos, line, scriptline, scriptcolumn} = frame.contentWindow.text.taint[0].flow[0].location;
+          is(line, scriptline, "the slice stands in the first line of the script");
+          is(scriptcolumn, `<!DOCTYPE html>${before}<script>`.length + 1, "which begins behind its tag");
+          places.push(pos - scriptcolumn);
+          frame.remove();
+        }
+        is(places[0], places[1], "so it is at one place of the script");
+        const {location} = new Function(`return String.tainted("own", "location.hash").slice(1);`)().taint[0].flow[0];
+        ok(!("scriptcolumn" in location), "a script that begins its line has none");
+      });
+
+      // The browser opens the link by itself, and no code of the page runs then.
+      add_task(async function test_a_link_behind_an_answer() {
+        await SimpleTest.promiseFocus();
+        await (await fetch("fetch_server.sjs?text")).text();
+        await new Response("own").arrayBuffer();
+        const link = document.createElement("a");
+        link.target = "_blank";
+        link.href = String.tainted("frame.html?own", "location.hash");
+        link.textContent = "a link";
+        document.body.append(link);
+        const {left, top, width, height} = link.getBoundingClientRect();
+        const opened = new Promise(resolve => {
+          addEventListener("__taintreport", ({detail}) => resolve(detail), {once: true});
+        });
+        const at = [mozInnerScreenX + left + width / 2, mozInnerScreenY + top + height / 2];
+        await SpecialPowers.spawnChrome(at, (x, y) => {
+          const win = Services.wm.getMostRecentWindow("navigator:browser");
+          win.gBrowser.tabContainer.addEventListener("TabOpen", ({target}) => {
+            win.setTimeout(() => win.gBrowser.removeTab(target), 0);
+          }, {once: true});
+          for (const type of ["mousedown", "mouseup"]) {
+            win.synthesizeMouseEvent(type, x - win.mozInnerScreenX, y - win.mozInnerScreenY);
+          }
+        });
+        const {sink, str} = await opened;
+        is(sink, "window.open", "the link is told");
+        const {filename, line} = str.taint[0].flow[0].location;
+        is(`${filename}:${line}`, ":0", "without the place of the code that read the answers");
+        link.remove();
       });
     </script>
   </head>

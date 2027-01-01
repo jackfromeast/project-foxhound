@@ -18,6 +18,7 @@
 #include "mozilla/Attributes.h"
 #include "mozilla/FunctionRef.h"
 #include "mozilla/HashFunctions.h"
+#include "mozilla/Maybe.h"
 #include "mozilla/Span.h"
 
 #include <stddef.h>
@@ -152,6 +153,9 @@ struct InputRecord {
   size_t keyLength = 0;
   bool hasKey = false;
   bool present = false;
+  // The position that code gave to a search, as |text.indexOf(key, position)|,
+  // when the answer can be another one for the whole text.
+  mozilla::Maybe<uint32_t> position;
   uint32_t taintSourceMask = 0;
   // kCompareOnlySourceMask when the input carries a compare-only source, such
   // as MessageEvent.origin.

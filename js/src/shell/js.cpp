@@ -10119,6 +10119,7 @@ static void ShellInputReport(JSContext* cx, const JS::InputRecord& record) {
     r.key.assign(record.key, record.keyLength);
   }
   r.present = record.present;
+  r.position = record.position;
   r.hasFlags = record.flags != nullptr;
   if (record.flags) {
     r.flags = record.flags;
@@ -10401,6 +10402,11 @@ static bool DrainInputRecords(JSContext* cx, unsigned argc, Value* vp) {
         return false;
       }
       key.setString(str);
+    }
+    if (r.position &&
+        !JS_DefineProperty(cx, obj, "position", *r.position,
+                           JSPROP_ENUMERATE)) {
+      return false;
     }
     if (r.hasFlags &&
         !DefineStringProperty(cx, obj, "flags", r.flags.c_str())) {

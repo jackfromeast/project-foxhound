@@ -77,6 +77,7 @@ constexpr uint32_t kMaxSwitchNeedles = 32;
 struct OpInfo {
   const char* source;
   const char* operation;
+  mozilla::Maybe<uint32_t> position = mozilla::Nothing();
 };
 
 OpInfo InfoOf(InputCompareOp op) {
@@ -344,6 +345,7 @@ void Report(JSContext* cx, JSString* haystack, uint32_t haystackMask,
   record.kind = "compare";
   record.source = info.source;
   record.operation = info.operation;
+  record.position = info.position;
   record.flags = flags;
   record.needleType = needleType;
   record.otherSourceMask = SourceMask(needle);
@@ -459,7 +461,7 @@ bool IsOnlyFrame(const SelfHostedFrames& frames, const char* name) {
 
 // The operation of a string search record, or null when it is not recorded.
 const char* SearchOperation(JSContext* cx, InputSearch search, bool present,
-                            bool fromPosition) {
+                            bool isOfPart) {
   SelfHostedFrames frames;
   if (!ReadSelfHostedFrames(cx, &frames)) {
     return nullptr;
@@ -482,7 +484,7 @@ const char* SearchOperation(JSContext* cx, InputSearch search, bool present,
       }
       // A callable replacer's loop ends with a miss past the first match.
       if (IsOnlyFrame(frames, "String_replaceAll") &&
-          (present || !fromPosition)) {
+          (present || !isOfPart)) {
         return "replaceAll";
       }
       return nullptr;
@@ -781,16 +783,50 @@ bool js::MayRecordInputCompareSearch(JSContext* cx, JSString* haystack,
 
 void js::RecordInputCompareSearch(JSContext* cx, HandleString haystack,
                                   HandleString needle, bool present,
-                                  InputSearch search, bool fromPosition) {
+                                  InputSearch search,
+                                  const mozilla::Maybe<uint32_t>& position) {
   if (!MayRecordInputCompareSearch(cx, haystack, needle)) {
     return;
   }
   uint32_t mask = DirectedInputMask(haystack, needle);
-  const char* operation = SearchOperation(cx, search, present, fromPosition);
+  const char* operation =
+      SearchOperation(cx, search, present, position.isSome());
   if (!operation) {
     return;
   }
-  Report(cx, haystack, mask, needle, present, {"string", operation});
+  Report(cx, haystack, mask, needle, present, {"string", operation, position});
+}
+
+// JS::InputRecord::position of a search for |args[0]| in a text of |length|
+// characters.
+static mozilla::Maybe<uint32_t> PositionOfSearch(const CallArgs& args,
+                                                 InputSearch search,
+                                                 bool present,
+                                                 uint32_t length) {
+  if (args.length() < 2 || !args[1].isNumber() ||
+      std::isnan(args[1].toNumber())) {
+    return mozilla::Nothing();
+  }
+  const uint32_t position =
+      uint32_t(std::clamp(args[1].toNumber(), 0.0, double(length)));
+  // Whether the answer holds for the whole text. What a search finds in a part
+  // is in the whole text too, but these two ask for one place.
+  bool holds = false;
+  switch (search) {
+    case InputSearch::StartsWith:
+      holds = position == 0;
+      break;
+    case InputSearch::EndsWith:
+      holds = position == length;
+      break;
+    case InputSearch::LastIndexOf:
+      // It is the last place where the needle can begin.
+      holds = present || position + args[0].toString()->length() >= length;
+      break;
+    default:
+      holds = present || position == 0;
+  }
+  return holds ? mozilla::Nothing() : mozilla::Some(position);
 }
 
 void js::RecordInputCompareSearchNative(JSContext* cx, const CallArgs& args,
@@ -802,12 +838,11 @@ void js::RecordInputCompareSearchNative(JSContext* cx, const CallArgs& args,
   }
   bool present = args.rval().isBoolean() ? args.rval().toBoolean()
                                          : args.rval().toNumber() != -1;
-  bool fromPosition =
-      args.length() > 1 && args[1].isNumber() && args[1].toNumber() > 0;
   RootedString haystack(cx, args.thisv().toString());
   RootedString needle(cx, args[0].toString());
-  RecordInputCompareSearch(cx, haystack, needle, present, search,
-                           fromPosition);
+  RecordInputCompareSearch(
+      cx, haystack, needle, present, search,
+      PositionOfSearch(args, search, present, haystack->length()));
 }
 
 bool js::IsJoinOfStringMethod(JSContext* cx) {
@@ -892,7 +927,11 @@ void js::RecordInputCompareRegExp(JSContext* cx, HandleString input,
   }
   char flagChars[9];
   FormatFlags(flags, flagChars);
-  Report(cx, input, mask, key, matched, {"RegExp", op->operation}, flagChars);
+  Report(cx, input, mask, key, matched,
+         {"RegExp", op->operation,
+          !matched && lastIndex > 0 ? mozilla::Some(uint32_t(lastIndex))
+                                    : mozilla::Nothing()},
+         flagChars);
 }
 
 void js::RecordInputCompareArraySearch(JSContext* cx, HandleObject array,

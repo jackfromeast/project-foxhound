@@ -891,6 +891,9 @@ struct InputReportRecord {
   nsString mFrameSrc;
   bool mIsOfLaterTask = false;
   bool mPresent = false;
+  // Whether a search looked only at a part of the text, from |mPosition| on.
+  bool mIsOfPart = false;
+  uint32_t mPosition = 0;
   uint64_t mMarkId = 0;
   const char* mVia = nullptr;
   bool mInputNames = false;
@@ -1057,13 +1060,15 @@ struct RecentPlace {
   uint32_t mOtherMask = 0;
   HashNumber mKey = 0;
   bool mPresent = false;
+  bool mIsOfPart = false;
 
   bool operator==(const RecentPlace&) const = default;
 };
 
 size_t RecentIndex(const RecentPlace& aPlace, size_t aSize) {
   return HashGeneric(aPlace.mSourceStart, aPlace.mPcOffset, aPlace.mKey,
-                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent) %
+                     aPlace.mInputMask, aPlace.mOtherMask, aPlace.mPresent,
+                     aPlace.mIsOfPart) %
          aSize;
 }
 
@@ -1806,7 +1811,10 @@ bool RecordToJS(JSContext* aCx, const InputReportRecord& aRecord,
       return false;
     }
   }
-  if (!DefineBool(aCx, obj, "present", aRecord.mPresent)) {
+  if (!DefineBool(aCx, obj, "present", aRecord.mPresent) ||
+      (aRecord.mIsOfPart &&
+       !JS_DefineProperty(aCx, obj, "position", aRecord.mPosition,
+                          JSPROP_ENUMERATE))) {
     return false;
   }
   if (aRecord.mKind == InputReportKind::Property &&
@@ -2031,8 +2039,9 @@ HashNumber HashOfNeedle(const JS::InputRecord& aCompare) {
 // also who sent it.
 HashNumber HashOfValue(const InputRead& aRead, bool aWithSenders = true) {
   HashNumber hash =
-      HashGeneric(aRead.mPresent, aRead.mCount.valueOr(0),
-                  aRead.mValueHash.valueOr(0), aRead.mTrusted.valueOr(false));
+      HashGeneric(aRead.mPresent, aRead.mPosition.isSome(),
+                  aRead.mCount.valueOr(0), aRead.mValueHash.valueOr(0),
+                  aRead.mTrusted.valueOr(false));
   auto addText = [&hash](const auto& aText) {
     hash = AddToHash(hash,
                      JS::HashInputText(aText.BeginReading(), aText.Length()));
@@ -2212,6 +2221,8 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
   record.mSource = aRead.mSource;
   record.mOperation = aRead.mOperation;
   record.mPresent = aRead.mPresent;
+  record.mIsOfPart = aRead.mPosition.isSome();
+  record.mPosition = aRead.mPosition.valueOr(0);
   record.mIsOfLaterTask = aRead.mIsOfLaterTask;
   record.mIsOfMessage =
       aRead.mKind == InputReportKind::Sender || OriginSiteOf(aRead);
@@ -2247,6 +2258,9 @@ void InputReportBuffer::Add(JSContext* aCx, const InputRead& aRead,
       record.mKind == InputReportKind::Compare ||
       record.mKind == InputReportKind::Lookup) {
     distinctKey.AppendPrintf("|%d", record.mPresent);
+  }
+  if (record.mIsOfPart) {
+    distinctKey.AppendLiteral("|part");
   }
   // So that a read of an object of the page never hides one of an attacker's.
   if (record.mInputNames) {
@@ -3015,7 +3029,8 @@ RecentPlace PlaceOf(const JS::InputRecord& aRecord,
                     const JS::InputReadSite& aSite, HashNumber aKey) {
   return {aRecord.source,          aRecord.operation, aSite.sourceId,
           aSite.sourceStart,       aSite.pcOffset,    SourcesOfInput(aRecord),
-          aRecord.otherSourceMask, aKey,              aRecord.present};
+          aRecord.otherSourceMask, aKey,              aRecord.present,
+          aRecord.position.isSome()};
 }
 
 RecentPlace PlaceOfRepeats(const JS::InputRecord& aRecord,
@@ -4275,6 +4290,7 @@ void ReportEngineRecord(JSContext* aCx, const JS::InputRecord& aRecord) {
   const bool isOfInput = read.mCompare || read.mLookup;
   const bool isProperty = read.mKind == InputReportKind::Property;
   read.mPresent = aRecord.present;
+  read.mPosition = aRecord.position;
   read.mTaint = aRecord.taint;
   read.mOtherTaint = aRecord.otherTaint;
   read.mTextLength = aRecord.textLength;
